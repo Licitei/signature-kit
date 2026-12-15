@@ -1390,10 +1390,16 @@ const SignerNoDeps = SignerDef.make({
         engine: "unavailable",
         status: failure(describeError(new LocalError({ code: "workerUnavailable" }))),
       }),
-    RetriedStartSigner: ($) =>
-      $.model.engine === "unavailable"
-        ? $.evolve({ engine: "ready", engineAttempt: (attempt) => attempt + 1, status: null })
-        : $,
+    RetriedStartSigner: ($) => {
+      if ($.model.engine !== "unavailable") return $;
+      const model = {
+        ...initialModel($.props.preset),
+        engineAttempt: $.model.engineAttempt + 1,
+      };
+      if ($.props.files.length === 0) return $.set(model);
+      const plan = chooseDocuments(model, $.props.preset, $.props.files);
+      return $.set(plan.model).run(...plan.commands);
+    },
     FailedBatch: ($, { reason }) =>
       $.evolve({ phase: "editing", status: failure(reason) }).run(
         track("pdf_signer_sign_completed", {

@@ -2,6 +2,8 @@ import { localClientLayer } from "@signature-kit/browser/client";
 import { BrowserHost } from "effect/ui/html";
 import { Effect, Layer, Ref } from "effect";
 import { expect, it } from "vitest";
+import pdfUrl from "../../../crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf?inline";
+import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { docsClientLayer } from "./docs-client";
 import { withHomeDemoEngine } from "./home-demo";
 import { homeDemoEngine } from "./home-demo-engine";
@@ -28,8 +30,10 @@ const failingFirst = <A, E>(
     ),
   );
 
-const waitFor = (check: () => boolean) =>
-  Effect.promise(() => expect.poll(check, { timeout: 30000 }).toBe(true));
+const load = async (url: string) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+
+const waitFor = (message: string, check: () => boolean) =>
+  Effect.promise(() => expect.poll(check, { timeout: 30000, message }).toBe(true));
 
 it("keeps the home demo usable when its worker fails to start and retries on request", async () => {
   await Effect.runPromise(
@@ -45,18 +49,21 @@ it("keeps the home demo usable when its worker fails to start and retries on req
         yield* Layer.build(
           BrowserHost.mount(withHomeDemoEngine(engine), {}, root, { head: false }),
         );
-        yield* waitFor(() => root.querySelector("[data-demo-retry]") !== null);
+        yield* waitFor(
+          "home demo retry offered",
+          () => root.querySelector("[data-demo-retry]") !== null,
+        );
         const run = root.querySelector<HTMLButtonElement>("[data-demo-run]");
         expect(run?.disabled).toBe(true);
         expect(root.querySelector("[data-demo-status]")?.textContent).toContain(
           "Não foi possível iniciar",
         );
         root.querySelector<HTMLButtonElement>("[data-demo-next]")?.click();
-        yield* waitFor(() =>
+        yield* waitFor("navigation while unavailable", () =>
           (root.querySelector("[data-demo-label]")?.textContent ?? "").includes("2 / 4"),
         );
         root.querySelector<HTMLButtonElement>("[data-demo-retry]")?.click();
-        yield* waitFor(() =>
+        yield* waitFor("examples after retry", () =>
           (root.querySelector("[data-demo-status]")?.textContent ?? "").includes(
             "Exemplos prontos",
           ),
@@ -84,24 +91,52 @@ it("shows a retry instead of signer controls when the signing workers fail to st
           }),
           signerClientLayer,
         );
+        const [pdf, pfx] = yield* Effect.promise(() => Promise.all([load(pdfUrl), load(ecpfUrl)]));
+        const file = new File([pdf], "contrato.pdf", { type: "application/pdf" });
         const root = yield* host;
         yield* Layer.build(
-          BrowserHost.mount(withSignerClient(client), { preset: "rapida", files: [] }, root, {
+          BrowserHost.mount(withSignerClient(client), { preset: "rapida", files: [file] }, root, {
             head: false,
           }),
         );
-        yield* waitFor(() => root.querySelector("[data-signer-unavailable]") !== null);
-        expect(root.querySelector("input[name=pfx]")).toBeNull();
+        yield* waitFor(
+          "signer retry offered",
+          () => root.querySelector("[data-signer-unavailable]") !== null,
+        );
+        expect(root.querySelector("#signer-certificate")).toBeNull();
         const retry = Array.from(root.querySelectorAll("button")).find(
           (button) => button.textContent?.includes("Tentar novamente") === true,
         );
         if (retry === undefined) return expect.fail("Missing signer retry");
         retry.click();
         yield* waitFor(
-          () =>
-            root.querySelector("[data-signer-unavailable]") === null &&
-            root.querySelector("[data-signer]") !== null,
+          "certificate input after retry",
+          () => root.querySelector("#signer-certificate") !== null,
         );
+        expect(root.querySelector("[data-signer-unavailable]")).toBeNull();
+        const certificate = root.querySelector<HTMLInputElement>("#signer-certificate");
+        const password = root.querySelector<HTMLInputElement>("#signer-password");
+        const form = root.querySelector<HTMLFormElement>('form[aria-label="Certificado"]');
+        if (certificate === null || password === null || form === null)
+          return expect.fail("Missing certificate form");
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([pfx], "certificate.p12"));
+        certificate.files = transfer.files;
+        certificate.dispatchEvent(new Event("change", { bubbles: true }));
+        password.value = "changeit";
+        form.requestSubmit();
+        yield* waitFor(
+          "certificate loaded",
+          () => (root.querySelector("[data-signer-identity]")?.textContent ?? "") !== "",
+        );
+        yield* waitFor(
+          "PDF from props previewed without choosing it again",
+          () => root.querySelector("[data-signer]")?.getAttribute("data-signer-ready") === "true",
+        );
+        const sign = Array.from(
+          root.querySelectorAll<HTMLButtonElement>('section[aria-label="Assinar"] button'),
+        ).find((button) => button.textContent?.includes("Assinar") === true);
+        expect(sign?.disabled).toBe(false);
         expect(yield* Ref.get(attempts)).toBe(2);
       }),
     ).pipe(Effect.timeout("60 seconds")),
