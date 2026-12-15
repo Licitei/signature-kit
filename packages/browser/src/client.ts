@@ -1,7 +1,12 @@
 import { fontKey, RegisterFonts, type RegisteredFont } from "./font-rpc.js";
 import { BROWSER_VERSION } from "./version.js";
-import { currentLifecycle, type LifecycleEvent } from "./lifecycle.js";
-export { Lifecycle, lifecycleLayer, type LifecycleEvent } from "./lifecycle.js";
+import { currentPublisher, type LifecycleEvent } from "./lifecycle.js";
+export {
+  Lifecycle,
+  lifecycleLayer,
+  type LifecycleEvent,
+  type LifecycleService,
+} from "./lifecycle.js";
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import {
   Cause,
@@ -342,14 +347,14 @@ const supervise = Effect.fn(function* (
   init: Effect.Effect<WorkerInit>,
 ) {
   const scope = yield* Effect.scope;
-  const lifecycle = yield* currentLifecycle;
+  const publisher = yield* currentPublisher;
   const duration = (kind: OperationClass) =>
     options.timeouts?.[kind] ?? options.requestTimeout ?? deadlines[kind];
   const idle =
     lane === "tools" && options.idleTimeoutMs !== undefined
       ? Duration.millis(options.idleTimeoutMs)
       : undefined;
-  const notify = (type: LifecycleEvent["type"]) => lifecycle.publishUnsafe({ type, worker: lane });
+  const notify = (type: LifecycleEvent["type"]) => publisher.publishUnsafe({ type, worker: lane });
   const unavailable = (workerReason: LocalError["workerReason"]) =>
     new LocalError({ code: "workerUnavailable", workerReason });
   const generations = yield* Ref.make(0);
@@ -753,8 +758,15 @@ export const localClientLayer = (
         handle: Handle,
         kind: OperationClass,
         request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
+        retain?: (value: A) => ReadonlyArray<Handle>,
       ) =>
-        Effect.flatMap(owner(handle), (lane) => call(lane, kind, request, { handles: [handle] }));
+        Effect.flatMap(owner(handle), (lane) =>
+          call(lane, kind, request, { handles: [handle], retain }),
+        );
+      const appended =
+        (source: Handle) =>
+        ({ handle }: RevisionRef) =>
+          handle === source ? [] : [handle];
       const keep = (handles: ReadonlyArray<Handle>) => ({
         handles,
         retain: (revision: RevisionRef) => [revision.handle],
@@ -831,7 +843,10 @@ export const localClientLayer = (
           signer,
           "sign",
           (rpc) => rpc.PdfPrepare({ revision: source, options: resolved }),
-          bound([source.handle]),
+          {
+            handles: [source.handle],
+            retain: ({ previewRevision }) => [previewRevision.handle],
+          },
         );
       });
       const prepareBatchItem = Effect.fn(function* (
@@ -847,8 +862,21 @@ export const localClientLayer = (
         );
         return { ...item, revision, rendered };
       });
+      const confirmed = yield* Ref.make<ReadonlySet<PreparationId>>(new Set());
       const confirm = (preparationId: PreparationId) =>
-        call(signer, "sign", (rpc) => rpc.PdfConfirm({ preparationId }));
+        Ref.get(confirmed).pipe(
+          Effect.flatMap((settled) =>
+            call(
+              signer,
+              "sign",
+              (rpc) => rpc.PdfConfirm({ preparationId }),
+              settled.has(preparationId)
+                ? {}
+                : { retain: ({ signedRevision }) => [signedRevision.handle] },
+            ),
+          ),
+          Effect.tap(() => Ref.update(confirmed, (settled) => new Set(settled).add(preparationId))),
+        );
       const batchRevisions = yield* Ref.make(new Map<string, ReadonlySet<Handle>>());
       const trackBatch = (batchId: string, items: ReadonlyArray<BatchSnapshot["items"][number]>) =>
         Ref.update(batchRevisions, (tracked) => {
@@ -1277,24 +1305,33 @@ export const localClientLayer = (
         pdfStampFacts: (session) =>
           call(signer, "control", (rpc) => rpc.PdfStampFacts({ session })),
         addPdfSignatureFields: (revision, fields) =>
-          callOwner(revision.handle, "sign", (rpc) =>
-            rpc.PdfAddSignatureFields({ revision, fields }),
+          callOwner(
+            revision.handle,
+            "sign",
+            (rpc) => rpc.PdfAddSignatureFields({ revision, fields }),
+            appended(revision.handle),
           ),
         pdfPlacementContext: (revision, pageIndexes) =>
           callOwner(revision.handle, "sign", (rpc) =>
             rpc.PdfPlacementContext({ revision, pageIndexes }),
           ),
         addPdfValidationData: (revision, evidence) =>
-          callOwner(revision.handle, "sign", (rpc) =>
-            rpc.PdfAddValidationData({ revision, evidence }),
+          callOwner(
+            revision.handle,
+            "sign",
+            (rpc) => rpc.PdfAddValidationData({ revision, evidence }),
+            appended(revision.handle),
           ),
         preparePdfDocumentTimestamp: (revision) =>
           callOwner(revision.handle, "sign", (rpc) =>
             rpc.PdfPrepareDocumentTimestamp({ revision }),
           ),
         addPdfDocumentTimestamp: (revision, token) =>
-          callOwner(revision.handle, "sign", (rpc) =>
-            rpc.PdfAddDocumentTimestamp({ revision, token: transferBytes(token) }),
+          callOwner(
+            revision.handle,
+            "sign",
+            (rpc) => rpc.PdfAddDocumentTimestamp({ revision, token: transferBytes(token) }),
+            appended(revision.handle),
           ),
         comparePdf: (sent, returned, options = {}) =>
           Effect.all([localRevision(tools, sent), localRevision(tools, returned)], {
@@ -1323,7 +1360,15 @@ export const localClientLayer = (
             signFailed("pades"),
           ),
         releasePdf: (preparationId) =>
-          call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId })),
+          call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId })).pipe(
+            Effect.ensuring(
+              Ref.update(confirmed, (settled) => {
+                const next = new Set(settled);
+                next.delete(preparationId);
+                return next;
+              }),
+            ),
+          ),
         prepareBatch: (input) =>
           progress(
             Effect.gen(function* () {
@@ -1437,7 +1482,12 @@ export const localClientLayer = (
           {
             ...documents,
             open: (bytes) =>
-              call(signer, "heavy", (rpc) => rpc.DocumentsOpen({ bytes: new Uint8Array(bytes) })),
+              call(
+                signer,
+                "heavy",
+                (rpc) => rpc.DocumentsOpen({ bytes: new Uint8Array(bytes) }),
+                keep([]),
+              ),
           },
           { open: client.openA1, close: client.closeA1, details: client.a1Details },
           { prepare, confirm, release: client.releasePdf },

@@ -17,7 +17,9 @@ import { lease, runIn, scoped } from "./scoped.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 import lockedUrl from "./locked.pdf?url";
-import { type LocalError, PdfReadPageInputSchema } from "@signature-kit/engine/rpc";
+import { type LocalError, PdfReadPageInputSchema, PreparationId } from "@signature-kit/engine/rpc";
+import { signatories } from "../../../tooling/testing/cosign.js";
+import rootUrl from "../../../tooling/testing/fixtures/cosign/root.der?url&inline";
 
 const tools = () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 const twoWorkers = {
@@ -399,6 +401,83 @@ it("keeps revisions returned by tools open after their source is released", asyn
     await runtime.runPromise(client.releaseDocument(revision.handle));
   await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
 }, 15000);
+
+it.each([
+  ["one worker", tools],
+  ["split workers", twoWorkers],
+] as const)(
+  "keeps revisions appended to tools-owned documents open after their source is released (%s)",
+  async (_, workers) => {
+    const lifecycle: string[] = [];
+    await using runtime = ManagedRuntime.make(
+      observed(localClientLayer(workers, { idleTimeoutMs: 100 }), {
+        lifecycle: ({ worker, type }) => lifecycle.push(worker + " " + type),
+      }),
+    );
+    const client = await runtime.runPromise(Effect.service(LocalClient));
+    const root = new Uint8Array(await (await fetch(rootUrl)).arrayBuffer());
+    const idle = () => new Promise((resolve) => setTimeout(resolve, 400));
+    const source = await runtime.runPromise(client.openDocument(createPages(1)));
+    const withFields = await runtime.runPromise(client.addPdfSignatureFields(source, signatories));
+    expect(withFields.handle).not.toBe(source.handle);
+    await runtime.runPromise(client.releaseDocument(source.handle));
+    await idle();
+    expect(lifecycle).not.toContain("tools worker.disposed");
+    const withData = await runtime.runPromise(
+      client.addPdfValidationData(withFields, { certificates: [root], ocsp: [], crls: [] }),
+    );
+    expect(withData.handle).not.toBe(withFields.handle);
+    await runtime.runPromise(client.releaseDocument(withFields.handle));
+    await idle();
+    expect(lifecycle).not.toContain("tools worker.disposed");
+    expect(
+      (await runtime.runPromise(client.exportDocument(withData.handle))).byteLength,
+    ).toBeGreaterThan(0);
+    await runtime.runPromise(client.releaseDocument(withData.handle));
+    await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("tools worker.disposed");
+  },
+  20000,
+);
+
+it("keeps signing previews and receipts open past the idle timeout until they are released", async () => {
+  const lifecycle: string[] = [];
+  await using runtime = ManagedRuntime.make(
+    observed(localClientLayer(tools, { idleTimeoutMs: 100 }), {
+      lifecycle: ({ type }) => lifecycle.push(type),
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const idle = () => new Promise((resolve) => setTimeout(resolve, 400));
+  const source = await runtime.runPromise(client.openDocument(createPages(1)));
+  const session = await runtime.runPromise(client.openA1(await credentials()));
+  const prepared = await runtime.runPromise(
+    client.preparePdf(source, {
+      session,
+      field: { kind: "create", name: "Approval", page: 0, rect: [20, 20, 180, 60] },
+      appearance: { kind: "visible" },
+      policy: "cades",
+    }),
+  );
+  await runtime.runPromise(client.releaseDocument(source.handle));
+  await idle();
+  expect(lifecycle).not.toContain("worker.disposed");
+  const preview = await runtime.runPromise(client.exportDocument(prepared.previewRevision.handle));
+  const receipt = await runtime.runPromise(client.confirmPdf(prepared.preparationId));
+  await runtime.runPromise(client.releaseDocument(prepared.previewRevision.handle));
+  await idle();
+  expect(lifecycle).not.toContain("worker.disposed");
+  expect(
+    (await runtime.runPromise(client.exportDocument(receipt.signedRevision.handle))).byteLength,
+  ).toBe(preview.byteLength);
+  await runtime.runPromise(client.releaseDocument(receipt.signedRevision.handle));
+  expect(await runtime.runPromise(client.confirmPdf(prepared.preparationId))).toEqual(receipt);
+  await expect(
+    runtime.runPromise(client.confirmPdf(PreparationId.make("0".repeat(64)))),
+  ).rejects.toMatchObject({ code: "preparationUnknown" });
+  await runtime.runPromise(client.releasePdf(prepared.preparationId));
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
+}, 20000);
 
 it("rejects handles from a crashed worker locally without dispatching them", async () => {
   const name = crypto.randomUUID();
