@@ -80,6 +80,10 @@ describe("nodeValidationLayer", () => {
       }),
     );
     expect(online.signatures).toHaveLength(2);
+    const unreadable = await connected.runPromise(
+      validateDocument(new TextEncoder().encode("%PDF-1.7\n%%EOF"), { mode: "offline" }),
+    );
+    expect(unreadable.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
 
     await using isolated = ManagedRuntime.make(nodeValidationLayer({ network: false }));
     const failure = await isolated.runPromise(

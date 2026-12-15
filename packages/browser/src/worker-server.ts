@@ -40,7 +40,10 @@ import {
   offlineDocumentValidationLayer,
   icpBrasilTrustStoreLayer,
 } from "@signature-kit/engine/document-validation";
-import { evidenceFetcherHttpLayer } from "@signature-kit/engine/evidence-fetcher";
+import {
+  defaultNetworkPolicyLayer,
+  evidenceFetcherHttpLayer,
+} from "@signature-kit/engine/evidence-fetcher";
 import { FetchHttpClient } from "effect/http";
 import {
   isDedicatedBuffer,
@@ -379,7 +382,11 @@ const viewerHandlersLayer = (options: LocalWorkerOptions) =>
       Layer.provide(
         (options.validationNetwork === true
           ? documentValidationLayer.pipe(
-              Layer.provide(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
+              Layer.provide(
+                evidenceFetcherHttpLayer.pipe(
+                  Layer.provide([FetchHttpClient.layer, defaultNetworkPolicyLayer]),
+                ),
+              ),
             )
           : offlineDocumentValidationLayer
         ).pipe(Layer.provide(icpBrasilTrustStoreLayer)),

@@ -2,10 +2,10 @@ import { Context, Effect, Layer, Option, Result, Schema, SchemaIssue, Stream } f
 import type { Scope } from "effect";
 import { Base64 } from "effect/encoding";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { checkUrl, currentNetworkPolicy, NetworkPolicyError } from "../network-policy.js";
+import { checkUrl, NetworkPolicy, NetworkPolicyError } from "../network-policy.js";
 import { ComposeError } from "./config.js";
 
-export type ByteSource = Uint8Array | Blob | string | URL | (() => Promise<Uint8Array>);
+export type ByteSource = Uint8Array | Blob | string | URL | Effect.Effect<Uint8Array, ComposeError>;
 
 const isBytes = Schema.is(Schema.Uint8Array);
 const isBlob = Schema.is(Schema.instanceOf(Blob));
@@ -46,7 +46,7 @@ export const httpResourceLoaderLayer = (options: HttpResourceLoaderOptions) =>
         options,
       ).pipe(Effect.orDie);
       const client = HttpClient.withScope(yield* HttpClient.HttpClient);
-      const policy = yield* currentNetworkPolicy;
+      const policy = yield* NetworkPolicy;
       const load = Effect.fn("ResourceLoader.http")(function* (url: URL) {
         if (url.protocol !== "http:" && url.protocol !== "https:")
           return yield* failed(`Asset URLs must use http or https, not ${url.protocol}`);
@@ -154,11 +154,7 @@ export const loadBytes = Effect.fn("loadBytes")(function* (source: ByteSource) {
       }),
     );
   if (typeof source === "string" || isUrl(source)) return yield* urlBytes(source);
-  const bytes = yield* Effect.tryPromise({
-    try: () => source(),
-    catch: () => failed("Asset loader rejected"),
-  });
-  return isBytes(bytes) ? bytes : yield* failed("Asset loader must resolve to a Uint8Array");
+  return yield* source;
 });
 
 export type ImageBatchResolver = (

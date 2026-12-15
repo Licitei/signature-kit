@@ -23,7 +23,7 @@ import { formatSignatureKitError } from "../src/errors.js";
 import {
   DocumentValidation,
   ValidationCode,
-  documentValidationLayer,
+  offlineDocumentValidationLayer,
   trustStoreLayer,
   validateDocument,
   validationMessages,
@@ -53,7 +53,7 @@ const cosigned = new Uint8Array(
   await readFile(new URL("../../../tooling/testing/fixtures/cosign/cosigned.pdf", import.meta.url)),
 );
 
-const layer = documentValidationLayer.pipe(
+const layer = offlineDocumentValidationLayer.pipe(
   Layer.provide(
     trustStoreLayer({
       id: "test",

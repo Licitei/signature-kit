@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import {
+  defaultNetworkPolicyLayer,
   EvidenceFetcher,
   evidenceFetcherHttpLayer,
   NetworkPolicy,
@@ -17,7 +18,9 @@ const fetcher = (allowPrivateHosts?: boolean) =>
   evidenceFetcherHttpLayer.pipe(
     Layer.provide([
       FetchHttpClient.layer,
-      allowPrivateHosts === undefined ? Layer.empty : networkPolicyLayer({ allowPrivateHosts }),
+      allowPrivateHosts === undefined
+        ? defaultNetworkPolicyLayer
+        : networkPolicyLayer({ allowPrivateHosts }),
     ]),
   );
 

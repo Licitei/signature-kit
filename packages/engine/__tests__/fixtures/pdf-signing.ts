@@ -13,11 +13,8 @@ import { readFile } from "node:fs/promises";
 import { codecsTestLayer } from "./codecs.js";
 
 export const signingLayer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
-  Layer.provideMerge(
-    evidenceFetcherHttpLayer.pipe(
-      Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
-    ),
-  ),
+  Layer.provideMerge(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
+  Layer.provideMerge(networkPolicyLayer({ allowPrivateHosts: true })),
   Layer.provideMerge(pdfEngineLayer),
   Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.merge(webCryptoLayer, codecsTestLayer))),

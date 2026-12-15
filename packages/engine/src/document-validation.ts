@@ -4,6 +4,7 @@ import {
   Context,
   Duration,
   Effect,
+  Exit,
   Layer,
   Match,
   Option,
@@ -36,7 +37,8 @@ import type {
 import { sliceParts } from "./pdf-contents.js";
 import type { RevisionBytes } from "./revision-hash.js";
 import { loadRevision } from "./revision-hash.js";
-import type { LocalError, LocalErrorCode, PdfSignatureVerification, RevisionRef } from "./rpc.js";
+import { LocalError } from "./rpc.js";
+import type { LocalErrorCode, PdfSignatureVerification, RevisionRef } from "./rpc.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
 import {
   icpBrasilCertificateType,
@@ -72,7 +74,11 @@ import { matchVerificationLink, parseVerificationLink } from "./verification-lin
 import { Codecs } from "./wasm/codecs.js";
 import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
-import type { PdfCoreRevisionChanges, PdfCoreSignatureFields } from "./wasm/config.js";
+import type {
+  PdfCoreErrorCode,
+  PdfCoreRevisionChanges,
+  PdfCoreSignatureFields,
+} from "./wasm/config.js";
 
 export * from "./validation/report.js";
 export { TrustStore, trustStoreLayer, loadTrustStore };
@@ -981,6 +987,19 @@ const unreadableCodes: ReadonlySet<LocalErrorCode> = new Set([
   "pdfRenderFailed",
 ]);
 
+const documentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
+  PdfCoreErrorCodeValue.invalidPdf,
+  PdfCoreErrorCodeValue.encryptedPdf,
+  PdfCoreErrorCodeValue.limitExceeded,
+  PdfCoreErrorCodeValue.unsupportedFeature,
+  PdfCoreErrorCodeValue.damagedXref,
+  PdfCoreErrorCodeValue.incompleteRevision,
+]);
+
+const isDocumentFault = (error: LocalError) =>
+  unreadableCodes.has(error.code) &&
+  (error.pdfCode === undefined || documentFaultCodes.has(error.pdfCode));
+
 const unreadableReport = (
   sha256: string,
   byteLength: number,
@@ -1015,7 +1034,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   source: Effect.Effect<Parameters<typeof readVerification>[0], LocalError>,
   input: unknown,
   services: VerificationServices,
-  trustIndex: Effect.Effect<TrustIndex>,
+  trustIndex: Effect.Effect<TrustIndex, LocalError>,
   store: TrustStore["Service"],
   network: Omit<Network, "timeoutMillis" | "hosts"> | undefined,
 ) {
@@ -1042,6 +1061,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   const sha256 = yield* digest;
   const signing = yield* Effect.result(source);
   if (Result.isFailure(signing)) {
+    if (!isDocumentFault(signing.failure)) return yield* signing.failure;
     return unreadableReport(sha256, byteLength, validatedAt, options.mode, store, signing.failure);
   }
   const { roots, anchorDigests, anchorSubjects } = yield* trustIndex;
@@ -1054,6 +1074,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     checkpoint,
   ).pipe(Effect.result);
   if (Result.isFailure(first)) {
+    if (!isDocumentFault(first.failure)) return yield* first.failure;
     return unreadableReport(sha256, byteLength, validatedAt, options.mode, store, first.failure);
   }
   let pass = first.success;
@@ -1188,7 +1209,7 @@ export class DocumentValidation extends Context.Service<
   }
 >()("@signature-kit/engine/DocumentValidation") {}
 
-const makeDocumentValidation = (fetcher: Option.Option<EvidenceFetcher["Service"]>) =>
+const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined) =>
   Effect.gen(function* () {
     const documents = yield* Documents;
     const engine = yield* PdfEngine;
@@ -1198,32 +1219,44 @@ const makeDocumentValidation = (fetcher: Option.Option<EvidenceFetcher["Service"
       digest: yield* Digest.Digest,
       signature: yield* Signature.Signature,
     };
-    const trustIndex = yield* Effect.cached(
+    const trustIndex = yield* Effect.cachedWithTTL(
       Effect.gen(function* () {
         const roots = store.anchors.map(({ certificate }) => certificate);
         const anchorDigests = new Map(store.anchors.map((anchor) => [anchor.sha256, anchor]));
-        const subjects = yield* Effect.forEach(roots, (der) =>
-          services.codecs.certificate(der).pipe(Effect.option),
-        );
-        const anchorSubjects = new Set(
-          subjects.flatMap((info) => (Option.isSome(info) ? [info.value.subject.raw] : [])),
-        );
-        return { store, roots, anchorDigests, anchorSubjects } satisfies TrustIndex;
-      }),
-    );
-    const network = Option.isNone(fetcher)
-      ? undefined
-      : {
-          ...(yield* makeRevocationCaches(fetcher.value)),
-          issuers: yield* Cache.makeWith(
-            ({ url, timeoutMillis }: { readonly url: string; readonly timeoutMillis: number }) =>
-              fetcher.value.certificate(url, timeoutMillis),
-            {
-              capacity: 64,
-              timeToLive: (exit) => (exit._tag === "Success" ? Duration.hours(1) : Duration.zero),
-            },
+        const subjects = yield* Effect.forEach(store.anchors, ({ id, certificate }) =>
+          services.codecs.certificate(certificate).pipe(
+            Effect.map(({ subject }) => subject.raw),
+            Effect.catchTags({
+              CertificateError: () =>
+                Effect.die(`Trust anchor ${id} is not a decodable X.509 certificate.`),
+              PdfCoreError: ({ code }) =>
+                Effect.fail(new LocalError({ code: "operationUnavailable", pdfCode: code })),
+            }),
           ),
-        };
+        );
+        return {
+          store,
+          roots,
+          anchorDigests,
+          anchorSubjects: new Set(subjects),
+        } satisfies TrustIndex;
+      }),
+      (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    );
+    const network =
+      fetcher === undefined
+        ? undefined
+        : {
+            ...(yield* makeRevocationCaches(fetcher)),
+            issuers: yield* Cache.makeWith(
+              ({ url, timeoutMillis }: { readonly url: string; readonly timeoutMillis: number }) =>
+                fetcher.certificate(url, timeoutMillis),
+              {
+                capacity: 64,
+                timeToLive: (exit) => (exit._tag === "Success" ? Duration.hours(1) : Duration.zero),
+              },
+            ),
+          };
     const validate = Effect.fn("validation.document")(function* (
       revision: RevisionRef,
       options: ValidationOptions,
@@ -1235,8 +1268,7 @@ const makeDocumentValidation = (fetcher: Option.Option<EvidenceFetcher["Service"
         .withRevision(revision, (source) => inspect(source.signing))
         .pipe(
           Effect.catchIf(
-            (error): error is LocalError =>
-              error._tag === "LocalError" && unreadableCodes.has(error.code),
+            (error): error is LocalError => error._tag === "LocalError" && isDocumentFault(error),
             (error) => inspect(Effect.fail(error)),
           ),
         );
@@ -1268,12 +1300,14 @@ const makeDocumentValidation = (fetcher: Option.Option<EvidenceFetcher["Service"
 
 export const documentValidationLayer = Layer.effect(
   DocumentValidation,
-  Effect.flatMap(Effect.serviceOption(EvidenceFetcher), makeDocumentValidation),
+  Effect.gen(function* () {
+    return yield* makeDocumentValidation(yield* EvidenceFetcher);
+  }),
 );
 
 export const offlineDocumentValidationLayer = Layer.effect(
   DocumentValidation,
-  makeDocumentValidation(Option.none()),
+  makeDocumentValidation(undefined),
 );
 
 export const validateDocument = Effect.fn("validation.validateDocument")(function* (

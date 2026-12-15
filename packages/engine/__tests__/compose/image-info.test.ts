@@ -3,6 +3,7 @@ import { ManagedRuntime, Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { readFile } from "node:fs/promises";
 import { describe } from "vitest";
+import { ComposeError } from "../../dist/compose.js";
 import { loadBytes } from "../../dist/composition/sources.js";
 import {
   httpResourceLoaderLayer,
@@ -148,7 +149,7 @@ describe("loadImage", () => {
           png,
           new Blob([png.slice()]),
           `data:image/png;base64,${Buffer.from(png).toString("base64")}`,
-          () => Promise.resolve(png),
+          Effect.succeed(png),
           `${server.baseUrl}/logo.png`,
           new URL("/logo.png", server.baseUrl),
         ];
@@ -162,8 +163,10 @@ describe("loadImage", () => {
         expect(missing).toMatchObject({ code: "assetLoadFailed", status: 404 });
         const local = yield* Effect.flip(loadImage("file:///etc/passwd"));
         expect(local).toMatchObject({ code: "assetLoadFailed" });
-        const rejected = yield* Effect.flip(loadImage(() => Promise.reject(new Error("offline"))));
-        expect(rejected).toMatchObject({ code: "assetLoadFailed" });
+        const rejected = yield* Effect.flip(
+          loadImage(Effect.fail(new ComposeError({ code: "assetLoadFailed", reason: "offline" }))),
+        );
+        expect(rejected).toMatchObject({ code: "assetLoadFailed", reason: "offline" });
         const text = yield* Effect.flip(loadImage(new Blob(["plain text"])));
         expect(text).toMatchObject({ code: "unsupportedImage" });
       }).pipe(Effect.provide(localLoader)),

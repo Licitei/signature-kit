@@ -7,7 +7,7 @@ import { decodeSignatureContents, sliceParts } from "./pdf-contents.js";
 import { PdfSignatures } from "./pdf-signatures.js";
 import type { PdfSigningInput } from "./pdf-signatures.js";
 import { loadRevision } from "./revision-hash.js";
-import { currentNetworkPolicy, permitsHost } from "./network-policy.js";
+import { NetworkPolicy, permitsHost } from "./network-policy.js";
 import { LocalError } from "./rpc-signing.js";
 import type { RevisionRef } from "./rpc-signing.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
@@ -77,7 +77,7 @@ export const collectValidationData = Effect.fn("icpBrasil.collectValidationData"
   const ocsp: Uint8Array[] = [];
   const crls: Uint8Array[] = [];
   const entries = { certificates, ocsp, crls };
-  const policy = yield* currentNetworkPolicy;
+  const policy = yield* NetworkPolicy;
   const allowed = (address: string) => {
     if (!URL.canParse(address)) return false;
     const url = new URL(address);

@@ -3,7 +3,7 @@ import { ManagedRuntime, Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { readFile } from "node:fs/promises";
 import { afterAll, describe } from "vitest";
-import { composeDocument, Document, Page, Text } from "../../dist/compose.js";
+import { ComposeError, composeDocument, Document, Page, Text } from "../../dist/compose.js";
 import { createFontFamily, httpResourceLoaderLayer, networkPolicyLayer } from "../../dist/fonts.js";
 import { nodeEngineLayer, nodeResourceLoaderLayer } from "../../dist/wasm/node.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
@@ -69,10 +69,12 @@ describe("createFontFamily", () => {
         faces: [
           {
             weight: 400,
-            src: () => {
+            src: Effect.suspend(() => {
               calls += 1;
-              return calls === 1 ? Promise.reject(new Error("offline")) : Promise.resolve(regular);
-            },
+              return calls === 1
+                ? Effect.fail(new ComposeError({ code: "assetLoadFailed", reason: "offline" }))
+                : Effect.succeed(regular);
+            }),
           },
         ],
       });
@@ -90,20 +92,21 @@ describe("createFontFamily", () => {
     let calls = 0;
     const family = await Effect.runPromise(
       createFontFamily({
-        family: "Marca Promise",
+        family: "Marca Effect",
         faces: [
           {
             weight: 400,
-            src: async () => {
+            src: Effect.suspend(() => {
               calls += 1;
-              if (calls === 1) return Promise.reject(new Error("first try fails"));
-              return regular;
-            },
+              return calls === 1
+                ? Effect.fail(new ComposeError({ code: "assetLoadFailed", reason: "first try" }))
+                : Effect.succeed(regular);
+            }),
           },
         ],
       }).pipe(Effect.provide(localLoader)),
     );
-    expect(family.family).toBe("Marca Promise");
+    expect(family.family).toBe("Marca Effect");
     await expect(runtime.runPromise(family.load)).rejects.toMatchObject({
       code: "assetLoadFailed",
     });
@@ -114,7 +117,7 @@ describe("createFontFamily", () => {
     expect(loaded).toBe(again);
     expect(calls).toBe(2);
     const pdf = await runtime.runPromise(
-      composeDocument(Document(Page([Text("Fonte da marca", { family: "Marca Promise" })])), {
+      composeDocument(Document(Page([Text("Fonte da marca", { family: "Marca Effect" })])), {
         fonts: [...loaded],
       }),
     );

@@ -3,14 +3,19 @@ import type { Scope } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { joinBytes } from "./bytes.js";
 import { TimeoutMillisSchema } from "./cms/config.js";
-import { checkUrl, currentNetworkPolicy, NetworkPolicyError } from "./network-policy.js";
+import { checkUrl, NetworkPolicy, NetworkPolicyError } from "./network-policy.js";
 import { EvidenceFetchError } from "./validation/config.js";
 import type { EvidenceOperation } from "./validation/config.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
 import { Codecs } from "./wasm/codecs.js";
 
 export { EvidenceFetcher, EvidenceFetchError };
-export { NetworkPolicy, NetworkPolicyError, networkPolicyLayer } from "./network-policy.js";
+export {
+  defaultNetworkPolicyLayer,
+  NetworkPolicy,
+  NetworkPolicyError,
+  networkPolicyLayer,
+} from "./network-policy.js";
 export type { NetworkPolicyOptions } from "./network-policy.js";
 export { requestTimestampForImprint } from "./cms/timestamp.js";
 
@@ -21,7 +26,7 @@ export const evidenceFetcherHttpLayer = Layer.effect(
   EvidenceFetcher,
   Effect.gen(function* () {
     const client = HttpClient.withScope(yield* HttpClient.HttpClient);
-    const policy = yield* currentNetworkPolicy;
+    const policy = yield* NetworkPolicy;
     const fetchEvidence = Effect.fn(function* (
       operation: EvidenceOperation,
       address: string,

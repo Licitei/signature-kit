@@ -1,4 +1,5 @@
 import {
+  defaultNetworkPolicyLayer,
   evidenceFetcherHttpLayer,
   requestOcsp,
   requestTimestampForImprint,
@@ -15,7 +16,9 @@ import { LocalClient, localClientLayer } from "../src/client.js";
 const layer = localClientLayer(
   () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" }),
 );
-const evidence = evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer));
+const evidence = evidenceFetcherHttpLayer.pipe(
+  Layer.provide([FetchHttpClient.layer, defaultNetworkPolicyLayer]),
+);
 const bytes = (file: string) => new Uint8Array(Result.getOrThrow(Base64.decode(file)));
 
 export type LtvFixtures = {

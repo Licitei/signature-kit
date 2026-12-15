@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { expectTypeOf } from "vitest";
 import {
   DocumentValidation,
-  documentValidationLayer,
+  offlineDocumentValidationLayer,
   trustStoreLayer,
   encodeValidationReport,
   decodeValidationReport,
@@ -105,7 +105,7 @@ it.live(
           });
           const offline = yield* DocumentValidation.use((service) =>
             service.validate(revision, { mode: "offline" }),
-          ).pipe(Effect.provide(documentValidationLayer.pipe(Layer.provide(store))));
+          ).pipe(Effect.provide(offlineDocumentValidationLayer.pipe(Layer.provide(store))));
           const [signature] = offline.signatures;
           expect(signature).toMatchObject({
             policy: {
