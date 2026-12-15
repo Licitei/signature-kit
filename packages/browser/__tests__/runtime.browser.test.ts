@@ -6,9 +6,11 @@ import {
   openViewer,
   paintThumbnail,
   mountPage,
+  PageMounts,
   paintPage,
 } from "@signature-kit/browser/viewer";
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import { observe, scoped } from "./scoped.js";
 import { eventsLayer, SignatureKitEvents } from "@signature-kit/engine/events";
 import type { SignatureKitEvent } from "@signature-kit/engine/events";
 import { signingOptions, LocalError } from "@signature-kit/engine/rpc";
@@ -84,6 +86,7 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
       Layer.provideMerge(
         eventsLayer({ onEvent: (event) => events.push(event), sampleRate: 1, appVersion: "1.2.3" }),
       ),
+      Layer.merge(PageMounts.layer),
     ),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
@@ -125,15 +128,9 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
   );
   expect((await runtime.runPromise(client.inspectPdf(pdf.handle))).pageCount).toBeGreaterThan(0);
   const container = document.createElement("div");
-  await using mounted = await mountPage(
-    container,
-    { runtime, revision: pdf },
-    {
-      pageIndex: 0,
-      rotation: 90,
-      zoom: 1.5,
-      devicePixelRatio: 2,
-    },
+  const mountedScope = scoped(runtime);
+  const mounted = await mountedScope.run(
+    mountPage(container, pdf, { pageIndex: 0, rotation: 90, zoom: 1.5, devicePixelRatio: 2 }),
   );
   expect(mounted.viewport.rotation).toBe(90);
   expect(mounted.search("licitacao", { accentInsensitive: false })).toHaveLength(0);
@@ -147,7 +144,7 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
   const link = container.querySelector("a");
   expect(link?.style.pointerEvents).toBe("auto");
   expect(link?.parentElement?.style.pointerEvents).toBe("none");
-  await mounted.close();
+  await mountedScope.close();
   expect(container.childNodes).toHaveLength(0);
   const preparation = await runtime.runPromise(
     prepare(client, pdf, {
@@ -316,7 +313,9 @@ it("loads parsers only on demand, shares their instance and transfers dedicated 
 
 it("adds external rubric widgets and releases aborted or superseded viewer mounts", async () => {
   const controller = new AbortController();
-  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  await using runtime = ManagedRuntime.make(
+    Layer.merge(localClientLayer(createWorker), PageMounts.layer),
+  );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   controller.signal.addEventListener(
     "abort",
@@ -356,18 +355,27 @@ it("adds external rubric widgets and releases aborted or superseded viewer mount
     "valid",
   );
   const container = document.createElement("div");
-  const pending = mountPage(container, { runtime, revision: source });
-  const rejected = expect(pending).rejects.toBeDefined();
   const pageAbort = new AbortController();
-  await using page = await mountPage(
-    container,
-    { runtime, revision: source },
+  const aborted = runtime.runPromiseExit(
+    Effect.scoped(Effect.andThen(mountPage(container, source), Effect.never)),
     { signal: pageAbort.signal },
   );
-  await rejected;
-  expect(page.viewport.width).toBeGreaterThan(0);
-  expect(container.querySelectorAll("canvas")).toHaveLength(1);
+  await expect.poll(() => container.querySelectorAll("canvas").length).toBe(1);
   pageAbort.abort();
+  const exit = await aborted;
+  expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  expect(container.childNodes).toHaveLength(0);
+  const olderScope = scoped(runtime);
+  const pageScope = scoped(runtime);
+  const older = olderScope.run(mountPage(container, source));
+  const superseded = expect(older).rejects.toBeDefined();
+  const page = await pageScope.run(mountPage(container, source, { rotation: 90 }));
+  await superseded;
+  expect(page.viewport.rotation).toBe(90);
+  expect(container.querySelectorAll("canvas")).toHaveLength(1);
+  await olderScope.close();
+  expect(container.querySelectorAll("canvas")).toHaveLength(1);
+  await pageScope.close();
   expect(container.childNodes).toHaveLength(0);
   const canvas = document.createElement("canvas");
   const viewport = await runtime.runPromise(
@@ -505,71 +513,69 @@ it("navigates, searches across pages, validates and disposes a DOM viewer", asyn
     ),
   );
   const container = document.createElement("div");
-  await using viewer = createViewerController({
-    container,
-    revision: pdf,
-    runtime,
-    initialPage: 1,
-    devicePixelRatio: 2,
-  });
-  const seen: number[] = [];
-  const unsubscribe = viewer.subscribe((state) => {
-    if (state.mounted && !state.rendering) seen.push(state.pageIndex);
-  });
-  await viewer.mount();
-  expect(viewer.getState()).toMatchObject({ pageCount: 3, pageIndex: 1, mounted: true });
+  const owner = scoped(runtime);
+  const run = owner.run;
+  const viewer = await run(
+    createViewerController({ container, revision: pdf, initialPage: 1, devicePixelRatio: 2 }),
+  );
+  const seen = observe(runtime, viewer.changes);
+  const settled = () =>
+    seen
+      .filter((state) => state.mounted && !state.rendering)
+      .map(({ pageIndex }) => pageIndex)
+      .filter((pageIndex, index, all) => index === 0 || all[index - 1] !== pageIndex);
+  await run(viewer.open);
+  expect(await run(viewer.state)).toMatchObject({ pageCount: 3, pageIndex: 1, mounted: true });
   expect(container.textContent).toContain("Anexo");
-  await viewer.nextPage();
-  await viewer.prevPage();
-  expect(seen).toEqual([1, 2, 1]);
-  unsubscribe();
-  await viewer.goToPage(0);
-  await expect(viewer.goToPage(3)).rejects.toMatchObject({ code: "invalidPageIndex" });
+  await run(viewer.nextPage);
+  await run(viewer.prevPage);
+  await expect.poll(settled).toEqual([1, 2, 1]);
+  await run(viewer.goToPage(0));
+  await expect(run(viewer.goToPage(3))).rejects.toMatchObject({ code: "invalidPageIndex" });
   const width = container.querySelector("canvas")?.width ?? 0;
-  await viewer.setZoom(1.25);
+  await run(viewer.setZoom(1.25));
   expect(container.querySelector("canvas")?.width).toBeGreaterThan(width);
-  await viewer.setRotation(90);
+  await run(viewer.setRotation(90));
   expect(container.querySelector("span")?.style.transform).toContain("rotate(90deg)");
-  expect(await viewer.search("licitacao", { accentInsensitive: false })).toHaveLength(0);
-  const matches = await viewer.search("licitacao");
+  expect(await run(viewer.search("licitacao", { accentInsensitive: false }))).toHaveLength(0);
+  const matches = await run(viewer.search("licitacao"));
   expect(matches.map(({ pageIndex, text }) => [pageIndex, text])).toEqual([
     [0, "Licitação"],
     [2, "LICITAÇÃO"],
     [2, "licitação"],
   ]);
-  await viewer.nextMatch();
-  expect(viewer.getState()).toMatchObject({ pageIndex: 2, activeMatchIndex: 1 });
+  await run(viewer.nextMatch);
+  expect(await run(viewer.state)).toMatchObject({ pageIndex: 2, activeMatchIndex: 1 });
   expect(container.querySelectorAll(".sk-search-highlight-active")).toHaveLength(1);
-  await viewer.prevMatch();
-  await viewer.prevMatch();
-  expect(viewer.getState()).toMatchObject({ pageIndex: 2, activeMatchIndex: 2 });
-  viewer.clearSearch();
+  await run(viewer.prevMatch);
+  await run(viewer.prevMatch);
+  expect(await run(viewer.state)).toMatchObject({ pageIndex: 2, activeMatchIndex: 2 });
+  await run(viewer.clearSearch);
   expect(container.querySelector("mark")).toBeNull();
-  const pending = viewer.search("Anexo");
-  viewer.clearSearch();
+  const pending = run(viewer.search("Anexo"));
+  await run(viewer.clearSearch);
   await pending;
-  expect(viewer.getState().matches).toHaveLength(0);
-  await Promise.all([viewer.goToPage(0), viewer.goToPage(1)]);
+  expect((await run(viewer.state)).matches).toHaveLength(0);
+  await Promise.all([run(viewer.goToPage(0)), run(viewer.goToPage(1))]);
   expect(container.querySelectorAll("canvas")).toHaveLength(1);
   expect(container.textContent).toContain("Anexo");
-  const validation = await viewer.validate();
-  const validationState = viewer.getState().validation;
+  const validation = await run(viewer.validate());
+  const validationState = (await run(viewer.state)).validation;
   expect(validationState.status).toBe("ready");
   expect(validationState.status === "ready" && validationState.report).toBe(validation);
   const report = await runtime.runPromise(
-    client.openDocument(await viewer.exportValidationReport({ locale: "pt-BR" })),
+    client.openDocument(await run(viewer.exportValidationReport({ locale: "pt-BR" }))),
   );
   expect((await runtime.runPromise(client.inspectPdf(report.handle))).pageCount).toBeGreaterThan(0);
-  await viewer.unmount();
+  await run(viewer.detach);
   expect(container.childNodes).toHaveLength(0);
-  await viewer.mount();
+  await run(viewer.attach(container));
   expect(container.querySelectorAll("canvas")).toHaveLength(1);
-  const last = viewer.nextPage();
-  await viewer[Symbol.asyncDispose]();
+  const last = run(viewer.nextPage);
+  await owner.close();
   await last;
   expect(container.childNodes).toHaveLength(0);
-  expect(seen).toEqual([1, 2, 1]);
-  await expect(viewer.mount()).rejects.toMatchObject({ code: "runtimeClosed" });
+  await expect(run(viewer.open)).rejects.toMatchObject({ code: "runtimeClosed" });
   expect((await runtime.runPromise(client.inspectPdf(pdf.handle))).pageCount).toBe(3);
 }, 30000);
 
@@ -687,27 +693,23 @@ it("mounts owned viewers and closes them on abort, mount failure or disposal", a
     composeBytes(client, Document(Page([Text("One")]), Page([Text("Two")]))),
   );
   const container = document.createElement("div");
-  const controller = new AbortController();
-  const closed: boolean[] = [];
-  await using viewer = await openViewer({
-    runtime,
-    source,
-    container,
-    initialPage: 1,
-    signal: controller.signal,
-    onStateChange: (state) => closed.push(state.closed),
-  });
+  const owner = scoped(runtime);
+  const viewer = await owner.run(openViewer({ source, container, initialPage: 1 }));
   expect(container.textContent).toContain("Two");
-  controller.abort();
-  await viewer.close();
-  expect(closed.filter((value) => value)).toHaveLength(1);
+  await owner.close();
+  expect((await runtime.runPromise(viewer.state)).closed).toBe(true);
   expect(container.childNodes).toHaveLength(0);
-  await expect(viewer.mount()).rejects.toMatchObject({ code: "runtimeClosed" });
-  await expect(openViewer({ runtime, source, container, initialPage: 2 })).rejects.toMatchObject({
-    code: "invalidPageIndex",
-  });
-  await using mounted = await openViewer({ runtime, source, container });
-  await mounted[Symbol.asyncDispose]();
+  await expect(runtime.runPromise(viewer.open)).rejects.toMatchObject({ code: "runtimeClosed" });
+  const failing = scoped(runtime);
+  await expect(
+    failing.run(openViewer({ source, container, initialPage: 2 })),
+  ).rejects.toMatchObject({ code: "invalidPageIndex" });
+  expect(container.childNodes).toHaveLength(0);
+  await failing.close();
+  const mountedScope = scoped(runtime);
+  await mountedScope.run(openViewer({ source, container }));
+  expect(container.childNodes).toHaveLength(1);
+  await mountedScope.close();
   expect(container.childNodes).toHaveLength(0);
   const canvas = document.createElement("canvas");
   const viewport = await runtime.runPromise(
@@ -759,7 +761,9 @@ it("exports composition and byte-budget parts including oversized single pages",
 it("retains the mounted canvas through an aborted or failed replacement and swaps in one mutation", async ({
   onTestFinished,
 }) => {
-  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  await using runtime = ManagedRuntime.make(
+    Layer.merge(localClientLayer(createWorker), PageMounts.layer),
+  );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const pdf = await runtime.runPromise(
     client.composeDocument(Document(Page([Text("First")]), Page([Text("Last")]))),
@@ -767,7 +771,8 @@ it("retains the mounted canvas through an aborted or failed replacement and swap
   const container = document.body.appendChild(document.createElement("div"));
   onTestFinished(() => container.remove());
   container.style.cssText = "overflow:auto;height:100px;width:240px";
-  await using first = await mountPage(container, { runtime, revision: pdf });
+  const firstScope = scoped(runtime);
+  const first = await firstScope.run(mountPage(container, pdf));
   const root = container.firstChild;
   const canvas = container.querySelector("canvas") ?? expect.fail("Missing canvas");
   container.scrollTop = 200;
@@ -776,33 +781,37 @@ it("retains the mounted canvas through an aborted or failed replacement and swap
   onTestFinished(() => observer.disconnect());
   observer.observe(container, { childList: true });
   const controller = new AbortController();
-  const aborted = mountPage(
-    container,
-    { runtime, revision: pdf },
-    { pageIndex: 1, signal: controller.signal },
+  const aborted = runtime.runPromiseExit(
+    Effect.scoped(mountPage(container, pdf, { pageIndex: 1 })),
+    {
+      signal: controller.signal,
+    },
   );
-  const rejection = expect(aborted).rejects.toBeDefined();
   controller.abort();
-  await rejection;
+  await aborted;
   await expect(
-    mountPage(container, { runtime, revision: pdf }, { pageIndex: 2 }),
+    runtime.runPromise(Effect.scoped(mountPage(container, pdf, { pageIndex: 2 }))),
   ).rejects.toBeDefined();
   expect(container.firstChild).toBe(root);
   expect(canvas.width).toBeGreaterThan(0);
   expect(first.search("First")).toHaveLength(1);
   expect(changes).toHaveLength(0);
-  const replacing = mountPage(container, { runtime, revision: pdf }, { pageIndex: 1 });
+  const nextScope = scoped(runtime);
+  const replacing = nextScope.run(mountPage(container, pdf, { pageIndex: 1 }));
   expect(container.firstChild).toBe(root);
   expect(container.scrollTop).toBe(200);
-  await using next = await replacing;
+  const next = await replacing;
   expect(next.search("Last")).toHaveLength(1);
+  expect(canvas.width).toBe(0);
   expect(container.scrollTop).toBe(200);
   expect(changes).toHaveLength(1);
   expect(changes[0]?.removedNodes[0]).toBe(root);
   expect(changes[0]?.addedNodes[0]).toBe(container.firstChild);
+  await firstScope.close();
   expect(canvas.width).toBe(0);
-  await first.close();
   expect(container.textContent).toContain("Last");
+  await nextScope.close();
+  expect(container.childNodes).toHaveLength(0);
 }, 15000);
 
 it("keeps diagnostics and the visible view while redrawing, including after a worker failure", async () => {
@@ -821,43 +830,53 @@ it("keeps diagnostics and the visible view while redrawing, including after a wo
     ),
   );
   const container = document.createElement("div");
-  await using viewer = createViewerController({ container, revision: pdf, runtime });
-  const mounting = viewer.mount();
-  expect(viewer.getState()).toMatchObject({ mounted: false, rendering: true, diagnostics: null });
+  await using owner = scoped(runtime);
+  const run = owner.run;
+  const viewer = await run(createViewerController({ container, revision: pdf }));
+  const mounting = run(viewer.open);
+  await expect
+    .poll(() => run(viewer.state))
+    .toMatchObject({ mounted: false, rendering: true, diagnostics: null });
   await mounting;
   const original = container.firstChild;
-  const diagnostics = viewer.getState().diagnostics;
+  const diagnostics = (await run(viewer.state)).diagnostics;
   expect(diagnostics).toEqual({
     truncated: false,
     substitutedImages: 1,
     unsupportedFeatures: expect.any(Array),
   });
-  const zoom = viewer.setZoom(2);
-  const rotation = viewer.setRotation(90);
-  expect(viewer.getState()).toMatchObject({ mounted: true, rendering: true, diagnostics });
+  const zoom = run(viewer.setZoom(2));
+  const rotation = run(viewer.setRotation(90));
+  await expect
+    .poll(() => run(viewer.state))
+    .toMatchObject({ mounted: true, rendering: true, diagnostics });
   expect(container.firstChild).toBe(original);
   await Promise.all([zoom, rotation]);
-  expect(viewer.getState()).toMatchObject({
+  expect(await run(viewer.state)).toMatchObject({
     mounted: true,
     rendering: false,
     zoom: 2,
     rotation: 90,
   });
   expect(container.firstChild).not.toBe(original);
-  await viewer.nextPage();
-  expect(viewer.getState().diagnostics?.substitutedImages).toBe(0);
+  await run(viewer.nextPage);
+  expect((await run(viewer.state)).diagnostics?.substitutedImages).toBe(0);
   const last = container.firstChild;
   await runtime.runPromise(client.releaseDocument(pdf.handle));
-  await expect(viewer.prevPage()).rejects.toMatchObject({ code: "unknownHandle" });
+  await expect(run(viewer.prevPage)).rejects.toMatchObject({ code: "unknownHandle" });
   expect(container.firstChild).toBe(last);
-  expect(viewer.getState()).toMatchObject({
+  expect(await run(viewer.state)).toMatchObject({
     pageIndex: 1,
     mounted: true,
     rendering: false,
     diagnostics: { substitutedImages: 0 },
   });
-  await viewer.unmount();
-  expect(viewer.getState()).toMatchObject({ mounted: false, rendering: false, diagnostics: null });
+  await run(viewer.detach);
+  expect(await run(viewer.state)).toMatchObject({
+    mounted: false,
+    rendering: false,
+    diagnostics: null,
+  });
   expect(container.childElementCount).toBe(0);
 }, 15000);
 
@@ -881,8 +900,10 @@ it("centers the selected result on search and both navigation directions and cle
   const container = document.body.appendChild(document.createElement("div"));
   onTestFinished(() => container.remove());
   container.style.cssText = "overflow:auto;height:120px;width:320px";
-  await using viewer = createViewerController({ container, revision: pdf, runtime });
-  await viewer.mount();
+  await using owner = scoped(runtime);
+  const run = owner.run;
+  const viewer = await run(createViewerController({ container, revision: pdf }));
+  await run(viewer.open);
   const centered = () =>
     expect
       .poll(() => {
@@ -897,17 +918,17 @@ it("centers the selected result on search and both navigation directions and cle
         );
       })
       .toBeLessThan(2);
-  expect(await viewer.search("  target  ")).toHaveLength(2);
-  expect(viewer.getState().query).toBe("target");
+  expect(await run(viewer.search("  target  "))).toHaveLength(2);
+  expect((await run(viewer.state)).query).toBe("target");
   await centered();
   const first = container.scrollTop;
-  await viewer.nextMatch();
+  await run(viewer.nextMatch);
   await centered();
   expect(container.scrollTop).toBeGreaterThan(first + 450);
-  await viewer.prevMatch();
+  await run(viewer.prevMatch);
   await centered();
-  expect(await viewer.search("  \t ")).toEqual([]);
-  expect(viewer.getState()).toMatchObject({ activeMatchIndex: -1, matches: [], query: "" });
+  expect(await run(viewer.search("  \t "))).toEqual([]);
+  expect(await run(viewer.state)).toMatchObject({ activeMatchIndex: -1, matches: [], query: "" });
   expect(container.querySelector("mark")).toBeNull();
 }, 15000);
 

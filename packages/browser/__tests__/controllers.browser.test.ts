@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
-import { Effect, ManagedRuntime, Redacted, Stream } from "effect";
+import { Effect, Fiber, Layer, ManagedRuntime, Redacted, Stream } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { stampConfig } from "@signature-kit/engine/stamp";
 import {
@@ -13,55 +13,69 @@ import { displayListViewport } from "@signature-kit/engine/rpc";
 import { signatureFieldsFor } from "@signature-kit/engine/signature-placement";
 import {
   createAnonymousPostHogSink,
-  createSignatureKit,
+  createThumbnailCache,
+  createViewerController,
   createPlacementController,
   createPageTransform,
   PdfRect,
   toVisibleRect,
   LocalClient,
+  SignatureKit,
   toSignatureField,
   type SignatureKitEvent,
   type RegisteredFont,
 } from "@signature-kit/browser";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { renderThumbnail } from "../src/thumbnails.js";
+import { lease, observe, runIn, scoped } from "./scoped.js";
 import lockedUrl from "./locked.pdf?url";
 import fontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 
 const worker = () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
+const kitRuntime = (settings: Parameters<typeof SignatureKit.layer>[0] = { workers: worker }) =>
+  ManagedRuntime.make(SignatureKit.layer(settings));
+const kit = <A, E>(
+  runtime: ReturnType<typeof kitRuntime>,
+  use: (service: SignatureKit["Service"]) => Effect.Effect<A, E>,
+) => runtime.runPromise(SignatureKit.use(use));
 
-it("keeps local lifecycle events at zero sample rate and shares the kit runtime with Effect", async () => {
+it("keeps local lifecycle events at zero sample rate and closes controllers with the app runtime", async () => {
   const lifecycle: string[] = [];
   const telemetry: string[] = [];
-  await using kit = createSignatureKit({ telemetry: { sampleRate: 0, errorSampleRate: 0 } });
-  kit.lifecycle.subscribe((event) => lifecycle.push(event.worker + " " + event.type));
-  kit.telemetry.subscribe((event) => telemetry.push(event.type));
-  const viewer = kit.viewer.create({ source: createPages(2) });
+  await using runtime = kitRuntime({
+    telemetry: {
+      sampleRate: 0,
+      errorSampleRate: 0,
+      onEvent: (event) => telemetry.push(event.type),
+    },
+    onLifecycle: (event) => lifecycle.push(event.worker + " " + event.type),
+  });
+  const run = runIn(runtime);
   expect(lifecycle).toEqual([]);
-  const statuses: string[] = [];
-  const stop = viewer.subscribe((state) => statuses.push(state.status));
-  await viewer.open();
-  expect(viewer.getState()).toMatchObject({ status: "ready", mounted: false, pageCount: 2 });
-  expect(statuses).toEqual(["loading", "ready"]);
-  stop();
-  await using runtime = ManagedRuntime.make(kit.layer);
-  expect((await runtime.runPromise(Effect.service(LocalClient))).capabilities).toContain(
-    "PdfRenderPage",
-  );
+  const viewer = await run(createViewerController({ source: createPages(2) }));
+  expect([...lifecycle]).toEqual(["tools worker.starting", "tools worker.ready"]);
+  const statuses = observe(runtime, viewer.changes);
+  await run(viewer.open);
+  expect(await run(viewer.state)).toMatchObject({ status: "ready", mounted: false, pageCount: 2 });
+  await expect
+    .poll(() => statuses.map(({ status }) => status))
+    .toEqual(["idle", "loading", "ready"]);
   const first = document.createElement("div");
   const second = document.createElement("div");
-  await viewer.attach(first);
+  await run(viewer.attach(first));
   const canvas = first.querySelector("canvas") ?? expect.fail("Missing canvas");
   expect(canvas.width).toBe(Math.round(120 * Math.min(window.devicePixelRatio || 1, 2)));
-  await viewer.detach();
+  await run(viewer.detach);
   expect(canvas.width).toBe(0);
   expect(first.childElementCount).toBe(0);
-  await viewer.attach(second);
-  expect(statuses).toEqual(["loading", "ready"]);
+  await run(viewer.attach(second));
   expect(second.querySelector("canvas")).toBeTruthy();
-  await kit.dispose();
+  await runtime.dispose();
   expect(second.childElementCount).toBe(0);
+  expect(await Effect.runPromise(viewer.state)).toMatchObject({ closed: true, status: "idle" });
+  await expect(Effect.runPromise(viewer.open)).rejects.toMatchObject({ code: "runtimeClosed" });
+  await expect.poll(() => statuses.at(-1)?.closed).toBe(true);
   expect(telemetry).toEqual([]);
   expect(lifecycle).toEqual([
     "tools worker.starting",
@@ -70,86 +84,108 @@ it("keeps local lifecycle events at zero sample rate and shares the kit runtime 
   ]);
 }, 15000);
 
-it("cancels a cold attachment and reports document errors to synchronous subscribers", async () => {
-  await using kit = createSignatureKit({ workers: worker });
-  const viewer = kit.viewer.create({ source: createPages(1) });
+it("cancels a cold attachment and publishes document errors to subscribers", async () => {
+  await using runtime = kitRuntime();
+  await using owner = scoped(runtime);
+  const viewer = await owner.run(createViewerController({ source: createPages(1) }));
   const host = document.createElement("div");
-  const attaching = viewer.attach(host);
-  await viewer.detach();
+  const attaching = owner.run(viewer.attach(host));
+  await owner.run(viewer.detach);
   await attaching;
-  expect(viewer.getState()).toMatchObject({ mounted: false, rendering: false, status: "idle" });
+  expect(await owner.run(viewer.state)).toMatchObject({
+    mounted: false,
+    rendering: false,
+    status: "idle",
+  });
   expect(host.childElementCount).toBe(0);
-  await viewer.attach(host);
+  await owner.run(viewer.attach(host));
   expect(host.childElementCount).toBe(1);
-  const invalid = kit.viewer.create({ source: new Uint8Array([1, 2, 3]) });
-  const seen: string[] = [];
-  invalid.subscribe((state) => seen.push(state.status));
-  await expect(invalid.open()).rejects.toBeDefined();
-  expect(seen).toEqual(["loading", "error"]);
-  expect(invalid.getState().error).toBeDefined();
+  const invalid = await owner.run(createViewerController({ source: new Uint8Array([1, 2, 3]) }));
+  const seen = observe(runtime, invalid.changes);
+  await expect(owner.run(invalid.open)).rejects.toBeDefined();
+  await expect.poll(() => seen.map(({ status }) => status)).toEqual(["idle", "loading", "error"]);
+  expect((await owner.run(invalid.state)).error).toBeDefined();
+  await owner.close();
+  expect(host.childElementCount).toBe(0);
+  await expect(owner.run(viewer.attach(host))).rejects.toMatchObject({ code: "runtimeClosed" });
 });
 
 it("retains the locked revision for retries and unlocks it before attaching", async () => {
-  await using kit = createSignatureKit({ workers: worker });
-  const viewer = kit.viewer.create({ source: await (await fetch(lockedUrl)).blob() });
-  await viewer.open();
-  expect(viewer.getState().status).toBe("passwordRequired");
-  await expect(viewer.unlock("invalid")).rejects.toMatchObject({ code: "pdfWrongPassword" });
-  expect(viewer.getState()).toMatchObject({
+  await using runtime = kitRuntime();
+  await using owner = scoped(runtime);
+  const viewer = await owner.run(
+    createViewerController({ source: await (await fetch(lockedUrl)).blob() }),
+  );
+  await owner.run(viewer.open);
+  expect((await owner.run(viewer.state)).status).toBe("passwordRequired");
+  await expect(owner.run(viewer.unlock("invalid"))).rejects.toMatchObject({
+    code: "pdfWrongPassword",
+  });
+  expect(await owner.run(viewer.state)).toMatchObject({
     status: "passwordRequired",
     error: { code: "pdfWrongPassword" },
   });
-  await viewer.unlock("open-viewer");
-  expect(viewer.getState()).toMatchObject({ status: "ready", error: null, pageCount: 1 });
+  await owner.run(viewer.unlock("open-viewer"));
+  expect(await owner.run(viewer.state)).toMatchObject({
+    status: "ready",
+    error: null,
+    pageCount: 1,
+  });
   const host = document.createElement("div");
-  await viewer.attach(host);
+  await owner.run(viewer.attach(host));
   expect(host.querySelector("canvas")).toBeTruthy();
 });
 
 it("shares concurrent leases, evicts unpinned URLs and clears the canvas on success and failure", async () => {
   const events: string[] = [];
-  await using kit = createSignatureKit({
+  await using runtime = kitRuntime({
     workers: worker,
     telemetry: { sampleRate: 1, onEvent: (event) => events.push(event.type) },
   });
+  await using owner = scoped(runtime);
   const source = createPages(2);
-  const cache = kit.thumbnails.create({ source, maxBytes: 1 });
-  const [one, two] = await Promise.all([cache.acquire(0), cache.acquire(0)]);
+  const cache = await owner.run(createThumbnailCache({ source, maxBytes: 1 }));
+  const [one, two] = await Promise.all([
+    lease(runtime, cache.acquire(0)),
+    lease(runtime, cache.acquire(0)),
+  ]);
   expect(two.url).toBe(one.url);
   expect([one.width, one.height]).toEqual([30, 45]);
-  one.release();
-  one.release();
+  await one.release();
+  await one.release();
   expect((await fetch(two.url)).ok).toBe(true);
-  two.release();
+  await two.release();
   await expect(fetch(one.url)).rejects.toBeDefined();
-  const next = await cache.acquire(0);
+  const next = await lease(runtime, cache.acquire(0));
   expect(next.url).not.toBe(one.url);
-  next.release();
+  await next.release();
   expect(events).toEqual(["pdf.rendered", "pdf.rendered"]);
-  const warm = kit.thumbnails.create({ source });
-  const a = await warm.acquire(0);
+  await using warmOwner = scoped(runtime);
+  const warm = await warmOwner.run(createThumbnailCache({ source }));
+  const a = await lease(runtime, warm.acquire(0));
   const size = (await (await fetch(a.url)).blob()).size;
-  const lru = kit.thumbnails.create({ source: createPages(3), maxBytes: 2 * size });
-  const oldest = await lru.acquire(0);
-  oldest.release();
-  const middle = await lru.acquire(1);
-  middle.release();
-  const refreshed = await lru.acquire(0);
-  refreshed.release();
-  const last = await lru.acquire(2);
-  last.release();
+  const lru = await owner.run(createThumbnailCache({ source: createPages(3), maxBytes: 2 * size }));
+  const oldest = await lease(runtime, lru.acquire(0));
+  await oldest.release();
+  const middle = await lease(runtime, lru.acquire(1));
+  await middle.release();
+  const refreshed = await lease(runtime, lru.acquire(0));
+  await refreshed.release();
+  const last = await lease(runtime, lru.acquire(2));
+  await last.release();
   expect((await fetch(oldest.url)).ok).toBe(true);
   await expect(fetch(middle.url)).rejects.toBeDefined();
-  a.release();
+  await a.release();
   source.fill(0);
-  const hit = await warm.acquire(0);
+  const hit = await lease(runtime, warm.acquire(0));
   expect(hit.url).toBe(a.url);
-  hit.release();
-  const page = await warm.acquire(1);
-  page.release();
-  await warm.close();
+  await hit.release();
+  const page = await lease(runtime, warm.acquire(1));
+  await warmOwner.close();
+  expect((await fetch(page.url)).ok).toBe(true);
+  await page.release();
   await expect(fetch(page.url)).rejects.toBeDefined();
-  await using runtime = ManagedRuntime.make(kit.layer);
+  await expect(owner.run(warm.acquire(0))).rejects.toMatchObject({ code: "runtimeClosed" });
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const revision = await runtime.runPromise(client.openDocument(createPages(1)));
   const canvas = document.createElement("canvas");
@@ -178,31 +214,34 @@ it("round trips branded boxes through rotation and drags and resizes in CSS pixe
   const host = document.body.appendChild(document.createElement("div"));
   onTestFinished(() => host.remove());
   host.style.cssText = "width:200px;height:100px";
-  await using controller = createPlacementController({
-    viewport,
-    page: { pageIndex: 2, mediaBox: [0, 0, 300, 300], cropBox: [20, 10, 120, 210], rotate: 90 },
-    initial: { name: "Client", pageIndex: 2, rect },
-  });
-  const detach = controller.attach(host);
+  await using runtime = ManagedRuntime.make(Layer.empty);
+  await using owner = scoped(runtime);
+  const controller = await owner.run(
+    createPlacementController({
+      viewport,
+      page: { pageIndex: 2, mediaBox: [0, 0, 300, 300], cropBox: [20, 10, 120, 210], rotate: 90 },
+      initial: { name: "Client", pageIndex: 2, rect },
+    }),
+  );
+  await using attachment = scoped(runtime);
+  await attachment.run(controller.attach(host));
   const overlay = host.firstElementChild ?? expect.fail("Missing placement");
   const resize = overlay.firstElementChild ?? expect.fail("Missing resize handle");
-  const updates: unknown[] = [];
-  const stop = controller.subscribe((value) => updates.push(value.rect));
+  const updates = observe(runtime, controller.changes);
   await userEvent.dragAndDrop(overlay, host);
-  const moved = controller.getState();
+  await expect.poll(() => updates.length).toBeGreaterThan(1);
+  const moved = await owner.run(controller.state);
   expect(moved.rect).not.toEqual(rect);
-  expect(updates.length).toBeGreaterThan(0);
-  stop();
-  const count = updates.length;
   await userEvent.dragAndDrop(resize, host);
-  expect(controller.getState().rect).not.toEqual(moved.rect);
-  expect(updates).toHaveLength(count);
-  expect(toSignatureField(controller.getState())).toEqual({
-    name: "Client",
-    page: 2,
-    rect: controller.getState().rect,
+  await expect.poll(async () => (await owner.run(controller.state)).rect).not.toEqual(moved.rect);
+  const placed = await owner.run(controller.state);
+  expect(toSignatureField(placed)).toEqual({ name: "Client", page: 2, rect: placed.rect });
+  await attachment.close();
+  expect(host.childElementCount).toBe(0);
+  await owner.close();
+  await expect(attachment.run(controller.attach(host))).rejects.toMatchObject({
+    code: "runtimeClosed",
   });
-  detach();
   expect(host.childElementCount).toBe(0);
 });
 
@@ -228,6 +267,39 @@ const placementHost = (
   return host;
 };
 
+const placement = async (options: Parameters<typeof createPlacementController>[0]) => {
+  const runtime = ManagedRuntime.make(Layer.empty);
+  const owner = scoped(runtime);
+  const attachment = scoped(runtime);
+  const controller = await owner.run(createPlacementController(options)).catch(async (error) => {
+    await owner.close();
+    await runtime.dispose();
+    return Promise.reject(error);
+  });
+  return {
+    changes: controller.changes,
+    attach: (host: HTMLElement) => attachment.run(controller.attach(host)),
+    detach: () => attachment.run(controller.detach),
+    getState: () => Effect.runSync(controller.state),
+    toVisibleRect: () => Effect.runSync(controller.toVisibleRect),
+    subscribe: (listener: (value: Effect.Success<typeof controller.state>) => void) => {
+      const fiber = Effect.runFork(
+        Stream.runForEach(Stream.drop(controller.changes, 1), (value) =>
+          Effect.sync(() => listener(value)),
+        ),
+      );
+      return () => {
+        Effect.runFork(Fiber.interrupt(fiber));
+      };
+    },
+    [Symbol.asyncDispose]: async () => {
+      await attachment.close();
+      await owner.close();
+      await runtime.dispose();
+    },
+  };
+};
+
 const expectRect = (actual: readonly number[], expected: readonly number[]) => {
   expect(actual).toHaveLength(expected.length);
   for (const [index, value] of expected.entries()) expect(actual[index]).toBeCloseTo(value, 6);
@@ -251,13 +323,13 @@ it("nudges a focused placement with arrow keys in PDF points and clamps at the p
   onTestFinished,
 }) => {
   const host = placementHost(onTestFinished);
-  await using controller = createPlacementController({
+  await using controller = await placement({
     viewport: placementViewport,
     page: placementPage,
     initial: { name: "Owner", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
     label: "Owner stamp",
   });
-  controller.attach(host);
+  await controller.attach(host);
   const overlay = host.querySelector<HTMLElement>("[aria-label='Owner stamp']");
   if (overlay === null) return expect.fail("Missing labelled placement");
   expect(overlay.getAttribute("role")).toBe("button");
@@ -295,14 +367,14 @@ it.for([0, 90])(
     } satisfies PlacementPage;
     const viewport = displayListViewport({ view: page.cropBox, rotate, scale: 1.25 }, 1.25);
     const host = placementHost(onTestFinished, viewport);
-    await using controller = createPlacementController({
+    await using controller = await placement({
       viewport,
       page,
       initial: { name: "Edge", pageIndex: 0, rect: PdfRect([100, 100, 320, 170]) },
       clickToPlace: true,
       resizable: false,
     });
-    controller.attach(host);
+    await controller.attach(host);
     const overlay = host.firstElementChild ?? expect.fail("Missing placement");
     const valid = () =>
       Effect.runPromise(
@@ -340,13 +412,13 @@ it("renders a fixed-size placement without a resize handle when resizable is fal
 }) => {
   const host = placementHost(onTestFinished);
   const rect = PdfRect([20, 20, 60, 40]);
-  await using controller = createPlacementController({
+  await using controller = await placement({
     viewport: placementViewport,
     page: placementPage,
     initial: { name: "ICP", pageIndex: 0, rect },
     resizable: false,
   });
-  controller.attach(host);
+  await controller.attach(host);
   const overlay = host.firstElementChild ?? expect.fail("Missing placement");
   expect(overlay.getAttribute("aria-label")).toBe("Signature placement");
   expect(overlay.childElementCount).toBe(0);
@@ -363,22 +435,22 @@ it("moves the placement to a tapped point only when clickToPlace is enabled", as
 }) => {
   const host = placementHost(onTestFinished);
   const rect = PdfRect([10, 10, 50, 30]);
-  await using fixed = createPlacementController({
+  await using fixed = await placement({
     viewport: placementViewport,
     page: placementPage,
     initial: { name: "Fixed", pageIndex: 0, rect },
   });
-  const detach = fixed.attach(host);
+  await fixed.attach(host);
   await userEvent.click(host, { position: { x: 300, y: 40 } });
   expect(fixed.getState().rect).toEqual(rect);
-  detach();
-  await using controller = createPlacementController({
+  await fixed.detach();
+  await using controller = await placement({
     viewport: placementViewport,
     page: placementPage,
     initial: { name: "Client", pageIndex: 0, rect },
     clickToPlace: true,
   });
-  controller.attach(host);
+  await controller.attach(host);
   const overlay = host.firstElementChild ?? expect.fail("Missing placement");
   const updates: (readonly number[])[] = [];
   onTestFinished(controller.subscribe((value) => updates.push(value.rect)));
@@ -400,13 +472,13 @@ it("ignores cancelled taps, page drags and placement gestures for clickToPlace",
 }) => {
   const host = placementHost(onTestFinished);
   const rect = PdfRect([10, 10, 50, 30]);
-  await using controller = createPlacementController({
+  await using controller = await placement({
     viewport: placementViewport,
     page: placementPage,
     initial: { name: "Client", pageIndex: 0, rect },
     clickToPlace: true,
   });
-  controller.attach(host);
+  await controller.attach(host);
   const overlay = host.firstElementChild ?? expect.fail("Missing placement");
   const resize = overlay.firstElementChild ?? expect.fail("Missing resize handle");
   const updates: (readonly number[])[] = [];
@@ -459,13 +531,13 @@ it.for([
       rotation,
     };
     const host = placementHost(onTestFinished, viewport);
-    await using controller = createPlacementController({
+    await using controller = await placement({
       viewport,
       page,
       initial: { name: "Turned", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
       clickToPlace: true,
     });
-    controller.attach(host);
+    await controller.attach(host);
     const overlay = host.firstElementChild ?? expect.fail("Missing placement");
     await userEvent.click(host, { position: { x: 50, y: 60 } });
     const box = host.getBoundingClientRect();
@@ -509,15 +581,15 @@ it("rejects fixed stamps larger than the page and fits resizable ones inside it"
 }) => {
   const host = placementHost(onTestFinished);
   const initial = { name: "Wide", pageIndex: 0, rect: PdfRect([0, 10, 220, 80]) };
-  expect(() =>
-    createPlacementController({
+  await expect(
+    placement({
       viewport: placementViewport,
       page: placementPage,
       initial,
       resizable: false,
     }),
-  ).toThrow();
-  await using controller = createPlacementController({
+  ).rejects.toThrow("Schema validation failed");
+  await using controller = await placement({
     viewport: placementViewport,
     page: placementPage,
     initial,
@@ -534,7 +606,7 @@ it("rejects fixed stamps larger than the page and fits resizable ones inside it"
       ),
     );
   await expect(valid()).resolves.toHaveLength(1);
-  controller.attach(host);
+  await controller.attach(host);
   await userEvent.tab();
   await userEvent.keyboard("{ArrowUp}{ArrowRight}");
   await expect(valid()).resolves.toHaveLength(1);
@@ -545,13 +617,13 @@ it("drops a pending tap once the pointer leaves the slop, even if it returns", a
 }) => {
   const host = placementHost(onTestFinished);
   const rect = PdfRect([10, 10, 50, 30]);
-  await using controller = createPlacementController({
+  await using controller = await placement({
     viewport: placementViewport,
     page: placementPage,
     initial: { name: "Client", pageIndex: 0, rect },
     clickToPlace: true,
   });
-  controller.attach(host);
+  await controller.attach(host);
   const overlay = host.firstElementChild ?? expect.fail("Missing placement");
   const box = host.getBoundingClientRect();
   pointer(host, "pointerdown", box.left + 300, box.top + 40);
@@ -568,7 +640,7 @@ it("drops a pending tap once the pointer leaves the slop, even if it returns", a
 });
 
 it("transfers a custom font once and reuses the worker face for repeated compositions", async () => {
-  await using kit = createSignatureKit({ workers: worker });
+  await using runtime = kitRuntime();
   const bytes = new Uint8Array(await (await fetch(fontUrl)).arrayBuffer());
   const font = { family: "Brand", weight: 400, style: "normal", bytes } satisfies RegisteredFont;
   const bounds = (pdf: Uint8Array) =>
@@ -576,17 +648,23 @@ it("transfers a custom font once and reuses the worker face for repeated composi
   const document = Document(Page([Text("Hello")]));
   const theme = { fontFamily: "Brand" };
   const expected = bounds(
-    await kit.documents.compose({ document, options: { theme, fonts: [font] } }),
+    await kit(runtime, ({ documents }) =>
+      documents.compose({ document, options: { theme, fonts: [font] } }),
+    ),
   );
   expect(expected).toBeDefined();
-  expect(bounds(await kit.documents.compose({ document }))).not.toEqual(expected);
-  await kit.documents.registerFonts([font]);
+  expect(
+    bounds(await kit(runtime, ({ documents }) => documents.compose({ document }))),
+  ).not.toEqual(expected);
+  await kit(runtime, ({ documents }) => documents.registerFonts([font]));
   expect(bytes.byteLength).toBe(0);
   for (const text of ["Hello", "Again"]) {
-    const pdf = await kit.documents.compose({
-      document: Document(Page([Text(text)])),
-      options: { theme: { fontFamily: "Brand" } },
-    });
+    const pdf = await kit(runtime, ({ documents }) =>
+      documents.compose({
+        document: Document(Page([Text(text)])),
+        options: { theme: { fontFamily: "Brand" } },
+      }),
+    );
     expect(bounds(pdf)).toEqual(expected);
   }
 });
@@ -619,40 +697,38 @@ it("posts via fetch without same-origin credentials or a referrer", async ({ onT
   await expect.poll(() => types).toEqual(["fetch"]);
 });
 
-it("closes the viewer store and change stream even when a subscriber throws", async () => {
-  await using kit = createSignatureKit({ workers: worker });
-  const viewer = kit.viewer.create({ source: createPages(1) });
-  const statuses: string[] = [];
-  viewer.subscribe(() => {
-    throw new Error("subscriber failed");
-  });
-  viewer.subscribe((state) => statuses.push(state.status));
-  const changes = Effect.runPromise(Stream.runCollect(viewer.changes));
-  await viewer.open();
-  await viewer.close();
-  expect(statuses).toEqual(["loading", "ready", "idle"]);
-  expect(viewer.getState()).toMatchObject({ closed: true, status: "idle" });
-  await expect(changes).resolves.toBeDefined();
-  await expect(viewer.open()).rejects.toMatchObject({ code: "runtimeClosed" });
+it("ends the viewer change stream when its scope closes", async () => {
+  await using runtime = kitRuntime();
+  const owner = scoped(runtime);
+  const viewer = await owner.run(createViewerController({ source: createPages(1) }));
+  const changes = runtime.runPromise(Stream.runCollect(viewer.changes));
+  await owner.run(viewer.open);
+  await owner.close();
+  const statuses = Array.from(await changes, ({ status, closed }) => [status, closed]);
+  expect(statuses.at(-1)).toEqual(["idle", true]);
+  expect(statuses.map(([status]) => status)).toContain("ready");
+  await expect(runtime.runPromise(viewer.open)).rejects.toMatchObject({ code: "runtimeClosed" });
 });
 
 it("registers font aliases that share one backing buffer without detaching it", async () => {
-  await using kit = createSignatureKit({ workers: worker });
+  await using runtime = kitRuntime();
   const bytes = new Uint8Array(await (await fetch(fontUrl)).arrayBuffer());
   const fonts = [
     { family: "Alias One", weight: 400, style: "normal", bytes },
     { family: "Alias Two", weight: 400, style: "normal", bytes },
   ] satisfies ReadonlyArray<RegisteredFont>;
-  await kit.documents.registerFonts(fonts);
+  await kit(runtime, ({ documents }) => documents.registerFonts(fonts));
   expect(bytes.byteLength).toBeGreaterThan(0);
   const bounds = (pdf: Uint8Array) =>
     new TextDecoder().decode(pdf).match(/\/FontBBox \[[^\]]+\]/)?.[0];
   const [one, two] = await Promise.all(
     ["Alias One", "Alias Two"].map((fontFamily) =>
-      kit.documents.compose({
-        document: Document(Page([Text("Hello")])),
-        options: { theme: { fontFamily } },
-      }),
+      kit(runtime, ({ documents }) =>
+        documents.compose({
+          document: Document(Page([Text("Hello")])),
+          options: { theme: { fontFamily } },
+        }),
+      ),
     ),
   );
   expect(bounds(one ?? expect.fail("missing pdf"))).toBeDefined();
@@ -668,7 +744,7 @@ it("signs PDFs with a custom registered stamp fontFamily across the two-worker k
     createSignerWorker: () =>
       new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" }),
   };
-  await using kit = createSignatureKit({ workers: twoWorkers });
+  await using runtime = kitRuntime({ workers: twoWorkers });
   const [fontBytes, pfx] = await Promise.all([
     fetch(fontUrl).then((response) =>
       response.arrayBuffer().then((buffer) => new Uint8Array(buffer)),
@@ -677,21 +753,27 @@ it("signs PDFs with a custom registered stamp fontFamily across the two-worker k
       response.arrayBuffer().then((buffer) => new Uint8Array(buffer)),
     ),
   ]);
-  await kit.documents.registerFonts([
-    { family: "BrandCustom", weight: 400, style: "normal", bytes: fontBytes },
-    { family: "BrandCustom", weight: 700, style: "normal", bytes: fontBytes },
-  ]);
-  const pdf = await kit.documents.compose({
-    document: Document(Page([Text("Contrato")])),
-    options: { theme: { fontFamily: "BrandCustom" } },
-  });
-  const signed = await kit.signer.signPdf(
-    { pfx: Redacted.make(pfx), password: Redacted.make("changeit") },
-    {
-      pdf,
-      field: { kind: "lastPage", size: { width: 220, height: 70 } },
-      stamp: { ...stampConfig("classic"), fontFamily: "BrandCustom" },
-    },
+  await kit(runtime, ({ documents }) =>
+    documents.registerFonts([
+      { family: "BrandCustom", weight: 400, style: "normal", bytes: fontBytes },
+      { family: "BrandCustom", weight: 700, style: "normal", bytes: fontBytes },
+    ]),
+  );
+  const pdf = await kit(runtime, ({ documents }) =>
+    documents.compose({
+      document: Document(Page([Text("Contrato")])),
+      options: { theme: { fontFamily: "BrandCustom" } },
+    }),
+  );
+  const signed = await kit(runtime, ({ signer }) =>
+    signer.signPdf(
+      { pfx: Redacted.make(pfx), password: Redacted.make("changeit") },
+      {
+        pdf,
+        field: { kind: "lastPage", size: { width: 220, height: 70 } },
+        stamp: { ...stampConfig("classic"), fontFamily: "BrandCustom" },
+      },
+    ),
   );
   expect(signed.pdf.byteLength).toBeGreaterThan(pdf.byteLength);
   expect(signed.receipt.fieldName).toBeDefined();

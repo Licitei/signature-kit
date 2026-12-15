@@ -46,6 +46,7 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   ],
   "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
+  "packages/browser/src/index.ts": ["Layer.provideMerge(clientLayer)"],
   "packages/browser/src/worker-server.ts": [
     "pdfVerificationLayer",
     "composeBrowserLayer",

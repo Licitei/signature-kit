@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
-import { Duration, Effect, Exit, ManagedRuntime, Redacted } from "effect";
+import { Cause, Duration, Effect, Exit, ManagedRuntime, Redacted, Schema } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { isSignatureKitError } from "@signature-kit/engine/errors";
 import {
-  createSignatureKit,
   createPlacementController,
+  createThumbnailCache,
   LocalClient,
   PdfRect,
   SignatureKit,
@@ -12,8 +12,11 @@ import {
 } from "@signature-kit/browser";
 import { localClientLayer } from "@signature-kit/browser/client";
 import { createViewerController, paintPage } from "@signature-kit/browser/viewer";
+import { lease, runIn, scoped } from "./scoped.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
+import lockedUrl from "./locked.pdf?url";
+import { PdfReadPageInputSchema } from "@signature-kit/engine/rpc";
 
 const tools = () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 const twoWorkers = {
@@ -77,6 +80,135 @@ it("keeps a busy tools worker and its open handles when its calls are interrupte
   await runtime.runPromise(client.releaseDocument(revision.handle));
 }, 20000);
 
+it("interrupts blocked renders and viewer operations promptly and restores viewer state", async () => {
+  const name = crypto.randomUUID();
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(
+      () => new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name }),
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const revision = await runtime.runPromise(client.openDocument(createPages(3)));
+  const interruptAfterStart = async <A, E>(effect: Effect.Effect<A, E, LocalClient>) => {
+    const controller = new AbortController();
+    const pending = runtime.runPromiseExit(effect, { signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const started = performance.now();
+    controller.abort();
+    const exit = await pending;
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  };
+  const canvas = document.createElement("canvas");
+  await block(name, 1500);
+  await interruptAfterStart(paintPage(canvas, { handle: revision.handle, pageIndex: 0, scale: 1 }));
+  expect([canvas.width, canvas.height]).toEqual([300, 150]);
+  await using owner = scoped(runtime);
+  const host = document.createElement("div");
+  const viewer = await owner.run(createViewerController({ revision, container: host }));
+  await owner.run(viewer.open);
+  expect(await owner.run(viewer.state)).toMatchObject({ status: "ready", pageIndex: 0 });
+  await block(name, 1500);
+  await interruptAfterStart(viewer.goToPage(2));
+  expect(await owner.run(viewer.state)).toMatchObject({
+    status: "ready",
+    rendering: false,
+    mounted: true,
+    pageIndex: 0,
+  });
+  await interruptAfterStart(viewer.validate());
+  expect((await owner.run(viewer.state)).validation).toEqual({ status: "idle" });
+  await owner.run(viewer.setZoom(1.5));
+  expect(await owner.run(viewer.state)).toMatchObject({ status: "ready", pageIndex: 0, zoom: 1.5 });
+  await owner.close();
+  await runtime.runPromise(client.releaseDocument(revision.handle));
+}, 20000);
+
+const handlePattern =
+  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const findIn = <A>(
+  value: unknown,
+  match: (value: unknown) => value is A,
+  depth = 0,
+): A | undefined => {
+  if (match(value)) return value;
+  if (depth > 8 || typeof value !== "object" || value === null) return undefined;
+  for (const entry of Object.values(value)) {
+    const found = findIn(entry, match, depth + 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+};
+const isHandle = (value: unknown): value is string =>
+  typeof value === "string" && handlePattern.test(value);
+const isBitmap = (value: unknown): value is ImageBitmap => value instanceof ImageBitmap;
+
+it("releases documents and bitmaps whose response arrives as the caller is interrupted", async () => {
+  let armed: ((data: unknown) => void) | undefined;
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(() => {
+      const worker = tools();
+      worker.addEventListener("message", ({ data }: MessageEvent<unknown>) => armed?.(data));
+      return worker;
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const interruptOnResponse = async <A, B, E>(
+    match: (value: unknown) => value is B,
+    effect: Effect.Effect<A, E, LocalClient>,
+  ) => {
+    const controller = new AbortController();
+    let found: B | undefined;
+    armed = (data) => {
+      const value = findIn(data, match);
+      if (value === undefined) return;
+      armed = undefined;
+      found = value;
+      controller.abort();
+    };
+    const exit = await runtime.runPromiseExit(effect, { signal: controller.signal });
+    armed = undefined;
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    return found ?? expect.fail("No matching worker response");
+  };
+  const unknownHandle = async (handle: string) => {
+    await expect
+      .poll(() =>
+        runtime.runPromise(
+          Schema.decodeUnknownEffect(PdfReadPageInputSchema)({ handle, pageIndex: 0 }).pipe(
+            Effect.orDie,
+            Effect.flatMap((input) => client.exportDocument(input.handle)),
+            Effect.match({ onFailure: ({ code }) => code, onSuccess: () => "exported" }),
+          ),
+        ),
+      )
+      .toBe("unknownHandle");
+  };
+  const opener = scoped(runtime);
+  const opening = await opener.run(createViewerController({ source: createPages(2) }));
+  const opened = await interruptOnResponse(isHandle, opening.open);
+  await opener.close();
+  await unknownHandle(opened);
+  const unlocker = scoped(runtime);
+  const locked = await unlocker.run(
+    createViewerController({ source: await (await fetch(lockedUrl)).blob() }),
+  );
+  await unlocker.run(locked.open);
+  expect((await unlocker.run(locked.state)).status).toBe("passwordRequired");
+  const decrypted = await interruptOnResponse(isHandle, locked.unlock("open-viewer"));
+  await unlocker.close();
+  await unknownHandle(decrypted);
+  const revision = await runtime.runPromise(client.openDocument(createPages(1)));
+  const canvas = document.createElement("canvas");
+  const bitmap = await interruptOnResponse(
+    isBitmap,
+    paintPage(canvas, { handle: revision.handle, pageIndex: 0, scale: 1 }),
+  );
+  await expect.poll(() => bitmap.width).toBe(0);
+  expect([canvas.width, canvas.height]).toEqual([300, 150]);
+  await runtime.runPromise(client.releaseDocument(revision.handle));
+}, 20000);
+
 it("releases handles from replaced workers as no-ops and reopens viewer sources", async () => {
   const crashing = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
   crashing.addEventListener("error", (error) => error.preventDefault());
@@ -87,18 +219,23 @@ it("releases handles from replaced workers as no-ops and reopens viewer sources"
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const id = client.instanceId;
   const revision = await runtime.runPromise(client.openDocument(createPages(1)));
-  const viewer = createViewerController({ runtime, source: createPages(2) });
-  await viewer.open();
-  expect(viewer.getState()).toMatchObject({ status: "ready", pageCount: 2 });
+  await using owner = scoped(runtime);
+  const viewer = await owner.run(createViewerController({ source: createPages(2) }));
+  await owner.run(viewer.open);
+  expect(await owner.run(viewer.state)).toMatchObject({ status: "ready", pageCount: 2 });
   crashing.postMessage("crash");
   await expect.poll(() => client.instanceId, { timeout: 8000 }).not.toBe(id);
   await runtime.runPromise(client.releaseDocument(revision.handle));
   await runtime.runPromise(client.releaseDocument(revision.handle));
   const host = document.createElement("div");
-  await viewer.attach(host);
-  expect(viewer.getState()).toMatchObject({ status: "ready", mounted: true, pageCount: 2 });
+  await owner.run(viewer.attach(host));
+  expect(await owner.run(viewer.state)).toMatchObject({
+    status: "ready",
+    mounted: true,
+    pageCount: 2,
+  });
   expect(host.querySelector("canvas")).toBeTruthy();
-  await viewer.close();
+  await owner.close();
   expect(host.childElementCount).toBe(0);
   expect(starts).toBe(2);
 }, 20000);
@@ -122,77 +259,84 @@ it("keeps an idle tools worker alive while documents are open and evicts it once
   expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
 }, 15000);
 
-it("retries thumbnails after a failed open and serves keyed sources with abort signals", async () => {
+it("retries thumbnails after a failed open and serves keyed sources with interruption", async () => {
   const failed = tools();
   let starts = 0;
-  await using kit = createSignatureKit({
-    workers: () => (starts++ === 0 ? failed : tools()),
-    timeouts: { heavy: Duration.seconds(1) },
-  });
-  await kit.runPromise(Effect.void);
+  await using runtime = ManagedRuntime.make(
+    SignatureKit.layer({
+      workers: () => (starts++ === 0 ? failed : tools()),
+      timeouts: { heavy: Duration.seconds(1) },
+    }),
+  );
+  await runtime.runPromise(Effect.void);
   failed.terminate();
-  const single = kit.thumbnails.create({ source: createPages(1) });
-  await expect(single.acquire(0)).rejects.toMatchObject({ code: "workerTimeout" });
-  const recovered = await single.acquire(0);
+  await using owner = scoped(runtime);
+  const single = await owner.run(createThumbnailCache({ source: createPages(1) }));
+  await expect(lease(runtime, single.acquire(0))).rejects.toMatchObject({
+    code: "workerTimeout",
+  });
+  const recovered = await lease(runtime, single.acquire(0));
   expect([recovered.width, recovered.height]).toEqual([30, 45]);
-  recovered.release();
+  await recovered.release();
   expect(starts).toBe(2);
-  const cache = kit.thumbnails.create({});
-  await expect(cache.acquire(0)).rejects.toMatchObject({ code: "operationUnavailable" });
+  const cache = await owner.run(createThumbnailCache());
+  await expect(lease(runtime, cache.acquire(0))).rejects.toMatchObject({
+    code: "operationUnavailable",
+  });
   const one = createPages(1);
   const two = createPages(2);
   const [a, b] = await Promise.all([
-    cache.acquireFor("one", one, 0),
-    cache.acquireFor("two", two, 1, { scale: 0.5 }),
+    lease(runtime, cache.acquireFor("one", one, 0)),
+    lease(runtime, cache.acquireFor("two", two, 1, { scale: 0.5 })),
   ]);
   expect(a.url).not.toBe(b.url);
   expect([b.width, b.height]).toEqual([60, 90]);
-  const again = await cache.acquireFor("one", one, 0);
+  const again = await lease(runtime, cache.acquireFor("one", one, 0));
   expect(again.url).toBe(a.url);
-  again.release();
-  const aborted = new AbortController();
-  aborted.abort();
-  await expect(cache.acquireFor("two", two, 0, { signal: aborted.signal })).rejects.toMatchObject({
-    name: "AbortError",
-  });
+  await again.release();
   const controller = new AbortController();
-  const pending = cache.acquireFor("two", two, 0, { signal: controller.signal });
+  const pending = runtime.runPromiseExit(Effect.scoped(cache.acquireFor("two", two, 0)), {
+    signal: controller.signal,
+  });
   controller.abort();
-  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-  const retried = await cache.acquireFor("two", two, 0);
+  const interrupted = await pending;
+  expect(Exit.isFailure(interrupted) && Cause.hasInterruptsOnly(interrupted.cause)).toBe(true);
+  const retried = await lease(runtime, cache.acquireFor("two", two, 0));
   expect([retried.width, retried.height]).toEqual([30, 45]);
-  retried.release();
-  a.release();
-  await cache.releaseSource("one");
+  await retried.release();
+  await a.release();
+  await owner.run(cache.releaseSource("one"));
   await expect(fetch(a.url)).rejects.toBeDefined();
   expect((await fetch(b.url)).ok).toBe(true);
-  b.release();
-  await cache.close();
+  await b.release();
+  await owner.close();
   await expect(fetch(b.url)).rejects.toBeDefined();
 }, 20000);
 
 it("starts the signer worker only for signing and shares one runtime with Effect callers", async () => {
   const lifecycle: string[] = [];
-  await using kit = createSignatureKit({
-    workers: twoWorkers,
-    onLifecycle: ({ worker, type }) => lifecycle.push(worker + " " + type),
-  });
-  const pdf = await kit.documents.compose({ document: Document(Page([Text("Only tools")])) });
+  await using runtime = ManagedRuntime.make(
+    SignatureKit.layer({
+      workers: twoWorkers,
+      onLifecycle: ({ worker, type }) => lifecycle.push(worker + " " + type),
+    }),
+  );
+  const pdf = await runtime.runPromise(
+    SignatureKit.use(({ documents }) =>
+      documents.compose({ document: Document(Page([Text("Only tools")])) }),
+    ),
+  );
   expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe("%PDF-");
-  const rows = await kit.runPromise(
+  const rows = await runtime.runPromise(
     LocalClient.use((client) => client.parseCsv(new TextEncoder().encode("a,b\n1,2"))),
   );
   expect(rows).toBeDefined();
-  const composed = await kit.runPromise(
-    SignatureKit.use(({ documents }) => documents.compose(Document(Page([Text("Effect")])))),
-  );
-  expect(composed.byteLength).toBeGreaterThan(0);
   expect(lifecycle.filter((event) => event.startsWith("signer"))).toEqual([]);
-  expect(kit.runtime).toBeDefined();
-  const details = await kit.signer.readA1(await credentials());
+  const input = await credentials();
+  const details = await runtime.runPromise(SignatureKit.use(({ signer }) => signer.readA1(input)));
   expect(details.cpf).toBeTruthy();
   expect(lifecycle).toContain("signer worker.ready");
-  await kit.dispose();
+  await runtime.dispose();
   expect(lifecycle).toContain("signer worker.disposed");
 }, 20000);
 
@@ -203,47 +347,55 @@ it("provides the Effect-native service from SignatureKit.layer", async () => {
   );
   expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe("%PDF-");
   const capabilities = await runtime.runPromise(
-    SignatureKit.use(({ client }) => Effect.succeed(client.capabilities)),
+    LocalClient.use((client) => Effect.succeed(client.capabilities)),
   );
   expect(capabilities).toContain("PdfRenderPage");
 });
 
-it("rejects work on disposed kits with runtimeClosed and ignores attachments after close", async () => {
-  const kit = createSignatureKit({ workers: tools });
-  const placement = kit.placement.create({
-    viewport: { width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] },
-    page: { pageIndex: 0, mediaBox: [0, 0, 100, 100], cropBox: [0, 0, 100, 100], rotate: 0 },
-    initial: { name: "Signer", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
-  });
-  await kit.dispose();
-  const host = document.createElement("div");
-  expect(placement.attach(host)).toBeTypeOf("function");
-  expect(host.childElementCount).toBe(0);
-  const error = await kit.documents.compose({ document: Document(Page([Text("Closed")])) }).then(
-    () => undefined,
-    (cause: unknown) => cause,
+it("closes controllers on disposed app runtimes with runtimeClosed and rejects attachments after close", async () => {
+  const runtime = ManagedRuntime.make(SignatureKit.layer({ workers: tools }));
+  const run = runIn(runtime);
+  const placement = await run(
+    createPlacementController({
+      viewport: { width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] },
+      page: { pageIndex: 0, mediaBox: [0, 0, 100, 100], cropBox: [0, 0, 100, 100], rotate: 0 },
+      initial: { name: "Signer", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
+    }),
   );
+  const viewer = await run(createViewerController({ source: createPages(1) }));
+  const host = document.createElement("div");
+  await run(viewer.attach(host));
+  expect(host.childElementCount).toBe(1);
+  await runtime.dispose();
+  expect((await Effect.runPromise(viewer.state)).closed).toBe(true);
+  expect(host.childElementCount).toBe(0);
+  const error = await Effect.runPromise(Effect.flip(viewer.open));
   expect(isSignatureKitError(error)).toBe(true);
   expect(error).toMatchObject({ _tag: "LocalError", code: "runtimeClosed" });
-  await expect(kit.viewer.create({ source: createPages(1) }).open()).rejects.toMatchObject({
+  await expect(Effect.runPromise(Effect.scoped(placement.attach(host)))).rejects.toMatchObject({
     code: "runtimeClosed",
   });
-  const closed = createPlacementController({
-    viewport: { width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] },
-    page: { pageIndex: 0, mediaBox: [0, 0, 100, 100], cropBox: [0, 0, 100, 100], rotate: 0 },
-    initial: { name: "Signer", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
+  const closed = await Effect.runPromise(
+    Effect.scoped(
+      createPlacementController({
+        viewport: { width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] },
+        page: { pageIndex: 0, mediaBox: [0, 0, 100, 100], cropBox: [0, 0, 100, 100], rotate: 0 },
+        initial: { name: "Signer", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
+      }),
+    ),
+  );
+  await expect(Effect.runPromise(Effect.scoped(closed.attach(host)))).rejects.toMatchObject({
+    code: "runtimeClosed",
   });
-  await closed.close();
-  expect(closed.attach(host)).toBeTypeOf("function");
   expect(host.childElementCount).toBe(0);
 });
 
 it("converts placements to visibleRect fields that sign at the same PDF rectangle", async () => {
-  await using kit = createSignatureKit({ workers: twoWorkers });
-  const client = await kit.runPromise(Effect.service(LocalClient));
+  await using runtime = ManagedRuntime.make(SignatureKit.layer({ workers: twoWorkers }));
+  const client = await runtime.runPromise(Effect.service(LocalClient));
   const pdf = createPages(1);
-  const revision = await kit.runPromise(client.openDocument(pdf, { transfer: false }));
-  const viewport = await kit.runPromise(
+  const revision = await runtime.runPromise(client.openDocument(pdf, { transfer: false }));
+  const viewport = await runtime.runPromise(
     paintPage(document.createElement("canvas"), {
       handle: revision.handle,
       pageIndex: 0,
@@ -251,9 +403,9 @@ it("converts placements to visibleRect fields that sign at the same PDF rectangl
       rotation: 90,
     }),
   );
-  const read = await kit.runPromise(client.readPage({ handle: revision.handle, pageIndex: 0 }));
+  const read = await runtime.runPromise(client.readPage({ handle: revision.handle, pageIndex: 0 }));
   expect(viewport.rotation).toBe((read.page.rotate + 90) % 360);
-  await kit.runPromise(client.releaseDocument(revision.handle));
+  await runtime.runPromise(client.releaseDocument(revision.handle));
   const placement = { name: "Visible", pageIndex: 0, rect: PdfRect([40, 20, 140, 120]) };
   const fromPage = toVisibleRect(placement, { pageIndex: read.pageIndex, ...read.page });
   expect(fromPage).toEqual({
@@ -265,16 +417,26 @@ it("converts placements to visibleRect fields that sign at the same PDF rectangl
     width: 100,
     height: 100,
   });
-  const controller = createPlacementController({
-    viewport,
-    page: { pageIndex: read.pageIndex, ...read.page },
-    initial: placement,
-  });
-  expect(controller.toVisibleRect()).toEqual(fromPage);
-  await controller.close();
-  const signed = await kit.signer.signPdf(await credentials(), { pdf, field: fromPage });
-  const output = await kit.runPromise(client.openDocument(signed.pdf));
-  const report = await kit.runPromise(client.pdfSignatureFields(output));
+  expect(
+    await runtime.runPromise(
+      Effect.scoped(
+        Effect.flatMap(
+          createPlacementController({
+            viewport,
+            page: { pageIndex: read.pageIndex, ...read.page },
+            initial: placement,
+          }),
+          (controller) => controller.toVisibleRect,
+        ),
+      ),
+    ),
+  ).toEqual(fromPage);
+  const input = await credentials();
+  const signed = await runtime.runPromise(
+    SignatureKit.use(({ signer }) => signer.signPdf(input, { pdf, field: fromPage })),
+  );
+  const output = await runtime.runPromise(client.openDocument(signed.pdf));
+  const report = await runtime.runPromise(client.pdfSignatureFields(output));
   const widget = report.fields.find((field) => field.name === "Visible")?.widgets[0]?.rect;
   expect(widget).toBeDefined();
   for (const [index, value] of placement.rect.entries())
