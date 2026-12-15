@@ -1,5 +1,7 @@
 import { Command, Component, Mount } from "effect/ui";
 import { Html } from "effect/ui/html";
+import type { LocalClient } from "@signature-kit/browser/client";
+import { LocalError } from "@signature-kit/engine/rpc";
 import { Effect, Layer, Match, Redacted, Stream } from "effect";
 import { Accordion, toggleExpanded } from "../fluid/components/accordion";
 import { Badge } from "../fluid/components/badge";
@@ -13,6 +15,7 @@ import { icon } from "../icons";
 import type { IconName } from "../icons";
 import { cx } from "../styles";
 import { signing } from "../styles/signing";
+import { describeError } from "../tool-client";
 import {
   CancelBatch,
   DownloadSigned,
@@ -31,7 +34,7 @@ import {
   WatchBatch,
   signerCommandsLayer,
 } from "./commands";
-import { SignerEngine } from "./engine";
+import { SignerEngine, signerClientLayer } from "./engine";
 import {
   SignerMessage,
   SignerModel,
@@ -313,6 +316,8 @@ const initialModel = (preset: SignerPreset): SignerModel => ({
   dragTarget: null,
   press: null,
   status: null,
+  engine: "ready",
+  engineAttempt: 0,
 });
 
 const chooseDocuments = (
@@ -900,6 +905,21 @@ const signView = SignerDef.fragment((h, model: SignerModel) => {
 });
 
 const signerView = SignerDef.view((h, model) => {
+  if (model.engine === "unavailable")
+    return h.section
+      .attr("class", cx("docs-content", signing.page))
+      .attr("data-signer", h.props.preset)
+      .attr("data-signer-unavailable", "")
+      .children(
+        h.p
+          .attr("role", "alert")
+          .children(describeError(new LocalError({ code: "workerUnavailable" }))),
+        Button(h, {
+          variant: "primary",
+          children: "Tentar novamente",
+          onPress: SignerMessage.RetriedStartSigner(),
+        }),
+      );
   const single = h.props.preset === "lote" || model.mode === "rapida";
   return h.section
     .attr("class", cx("docs-content", signing.page))
@@ -1365,6 +1385,21 @@ const SignerNoDeps = SignerDef.make({
           }),
       }).run(WatchBatch.make({ batchId, round, group: $.model.signedGroup ?? `signed-${round}` }));
     },
+    FailedStartSigner: ($) =>
+      $.evolve({
+        engine: "unavailable",
+        status: failure(describeError(new LocalError({ code: "workerUnavailable" }))),
+      }),
+    RetriedStartSigner: ($) => {
+      if ($.model.engine !== "unavailable") return $;
+      const model = {
+        ...initialModel($.props.preset),
+        engineAttempt: $.model.engineAttempt + 1,
+      };
+      if ($.props.files.length === 0) return $.set(model);
+      const plan = chooseDocuments(model, $.props.preset, $.props.files);
+      return $.set(plan.model).run(...plan.commands);
+    },
     FailedBatch: ($, { reason }) =>
       $.evolve({ phase: "editing", status: failure(reason) }).run(
         track("pdf_signer_sign_completed", {
@@ -1443,9 +1478,18 @@ const SignerNoDeps = SignerDef.make({
   view: signerView,
 });
 
-export const Signer = Component.provide(
-  SignerNoDeps,
-  // effect-boundary: each signer instance owns its worker and object URLs [allow-provide: signer instance layer]
-  signerCommandsLayer.pipe(Layer.provideMerge(SignerEngine.layer)),
-  { local: true, server: false },
-);
+export const withSignerClient = (client: Layer.Layer<LocalClient, LocalError>) =>
+  Component.provide(
+    SignerNoDeps,
+    {
+      key: (_, model) => model.engineAttempt,
+      layer: () =>
+        signerCommandsLayer.pipe(
+          // [allow-provide: each signer instance owns its signing workers and object URLs]
+          Layer.provideMerge(Layer.provideMerge(SignerEngine.layer, client)),
+        ),
+    },
+    { onFailure: () => SignerMessage.FailedStartSigner(), server: false },
+  );
+
+export const Signer = withSignerClient(signerClientLayer);

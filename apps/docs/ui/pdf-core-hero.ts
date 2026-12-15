@@ -1,5 +1,4 @@
-import { Mount } from "effect/ui";
-import { Effect } from "effect";
+import { domMount } from "./fluid/components/dom-mount";
 
 const columns = 96;
 const rows = 66;
@@ -127,11 +126,7 @@ const mount = (canvas: HTMLCanvasElement) => {
   };
 };
 
-export const PdfCoreHeroMount = Mount.make(
+export const PdfCoreHeroMount = domMount<"PdfCoreHeroMount", HTMLCanvasElement>(
   "PdfCoreHeroMount",
-  { args: {} },
-  (canvas: HTMLCanvasElement) =>
-    Effect.sync(() => mount(canvas)).pipe(
-      Effect.flatMap((dispose) => Effect.never.pipe(Effect.ensuring(Effect.sync(dispose)))),
-    ),
+  mount,
 );

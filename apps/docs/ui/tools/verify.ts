@@ -1,3 +1,4 @@
+import { docsClientLayer } from "../docs-client";
 import { Command, Component, UiSchema } from "effect/ui";
 import type { View } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -48,7 +49,6 @@ import {
   isPdf,
   ObjectUrls,
   pdfBlob,
-  toolClientLayer,
   ToolState,
 } from "./runtime";
 
@@ -690,7 +690,7 @@ export const VerifyTool = Component.provide(
   VerifyView,
   Layer.mergeAll(Warm.layer, Validate.layer, ShowSignature.layer, ComposeReport.layer).pipe(
     // [allow-provide: docs tool component assembly]
-    Layer.provide([toolClientLayer, ObjectUrls.layer, composeLayer]),
+    Layer.provide([docsClientLayer, ObjectUrls.layer, composeLayer]),
   ),
-  { onFailure: () => Message.EngineFailed(), server: false, local: true },
+  { onFailure: () => Message.EngineFailed(), server: false },
 );

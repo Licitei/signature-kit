@@ -1,3 +1,4 @@
+import { docsClientLayer } from "../docs-client";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
@@ -16,7 +17,7 @@ import {
 } from "../tool-client";
 import { icon } from "../icons";
 import { fileDrop, privacyNote, problemBanner } from "./parts";
-import { ChosenFiles, EngineState, toolClientLayer, ToolState } from "./runtime";
+import { ChosenFiles, EngineState, ToolState } from "./runtime";
 
 const Message = UiSchema.TaggedEnum({
   Warmed: { ok: Schema.Boolean },
@@ -373,7 +374,7 @@ export const CertificateTool = Component.provide(
   CertificateView,
   Layer.mergeAll(Warm.layer, KeepCertificate.layer, ReadCertificate.layer).pipe(
     // [allow-provide: docs tool component assembly]
-    Layer.provide([toolClientLayer, ChosenFiles.layer]),
+    Layer.provide([docsClientLayer, ChosenFiles.layer]),
   ),
-  { onFailure: () => Message.EngineFailed(), server: false, local: true },
+  { onFailure: () => Message.EngineFailed(), server: false },
 );

@@ -1,3 +1,4 @@
+import { docsClientLayer } from "../docs-client";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
@@ -47,7 +48,6 @@ import {
   ObjectUrls,
   pdfBlob,
   takeRevision,
-  toolClientLayer,
   ToolState,
 } from "./runtime";
 
@@ -1564,7 +1564,7 @@ export const LetterheadTool = Component.provide(
     RenderLetterhead.layer,
   ).pipe(
     // [allow-provide: docs tool component assembly]
-    Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer, fontLibraryBrowserLayer]),
+    Layer.provide([docsClientLayer, ChosenFiles.layer, ObjectUrls.layer, fontLibraryBrowserLayer]),
   ),
-  { onFailure: () => Message.EngineFailed(), server: false, local: true },
+  { onFailure: () => Message.EngineFailed(), server: false },
 );

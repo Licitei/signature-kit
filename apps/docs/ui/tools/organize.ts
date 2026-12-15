@@ -1,3 +1,4 @@
+import { docsClientLayer } from "../docs-client";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
@@ -20,7 +21,6 @@ import {
   ObjectUrls,
   pdfBlob,
   takeRevision,
-  toolClientLayer,
   ToolState,
   withDocument,
 } from "./runtime";
@@ -498,7 +498,7 @@ export const OrganizeTool = Component.provide(
   OrganizeView,
   Layer.mergeAll(Warm.layer, OpenPdf.layer, ApplyOrganize.layer).pipe(
     // [allow-provide: docs tool component assembly]
-    Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer]),
+    Layer.provide([docsClientLayer, ChosenFiles.layer, ObjectUrls.layer]),
   ),
-  { onFailure: () => Message.EngineFailed(), server: false, local: true },
+  { onFailure: () => Message.EngineFailed(), server: false },
 );

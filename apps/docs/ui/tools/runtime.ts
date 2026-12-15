@@ -1,4 +1,3 @@
-import { localClientLayer } from "@signature-kit/browser/client";
 import type { LocalClient } from "@signature-kit/browser/client";
 import { LocalError } from "@signature-kit/engine/rpc";
 import type { RevisionRef } from "@signature-kit/engine/rpc";
@@ -10,10 +9,6 @@ export type EngineState = typeof EngineState.Type;
 export const ToolState = Schema.Literals(["idle", "working", "done", "failed"]);
 export type ToolState = typeof ToolState.Type;
 
-export const toolClientLayer = localClientLayer(
-  () => new Worker(new URL("../compose-worker.ts", import.meta.url), { type: "module" }),
-);
-
 export class ObjectUrls extends Context.Service<
   ObjectUrls,
   {
@@ -21,33 +16,35 @@ export class ObjectUrls extends Context.Service<
     readonly revoke: (urls: ReadonlyArray<string>) => Effect.Effect<void>;
   }
 >()("docs/ObjectUrls") {
-  static readonly layer = Layer.effect(
-    ObjectUrls,
-    Effect.gen(function* () {
-      const live = yield* Ref.make<ReadonlySet<string>>(new Set());
-      yield* Effect.addFinalizer(() =>
-        Ref.get(live).pipe(
-          Effect.flatMap((urls) =>
-            Effect.sync(() => urls.forEach((url) => URL.revokeObjectURL(url))),
-          ),
-        ),
-      );
-      return {
-        make: (blob) =>
-          Effect.sync(() => URL.createObjectURL(blob)).pipe(
-            Effect.tap((url) => Ref.update(live, (urls) => new Set([...urls, url]))),
-          ),
-        revoke: (urls) =>
-          Effect.sync(() => urls.forEach((url) => URL.revokeObjectURL(url))).pipe(
-            Effect.andThen(
-              Ref.update(
-                live,
-                (current) => new Set([...current].filter((url) => !urls.includes(url))),
-              ),
+  static readonly layer = Layer.fresh(
+    Layer.effect(
+      ObjectUrls,
+      Effect.gen(function* () {
+        const live = yield* Ref.make<ReadonlySet<string>>(new Set());
+        yield* Effect.addFinalizer(() =>
+          Ref.get(live).pipe(
+            Effect.flatMap((urls) =>
+              Effect.sync(() => urls.forEach((url) => URL.revokeObjectURL(url))),
             ),
           ),
-      };
-    }),
+        );
+        return {
+          make: (blob) =>
+            Effect.sync(() => URL.createObjectURL(blob)).pipe(
+              Effect.tap((url) => Ref.update(live, (urls) => new Set([...urls, url]))),
+            ),
+          revoke: (urls) =>
+            Effect.sync(() => urls.forEach((url) => URL.revokeObjectURL(url))).pipe(
+              Effect.andThen(
+                Ref.update(
+                  live,
+                  (current) => new Set([...current].filter((url) => !urls.includes(url))),
+                ),
+              ),
+            ),
+        };
+      }),
+    ),
   );
 }
 
@@ -59,16 +56,18 @@ export class ChosenFiles extends Context.Service<
     readonly drop: (slot: string) => Effect.Effect<void>;
   }
 >()("docs/ChosenFiles") {
-  static readonly layer = Layer.effect(
-    ChosenFiles,
-    Effect.gen(function* () {
-      const files = yield* Ref.make(HashMap.empty<string, File>());
-      return {
-        put: (slot, file) => Ref.update(files, HashMap.set(slot, file)),
-        get: (slot) => Ref.get(files).pipe(Effect.map(HashMap.get(slot))),
-        drop: (slot) => Ref.update(files, HashMap.remove(slot)),
-      };
-    }),
+  static readonly layer = Layer.fresh(
+    Layer.effect(
+      ChosenFiles,
+      Effect.gen(function* () {
+        const files = yield* Ref.make(HashMap.empty<string, File>());
+        return {
+          put: (slot, file) => Ref.update(files, HashMap.set(slot, file)),
+          get: (slot) => Ref.get(files).pipe(Effect.map(HashMap.get(slot))),
+          drop: (slot) => Ref.update(files, HashMap.remove(slot)),
+        };
+      }),
+    ),
   );
 }
 

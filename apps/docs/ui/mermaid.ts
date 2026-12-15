@@ -1,65 +1,61 @@
 import { Component, Mount, type View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { Effect } from "effect";
+import type { Scope } from "effect";
 
 let nextMermaidId = 0;
 
+const renderFailed = (node: HTMLElement) =>
+  Effect.sync(() => {
+    node.setAttribute("data-mermaid-state", "error");
+    node.setAttribute("aria-busy", "false");
+    node.setAttribute("aria-label", "Diagram could not be rendered; source follows");
+  });
+
 export const MermaidMount = Mount.make("MermaidMount", { args: {} }, (node: HTMLElement) =>
   Effect.gen(function* () {
-    const resource = yield* Effect.sync(() => {
-      const workspace = document.createElement("div");
-      workspace.setAttribute("data-mermaid-workspace", "");
-      workspace.style.position = "absolute";
-      workspace.style.visibility = "hidden";
-      node.append(workspace);
-      nextMermaidId += 1;
-      return { workspace, active: true, id: `mermaid-${nextMermaidId}` };
-    });
-    const dispose = Effect.sync(() => {
-      resource.active = false;
-      resource.workspace.remove();
-    });
     const source = node.querySelector("code")?.textContent ?? "";
-    yield* Effect.promise(() =>
-      import("mermaid")
-        .then(async ({ default: mermaid }) => {
-          if (!resource.active) return;
-          node.setAttribute("data-mermaid-state", "rendering");
-          node.setAttribute("aria-busy", "true");
-          mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
-          const result = await mermaid.render(resource.id, source, resource.workspace);
-          if (resource.active) {
-            const output = node.querySelector("[data-mermaid-output]");
-            const fallback = node.querySelector("[data-mermaid-fallback]");
-            if (output !== null && fallback !== null) {
-              output.innerHTML = result.svg;
-              fallback.remove();
-              node.setAttribute("data-mermaid-state", "ready");
-              node.setAttribute("aria-busy", "false");
-            }
-          }
-        })
-        .then(
-          () => resource.workspace.remove(),
-          () => {
-            resource.workspace.remove();
-            if (resource.active) {
-              node.setAttribute("data-mermaid-state", "error");
-              node.setAttribute("aria-busy", "false");
-              node.setAttribute("aria-label", "Diagram could not be rendered; source follows");
-            }
-          },
-        ),
-    ).pipe(Effect.ignore);
-    return yield* Effect.never.pipe(Effect.ensuring(dispose));
-  }).pipe(Effect.as(Component.noop)),
+    const workspace = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const element = document.createElement("div");
+        element.setAttribute("data-mermaid-workspace", "");
+        element.style.position = "absolute";
+        element.style.visibility = "hidden";
+        node.append(element);
+        return element;
+      }),
+      (element) => Effect.sync(() => element.remove()),
+    );
+    nextMermaidId += 1;
+    const id = `mermaid-${nextMermaidId}`;
+    const { default: mermaid } = yield* Effect.promise(() => import("mermaid"));
+    yield* Effect.sync(() => {
+      node.setAttribute("data-mermaid-state", "rendering");
+      node.setAttribute("aria-busy", "true");
+      mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
+    });
+    const { svg } = yield* Effect.promise(() => mermaid.render(id, source, workspace));
+    yield* Effect.sync(() => {
+      workspace.remove();
+      const output = node.querySelector("[data-mermaid-output]");
+      const fallback = node.querySelector("[data-mermaid-fallback]");
+      if (output === null || fallback === null) return;
+      output.innerHTML = svg;
+      fallback.remove();
+      node.setAttribute("data-mermaid-state", "ready");
+      node.setAttribute("aria-busy", "false");
+    });
+  }).pipe(
+    Effect.catchDefect(() => renderFailed(node)),
+    Effect.as(Component.noop),
+  ),
 );
 
 export const mermaidView = <Msg>(
   h: Html.H<Msg>,
   source: string,
   meta?: string | null,
-): View.Input<Msg> =>
+): View.Input<Msg, Scope.Scope> =>
   h.div
     .onMount(MermaidMount({}))
     .attr("data-mermaid-state", "rendering")
