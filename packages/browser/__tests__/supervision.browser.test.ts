@@ -16,7 +16,7 @@ import { lease, runIn, scoped } from "./scoped.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 import lockedUrl from "./locked.pdf?url";
-import { PdfReadPageInputSchema } from "@signature-kit/engine/rpc";
+import { type LocalError, PdfReadPageInputSchema } from "@signature-kit/engine/rpc";
 
 const tools = () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 const twoWorkers = {
@@ -349,6 +349,63 @@ it("fails calls queued behind a crash instead of sending them to the replacement
     await runtime.runPromise(client.releaseDocument(revision.handle));
   }
   expect(starts).toBe(2);
+}, 20000);
+
+it("keeps revisions returned by tools open after their source is released", async () => {
+  const lifecycle: string[] = [];
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(tools, {
+      idleTimeoutMs: 100,
+      onLifecycle: ({ type }) => lifecycle.push(type),
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const source = await runtime.runPromise(client.openDocument(createPages(2)));
+  const optimized = await runtime.runPromise(client.optimizePdf(source));
+  const { revisions } = await runtime.runPromise(
+    client.splitPdf(source, { kind: "everyPages", pages: 1 }),
+  );
+  expect(revisions).toHaveLength(2);
+  await runtime.runPromise(client.releaseDocument(source.handle));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(lifecycle).not.toContain("worker.disposed");
+  expect((await runtime.runPromise(client.inspectPdf(optimized.revision.handle))).pageCount).toBe(
+    2,
+  );
+  for (const revision of revisions)
+    expect((await runtime.runPromise(client.inspectPdf(revision.handle))).pageCount).toBe(1);
+  await runtime.runPromise(client.releaseDocument(optimized.revision.handle));
+  for (const revision of revisions)
+    await runtime.runPromise(client.releaseDocument(revision.handle));
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+}, 15000);
+
+it("rejects handles from a crashed worker locally without dispatching them", async () => {
+  const name = crypto.randomUUID();
+  let first: Worker | undefined;
+  let starts = 0;
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(() => {
+      if (starts++ > 0)
+        return new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name });
+      first = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
+      first.addEventListener("error", (error) => error.preventDefault());
+      return first;
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const id = await runtime.runPromise(client.instanceId);
+  const revision = await runtime.runPromise(client.openDocument(createPages(1)));
+  first?.postMessage("crash");
+  await expect.poll(() => runtime.runPromise(client.instanceId), { timeout: 8000 }).not.toBe(id);
+  await block(name, 3000);
+  const started = performance.now();
+  const stale = <A>(attempt: Effect.Effect<A, LocalError>) =>
+    expect(runtime.runPromise(attempt)).rejects.toMatchObject({ code: "staleHandle" });
+  await stale(client.inspectPdf(revision.handle));
+  await stale(client.readPage({ handle: revision.handle, pageIndex: 0 }));
+  await stale(client.optimizePdf(revision));
+  expect(performance.now() - started).toBeLessThan(1000);
 }, 20000);
 
 it("reports a worker factory that throws after idle eviction as workerUnavailable", async () => {

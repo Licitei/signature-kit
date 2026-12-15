@@ -335,8 +335,8 @@ type Hello = Effect.Success<ReturnType<Rpc["Hello"]>>;
 type Usage = { readonly calls: number; readonly handles: ReadonlySet<Handle> };
 type Session = { readonly generation: number; readonly rpc: Rpc; readonly hello: Hello };
 type Binding<A> = {
-  readonly handle?: Handle | undefined;
-  readonly retain?: ((value: A) => Handle) | undefined;
+  readonly handles?: ReadonlyArray<Handle> | undefined;
+  readonly retain?: ((value: A) => ReadonlyArray<Handle>) | undefined;
 };
 
 const owned = (session: Session, handle: Handle) =>
@@ -542,20 +542,22 @@ const supervise = Effect.fn(function* (
       () => Effect.flatMap(live, request),
       (_, exit) => leave(exit),
     );
-  const retain = (handle: Handle) =>
+  const retain = (kept: ReadonlyArray<Handle>) =>
     idle === undefined
       ? Effect.void
       : Ref.update(usage, ({ calls, handles }) => ({
           calls,
-          handles: new Set(handles).add(handle),
+          handles: new Set([...handles, ...kept]),
         }));
+  const stale = (session: Session, handles: ReadonlyArray<Handle> = []) =>
+    handles.some((handle) => !owned(session, handle));
   const call = <A, E>(
     kind: OperationClass,
     request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
     binding: Binding<A> = {},
   ) =>
     use((session) =>
-      (binding.handle !== undefined && !owned(session, binding.handle)
+      (stale(session, binding.handles)
         ? Effect.fail(new LocalError({ code: "staleHandle" }))
         : request(session.rpc).pipe(
             Effect.tap((value) =>
@@ -578,11 +580,15 @@ const supervise = Effect.fn(function* (
         ),
       ),
     );
-  const stream = <A>(request: (rpc: Rpc) => Stream.Stream<A, LocalError | RpcClientError>) =>
+  const stream = <A>(
+    request: (rpc: Rpc) => Stream.Stream<A, LocalError | RpcClientError>,
+    handles?: ReadonlyArray<Handle>,
+  ) =>
     Stream.unwrap(
       Effect.gen(function* () {
         yield* Effect.acquireRelease(enter, (_, exit) => leave(exit));
         const session = yield* live;
+        if (stale(session, handles)) return yield* new LocalError({ code: "staleHandle" });
         return request(session.rpc).pipe(
           Stream.mapError(rpcUnavailable),
           Stream.catchCauseIf(Cause.hasInterruptsOnly, () =>
@@ -669,14 +675,14 @@ export const localClientLayer = (
           const source = yield* owner(handle);
           const destination = source === tools ? signer : tools;
           const bytes = yield* source.call("heavy", (rpc) => rpc.DocumentsExport({ handle }), {
-            handle,
+            handles: [handle],
           });
           return yield* Effect.acquireRelease(
             destination.call("heavy", (rpc) => rpc.DocumentsOpen({ bytes })),
             (revision) =>
               destination
                 .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }), {
-                  handle: revision.handle,
+                  handles: [revision.handle],
                 })
                 .pipe(Effect.ignore),
           );
@@ -740,8 +746,17 @@ export const localClientLayer = (
         handle: Handle,
         kind: OperationClass,
         request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
-      ) => Effect.flatMap(owner(handle), (lane) => call(lane, kind, request, { handle }));
-      const keep = { retain: (revision: RevisionRef) => revision.handle };
+      ) =>
+        Effect.flatMap(owner(handle), (lane) => call(lane, kind, request, { handles: [handle] }));
+      const keep = (handles: ReadonlyArray<Handle>) => ({
+        handles,
+        retain: (revision: RevisionRef) => [revision.handle],
+      });
+      const keepResult = (handles: ReadonlyArray<Handle>) => ({
+        handles,
+        retain: ({ revision }: { readonly revision: RevisionRef }) => [revision.handle],
+      });
+      const bound = (handles: ReadonlyArray<Handle>) => ({ handles });
       const hello = run(() => tools.connect);
       const tool = <A, E>(
         method: ToolMethod,
@@ -791,8 +806,11 @@ export const localClientLayer = (
           rpc.PdfStampFacts({ session: options.session }),
         );
         const local = yield* localRevision(tools, revision);
-        return yield* tool("PdfResolveStamp", (rpc) =>
-          rpc.PdfResolveStamp({ revision: local, options, facts }),
+        return yield* tool(
+          "PdfResolveStamp",
+          (rpc) => rpc.PdfResolveStamp({ revision: local, options, facts }),
+          undefined,
+          bound([local.handle]),
         );
       });
       const prepare = Effect.fn(function* (revision: RevisionRef, options: WorkerPrepareOptions) {
@@ -802,8 +820,11 @@ export const localClientLayer = (
             ? yield* renderStamp(revision, options)
             : options;
         const source = yield* localRevision(signer, revision);
-        return yield* call(signer, "sign", (rpc) =>
-          rpc.PdfPrepare({ revision: source, options: resolved }),
+        return yield* call(
+          signer,
+          "sign",
+          (rpc) => rpc.PdfPrepare({ revision: source, options: resolved }),
+          bound([source.handle]),
         );
       });
       const prepareBatchItem = Effect.fn(function* (
@@ -887,7 +908,7 @@ export const localClientLayer = (
                   "PdfComposeDocument",
                   (rpc) => rpc.PdfComposeDocument(payload),
                   undefined,
-                  keep,
+                  keep([]),
                 ),
               ),
             ),
@@ -914,7 +935,7 @@ export const localClientLayer = (
                 "PdfAddRubricFields",
                 (rpc) => rpc.PdfAddRubricFields({ revision: local, fields }),
                 undefined,
-                keep,
+                keep([local.handle]),
               ),
             ),
           ),
@@ -1033,7 +1054,7 @@ export const localClientLayer = (
                   bytes: transfer ? bytes : new Uint8Array(bytes),
                 });
               }),
-            keep,
+            keep([]),
           ),
         documentDigest: (revision) =>
           callOwner(revision.handle, "heavy", (rpc) => rpc.DocumentsDigest({ revision })),
@@ -1044,7 +1065,12 @@ export const localClientLayer = (
             localHandle(tools, entry.handle).pipe(Effect.map((handle) => ({ ...entry, handle }))),
           ).pipe(
             Effect.flatMap((local) =>
-              call(tools, "heavy", (rpc) => rpc.DocumentsExportZip({ entries: local, ...options })),
+              call(
+                tools,
+                "heavy",
+                (rpc) => rpc.DocumentsExportZip({ entries: local, ...options }),
+                bound(local.map(({ handle }) => handle)),
+              ),
             ),
           ),
         zipExtract: (bytes, limits) =>
@@ -1059,7 +1085,7 @@ export const localClientLayer = (
             Effect.flatMap(lane.owns(handle), (live) =>
               live
                 ? call(lane, "control", (rpc) => rpc.DocumentsRelease({ handle }), {
-                    handle,
+                    handles: [handle],
                   }).pipe(
                     Effect.catchIf(
                       ({ code }) =>
@@ -1081,31 +1107,59 @@ export const localClientLayer = (
         inspectPdf: (handle) =>
           localHandle(tools, handle).pipe(
             Effect.flatMap((local) =>
-              call(tools, "interactive", (rpc) => rpc.PdfInspect({ handle: local })),
+              call(
+                tools,
+                "interactive",
+                (rpc) => rpc.PdfInspect({ handle: local }),
+                bound([local]),
+              ),
             ),
           ),
         optimizePdf: (revision, options) =>
           localRevision(tools, revision).pipe(
             Effect.flatMap((local) =>
-              tool("PdfOptimize", (rpc) => rpc.PdfOptimize({ revision: local, options })),
+              tool(
+                "PdfOptimize",
+                (rpc) => rpc.PdfOptimize({ revision: local, options }),
+                undefined,
+                keepResult([local.handle]),
+              ),
             ),
           ),
         transformPdf: (revision, steps, options) =>
           localRevision(tools, revision).pipe(
             Effect.flatMap((local) =>
-              tool("PdfTransform", (rpc) => rpc.PdfTransform({ revision: local, steps, options })),
+              tool(
+                "PdfTransform",
+                (rpc) => rpc.PdfTransform({ revision: local, steps, options }),
+                undefined,
+                keepResult([local.handle]),
+              ),
             ),
           ),
         splitPdf: (revision, plan, options) =>
           localRevision(tools, revision).pipe(
             Effect.flatMap((local) =>
-              tool("PdfSplit", (rpc) => rpc.PdfSplit({ revision: local, plan, options })),
+              tool(
+                "PdfSplit",
+                (rpc) => rpc.PdfSplit({ revision: local, plan, options }),
+                undefined,
+                {
+                  handles: [local.handle],
+                  retain: ({ revisions }) => revisions.map(({ handle }) => handle),
+                },
+              ),
             ),
           ),
         readPage: (input) =>
           localHandle(tools, input.handle).pipe(
             Effect.flatMap((handle) =>
-              tool("PdfReadPage", (rpc) => rpc.PdfReadPage({ ...input, handle })),
+              tool(
+                "PdfReadPage",
+                (rpc) => rpc.PdfReadPage({ ...input, handle }),
+                undefined,
+                bound([handle]),
+              ),
             ),
           ),
         thumbnail: (input) => client.renderPage({ ...input, priority: "thumbnail" }),
@@ -1116,7 +1170,7 @@ export const localClientLayer = (
                 capabilities.includes("PdfFindText")
                   ? Stream.unwrap(
                       Effect.map(localHandle(tools, input.handle), (handle) =>
-                        tools.stream((rpc) => rpc.PdfFindText({ ...input, handle })),
+                        tools.stream((rpc) => rpc.PdfFindText({ ...input, handle }), [handle]),
                       ),
                     )
                   : Stream.fail(new LocalError({ code: "operationUnavailable" })),
@@ -1133,19 +1187,34 @@ export const localClientLayer = (
             { concurrency: 4 },
           ).pipe(
             Effect.flatMap((local) =>
-              tool("PdfMerge", (rpc) => rpc.PdfMerge({ sources: local, options }), undefined, keep),
+              tool(
+                "PdfMerge",
+                (rpc) => rpc.PdfMerge({ sources: local, options }),
+                undefined,
+                keep(local.map(({ revision }) => revision.handle)),
+              ),
             ),
           ),
         redactPdf: (revision, request) =>
           localRevision(tools, revision).pipe(
             Effect.flatMap((local) =>
-              tool("PdfRedact", (rpc) => rpc.PdfRedact({ revision: local, request })),
+              tool(
+                "PdfRedact",
+                (rpc) => rpc.PdfRedact({ revision: local, request }),
+                undefined,
+                keepResult([local.handle]),
+              ),
             ),
           ),
         sanitizePdf: (revision, options) =>
           localRevision(tools, revision).pipe(
             Effect.flatMap((local) =>
-              tool("PdfSanitize", (rpc) => rpc.PdfSanitize({ revision: local, options })),
+              tool(
+                "PdfSanitize",
+                (rpc) => rpc.PdfSanitize({ revision: local, options }),
+                undefined,
+                keepResult([local.handle]),
+              ),
             ),
           ),
         decryptPdf: (revision, password) =>
@@ -1155,15 +1224,18 @@ export const localClientLayer = (
                 "PdfDecrypt",
                 (rpc) => rpc.PdfDecrypt({ revision: local, password }),
                 undefined,
-                keep,
+                keep([local.handle]),
               ),
             ),
           ),
         optimizePdfToTarget: (revision, targetMaxBytes, options) =>
           localRevision(tools, revision).pipe(
             Effect.flatMap((local) =>
-              tool("PdfOptimizeToTarget", (rpc) =>
-                rpc.PdfOptimizeToTarget({ revision: local, targetMaxBytes, options }),
+              tool(
+                "PdfOptimizeToTarget",
+                (rpc) => rpc.PdfOptimizeToTarget({ revision: local, targetMaxBytes, options }),
+                undefined,
+                keepResult([local.handle]),
               ),
             ),
           ),
@@ -1175,6 +1247,7 @@ export const localClientLayer = (
                   "PdfRenderPage",
                   (rpc) => rpc.PdfRenderPage({ ...input, handle }),
                   input.priority === "thumbnail" ? "thumbnail" : "interactive",
+                  bound([handle]),
                 ),
               ),
             ),
@@ -1233,7 +1306,12 @@ export const localClientLayer = (
             concurrency: 2,
           }).pipe(
             Effect.flatMap(([a, b]) =>
-              tool("PdfCompare", (rpc) => rpc.PdfCompare({ sent: a, returned: b, options })),
+              tool(
+                "PdfCompare",
+                (rpc) => rpc.PdfCompare({ sent: a, returned: b, options }),
+                undefined,
+                bound([a.handle, b.handle]),
+              ),
             ),
           ),
         preparePdf: (revision, options) =>
@@ -1300,14 +1378,24 @@ export const localClientLayer = (
         verifyPdf: (revision, options = {}) =>
           localRevision(tools, revision).pipe(
             Effect.flatMap((local) =>
-              tool("PdfVerify", (rpc) => rpc.PdfVerify({ revision: local, options })),
+              tool(
+                "PdfVerify",
+                (rpc) => rpc.PdfVerify({ revision: local, options }),
+                undefined,
+                bound([local.handle]),
+              ),
             ),
           ),
         validatePdf: (revision, options) =>
           observe(
             localRevision(tools, revision).pipe(
               Effect.flatMap((local) =>
-                tool("PdfValidate", (rpc) => rpc.PdfValidate({ revision: local, options })),
+                tool(
+                  "PdfValidate",
+                  (rpc) => rpc.PdfValidate({ revision: local, options }),
+                  undefined,
+                  bound([local.handle]),
+                ),
               ),
             ),
             (report) => ({
