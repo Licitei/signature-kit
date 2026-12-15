@@ -9,6 +9,7 @@ import type {
   PlacementViewport,
   ViewerRect,
 } from "@signature-kit/engine/rpc";
+import { fitScale, workerBitmapLimits } from "./bitmap-limits.js";
 import { LocalClient } from "./client.js";
 
 type Rectangle = readonly [number, number, number, number];
@@ -75,12 +76,73 @@ export type PageMatch = {
   readonly text: string;
 };
 
-type ViewerViewport = PlacementViewport & Pick<PdfViewport, "rotation">;
-const pageGeometry = (page: Page, viewport: ViewerViewport) => ({
-  pageIndex: page.pageIndex,
-  ...page.page,
-  rotate: viewport.rotation ?? page.page.rotate,
-});
+type ViewerViewport = PlacementViewport &
+  Pick<PdfViewport, "rotation"> & {
+    readonly matrix?: DOMMatrixReadOnly;
+  };
+type Run = Page["runs"][number];
+
+const normalize = ([x0, y0, x1, y1]: Rectangle): Rectangle => [
+  Math.min(x0, x1),
+  Math.min(y0, y1),
+  Math.max(x0, x1),
+  Math.max(y0, y1),
+];
+
+const intersect = (box: Rectangle, crop: Rectangle): Rectangle | undefined => {
+  const [x0, y0, x1, y1] = normalize(box);
+  const left = Math.max(x0, crop[0]);
+  const bottom = Math.max(y0, crop[1]);
+  const right = Math.min(x1, crop[2]);
+  const top = Math.min(y1, crop[3]);
+  return left < right && bottom < top ? [left, bottom, right, top] : undefined;
+};
+
+const pageGeometry = (page: Page, viewport: ViewerViewport) => {
+  const media = normalize(page.page.mediaBox);
+  return {
+    pageIndex: page.pageIndex,
+    ...page.page,
+    cropBox: intersect(page.page.cropBox, media) ?? media,
+    rotate: viewport.rotation ?? page.page.rotate,
+  };
+};
+
+const project = (
+  geometry: ReturnType<typeof pageGeometry>,
+  viewport: ViewerViewport,
+  rect: Rectangle,
+): ViewerRect => {
+  if (viewport.matrix === undefined) return pdfToViewer(geometry, viewport, rect);
+  const [x, y, right, bottom] = transformRectangle(rect, viewport.matrix);
+  return { x, y, width: right - x, height: bottom - y };
+};
+
+let measurement: CanvasRenderingContext2D | null | undefined;
+const measureFont = (run: Run, height: number) => {
+  if (measurement === undefined && typeof document !== "undefined")
+    measurement = document.createElement("canvas").getContext("2d");
+  const font =
+    ((run.style & 2) !== 0 ? "italic " : "") +
+    ((run.style & 1) !== 0 ? "bold " : "") +
+    height +
+    "px sans-serif";
+  if (measurement !== null && measurement !== undefined) measurement.font = font;
+  return { context: measurement, font };
+};
+
+const subRun = (run: Run, from: number, to: number, zoom: number): Rectangle => {
+  const { text, rect } = run;
+  if (from === 0 && to === text.length) return rect;
+  const [left, bottom, right, top] = rect;
+  const { context } = measureFont(run, (top - bottom) * zoom);
+  const width = context?.measureText(text).width ?? 0;
+  const advance = (index: number) =>
+    context !== null && context !== undefined && width > 0
+      ? context.measureText(text.slice(0, index)).width / width
+      : index / text.length;
+  return [left + advance(from) * (right - left), bottom, left + advance(to) * (right - left), top];
+};
 
 const fold = (text: string) => text.normalize("NFD").replaceAll(/\p{M}/gu, "");
 
@@ -90,21 +152,31 @@ export const findPageMatches = (
   query: string,
   { accentInsensitive = true, caseInsensitive = true }: SearchOptions = {},
 ): PageMatch[] => {
-  const needle = accentInsensitive ? fold(query) : query;
+  const needle = (accentInsensitive ? fold(query) : query).trim();
   if (needle.length === 0) return [];
   const pattern = new RegExp(
     needle.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&").replace(/\s+/g, "\\s+"),
     caseInsensitive ? "giu" : "gu",
   );
   const geometry = pageGeometry(page, viewport);
-  const spans: Array<{ start: number; end: number; rect: Rectangle }> = [];
+  const spans: Array<{ start: number; end: number; run: Run }> = [];
   let original = "";
-  for (const { text, rect } of page.runs) {
-    if (text.length === 0) continue;
-    if (original.length > 0 && !/\s$/.test(original) && !/^\s/.test(text)) original += " ";
+  for (const run of page.runs) {
+    const { text, rect } = run;
+    if (text.length === 0 || intersect(rect, geometry.cropBox) === undefined) continue;
+    const previous = spans.at(-1);
+    if (previous !== undefined && !/\s$/.test(original) && !/^\s/.test(text)) {
+      const prior = previous.run.rect;
+      const height = Math.min(prior[3] - prior[1], rect[3] - rect[1]);
+      const newLine = Math.min(prior[3], rect[3]) - Math.max(prior[1], rect[1]) < height / 2;
+      if (newLine && /\p{L}[-\u00ad\u2010]$/u.test(original) && /^\p{L}/u.test(text)) {
+        original = original.slice(0, -1);
+        previous.end--;
+      } else if (newLine || rect[0] - prior[2] > height * 0.15) original += " ";
+    }
     const start = original.length;
     original += text;
-    spans.push({ start, end: original.length, rect });
+    spans.push({ start, end: original.length, run });
   }
   const offsets: number[] = [0];
   let content = original;
@@ -131,16 +203,16 @@ export const findPageMatches = (
     for (let index = first; index < spans.length; index++) {
       const span = spans[index];
       if (span === undefined || span.start >= to) break;
-      const [left, bottom, right, top] = span.rect;
-      const unit = (right - left) / (span.end - span.start);
-      rects.push(
-        pdfToViewer(geometry, viewport, [
-          left + unit * (Math.max(from, span.start) - span.start),
-          bottom,
-          left + unit * (Math.min(to, span.end) - span.start),
-          top,
-        ]),
+      const rect = intersect(
+        subRun(
+          span.run,
+          Math.max(from, span.start) - span.start,
+          Math.min(to, span.end) - span.start,
+          viewport.zoom * (geometry.userUnit ?? 1),
+        ),
+        geometry.cropBox,
       );
+      if (rect !== undefined) rects.push(project(geometry, viewport, rect));
     }
     if (rects.length > 0)
       matches.push({ index: matches.length, text: original.slice(from, to), rects });
@@ -166,24 +238,21 @@ const position = (element: HTMLElement, { x, y, width, height }: ViewerRect) => 
   });
 };
 
-let measurement: CanvasRenderingContext2D | null | undefined;
-
 export const textLayer = (page: Page, viewport: ViewerViewport): DocumentFragment => {
   const fragment = document.createDocumentFragment();
   const geometry = pageGeometry(page, viewport);
   const rotation = ((geometry.rotate % 360) + 360) % 360;
-  if (measurement === undefined) measurement = document.createElement("canvas").getContext("2d");
-  const context = measurement;
   for (const run of page.runs) {
     if (run.text.length === 0) continue;
-    const rect = pdfToViewer(geometry, viewport, run.rect);
+    const clipped = intersect(run.rect, geometry.cropBox);
+    if (clipped === undefined) continue;
+    const rect = project(geometry, viewport, run.rect);
     const span = document.createElement("span");
     span.textContent = run.text;
     const sideways = rotation === 90 || rotation === 270;
     const width = sideways ? rect.height : rect.width;
     const height = sideways ? rect.width : rect.height;
-    const font = height + "px sans-serif";
-    if (context !== null) context.font = font;
+    const { context, font } = measureFont(run, height);
     const measured = context?.measureText(run.text).width ?? width;
     position(span, {
       x: rect.x + rect.width / 2,
@@ -204,7 +273,16 @@ export const textLayer = (page: Page, viewport: ViewerViewport): DocumentFragmen
         (measured > 0 ? width / measured : 1) +
         ")",
     });
-    fragment.append(span);
+    if (clipped.some((value, index) => value !== run.rect[index])) {
+      const clip = document.createElement("div");
+      const bounds = project(geometry, viewport, clipped);
+      position(clip, bounds);
+      clip.style.overflow = "hidden";
+      span.style.left = rect.x + rect.width / 2 - bounds.x + "px";
+      span.style.top = rect.y + rect.height / 2 - bounds.y + "px";
+      clip.append(span);
+      fragment.append(clip);
+    } else fragment.append(span);
   }
   return fragment;
 };
@@ -242,6 +320,8 @@ export const linkLayer = (
   container.style.pointerEvents = "none";
   fragment.append(container);
   for (const { uri, rect } of page.links) {
+    const clipped = intersect(rect, geometry.cropBox);
+    if (clipped === undefined) continue;
     const anchor = document.createElement("a");
     if (/^#page=[1-9]\d*$/.test(uri)) {
       const number = Number(uri.slice(6));
@@ -253,13 +333,26 @@ export const linkLayer = (
       };
     } else {
       const url = Option.getOrUndefined(externalUrl(uri));
-      if (url === undefined || (url.protocol !== "https:" && url.protocol !== "http:")) continue;
+      if (url === undefined || /[\r\n]|%0[ad]/i.test(uri)) continue;
+      if (url.protocol === "https:" || url.protocol === "http:") {
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+      } else if (url.protocol === "tel:") {
+        if (
+          url.host !== "" ||
+          url.search !== "" ||
+          url.hash !== "" ||
+          !/^\+?[(). -]*\d[\d(). -]*(;ext=\d+)?$/i.test(url.pathname)
+        )
+          continue;
+      } else if (url.protocol === "mailto:") {
+        if (url.host !== "" || url.hash !== "" || !/^[^\s@/]+@[^\s@/]+$/.test(url.pathname))
+          continue;
+      } else continue;
       anchor.href = url.href;
-      anchor.target = "_blank";
-      anchor.rel = "noopener noreferrer";
     }
     anchor.setAttribute("aria-label", uri);
-    position(anchor, pdfToViewer(geometry, viewport, rect));
+    position(anchor, project(geometry, viewport, clipped));
     anchor.style.pointerEvents = "auto";
     anchor.style.cursor = "pointer";
     container.append(anchor);
@@ -320,7 +413,8 @@ export const paintPageToCanvas = async (
     .finally(() => bitmap.close());
 };
 
-const mounts = new WeakMap<HTMLElement, AbortController>();
+const pending = new WeakMap<HTMLElement, AbortController>();
+const mounts = new WeakMap<HTMLElement, { root: HTMLElement; controller: AbortController }>();
 
 export const mountPage = async (
   container: HTMLElement,
@@ -336,13 +430,14 @@ export const mountPage = async (
     onPage = () => undefined,
   } = options;
   signal?.throwIfAborted();
-  mounts.get(container)?.abort();
+  pending.get(container)?.abort();
   const controller = new AbortController();
-  mounts.set(container, controller);
+  pending.set(container, controller);
   const root = container.ownerDocument.createElement("div");
   const canvas = container.ownerDocument.createElement("canvas");
   const highlights = container.ownerDocument.createElement("div");
   root.style.position = "relative";
+  root.style.overflow = "hidden";
   canvas.style.display = "block";
   root.append(canvas, highlights);
   const abort = () => controller.abort(signal?.reason);
@@ -354,46 +449,72 @@ export const mountPage = async (
     "abort",
     () => {
       signal?.removeEventListener("abort", abort);
-      if (mounts.get(container) === controller) mounts.delete(container);
+      if (pending.get(container) === controller) pending.delete(container);
+      if (mounts.get(container)?.controller === controller) mounts.delete(container);
       root.remove();
       canvas.width = canvas.height = 0;
     },
     { once: true },
   );
   signal?.addEventListener("abort", abort, { once: true });
-  return Promise.all([
-    paintPageToCanvas(canvas, document, {
+  const paint = async (): Promise<MountedPage> => {
+    const page = await document.readPage(pageIndex, controller.signal);
+    controller.signal.throwIfAborted();
+    const geometry = pageGeometry(page, { zoom });
+    const cssScale = zoom * (geometry.userUnit ?? 1);
+    const scale = fitScale(
+      {
+        view: geometry.cropBox,
+        rotate: geometry.rotate,
+        scale: Math.min(64, cssScale * devicePixelRatio),
+      },
+      workerBitmapLimits,
+    );
+    const viewport = await paintPageToCanvas(canvas, document, {
       pageIndex,
-      scale: zoom * devicePixelRatio,
+      scale,
       rotation,
       signal: controller.signal,
-    }),
-    document.readPage(pageIndex, controller.signal),
-  ])
-    .then(([viewport, page]): MountedPage => {
-      controller.signal.throwIfAborted();
-      const placement = { zoom, rotation: viewport.rotation };
-      canvas.style.width = root.style.width = viewport.width / devicePixelRatio + "px";
-      canvas.style.height = root.style.height = viewport.height / devicePixelRatio + "px";
-      root.append(textLayer(page, placement), linkLayer(page, placement, onPage));
-      container.append(root);
-      return {
-        viewport,
-        diagnostics: viewport.diagnostics,
-        search: (query, searchOptions) => {
-          controller.signal.throwIfAborted();
-          const matches = findPageMatches(page, placement, query, searchOptions);
-          highlights.replaceChildren(highlightLayer(matches, searchOptions?.activeIndex));
-          return matches;
-        },
-        close,
-        [Symbol.asyncDispose]: close,
-      };
-    })
-    .catch((error: unknown) => {
-      controller.abort();
-      return Promise.reject(error);
     });
+    controller.signal.throwIfAborted();
+    const bounds = pdfToViewer(
+      { ...geometry, rotate: viewport.rotation ?? geometry.rotate },
+      { zoom },
+      geometry.cropBox,
+    );
+    const placement = {
+      zoom,
+      rotation: viewport.rotation,
+      matrix: new DOMMatrixReadOnly()
+        .scale(bounds.width / viewport.width, bounds.height / viewport.height)
+        .multiply(new DOMMatrixReadOnly([...viewport.transform])),
+    };
+    canvas.style.width = root.style.width = bounds.width + "px";
+    canvas.style.height = root.style.height = bounds.height + "px";
+    root.append(textLayer(page, placement), linkLayer(page, placement, onPage));
+    const previous = mounts.get(container);
+    if (previous?.root.parentNode === container) previous.root.replaceWith(root);
+    else container.append(root);
+    pending.delete(container);
+    mounts.set(container, { root, controller });
+    previous?.controller.abort();
+    return {
+      viewport,
+      diagnostics: viewport.diagnostics,
+      search: (query, searchOptions) => {
+        controller.signal.throwIfAborted();
+        const matches = findPageMatches(page, placement, query, searchOptions);
+        highlights.replaceChildren(highlightLayer(matches, searchOptions?.activeIndex));
+        return matches;
+      },
+      close,
+      [Symbol.asyncDispose]: close,
+    };
+  };
+  return paint().catch((error: unknown) => {
+    controller.abort();
+    return Promise.reject(error);
+  });
 };
 
 type Rotation = NonNullable<PageRenderOptions["rotation"]>;
@@ -401,6 +522,8 @@ type ValidationReport = Awaited<ReturnType<PdfDocument["validate"]>>;
 export type ViewerMatch = Pick<PageMatch, "index" | "text"> & { readonly pageIndex: number };
 export type ViewerState = {
   readonly mounted: boolean;
+  readonly rendering: boolean;
+  readonly diagnostics: MountedPage["diagnostics"] | null;
   readonly closed: boolean;
   readonly pageIndex: number;
   readonly pageCount: number;
@@ -432,6 +555,8 @@ export const createViewerController = ({
   const listeners = new Set<(state: ViewerState) => void>();
   let state: ViewerState = {
     mounted: false,
+    rendering: false,
+    diagnostics: null,
     closed: false,
     pageIndex: initialPage,
     pageCount: 0,
@@ -442,7 +567,8 @@ export const createViewerController = ({
     activeMatchIndex: -1,
   };
   let page: MountedPage | undefined;
-  let painting: AbortController | undefined;
+  type View = Pick<ViewerState, "pageIndex" | "zoom" | "rotation">;
+  let painting: { controller: AbortController; target: View } | undefined;
   let searching: AbortController | undefined;
   let validating: AbortController | undefined;
   let searchOptions: SearchOptions = {};
@@ -450,20 +576,21 @@ export const createViewerController = ({
     state = { ...state, ...change };
     for (const listener of listeners) listener(state);
   };
-  const highlight = () => {
+  const highlight = (pageIndex = state.pageIndex) => {
     const active = state.matches[state.activeMatchIndex];
     page?.search(state.query, {
       ...searchOptions,
-      activeIndex: active?.pageIndex === state.pageIndex ? active.index : undefined,
+      activeIndex: active?.pageIndex === pageIndex ? active.index : undefined,
     });
   };
-  const render = async (change: Partial<Pick<ViewerState, "pageIndex" | "zoom" | "rotation">>) => {
+  const render = async (change: Partial<View>) => {
     if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
-    const target = { ...state, ...change };
+    const { pageIndex, zoom, rotation } = painting?.target ?? state;
+    const target = { pageIndex, zoom, rotation, ...change };
     if (
       !Number.isInteger(target.pageIndex) ||
       target.pageIndex < 0 ||
-      (target.pageCount > 0 && target.pageIndex >= target.pageCount)
+      (state.pageCount > 0 && target.pageIndex >= state.pageCount)
     )
       return Promise.reject(new LocalError({ code: "invalidPageIndex" }));
     if (
@@ -477,14 +604,13 @@ export const createViewerController = ({
       return Promise.reject(
         new RangeError("Zoom and device pixel ratio must be finite and positive"),
       );
-    painting?.abort();
+    painting?.controller.abort();
     const controller = new AbortController();
-    painting = controller;
+    painting = { controller, target };
     const { signal } = controller;
-    page = undefined;
-    update({ ...change, mounted: false });
+    update({ rendering: true });
     const paint = async () => {
-      const count = target.pageCount > 0 ? target.pageCount : (await document.inspect()).pageCount;
+      const count = state.pageCount > 0 ? state.pageCount : (await document.inspect()).pageCount;
       signal.throwIfAborted();
       if (target.pageIndex >= count)
         return Promise.reject(new LocalError({ code: "invalidPageIndex" }));
@@ -500,10 +626,22 @@ export const createViewerController = ({
       });
       signal.throwIfAborted();
       page = mounted;
-      highlight();
-      update({ pageCount: count, mounted: true });
+      painting = undefined;
+      highlight(target.pageIndex);
+      update({
+        ...target,
+        pageCount: count,
+        mounted: true,
+        rendering: false,
+        diagnostics: mounted.diagnostics,
+      });
     };
-    await paint().catch((error: unknown) => (signal.aborted ? undefined : Promise.reject(error)));
+    await paint().catch((error: unknown) => {
+      if (signal.aborted) return;
+      painting = undefined;
+      update({ rendering: false });
+      return Promise.reject(error);
+    });
   };
   const goToPage = (pageIndex: number) => render({ pageIndex });
   const select = async (index: number) => {
@@ -513,8 +651,17 @@ export const createViewerController = ({
     const match = state.matches[activeMatchIndex];
     if (match === undefined) return;
     update({ activeMatchIndex });
-    if (match.pageIndex !== state.pageIndex || page === undefined) await goToPage(match.pageIndex);
+    if (match.pageIndex !== state.pageIndex || page === undefined || state.rendering)
+      await goToPage(match.pageIndex);
     else highlight();
+    if (state.matches[state.activeMatchIndex] !== match || state.pageIndex !== match.pageIndex)
+      return;
+    const active = container.querySelector(".sk-search-highlight-active");
+    active?.scrollIntoView({
+      block: "center",
+      inline: "nearest",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
   };
   const clearSearch = () => {
     searching?.abort();
@@ -523,11 +670,12 @@ export const createViewerController = ({
     highlight();
   };
   const search = async (
-    query: string,
+    input: string,
     options: SearchOptions = {},
   ): Promise<ReadonlyArray<ViewerMatch>> => {
     if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
     clearSearch();
+    const query = input.trim();
     if (query.length === 0) return [];
     const controller = new AbortController();
     searching = controller;
@@ -569,11 +717,14 @@ export const createViewerController = ({
   };
   const release = async (closed: boolean) => {
     if (state.closed) return;
-    painting?.abort();
+    painting?.controller.abort();
     searching?.abort();
     validating?.abort();
+    painting = undefined;
+    const closing = page?.close();
     page = undefined;
-    update({ mounted: false, closed });
+    update({ mounted: false, rendering: false, diagnostics: null, closed });
+    await closing;
     if (closed) listeners.clear();
   };
   const close = () => release(true);
@@ -583,8 +734,14 @@ export const createViewerController = ({
     close,
     [Symbol.asyncDispose]: close,
     goToPage,
-    nextPage: () => goToPage(Math.min(state.pageIndex + 1, Math.max(0, state.pageCount - 1))),
-    prevPage: () => goToPage(Math.max(0, state.pageIndex - 1)),
+    nextPage: () =>
+      goToPage(
+        Math.min(
+          (painting?.target.pageIndex ?? state.pageIndex) + 1,
+          Math.max(0, state.pageCount - 1),
+        ),
+      ),
+    prevPage: () => goToPage(Math.max(0, (painting?.target.pageIndex ?? state.pageIndex) - 1)),
     setZoom: (zoom: number) => render({ zoom }),
     setRotation: (rotation: Rotation) => render({ rotation }),
     search,
