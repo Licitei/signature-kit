@@ -2,8 +2,8 @@ import { Effect, FileSystem, Layer, Path } from "effect";
 import { ComposeError } from "../composition/config.js";
 import { fetchComposeFont, makeComposeRuntime } from "../composition/runtime.js";
 import type { BundledFontSpec } from "../composition/runtime.js";
-import { WasmModules, wasmModulesLayer } from "./instance.js";
-import type { WasmModulesService } from "./instance.js";
+import { makeWasmModuleCache } from "./instance.js";
+import type { WasmModuleCache } from "./instance.js";
 import { regularComposeFont } from "./signing-browser.js";
 
 export { ComposeRuntime } from "../composition/runtime.js";
@@ -18,7 +18,7 @@ const otherFonts: ReadonlyArray<BundledFontSpec> = [
   { weight: 400, style: "italic", url: new URL("./IBMPlexSans-Italic.otf", import.meta.url) },
 ];
 
-const fetchEngine = (modules: WasmModulesService, url: URL, name: string) =>
+const fetchEngine = (modules: WasmModuleCache, url: URL, name: string) =>
   modules
     .fetch(url)
     .pipe(
@@ -34,7 +34,7 @@ export const composeModuleLayer = (module: WebAssembly.Module) => {
 
 export const composeBrowserLayer = Layer.unwrap(
   Effect.gen(function* () {
-    const modules = yield* WasmModules;
+    const modules = yield* makeWasmModuleCache;
     return makeComposeRuntime(
       fetchEngine(modules, wasm, "compose.wasm"),
       fetchEngine(modules, artWasm, "compose-art.wasm"),
@@ -44,13 +44,13 @@ export const composeBrowserLayer = Layer.unwrap(
       "browser",
     );
   }),
-).pipe(Layer.provide(wasmModulesLayer));
+);
 
 export const composeFileLayer = Layer.unwrap(
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const modules = yield* WasmModules;
+    const modules = yield* makeWasmModuleCache;
     const readEngine = (url: URL, name: string) =>
       modules
         .file(fs, path, url)
@@ -78,4 +78,4 @@ export const composeFileLayer = Layer.unwrap(
       "file",
     );
   }),
-).pipe(Layer.provide(wasmModulesLayer));
+);

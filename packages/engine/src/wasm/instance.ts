@@ -75,7 +75,7 @@ type Fetch = typeof globalThis.fetch;
 type FileSourceKey = WasmSourceKey<FileSystem.FileSystem, Path.Path>;
 type FetchSourceKey = WasmSourceKey<Fetch, Fetch>;
 
-export interface WasmModulesService {
+export interface WasmModuleCache {
   readonly file: (
     fileSystem: FileSystem.FileSystem,
     path: Path.Path,
@@ -114,7 +114,7 @@ const fetchModule = ({ platform: fetch, url }: FetchSourceKey) =>
 const cacheSuccesses = (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
 
-const makeWasmModules = Effect.gen(function* () {
+export const makeWasmModuleCache = Effect.gen(function* () {
   const files = yield* Cache.makeWith(readFileModule, {
     capacity: 64,
     timeToLive: cacheSuccesses,
@@ -126,28 +126,8 @@ const makeWasmModules = Effect.gen(function* () {
   return {
     file: (fileSystem, path, url) => Cache.get(files, new WasmSourceKey(fileSystem, path, url)),
     fetch: (url) => Cache.get(fetched, new WasmSourceKey(globalThis.fetch, globalThis.fetch, url)),
-  } satisfies WasmModulesService;
+  } satisfies WasmModuleCache;
 });
-
-export class WasmModules extends Context.Service<WasmModules, WasmModulesService>()(
-  "@signature-kit/engine/WasmModules",
-) {}
-
-export const wasmModulesLayer = Layer.effect(WasmModules, makeWasmModules);
-
-export const fileWasmModule = <E>(
-  fileSystem: FileSystem.FileSystem,
-  path: Path.Path,
-  url: URL,
-  failure: (stage: WasmFileStage) => E,
-): Effect.Effect<WebAssembly.Module, E, WasmModules> =>
-  WasmModules.use((modules) => modules.file(fileSystem, path, url)).pipe(Effect.mapError(failure));
-
-export const fetchWasmModule = <E>(
-  url: URL,
-  failure: (stage: WasmFetchStage) => E,
-): Effect.Effect<WebAssembly.Module, E, WasmModules> =>
-  WasmModules.use((modules) => modules.fetch(url)).pipe(Effect.mapError(failure));
 
 export const wasmInstanceRef = <A, E, R>(
   acquire: Effect.Effect<A, E, R>,

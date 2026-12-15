@@ -13,11 +13,9 @@ import {
 } from "../../dist/wasm/config.js";
 import { codecsFileLayer } from "../../dist/wasm/file.js";
 import {
-  fetchWasmModule,
-  fileWasmModule,
   isWasmTrap,
+  makeWasmModuleCache,
   wasmInstanceRef,
-  wasmModulesLayer,
   withWasmInstance,
 } from "../../dist/wasm/instance.js";
 import { nodeFileSystemLayer } from "../../dist/wasm/node.js";
@@ -130,7 +128,8 @@ describe("WebAssembly instance lifecycle", () => {
           operation: PdfCoreOperationValue.load,
           reason: stage,
         });
-      const load = fileWasmModule(fileSystem, path, url, failure);
+      const modules = yield* makeWasmModuleCache;
+      const load = modules.file(fileSystem, path, url).pipe(Effect.mapError(failure));
       expect((yield* Effect.flip(load)).reason).toBe("read");
       yield* fileSystem.writeFileString(target, "not wasm");
       expect((yield* Effect.flip(load)).reason).toBe("compile");
@@ -144,7 +143,7 @@ describe("WebAssembly instance lifecycle", () => {
       }).pipe(Effect.provide(codecsFileLayer.pipe(Layer.provide(nodeFileSystemLayer))));
       const [warm, again] = yield* shared;
       expect(again).toBe(warm);
-    }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, wasmModulesLayer])),
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("compiles a Node module once for concurrent cold loads", () =>
@@ -155,13 +154,14 @@ describe("WebAssembly instance lifecycle", () => {
       const target = path.join(directory, "concurrent.wasm");
       yield* fileSystem.copyFile(builtWasm("codecs.wasm"), target);
       const url = yield* path.toFileUrl(target);
-      const load = fileWasmModule(fileSystem, path, url, (stage) => stage);
+      const modules = yield* makeWasmModuleCache;
+      const load = modules.file(fileSystem, path, url);
       const [first, second, third] = yield* Effect.all([load, load, load], {
         concurrency: "unbounded",
       });
       expect(second).toBe(first);
       expect(third).toBe(first);
-    }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, wasmModulesLayer])),
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("keeps modules of distinct file platforms for the same URL apart", () =>
@@ -172,19 +172,20 @@ describe("WebAssembly instance lifecycle", () => {
       const target = path.join(directory, "engine.wasm");
       const url = yield* path.toFileUrl(target);
       yield* fileSystem.copyFile(builtWasm("codecs.wasm"), target);
-      const viaServices = yield* fileWasmModule(fileSystem, path, url, (stage) => stage);
+      const modules = yield* makeWasmModuleCache;
+      const viaServices = yield* modules.file(fileSystem, path, url);
       yield* fileSystem.remove(target);
       yield* fileSystem.copyFile(builtWasm("compose.wasm"), target);
       const viaNode = yield* Effect.gen(function* () {
         const nodeFileSystem = yield* FileSystem.FileSystem;
         const nodePath = yield* Path.Path;
-        return yield* fileWasmModule(nodeFileSystem, nodePath, url, (stage) => stage);
+        return yield* modules.file(nodeFileSystem, nodePath, url);
       }).pipe(Effect.provide(nodeFileSystemLayer));
       expect(viaNode).not.toBe(viaServices);
       expect(exportNames(viaServices)).toContain("codecs_pkcs12_open");
       expect(exportNames(viaNode)).not.toContain("codecs_pkcs12_open");
-      expect(yield* fileWasmModule(fileSystem, path, url, (stage) => stage)).toBe(viaServices);
-    }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, wasmModulesLayer])),
+      expect(yield* modules.file(fileSystem, path, url)).toBe(viaServices);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("fetches a module once for concurrent loads and retries transient failures", () =>
@@ -202,7 +203,8 @@ describe("WebAssembly instance lifecycle", () => {
               : { status: 503, body: "unavailable" },
       );
       const url = new URL("/codecs.wasm", server.baseUrl);
-      const load = fetchWasmModule(url, (stage) => stage);
+      const modules = yield* makeWasmModuleCache;
+      const load = modules.fetch(url);
       expect(yield* Effect.flip(load)).toBe("fetch");
       available = true;
       const [first, second, third] = yield* Effect.all([load, load, load], {
@@ -212,12 +214,12 @@ describe("WebAssembly instance lifecycle", () => {
       expect(third).toBe(first);
       expect(yield* load).toBe(first);
       expect(server.requests.filter(({ pathname }) => pathname === "/codecs.wasm")).toHaveLength(2);
-      expect(
-        yield* Effect.flip(fetchWasmModule(new URL("/broken.wasm", server.baseUrl), (s) => s)),
-      ).toBe("compile");
-      const mixed = yield* fetchWasmModule(new URL("/mixed.wasm", server.baseUrl), (s) => s);
+      expect(yield* Effect.flip(modules.fetch(new URL("/broken.wasm", server.baseUrl)))).toBe(
+        "compile",
+      );
+      const mixed = yield* modules.fetch(new URL("/mixed.wasm", server.baseUrl));
       expect(exportNames(mixed)).toContain("codecs_pkcs12_open");
-    }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, wasmModulesLayer])),
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("releases the response when a fetch is interrupted mid-body and retries later", () =>
@@ -239,7 +241,8 @@ describe("WebAssembly instance lifecycle", () => {
           onClose: () => closed.resolve(),
         };
       });
-      const load = fetchWasmModule(new URL("/stall.wasm", server.baseUrl), (stage) => stage);
+      const modules = yield* makeWasmModuleCache;
+      const load = modules.fetch(new URL("/stall.wasm", server.baseUrl));
       const pending = yield* Effect.forkChild(load);
       yield* Effect.promise(() => started.promise);
       yield* Fiber.interrupt(pending);
@@ -247,7 +250,7 @@ describe("WebAssembly instance lifecycle", () => {
       stalls = false;
       expect(exportNames(yield* load)).toContain("codecs_pkcs12_open");
       expect(server.requests).toHaveLength(2);
-    }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, wasmModulesLayer])),
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("compiles WebAssembly responses with parameterized or generic content types", () =>
