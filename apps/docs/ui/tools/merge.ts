@@ -426,5 +426,5 @@ export const MergeTool = Component.provide(
     // [allow-provide: docs tool component assembly]
     Layer.provide([pdfCoreBrowserLayer, MergeFiles.layer, ObjectUrls.layer]),
   ),
-  { onFailure: () => Message.EngineFailed(), server: false, local: true },
+  { onFailure: () => Message.EngineFailed(), server: false },
 );

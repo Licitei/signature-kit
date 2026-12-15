@@ -1,6 +1,6 @@
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import { LocalClient } from "@signature-kit/browser/client";
 import { paintPage } from "@signature-kit/browser/viewer";
 import { Handle, LocalErrorCode } from "@signature-kit/engine/rpc";
 import {
@@ -14,6 +14,7 @@ import {
   Text,
 } from "@signature-kit/engine/compose";
 import { Effect, Layer, Schema } from "effect";
+import { docsClientLayer } from "./docs-client";
 import { Button } from "./fluid/components/button";
 
 export const ComposeTemplate = Schema.Literals(["contract", "report", "receipt"]);
@@ -93,11 +94,6 @@ const examples = {
       ]),
     ),
 };
-
-export const previewClientLayer = () =>
-  localClientLayer(
-    () => new Worker(new URL("./compose-worker.ts", import.meta.url), { type: "module" }),
-  );
 
 const Composing = Schema.TaggedStruct("composing", { template: ComposeTemplate });
 const Composed = Schema.TaggedStruct("composed", {
@@ -274,11 +270,10 @@ export const ComposePreview = Component.provide(
   ComposePreviewView,
   Layer.mergeAll(ComposeTemplatePdf.layer, ReleasePreviewDocument.layer).pipe(
     // [allow-provide: docs demo component assembly]
-    Layer.provideMerge(previewClientLayer()),
+    Layer.provideMerge(docsClientLayer),
   ),
   {
     onFailure: () => ComposePreviewMessage.FailedStartPreviewWorker(),
-    local: true,
     server: false,
   },
 );

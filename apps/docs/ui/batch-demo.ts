@@ -12,7 +12,8 @@ import {
 } from "@signature-kit/engine/rpc";
 import type { BatchSnapshot } from "@signature-kit/engine/rpc";
 import { Effect, Layer, Redacted, Schema, Stream } from "effect";
-import { exampleContract, previewClientLayer } from "./compose-preview";
+import { exampleContract } from "./compose-preview";
+import { docsClientLayer } from "./docs-client";
 import { Button } from "./fluid/components/button";
 import { Checkbox } from "./fluid/components/checkbox";
 import { Field, FieldLabel } from "./fluid/components/field";
@@ -456,11 +457,10 @@ export const BatchDemo = Component.provide(
   BatchDemoView,
   Layer.mergeAll(PrepareContractBatch.layer, SignContractBatch.layer, DownloadSignedPdf.layer).pipe(
     // [allow-provide: docs demo component assembly]
-    Layer.provideMerge(previewClientLayer()),
+    Layer.provideMerge(docsClientLayer),
   ),
   {
     onFailure: () => BatchDemoMessage.FailedStartBatchWorker(),
-    local: true,
     server: false,
   },
 );

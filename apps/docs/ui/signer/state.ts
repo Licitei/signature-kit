@@ -256,6 +256,7 @@ export const SignerMessage = UiSchema.TaggedEnum({
   RequestedCancel: {},
   PreparedBatch: { batchId: Schema.String, items: Schema.Array(BatchItemUpdate) },
   FailedBatch: { reason: Schema.String },
+  FailedStartSigner: {},
   FinishedBatch: { outcomes: Schema.Array(BatchOutcome), failed: Schema.Boolean },
   RequestedRetry: {},
   RequestedDownloadAll: {},

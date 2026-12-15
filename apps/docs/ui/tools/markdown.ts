@@ -213,5 +213,5 @@ export const MarkdownTool = Component.provide(
     // [allow-provide: docs tool component assembly]
     Layer.provide([PdfCoreExtractor.layer, ObjectUrls.layer]),
   ),
-  { onFailure: () => Message.EngineFailed(), server: false, local: true },
+  { onFailure: () => Message.EngineFailed(), server: false },
 );

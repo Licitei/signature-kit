@@ -1,5 +1,6 @@
 import { Command, Component, Mount } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { LocalError } from "@signature-kit/engine/rpc";
 import { Effect, Layer, Match, Redacted, Stream } from "effect";
 import { Accordion, toggleExpanded } from "../fluid/components/accordion";
 import { Badge } from "../fluid/components/badge";
@@ -13,6 +14,7 @@ import { icon } from "../icons";
 import type { IconName } from "../icons";
 import { cx } from "../styles";
 import { signing } from "../styles/signing";
+import { describeError } from "../tool-client";
 import {
   CancelBatch,
   DownloadSigned,
@@ -31,7 +33,7 @@ import {
   WatchBatch,
   signerCommandsLayer,
 } from "./commands";
-import { SignerEngine } from "./engine";
+import { SignerEngine, signerClientLayer } from "./engine";
 import {
   SignerMessage,
   SignerModel,
@@ -1365,6 +1367,10 @@ const SignerNoDeps = SignerDef.make({
           }),
       }).run(WatchBatch.make({ batchId, round, group: $.model.signedGroup ?? `signed-${round}` }));
     },
+    FailedStartSigner: ($) =>
+      $.evolve({
+        status: failure(describeError(new LocalError({ code: "workerUnavailable" }))),
+      }),
     FailedBatch: ($, { reason }) =>
       $.evolve({ phase: "editing", status: failure(reason) }).run(
         track("pdf_signer_sign_completed", {
@@ -1445,7 +1451,9 @@ const SignerNoDeps = SignerDef.make({
 
 export const Signer = Component.provide(
   SignerNoDeps,
-  // effect-boundary: each signer instance owns its worker and object URLs [allow-provide: signer instance layer]
-  signerCommandsLayer.pipe(Layer.provideMerge(SignerEngine.layer)),
-  { local: true, server: false },
+  signerCommandsLayer.pipe(
+    // [allow-provide: each signer instance owns its signing workers and object URLs]
+    Layer.provideMerge(Layer.provideMerge(SignerEngine.layer, signerClientLayer)),
+  ),
+  { onFailure: () => SignerMessage.FailedStartSigner(), local: true, server: false },
 );
