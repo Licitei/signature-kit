@@ -4,10 +4,10 @@ const channel = new BroadcastChannel(self.name);
 channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
   if (typeof data !== "number") return;
   channel.postMessage("busy");
-  const until = performance.now() + data;
-  let spins = 0;
-  while (performance.now() < until) spins += 1;
-  channel.postMessage(spins);
+  const started = performance.now();
+  const until = started + data;
+  while (performance.now() < until);
+  channel.postMessage(performance.now() - started);
 });
 
 self.addEventListener("message", (event: MessageEvent<unknown>) => {

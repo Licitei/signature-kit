@@ -91,6 +91,15 @@ const paint = (list: PdfCoreDisplayList): Promise<ImageData> =>
     }).pipe(Effect.scoped),
   );
 
+const range = (start: number, end: number, step = 1): ReadonlyArray<number> =>
+  Array.from(
+    { length: Math.max(0, Math.ceil((end - start) / step)) },
+    (_, index) => start + index * step,
+  );
+
+const NEIGHBOR_OFFSETS = [-1, 0, 1];
+const RGB_CHANNELS = [0, 1, 2];
+
 const isInk = (data: Uint8ClampedArray, at: number): boolean =>
   (data[at] ?? 255) < INK || (data[at + 1] ?? 255) < INK || (data[at + 2] ?? 255) < INK;
 
@@ -102,50 +111,51 @@ const pixelDistance = (
   y: number,
   width: number,
   height: number,
-): number => {
-  let best = 255;
-  for (let dy = -1; dy <= 1; dy += 1) {
-    for (let dx = -1; dx <= 1; dx += 1) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-      const other = (ny * target.width + nx) * 4;
-      let worst = 0;
-      for (let channel = 0; channel < 3; channel += 1) {
-        worst = Math.max(
-          worst,
-          Math.abs((source.data[at + channel] ?? 0) - (target.data[other + channel] ?? 0)),
+): number =>
+  NEIGHBOR_OFFSETS.reduce(
+    (best, dy) =>
+      NEIGHBOR_OFFSETS.reduce((rowBest, dx) => {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) return rowBest;
+        const other = (ny * target.width + nx) * 4;
+        const worst = RGB_CHANNELS.reduce(
+          (channelWorst, channel) =>
+            Math.max(
+              channelWorst,
+              Math.abs((source.data[at + channel] ?? 0) - (target.data[other + channel] ?? 0)),
+            ),
+          0,
         );
-      }
-      best = Math.min(best, worst);
-    }
-  }
-  return best;
-};
+        return Math.min(rowBest, worst);
+      }, best),
+    255,
+  );
 
 const compare = (ours: ImageData, reference: ImageData) => {
   const width = Math.min(ours.width, reference.width);
   const height = Math.min(ours.height, reference.height);
-  let ink = 0;
-  let referenceInk = 0;
-  let total = 0;
-  let divergent = 0;
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
+  const samples: Array<{ readonly referenceHasInk: boolean; readonly distance: number }> = [];
+  const columns = range(0, width);
+  for (const y of range(0, height)) {
+    for (const x of columns) {
       const left = (y * ours.width + x) * 4;
       const right = (y * reference.width + x) * 4;
       const referenceHasInk = isInk(reference.data, right);
-      if (referenceHasInk) referenceInk += 1;
       if (!referenceHasInk && !isInk(ours.data, left)) continue;
-      ink += 1;
-      const distance = Math.max(
-        pixelDistance(ours, left, reference, x, y, width, height),
-        pixelDistance(reference, right, ours, x, y, width, height),
-      );
-      total += distance;
-      if (distance > DIVERGENCE_THRESHOLD) divergent += 1;
+      samples.push({
+        referenceHasInk,
+        distance: Math.max(
+          pixelDistance(ours, left, reference, x, y, width, height),
+          pixelDistance(reference, right, ours, x, y, width, height),
+        ),
+      });
     }
   }
+  const ink = samples.length;
+  const referenceInk = samples.filter((sample) => sample.referenceHasInk).length;
+  const total = samples.reduce((sum, sample) => sum + sample.distance, 0);
+  const divergent = samples.filter((sample) => sample.distance > DIVERGENCE_THRESHOLD).length;
   return {
     ink,
     referenceInk,
@@ -176,16 +186,16 @@ const singlePage = (
       `<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode /Length ${image.bytes.length} >>\nstream\n${"X".repeat(image.bytes.length)}\nendstream`,
     );
   }
-  let pdf = "%PDF-1.7\n";
-  const offsets: Array<number> = [];
-  objects.forEach((body, index) => {
-    offsets.push(pdf.length);
-    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  pdf += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const header = "%PDF-1.7\n";
+  const chunks = objects.map((body, index) => `${index + 1} 0 obj\n${body}\nendobj\n`);
+  const offsets = chunks.map((_, index) => header.length + chunks.slice(0, index).join("").length);
+  const prefix = header + chunks.join("");
+  const xref = prefix.length;
+  const pdf =
+    prefix +
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+    offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("") +
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   const encoded = new TextEncoder().encode(pdf);
   if (image !== undefined) encoded.set(image.bytes, pdf.indexOf("stream\nXXXXX") + 7);
   return encoded;
@@ -225,7 +235,7 @@ describe("pdf-core page rendering", () => {
       const tolerance = path.startsWith("../../../crates/pdf/tests/fixtures/pdf/render/")
         ? TOLERANCES.exact
         : TOLERANCES.substitutedFonts;
-      let inked = 0;
+      const inkedPages: Array<number> = [];
       for (const list of lists) {
         const ours = await paint(list);
         const expected = await referencePixels(reference, list.pageIndex);
@@ -237,7 +247,7 @@ describe("pdf-core page rendering", () => {
         expect(score.mean, label).toBeLessThan(tolerance.mean);
         expect(score.divergent, label).toBeLessThan(tolerance.divergent);
         if (score.referenceInk >= MIN_REFERENCE_INK) {
-          inked += 1;
+          inkedPages.push(list.pageIndex);
           const blank = new ImageData(ours.width, ours.height);
           blank.data.fill(255);
           expect(
@@ -246,7 +256,7 @@ describe("pdf-core page rendering", () => {
           ).toBe(false);
         }
       }
-      expect(inked, `${path} has no page with ink`).toBeGreaterThan(0);
+      expect(inkedPages.length, `${path} has no page with ink`).toBeGreaterThan(0);
     }, 120_000);
   }
 
@@ -263,7 +273,7 @@ describe("pdf-core page rendering", () => {
     context.fillRect(0, 0, width, height);
     context.fillStyle = "#142a48";
     context.font = "28px sans-serif";
-    for (let y = 30; y < height; y += 36) {
+    for (const y of range(30, height, 36)) {
       context.fillText("SignatureKit JPEG image", 12, y);
     }
     const jpeg = await canvas.convertToBlob({ type: "image/jpeg", quality: 1 });
@@ -312,16 +322,11 @@ describe("pdf-core page rendering", () => {
     const [list] = await renderList(await fetchBytes(url));
     if (list === undefined) return expect.fail("missing display list");
     const pixels = await paint(list);
-    let midtones = 0;
-    let inside = 0;
-    for (let y = 10; y < 190; y += 1) {
-      for (let x = 10; x < 190; x += 1) {
-        const value = pixels.data[(y * pixels.width + x) * 4] ?? 0;
-        inside += 1;
-        if (value > 32 && value < 223) midtones += 1;
-      }
-    }
-    expect(midtones / inside).toBeLessThan(0.02);
+    const values = range(10, 190).flatMap((y) =>
+      range(10, 190).map((x) => pixels.data[(y * pixels.width + x) * 4] ?? 0),
+    );
+    const midtones = values.filter((value) => value > 32 && value < 223).length;
+    expect(midtones / values.length).toBeLessThan(0.02);
   }, 30_000);
 
   it("releases decoded images when the paint scope closes", async () => {
@@ -432,10 +437,10 @@ describe("pdf-core page rendering", () => {
     );
     expect(firstPass.length).toBeGreaterThanOrEqual(3);
     expect(secondPass).toHaveLength(firstPass.length);
-    for (let index = 0; index < firstPass.length; index += 1) {
-      expect(secondPass[index]).toBe(firstPass[index]);
-      expect(firstPass[index]?.width).toBe(0);
-      expect(firstPass[index]?.height).toBe(0);
+    for (const [index, image] of firstPass.entries()) {
+      expect(secondPass[index]).toBe(image);
+      expect(image.width).toBe(0);
+      expect(image.height).toBe(0);
     }
     expect(stats.misses).toBe(firstPass.length);
     expect(stats.hits).toBe(firstPass.length);

@@ -34,27 +34,26 @@ function difference(reference: ImageData, rendered: ImageData) {
   const { width, height, data: expected } = reference;
   const { data: actual } = rendered;
   const stride = width * 4;
-  let differences = 0;
-  let ink = 0;
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
-      const offset = y * stride + x * 4;
-      const left = expected[offset] ?? 255;
-      const right = actual[offset] ?? 255;
-      if (Math.min(left, right) >= 240) continue;
-      ink++;
-      const value = (data: Uint8ClampedArray<ArrayBuffer>) =>
-        ((data[offset - stride] ?? 255) +
-          (data[offset + stride] ?? 255) +
-          (data[offset - 4] ?? 255) +
-          (data[offset + 4] ?? 255) +
-          2 * (data[offset] ?? 255)) /
-        6;
-      if (Math.abs(value(expected) - value(actual)) > 48) differences++;
-    }
-  }
-  expect(ink).toBeGreaterThan(10000);
-  return differences / ink;
+  const interior = (length: number) =>
+    Array.from({ length: Math.max(0, length - 2) }, (_, index) => index + 1);
+  const columns = interior(width);
+  const inkOffsets = interior(height).flatMap((y) =>
+    columns
+      .map((x) => y * stride + x * 4)
+      .filter((offset) => Math.min(expected[offset] ?? 255, actual[offset] ?? 255) < 240),
+  );
+  const value = (data: Uint8ClampedArray<ArrayBuffer>, offset: number) =>
+    ((data[offset - stride] ?? 255) +
+      (data[offset + stride] ?? 255) +
+      (data[offset - 4] ?? 255) +
+      (data[offset + 4] ?? 255) +
+      2 * (data[offset] ?? 255)) /
+    6;
+  const differences = inkOffsets.filter(
+    (offset) => Math.abs(value(expected, offset) - value(actual, offset)) > 48,
+  ).length;
+  expect(inkOffsets.length).toBeGreaterThan(10000);
+  return differences / inkOffsets.length;
 }
 
 it("registers revisions offline and matches the Poppler rasters", async () => {

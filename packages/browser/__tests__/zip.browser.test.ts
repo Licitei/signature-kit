@@ -15,21 +15,19 @@ const createToolsWorker = () =>
 const base64 = (bytes: Uint8Array) =>
   btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
 
-const crc32Table = Array.from({ length: 256 }, (_, index) => {
-  let value = index;
-  for (let bit = 0; bit < 8; bit += 1) {
-    value = (value & 1) !== 0 ? 0xedb8_8320 ^ (value >>> 1) : value >>> 1;
-  }
-  return value >>> 0;
-});
+const crc32Table = Array.from(
+  { length: 256 },
+  (_, index) =>
+    Array.from({ length: 8 }).reduce<number>(
+      (value) => ((value & 1) !== 0 ? 0xedb8_8320 ^ (value >>> 1) : value >>> 1),
+      index,
+    ) >>> 0,
+);
 
-const crc32 = (bytes: Uint8Array): number => {
-  let crc = 0xffff_ffff;
-  for (const byte of bytes) {
-    crc = (crc32Table[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffff_ffff) >>> 0;
-};
+const crc32 = (bytes: Uint8Array): number =>
+  (bytes.reduce((crc, byte) => (crc32Table[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8), 0xffff_ffff) ^
+    0xffff_ffff) >>>
+  0;
 
 const rawStoredZip = (rawName: string, data: Uint8Array): Uint8Array => {
   const nameBytes = new TextEncoder().encode(rawName);

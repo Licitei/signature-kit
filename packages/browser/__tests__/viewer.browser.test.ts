@@ -50,23 +50,21 @@ const renderOracle = async (
 const parity = (actual: ImageData, expected: ImageData) => {
   expect(actual.width).toBe(expected.width);
   expect(actual.height).toBe(expected.height);
-  let ink = 0;
-  let divergent = 0;
-  for (let at = 0; at < actual.data.length; at += 4) {
+  const inkPixels = Array.from({ length: actual.data.length / 4 }, (_, pixel) => {
+    const at = pixel * 4;
     const left = [actual.data[at] ?? 255, actual.data[at + 1] ?? 255, actual.data[at + 2] ?? 255];
     const right = [
       expected.data[at] ?? 255,
       expected.data[at + 1] ?? 255,
       expected.data[at + 2] ?? 255,
     ];
-    if (Math.min(...left, ...right) >= 245) continue;
-    ink += 1;
-    if (left.some((channel, index) => Math.abs(channel - (right[index] ?? 255)) > 64)) {
-      divergent += 1;
-    }
-  }
-  expect(ink).toBeGreaterThan(0);
-  return divergent / ink;
+    return { left, right };
+  }).filter(({ left, right }) => Math.min(...left, ...right) < 245);
+  const divergent = inkPixels.filter(({ left, right }) =>
+    left.some((channel, index) => Math.abs(channel - (right[index] ?? 255)) > 64),
+  ).length;
+  expect(inkPixels.length).toBeGreaterThan(0);
+  return divergent / inkPixels.length;
 };
 
 const pixelAt = (image: ImageData, x: number, y: number) => {
@@ -164,7 +162,10 @@ it("matches the pdf.js oracle at two zooms while the local viewer is offline", a
             expect(inspection.pageCount).toBe(reference.length);
             for (const scale of [1, 2]) {
               const rotation = scale === 1 ? 0 : 90;
-              for (let pageIndex = 0; pageIndex < inspection.pageCount; pageIndex += 1) {
+              for (const pageIndex of Array.from(
+                { length: inspection.pageCount },
+                (_, index) => index,
+              )) {
                 const viewport = yield* paintPage(canvas, { handle, pageIndex, scale, rotation });
                 const actual = pixels(canvas);
                 const expectedPage = reference[pageIndex] ?? expect.fail("Missing oracle page");

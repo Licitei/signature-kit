@@ -118,10 +118,16 @@ const project = (
   return { x, y, width: right - x, height: bottom - y };
 };
 
-let measurement: CanvasRenderingContext2D | null | undefined;
+const measurementContexts = new WeakMap<Document, CanvasRenderingContext2D | null>();
+const measurementContext = (): CanvasRenderingContext2D | null | undefined => {
+  if (typeof document === "undefined") return undefined;
+  if (!measurementContexts.has(document))
+    measurementContexts.set(document, document.createElement("canvas").getContext("2d"));
+  return measurementContexts.get(document);
+};
+
 const measureFont = (run: Run, height: number) => {
-  if (measurement === undefined && typeof document !== "undefined")
-    measurement = document.createElement("canvas").getContext("2d");
+  const measurement = measurementContext();
   const font =
     ((run.style & 2) !== 0 ? "italic " : "") +
     ((run.style & 1) !== 0 ? "bold " : "") +
@@ -146,6 +152,45 @@ const subRun = (run: Run, from: number, to: number, zoom: number): Rectangle => 
 
 const fold = (text: string) => text.normalize("NFD").replaceAll(/\p{M}/gu, "");
 
+type TextSpan = { readonly start: number; end: number; readonly run: Run };
+
+const joinSeparator = (previous: TextSpan, joined: string, rect: Rectangle, text: string) => {
+  const prior = previous.run.rect;
+  const height = Math.min(prior[3] - prior[1], rect[3] - rect[1]);
+  const newLine = Math.min(prior[3], rect[3]) - Math.max(prior[1], rect[1]) < height / 2;
+  if (newLine && /\p{L}[-\u00ad\u2010]$/u.test(joined) && /^\p{L}/u.test(text)) {
+    previous.end -= 1;
+    return joined.slice(0, -1);
+  }
+  return newLine || rect[0] - prior[2] > height * 0.15 ? joined + " " : joined;
+};
+
+const foldedOffsets = (original: string): number[] => {
+  const offsets = [0];
+  Array.from(original).reduce((end, character) => {
+    const next = end + character.length;
+    const length = fold(character).length;
+    if (length === 0) offsets[offsets.length - 1] = next;
+    offsets.push(...Array.from({ length }, () => next));
+    return next;
+  }, 0);
+  return offsets;
+};
+
+const lowerBound = <A>(
+  items: ReadonlyArray<A>,
+  isAfter: (item: A) => boolean,
+  low = 0,
+  high = items.length,
+): number => {
+  if (low >= high) return low;
+  const middle = (low + high) >>> 1;
+  const item = items[middle];
+  return item !== undefined && isAfter(item)
+    ? lowerBound(items, isAfter, low, middle)
+    : lowerBound(items, isAfter, middle + 1, high);
+};
+
 export const findPageMatches = (
   page: Page,
   viewport: ViewerViewport,
@@ -159,50 +204,27 @@ export const findPageMatches = (
     caseInsensitive ? "giu" : "gu",
   );
   const geometry = pageGeometry(page, viewport);
-  const spans: Array<{ start: number; end: number; run: Run }> = [];
-  let original = "";
-  for (const run of page.runs) {
+  const spans: Array<TextSpan> = [];
+  const original = page.runs.reduce((joined, run) => {
     const { text, rect } = run;
-    if (text.length === 0 || intersect(rect, geometry.cropBox) === undefined) continue;
+    if (text.length === 0 || intersect(rect, geometry.cropBox) === undefined) return joined;
     const previous = spans.at(-1);
-    if (previous !== undefined && !/\s$/.test(original) && !/^\s/.test(text)) {
-      const prior = previous.run.rect;
-      const height = Math.min(prior[3] - prior[1], rect[3] - rect[1]);
-      const newLine = Math.min(prior[3], rect[3]) - Math.max(prior[1], rect[1]) < height / 2;
-      if (newLine && /\p{L}[-\u00ad\u2010]$/u.test(original) && /^\p{L}/u.test(text)) {
-        original = original.slice(0, -1);
-        previous.end--;
-      } else if (newLine || rect[0] - prior[2] > height * 0.15) original += " ";
-    }
-    const start = original.length;
-    original += text;
-    spans.push({ start, end: original.length, run });
-  }
-  const offsets: number[] = [0];
-  let content = original;
-  if (accentInsensitive) {
-    content = fold(original);
-    if (content.length !== original.length) {
-      let end = 0;
-      for (const character of original) {
-        end += character.length;
-        const length = fold(character).length;
-        if (length === 0) offsets[offsets.length - 1] = end;
-        for (let i = 0; i < length; i++) offsets.push(end);
-      }
-    }
-  }
-  const matches: PageMatch[] = [];
-  let first = 0;
-  for (const match of content.matchAll(pattern)) {
+    const separated =
+      previous === undefined || /\s$/.test(joined) || /^\s/.test(text)
+        ? joined
+        : joinSeparator(previous, joined, rect, text);
+    spans.push({ start: separated.length, end: separated.length + text.length, run });
+    return separated + text;
+  }, "");
+  const content = accentInsensitive ? fold(original) : original;
+  const offsets = content.length === original.length ? [0] : foldedOffsets(original);
+  return Array.from(content.matchAll(pattern), (match) => {
     const from = offsets[match.index] ?? match.index;
     const end = match.index + match[0].length;
     const to = offsets[end] ?? end;
-    const rects: ViewerRect[] = [];
-    while (first < spans.length && (spans[first]?.end ?? 0) <= from) first++;
-    for (let index = first; index < spans.length; index++) {
-      const span = spans[index];
-      if (span === undefined || span.start >= to) break;
+    const first = lowerBound(spans, (span) => span.end > from);
+    const last = lowerBound(spans, (span) => span.start >= to);
+    const rects = spans.slice(first, Math.max(first, last)).flatMap((span) => {
       const rect = intersect(
         subRun(
           span.run,
@@ -212,12 +234,12 @@ export const findPageMatches = (
         ),
         geometry.cropBox,
       );
-      if (rect !== undefined) rects.push(project(geometry, viewport, rect));
-    }
-    if (rects.length > 0)
-      matches.push({ index: matches.length, text: original.slice(from, to), rects });
-  }
-  return matches;
+      return rect === undefined ? [] : [project(geometry, viewport, rect)];
+    });
+    return { text: original.slice(from, to), rects };
+  })
+    .filter((match) => match.rects.length > 0)
+    .map((match, index) => ({ index, ...match }));
 };
 
 export const searchPage = (

@@ -7,13 +7,12 @@ import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { signingCorpus, signingOptions } from "../../../tooling/testing/pdf-signing-benchmark.js";
 
-const base64 = (bytes: Uint8Array) => {
-  let binary = "";
-  for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  }
-  return btoa(binary);
-};
+const base64 = (bytes: Uint8Array) =>
+  btoa(
+    Array.from({ length: Math.ceil(bytes.byteLength / 0x8000) }, (_, chunk) =>
+      String.fromCharCode(...bytes.subarray(chunk * 0x8000, (chunk + 1) * 0x8000)),
+    ).join(""),
+  );
 
 const createWorker = () =>
   new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });

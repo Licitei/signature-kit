@@ -622,20 +622,21 @@ export const packInt8WeightsToU32 = (
   inChannels: number,
 ): Uint32Array<ArrayBuffer> => {
   const kQuads = Math.ceil(inChannels / 4);
-  const out = new Uint32Array(new ArrayBuffer(outChannels * kQuads * 4));
-  for (let oc = 0; oc < outChannels; oc += 1) {
-    const srcRow = oc * inChannels;
-    const dstRow = oc * kQuads;
-    for (let q = 0; q < kQuads; q += 1) {
-      const base = q * 4;
-      const b0 = base < inChannels ? (weights[srcRow + base] ?? 0) & 0xff : 0;
-      const b1 = base + 1 < inChannels ? (weights[srcRow + base + 1] ?? 0) & 0xff : 0;
-      const b2 = base + 2 < inChannels ? (weights[srcRow + base + 2] ?? 0) & 0xff : 0;
-      const b3 = base + 3 < inChannels ? (weights[srcRow + base + 3] ?? 0) & 0xff : 0;
-      out[dstRow + q] = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
-    }
-  }
-  return out;
+  const byteAt = (srcRow: number, channel: number): number =>
+    channel < inChannels ? (weights[srcRow + channel] ?? 0) & 0xff : 0;
+  return new Uint32Array(
+    Array.from({ length: outChannels * kQuads }, (_, dstIdx) => {
+      const srcRow = Math.floor(dstIdx / kQuads) * inChannels;
+      const base = (dstIdx % kQuads) * 4;
+      return (
+        (byteAt(srcRow, base) |
+          (byteAt(srcRow, base + 1) << 8) |
+          (byteAt(srcRow, base + 2) << 16) |
+          (byteAt(srcRow, base + 3) << 24)) >>>
+        0
+      );
+    }),
+  );
 };
 
 export const ceilDivWorkgroup = (size: number, groupSize: number): number =>

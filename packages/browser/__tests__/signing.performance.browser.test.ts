@@ -349,14 +349,16 @@ const bootProbe = (url: string, kind: "visible" | "badge", pfx: Uint8Array, prew
         warmups: 0,
         samples: 1,
       };
-      let worker: Worker | undefined;
+      const workers: Array<Worker> = [];
       const started = performance.timeOrigin + performance.now();
       const client = yield* buildClient(
         localClientLayer(() => {
-          worker = new Worker(url, { type: "module" });
-          return worker;
+          const created = new Worker(url, { type: "module" });
+          workers.push(created);
+          return created;
         }),
       );
+      const worker = workers[0];
       if (worker === undefined) return yield* Effect.die("Cold boot worker was not created");
       const hello = performance.timeOrigin + performance.now();
       const boot = yield* snapshot(worker);
@@ -368,12 +370,11 @@ const bootProbe = (url: string, kind: "visible" | "badge", pfx: Uint8Array, prew
           password: Redacted.make("changeit"),
         }),
       );
-      let sha256 = "";
-      let clickToSignedMs = 0;
+      const checksums: Array<{ readonly sha256: string; readonly clickToSignedMs: number }> = [];
       const signed = yield* signOnce(fixture, session, false, (hash, exportedAt) => {
-        sha256 = hash;
-        clickToSignedMs = exportedAt - clickedAt;
+        checksums.push({ sha256: hash, clickToSignedMs: exportedAt - clickedAt });
       }).pipe(Effect.provideService(LocalClient, client));
+      const { sha256, clickToSignedMs } = checksums.at(-1) ?? { sha256: "", clickToSignedMs: 0 };
       const end = yield* snapshot(worker);
       const entry = boot.timeOrigin + boot.entryMs;
       return {
@@ -503,7 +504,11 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     const session = yield* openSession;
     const warm = yield* Effect.forEach(corpus, (fixture) =>
       Effect.gen(function* () {
-        for (let index = 0; index < fixture.warmups; index += 1) yield* signOnce(fixture, session);
+        yield* Effect.forEach(
+          Array.from({ length: fixture.warmups }),
+          () => signOnce(fixture, session),
+          { discard: true },
+        );
         const samples = yield* Effect.forEach(Array.from({ length: fixture.samples }), () =>
           signOnce(fixture, session),
         );
@@ -518,7 +523,7 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     const batchCounts = [50, 200];
     const batchTrials = perfTrials ?? 3;
     for (const count of batchCounts) batchRuns.set(count, []);
-    for (let trial = 0; trial < batchTrials; trial += 1) {
+    for (const trial of Array.from({ length: batchTrials }, (_, index) => index)) {
       const order = trial % 2 === 0 ? batchCounts : [...batchCounts].reverse();
       for (const count of order) {
         batchRuns

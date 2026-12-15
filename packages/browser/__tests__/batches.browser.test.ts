@@ -30,7 +30,7 @@ it("signs batches of 10 and 50 composed contracts while Chromium blocks network 
     for (const count of [10, 50]) {
       const trials = yield* Effect.forEach([1, 2, 3, 4, 5], () =>
         Effect.gen(function* () {
-          let pagePeakHeapBytes = yield* Effect.promise(() => commands.sampleBatchPageHeap());
+          const pageHeapSamples = [yield* Effect.promise(() => commands.sampleBatchPageHeap())];
           const started = performance.now();
           const reviewed = yield* prepareContracts(count, session);
           expect(reviewed.progress.signed).toBe(0);
@@ -47,11 +47,7 @@ it("signs batches of 10 and 50 composed contracts while Chromium blocks network 
                   if (began !== undefined) milliseconds.push(performance.now() - began);
                 }
                 const memory = pageMemory(performance);
-                if (Option.isSome(memory))
-                  pagePeakHeapBytes = Math.max(
-                    pagePeakHeapBytes,
-                    memory.value.memory.usedJSHeapSize,
-                  );
+                if (Option.isSome(memory)) pageHeapSamples.push(memory.value.memory.usedJSHeapSize);
               }).pipe(
                 Effect.andThen(
                   event._tag === "snapshot" ? Deferred.succeed(subscribed, undefined) : Effect.void,
@@ -66,10 +62,7 @@ it("signs batches of 10 and 50 composed contracts while Chromium blocks network 
           yield* Fiber.join(observing);
           const completed = yield* client.batchSnapshot(reviewed.batchId);
           const elapsedMs = performance.now() - started;
-          pagePeakHeapBytes = Math.max(
-            pagePeakHeapBytes,
-            yield* Effect.promise(() => commands.sampleBatchPageHeap()),
-          );
+          pageHeapSamples.push(yield* Effect.promise(() => commands.sampleBatchPageHeap()));
           expect(completed.progress.signed).toBe(count);
           expect(milliseconds).toHaveLength(count);
           const everySignedPdfVerifies = yield* Effect.forEach(completed.items, ({ receipt }) =>
@@ -84,7 +77,7 @@ it("signs batches of 10 and 50 composed contracts while Chromium blocks network 
           return {
             elapsedMs,
             milliseconds,
-            pagePeakHeapBytes,
+            pagePeakHeapBytes: pageHeapSamples.reduce((peak, bytes) => Math.max(peak, bytes)),
             peakBytes: completed.progress.peakBytes,
           };
         }),

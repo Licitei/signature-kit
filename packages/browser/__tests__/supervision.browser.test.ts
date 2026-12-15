@@ -45,14 +45,17 @@ const block = (name: string, milliseconds: number) => {
 it("keeps a busy tools worker and its open handles when its calls are interrupted", async () => {
   const name = crypto.randomUUID();
   const lifecycle: string[] = [];
-  let starts = 0;
+  const workers: Array<Worker> = [];
   await using runtime = ManagedRuntime.make(
     observed(
-      localClientLayer(() =>
-        starts++ === 0
-          ? new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name })
-          : tools(),
-      ),
+      localClientLayer(() => {
+        const worker =
+          workers.length === 0
+            ? new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name })
+            : tools();
+        workers.push(worker);
+        return worker;
+      }),
       { lifecycle: ({ type }) => lifecycle.push(type) },
     ),
   );
@@ -79,7 +82,7 @@ it("keeps a busy tools worker and its open handles when its calls are interrupte
   await new Promise((resolve) => setTimeout(resolve, 2500));
   expect((await runtime.runPromise(client.inspectPdf(revision.handle))).pageCount).toBe(2);
   expect(await runtime.runPromise(client.instanceId)).toBe(id);
-  expect(starts).toBe(1);
+  expect(workers).toHaveLength(1);
   expect(lifecycle).not.toContain("worker.crashed");
   await runtime.runPromise(client.releaseDocument(revision.handle));
 }, 20000);
@@ -148,11 +151,13 @@ const isHandle = (value: unknown): value is string =>
 const isBitmap = (value: unknown): value is ImageBitmap => value instanceof ImageBitmap;
 
 it("releases documents and bitmaps whose response arrives as the caller is interrupted", async () => {
-  let armed: ((data: unknown) => void) | undefined;
+  const responseListeners = new Set<(data: unknown) => void>();
   await using runtime = ManagedRuntime.make(
     localClientLayer(() => {
       const worker = tools();
-      worker.addEventListener("message", ({ data }: MessageEvent<unknown>) => armed?.(data));
+      worker.addEventListener("message", ({ data }: MessageEvent<unknown>) =>
+        responseListeners.forEach((listener) => listener(data)),
+      );
       return worker;
     }),
   );
@@ -162,18 +167,19 @@ it("releases documents and bitmaps whose response arrives as the caller is inter
     effect: Effect.Effect<A, E, LocalClient>,
   ) => {
     const controller = new AbortController();
-    let found: B | undefined;
-    armed = (data) => {
+    const found: Array<B> = [];
+    const onResponse = (data: unknown) => {
       const value = findIn(data, match);
       if (value === undefined) return;
-      armed = undefined;
-      found = value;
+      responseListeners.delete(onResponse);
+      found.push(value);
       controller.abort();
     };
+    responseListeners.add(onResponse);
     const exit = await runtime.runPromiseExit(effect, { signal: controller.signal });
-    armed = undefined;
+    responseListeners.delete(onResponse);
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
-    return found ?? expect.fail("No matching worker response");
+    return found[0] ?? expect.fail("No matching worker response");
   };
   const unknownHandle = async (handle: string) => {
     await expect
@@ -214,15 +220,20 @@ it("releases documents and bitmaps whose response arrives as the caller is inter
 }, 20000);
 
 it("releases handles from replaced workers as no-ops and reopens viewer sources", async () => {
-  let crashing: Worker | undefined;
   const crash = () => {
-    crashing = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
+    const crashing = new Worker(new URL("./crash-worker.ts", import.meta.url), {
+      type: "module",
+    });
     crashing.addEventListener("error", (error) => error.preventDefault());
     return crashing;
   };
-  let starts = 0;
+  const workers: Array<Worker> = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(() => (starts++ === 0 ? crash() : tools())),
+    localClientLayer(() => {
+      const worker = workers.length === 0 ? crash() : tools();
+      workers.push(worker);
+      return worker;
+    }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const id = await runtime.runPromise(client.instanceId);
@@ -231,7 +242,7 @@ it("releases handles from replaced workers as no-ops and reopens viewer sources"
   const viewer = await owner.run(createViewerController({ source: createPages(2) }));
   await owner.run(viewer.open);
   expect(await owner.run(viewer.state)).toMatchObject({ status: "ready", pageCount: 2 });
-  crashing?.postMessage("crash");
+  workers[0]?.postMessage("crash");
   await expect.poll(() => runtime.runPromise(client.instanceId), { timeout: 8000 }).not.toBe(id);
   await runtime.runPromise(client.releaseDocument(revision.handle));
   await runtime.runPromise(client.releaseDocument(revision.handle));
@@ -245,7 +256,7 @@ it("releases handles from replaced workers as no-ops and reopens viewer sources"
   expect(host.querySelector("canvas")).toBeTruthy();
   await owner.close();
   expect(host.childElementCount).toBe(0);
-  expect(starts).toBe(2);
+  expect(workers).toHaveLength(2);
 }, 20000);
 
 it("keeps an idle tools worker alive while documents are open and evicts it once released", async () => {
@@ -281,7 +292,7 @@ it("keeps open documents across executor pauses longer than the idle timeout", a
   const revision = await runtime.runPromise(
     client.openDocument(createPages(1)).pipe(Effect.tap(() => Effect.sync(pause))),
   );
-  for (let round = 0; round < 12; round++) {
+  for (const round of Array.from({ length: 12 }, (_, index) => index)) {
     await new Promise((resolve) => setTimeout(resolve, round * 10));
     pause();
   }
@@ -294,13 +305,20 @@ it("keeps open documents across executor pauses longer than the idle timeout", a
 }, 15000);
 
 it("spawns a fresh worker after a worker that never completes its handshake", async () => {
-  let starts = 0;
+  const workers: Array<Worker> = [];
   const silentWorker = URL.createObjectURL(new Blob([""], { type: "text/javascript" }));
   onTestFinished(() => URL.revokeObjectURL(silentWorker));
   await using runtime = ManagedRuntime.make(
-    localClientLayer(() => (starts++ === 0 ? new Worker(silentWorker) : tools()), {
-      timeouts: { control: Duration.millis(1500) },
-    }),
+    localClientLayer(
+      () => {
+        const worker = workers.length === 0 ? new Worker(silentWorker) : tools();
+        workers.push(worker);
+        return worker;
+      },
+      {
+        timeouts: { control: Duration.millis(1500) },
+      },
+    ),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   await expect(runtime.runPromise(client.instanceId)).rejects.toMatchObject({
@@ -312,25 +330,27 @@ it("spawns a fresh worker after a worker that never completes its handshake", as
   expect(
     await runtime.runPromise(client.parseCsv(new TextEncoder().encode("a,b\n1,2\n"))),
   ).toBeTruthy();
-  expect(starts).toBe(2);
+  expect(workers).toHaveLength(2);
 }, 15000);
 
 it("fails calls queued behind a crash instead of sending them to the replacement worker", async () => {
   const name = crypto.randomUUID();
-  let first: Worker | undefined;
-  let starts = 0;
+  const workers: Array<Worker> = [];
   await using runtime = ManagedRuntime.make(
     localClientLayer(() => {
-      if (starts++ > 0) return tools();
-      first = new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name });
-      first.addEventListener("error", (error) => error.preventDefault());
-      return first;
+      const worker =
+        workers.length > 0
+          ? tools()
+          : new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name });
+      if (workers.length === 0) worker.addEventListener("error", (error) => error.preventDefault());
+      workers.push(worker);
+      return worker;
     }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const id = await runtime.runPromise(client.instanceId);
   await block(name, 800);
-  first?.postMessage("crash");
+  workers[0]?.postMessage("crash");
   const opens = Array.from({ length: 20 }, () =>
     runtime.runPromiseExit(client.openDocument(createPages(1))),
   );
@@ -348,7 +368,7 @@ it("fails calls queued behind a crash instead of sending them to the replacement
     });
     await runtime.runPromise(client.releaseDocument(revision.handle));
   }
-  expect(starts).toBe(2);
+  expect(workers).toHaveLength(2);
 }, 20000);
 
 it("keeps revisions returned by tools open after their source is released", async () => {
@@ -381,21 +401,22 @@ it("keeps revisions returned by tools open after their source is released", asyn
 
 it("rejects handles from a crashed worker locally without dispatching them", async () => {
   const name = crypto.randomUUID();
-  let first: Worker | undefined;
-  let starts = 0;
+  const workers: Array<Worker> = [];
   await using runtime = ManagedRuntime.make(
     localClientLayer(() => {
-      if (starts++ > 0)
-        return new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name });
-      first = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
-      first.addEventListener("error", (error) => error.preventDefault());
-      return first;
+      const worker =
+        workers.length > 0
+          ? new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name })
+          : new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
+      if (workers.length === 0) worker.addEventListener("error", (error) => error.preventDefault());
+      workers.push(worker);
+      return worker;
     }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const id = await runtime.runPromise(client.instanceId);
   const revision = await runtime.runPromise(client.openDocument(createPages(1)));
-  first?.postMessage("crash");
+  workers[0]?.postMessage("crash");
   await expect.poll(() => runtime.runPromise(client.instanceId), { timeout: 8000 }).not.toBe(id);
   await block(name, 3000);
   const started = performance.now();
@@ -409,12 +430,13 @@ it("rejects handles from a crashed worker locally without dispatching them", asy
 
 it("reports a worker factory that throws after idle eviction as workerUnavailable", async () => {
   const lifecycle: string[] = [];
-  let starts = 0;
+  const attempts: Array<number> = [];
   await using runtime = ManagedRuntime.make(
     observed(
       localClientLayer(
         () => {
-          if (starts++ === 1) throw new Error("factory failed");
+          attempts.push(attempts.length);
+          if (attempts.length === 2) throw new Error("factory failed");
           return tools();
         },
         { idleTimeoutMs: 100 },
@@ -430,20 +452,23 @@ it("reports a worker factory that throws after idle eviction as workerUnavailabl
     workerReason: "WorkerSpawnError",
   });
   expect(await runtime.runPromise(client.instanceId)).not.toBe(id);
-  expect(starts).toBe(3);
+  expect(attempts).toHaveLength(3);
 }, 15000);
 
 it("retries thumbnails after a failed open and serves keyed sources with interruption", async () => {
-  let failed: Worker | undefined;
-  let starts = 0;
+  const workers: Array<Worker> = [];
   await using runtime = ManagedRuntime.make(
     SignatureKit.layer({
-      workers: () => (starts++ === 0 ? (failed = tools()) : tools()),
+      workers: () => {
+        const worker = tools();
+        workers.push(worker);
+        return worker;
+      },
       timeouts: { heavy: Duration.seconds(1) },
     }),
   );
   await runtime.runPromise(LocalClient.use((client) => client.instanceId));
-  failed?.terminate();
+  workers[0]?.terminate();
   await using owner = scoped(runtime);
   const single = await owner.run(createThumbnailCache({ source: createPages(1) }));
   await expect(lease(runtime, single.acquire(0))).rejects.toMatchObject({
@@ -452,7 +477,7 @@ it("retries thumbnails after a failed open and serves keyed sources with interru
   const recovered = await lease(runtime, single.acquire(0));
   expect([recovered.width, recovered.height]).toEqual([30, 45]);
   await recovered.release();
-  expect(starts).toBe(2);
+  expect(workers).toHaveLength(2);
   const cache = await owner.run(createThumbnailCache());
   await expect(lease(runtime, cache.acquire(0))).rejects.toMatchObject({
     code: "operationUnavailable",

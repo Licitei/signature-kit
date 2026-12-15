@@ -12,6 +12,7 @@ import {
   Exit,
   FiberHandle,
   Layer,
+  MutableRef,
   Option,
   Redacted,
   Ref,
@@ -359,21 +360,20 @@ const supervise = Effect.fn(function* (
   const expire = (generation: number) =>
     ScopedCache.invalidateWhen(sessions, lane, (session) => session.generation === generation);
   const transport = (generation: number) => {
-    let worker: Worker | undefined;
-    let started = false;
+    const worker = MutableRef.make<Worker | undefined>(undefined);
+    const started = MutableRef.make(false);
     const open = () => {
       notify("worker.starting");
       const created = createWorker();
       created.addEventListener("messageerror", () =>
         created.dispatchEvent(new ErrorEvent("error", { message: "messageerror" })),
       );
-      worker = created;
+      MutableRef.set(worker, created);
       return created;
     };
     const ended = (exit: Exit.Exit<unknown, unknown>): Effect.Effect<void> =>
       Effect.gen(function* () {
-        worker?.terminate();
-        worker = undefined;
+        MutableRef.getAndSet(worker, undefined)?.terminate();
         yield* Ref.update(
           current,
           Option.filter((session) => session.generation !== generation),
@@ -409,8 +409,7 @@ const supervise = Effect.fn(function* (
                   runOptions?: { readonly onSpawn?: Effect.Effect<void> | undefined },
                 ) =>
                   Effect.suspend(() => {
-                    if (started) return Effect.never;
-                    started = true;
+                    if (!MutableRef.compareAndSet(started, false, true)) return Effect.never;
                     return backing
                       .run(handler, runOptions)
                       .pipe(Effect.onExit((exit) => ended(exit)));
@@ -422,7 +421,7 @@ const supervise = Effect.fn(function* (
     ).pipe(Layer.provide(BrowserWorker.layerPlatform));
     return Layer.mergeAll(
       platform,
-      EffectWorker.layerSpawner(() => worker ?? open()),
+      EffectWorker.layerSpawner(() => MutableRef.get(worker) ?? open()),
     );
   };
   const sessions: ScopedCache.ScopedCache<Lane, Session, LocalError> = yield* ScopedCache.makeWith<
