@@ -11,6 +11,7 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
 
 ## Effect-native architecture
 
+- How to write these rules in Effect 4: [the Effect style guide](docs/effect-style.md).
 - Public APIs return typed `Effect.Effect` values from `effect`.
 - Recoverable technical faults stay in the typed Effect error channel.
 - Mandatory invariants hard-fail with Effect defects or schema decode failures.
