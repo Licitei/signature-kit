@@ -2,7 +2,16 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, layer } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
 import { Digest } from "effect/crypto";
-import { compose, Document, Page, Paragraph } from "../../dist/compose.js";
+import {
+  ComposeAttachment,
+  compose,
+  ComposeRuntime,
+  Document,
+  Page,
+  Paragraph,
+  Stack,
+} from "../../dist/compose.js";
+import type { ComposeNode } from "../../dist/compose.js";
 import { PdfComposeDocumentInputSchema } from "../../dist/contracts/rpc.js";
 import { PdfPrepareOptionsSchema } from "../../dist/contracts/signing.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
@@ -12,13 +21,14 @@ import { Wire } from "../../src/composition/wire.js";
 
 const testLayer = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
 const document = Document(Page([Paragraph("Contrato de prestação de serviços.")]));
+const attachment = (bytes: Uint8Array, index = 0) => ({
+  name: `anexo-${index}.bin`,
+  bytes,
+  mediaType: "application/octet-stream",
+});
 const oversized = (count: number) => {
   const bytes = new Uint8Array(Math.ceil(composeLimits.requestBytes / count) + 1);
-  return Array.from({ length: count }, (_, index) => ({
-    name: `anexo-${index}.bin`,
-    bytes,
-    mediaType: "application/octet-stream",
-  }));
+  return Array.from({ length: count }, (_, index) => attachment(bytes, index));
 };
 
 layer(testLayer)("composition contracts", (it) => {
@@ -30,27 +40,55 @@ layer(testLayer)("composition contracts", (it) => {
     }),
   );
 
-  it.effect("rejects oversized attachments before the encoder materializes them", () =>
+  it.effect("accounts the whole request before copying attachment bytes", () =>
     Effect.gen(function* () {
+      const bytes = new Uint8Array(composeLimits.requestBytes - 64);
+      const before = process.memoryUsage().arrayBuffers;
       const error = yield* Effect.flip(
-        encodeComposition(document, [], { attachments: oversized(2) }),
+        encodeComposition(document, yield* (yield* ComposeRuntime).fonts, {
+          attachments: [attachment(bytes)],
+          metadata: { subject: "Anexo" },
+        }),
       );
+      const grown = process.memoryUsage().arrayBuffers - before;
       expect(error).toMatchObject({
         code: "invalidDocument",
         reason: expect.stringContaining("128 MiB"),
       });
+      expect(grown).toBeLessThan(16 * 1024 * 1024);
     }),
   );
 
-  it.effect("revalidates a decoded document mutated after RPC decoding", () =>
+  it.effect("rejects a graphic whose nested payload exceeds the request budget", () =>
+    Effect.gen(function* () {
+      const svg: ComposeNode = {
+        kind: "svg",
+        style: {},
+        source: "a".repeat(composeLimits.requestBytes + 1),
+      };
+      const error = yield* Effect.flip(
+        encodeComposition(Document(Page([Stack([svg])])), yield* (yield* ComposeRuntime).fonts, {}),
+      );
+      expect(error).toMatchObject({
+        code: "invalidDocument",
+        reason: expect.stringContaining("svg graphic exceeds"),
+      });
+    }),
+  );
+
+  it.effect("revalidates a decoded document mutated in place after RPC decoding", () =>
     Effect.gen(function* () {
       const decoded = yield* Schema.decodeUnknownEffect(PdfComposeDocumentInputSchema)({
         document,
       });
       if (!("document" in decoded)) return expect.unreachable();
-      const mutated = { ...decoded.document, pages: [] };
-      expect(yield* Effect.flip(compose(mutated))).toMatchObject({ code: "invalidDocument" });
       expect((yield* compose(decoded.document)).byteLength).toBeGreaterThan(0);
+      const [page] = decoded.document.pages;
+      if (page === undefined) return expect.unreachable();
+      expect(Reflect.set(page, "width", 1)).toBe(true);
+      expect(yield* Effect.flip(compose(decoded.document))).toMatchObject({
+        code: "invalidDocument",
+      });
     }),
   );
 });
@@ -70,20 +108,48 @@ it("bounds wire growth at its byte limit", () => {
   expect(reserved.finish().buffer.byteLength).toBe(40);
 });
 
-it.effect("keeps composition and appearance bytes binary in the worker JSON codec", () =>
+it.effect("keeps the public JSON codec as Base64 and round-trips it", () =>
   Effect.gen(function* () {
-    const bytes = new Uint8Array([49, 50, 51]);
+    const codec = Schema.toCodecJson(ComposeAttachment);
+    const encoded = yield* Schema.encodeUnknownEffect(codec)(
+      attachment(new Uint8Array([49, 50, 51])),
+    );
+    expect(encoded).toMatchObject({ bytes: "MTIz" });
+    const text = JSON.stringify(encoded);
+    const decoded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(codec))(text);
+    expect(decoded.bytes).toEqual(new Uint8Array([49, 50, 51]));
+  }),
+);
+
+it.effect("sends worker payload bytes as dedicated exact buffers", () =>
+  Effect.gen(function* () {
+    const backing = new Uint8Array(4096);
+    backing.set([49, 50], 10);
+    const shared = new Uint8Array(new SharedArrayBuffer(4));
+    shared.set([1, 2, 3, 4]);
     const encoded = yield* Schema.encodeUnknownEffect(
       Schema.toCodecJson(PdfComposeDocumentInputSchema),
     )({
-      document: Document(Page([Paragraph("Anexo")])),
-      options: { attachments: [{ name: "planilha.csv", bytes, mediaType: "text/csv" }] },
+      document,
+      options: {
+        attachments: [attachment(backing.subarray(10, 12)), attachment(shared, 1)],
+      },
     });
-    expect(encoded).toMatchObject({ options: { attachments: [{ bytes }] } });
+    const cloned = structuredClone(encoded);
+    shared[0] = 9;
+    const decoded = yield* Schema.decodeUnknownEffect(
+      Schema.toCodecJson(PdfComposeDocumentInputSchema),
+    )(cloned);
+    if (!("options" in decoded) || decoded.options === undefined) return expect.unreachable();
+    const [sliced, copied] = decoded.options.attachments ?? [];
+    expect(sliced?.bytes).toEqual(new Uint8Array([49, 50]));
+    expect(sliced?.bytes.buffer.byteLength).toBe(2);
+    expect(copied?.bytes).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(Object.prototype.toString.call(copied?.bytes.buffer)).toBe("[object ArrayBuffer]");
     const logo = new Uint8Array([137, 80, 78, 71]);
     const appearance = yield* Schema.encodeUnknownEffect(
       Schema.toCodecJson(PdfPrepareOptionsSchema.fields.appearance),
     )({ kind: "badge", logo });
-    expect(appearance).toMatchObject({ logo });
+    expect(appearance).toMatchObject({ logo: "iVBORw==" });
   }),
 );

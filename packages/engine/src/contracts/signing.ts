@@ -1,5 +1,10 @@
 import { StampConfigSchema, StampFieldsSchema, StampPreset } from "./stamp.js";
-import { ClonedBytes, ComposeErrorCode, ThemeSchema } from "../composition/config.js";
+import {
+  ComposeErrorCode,
+  DedicatedBytes,
+  isDedicatedBuffer,
+  ThemeSchema,
+} from "../composition/config.js";
 import { CmsErrorCodeSchema } from "../cms/config.js";
 import {
   PdfCoreBoxSchema,
@@ -43,7 +48,7 @@ import {
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "../stamp-facts.js";
 import type { Effect } from "effect";
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
@@ -132,10 +137,10 @@ export const DocumentOpenOptionsSchema = Schema.Struct({
 });
 export type DocumentOpenOptions = typeof DocumentOpenOptionsSchema.Type;
 
-export const isDedicatedBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
-  bytes.byteOffset === 0 &&
-  bytes.byteLength === bytes.buffer.byteLength &&
-  Object.prototype.toString.call(bytes.buffer) === "[object ArrayBuffer]";
+export { isDedicatedBuffer };
+
+export const workerPayload = <S extends Schema.Top>(schema: S) =>
+  Transferable.schema(Schema.declare(Predicate.isUnknown), () => []).pipe(Schema.decodeTo(schema));
 
 export const A1Profile = Schema.Struct({
   holderKind: Schema.Literals(["e-cpf", "e-cnpj", "other"]),
@@ -225,11 +230,13 @@ export const PdfSignatureBadgeSchema = Schema.Struct({
       ({ fontFamily: _fontFamily, type: _type, space: _space, ...colors }) => colors,
     ),
   ),
-  logo: Schema.optional(ClonedBytes.check(Schema.isMinLength(1), Schema.isMaxLength(256 * 1024))),
+  logo: Schema.optional(
+    DedicatedBytes.check(Schema.isMinLength(1), Schema.isMaxLength(256 * 1024)),
+  ),
 });
 export type PdfSignatureBadge = (typeof PdfSignatureBadgeSchema)["Type"];
 
-const VectorAppearance = ClonedBytes.check(
+const VectorAppearance = DedicatedBytes.check(
   Schema.isMinLength(64),
   Schema.isMaxLength(2 * 1024 * 1024),
 );
@@ -884,7 +891,7 @@ export const SigningRpcs = RpcGroup.make(
     error: LocalError,
   }),
   Rpc.make("BatchPrepare", {
-    payload: WorkerBatchPrepareInputSchema,
+    payload: workerPayload(WorkerBatchPrepareInputSchema),
     success: BatchSnapshot,
     error: LocalError,
   }),
@@ -931,7 +938,7 @@ export const SigningRpcs = RpcGroup.make(
     error: LocalError,
   }),
   Rpc.make("PdfPrepare", {
-    payload: { revision: RevisionRef, options: WorkerPrepareOptionsSchema },
+    payload: { revision: RevisionRef, options: workerPayload(WorkerPrepareOptionsSchema) },
     success: PdfPreparation,
     error: LocalError,
   }),

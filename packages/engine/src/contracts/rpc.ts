@@ -5,7 +5,7 @@ import * as Transferable from "effect/workers/Transferable";
 import { BrazilianFieldsSchema, CertificateErrorCodeSchema } from "../certificates/config.js";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import { CmsErrorCodeSchema } from "../cms/config.js";
-import { ClonedBytes } from "../composition/config.js";
+import { DedicatedBytes } from "../composition/config.js";
 import { ComposeOptionsSchema, DocumentSchema } from "../composition/schemas.js";
 import * as P from "../parser-schemas.js";
 import { Signatories } from "../signatories.js";
@@ -52,6 +52,7 @@ import {
   PageIndex,
   PdfPrepareOptionsSchema,
   WorkerPrepareOptionsSchema,
+  workerPayload,
   RevisionRef,
   StampSelection,
   SigningRpcs,
@@ -333,7 +334,7 @@ export const ZipExtractInputSchema = Schema.Struct({
 });
 export type ZipExtractInput = (typeof ZipExtractInputSchema)["Type"];
 
-export const PdfComposeDocumentInputSchema = Schema.Union([
+const PdfComposeDocumentPayload = Schema.Union([
   DocumentSchema,
   PdfComposeInputSchema,
   Schema.Struct({
@@ -344,8 +345,8 @@ export const PdfComposeDocumentInputSchema = Schema.Union([
         Schema.Struct({
           design: LetterheadDesign,
           brand: Brand,
-          artwork: Schema.optional(ClonedBytes),
-          highlights: Schema.optional(ClonedBytes),
+          artwork: Schema.optional(DedicatedBytes),
+          highlights: Schema.optional(DedicatedBytes),
         }),
       ]),
     ),
@@ -360,6 +361,7 @@ export const PdfComposeDocumentInputSchema = Schema.Union([
     options: Schema.optional(ComposeOptionsSchema),
   }),
 ]);
+export const PdfComposeDocumentInputSchema = workerPayload(PdfComposeDocumentPayload);
 export type PdfComposeDocumentInput = typeof PdfComposeDocumentInputSchema.Type;
 
 export const PdfRubricFields = Schema.NonEmptyArray(
@@ -404,7 +406,7 @@ export const ComposeRpcs = RpcGroup.make(
   Rpc.make("PdfResolveStamp", {
     payload: {
       revision: RevisionRef,
-      options: WorkerPrepareOptionsSchema,
+      options: workerPayload(WorkerPrepareOptionsSchema),
       facts: StampFactsSchema,
     },
     success: PdfPrepareOptionsSchema,

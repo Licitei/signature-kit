@@ -77,8 +77,8 @@ const composeInput = Effect.fn(function* (
     for (const font of inline?.fonts ?? []) faces.set(fontKey(font), font);
     options = { ...inline, fonts: Array.from(faces.values()) };
   }
-  if ("pages" in input) return yield* composeDecodedDocument(input, options);
-  if ("document" in input) return yield* composeDecodedDocument(input.document, options);
+  if ("pages" in input) return yield* composeDocument(input, options);
+  if ("document" in input) return yield* composeDocument(input.document, options);
   const { markdown, letterhead, signatories = [], stampPreview } = input;
   const nodes = yield* markdownNodes(markdown);
   const preview =
@@ -107,7 +107,7 @@ const composeInput = Effect.fn(function* (
   });
   const settings =
     letterhead?.brand === undefined ? options : { theme: brandTheme(letterhead.brand), ...options };
-  return yield* composeDecodedDocument(document, settings);
+  return yield* composeDocument(document, settings);
 });
 
 class RegisteredFonts extends Context.Service<

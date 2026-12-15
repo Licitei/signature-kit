@@ -111,3 +111,29 @@ it("registers revisions offline and matches the Poppler rasters", async () => {
     }).pipe(Effect.scoped, Effect.provide(localClientLayer(worker))),
   );
 }, 15000);
+
+it("rejects an over-budget composition at the client with a typed compose error", async () => {
+  const bytes = new Uint8Array(48 * 1024 * 1024);
+  const error = await Effect.runPromise(
+    Effect.gen(function* () {
+      const client = yield* LocalClient;
+      return yield* Effect.flip(
+        client.composeDocument({
+          document: Document(Page([Text("Anexos")])),
+          options: {
+            attachments: [0, 1, 2].map((index) => ({
+              name: `anexo-${index}.bin`,
+              bytes,
+              mediaType: "application/octet-stream",
+            })),
+          },
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(localClientLayer(worker))),
+  );
+  expect(error).toMatchObject({
+    _tag: "LocalError",
+    code: "pdfComposeFailed",
+    composeCode: "invalidDocument",
+  });
+}, 15000);

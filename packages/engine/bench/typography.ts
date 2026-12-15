@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { renderDocument } from "../dist/pdf-ui.js";
-import { composeDecoded } from "../dist/compose.js";
+import { compose } from "../dist/compose.js";
 import { withFonts } from "../dist/fonts.js";
 import { composeFileLayer } from "../dist/wasm/compose.js";
 import { fontLibraryFileLayer } from "../dist/wasm/fonts.js";
@@ -18,12 +18,12 @@ const layer = Layer.mergeAll(composeFileLayer, fontLibraryFileLayer).pipe(
 const program = Effect.gen(function* () {
   const document = yield* renderDocument(Edital, {});
   const options = yield* withFonts(document, typographyOptions);
-  const pdf = yield* composeDecoded(document, options);
-  for (let index = 0; index < 3; index++) yield* composeDecoded(document, options);
+  const pdf = yield* compose(document, options);
+  for (let index = 0; index < 3; index++) yield* compose(document, options);
   const samples: number[] = [];
   for (let index = 0; index < trials; index++) {
     const start = performance.now();
-    yield* composeDecoded(document, options);
+    yield* compose(document, options);
     samples.push(performance.now() - start);
   }
   samples.sort((left, right) => left - right);

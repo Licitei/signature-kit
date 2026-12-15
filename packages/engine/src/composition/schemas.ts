@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import {
   BlendMode,
-  ClonedBytes,
+  DedicatedBytes,
   composeLimits,
   detectPhotoFormat,
   DitherMethod,
@@ -421,7 +421,7 @@ export const ListMarker = Schema.Literals([
 ]);
 export type ListMarker = typeof ListMarker.Type;
 export const PhotoSource = Schema.Struct({
-  bytes: ClonedBytes,
+  bytes: DedicatedBytes,
   format: PhotoFormat,
 }).check(
   Schema.makeFilter((source: { readonly bytes: Uint8Array; readonly format: PhotoFormat }) =>
@@ -484,7 +484,7 @@ const Anchor = Schema.Finite.check(Schema.isBetween({ minimum: -4, maximum: 5 })
 export const DitherSource = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("image"),
-    bytes: ClonedBytes,
+    bytes: DedicatedBytes,
     fit: Schema.optional(Schema.Literals(["contain", "cover"])),
   }),
   Schema.Struct({ kind: Schema.Literal("linear"), angle: Schema.optional(Degrees) }),
@@ -565,7 +565,7 @@ const Leaf = Schema.Union([
   Schema.Struct({
     ...StyleField,
     kind: Schema.Literal("image"),
-    bytes: ClonedBytes,
+    bytes: DedicatedBytes,
     fit: Schema.Literals(["contain", "cover"]),
   }),
   Schema.Struct({
@@ -786,7 +786,7 @@ export const AttachmentRelationship = Schema.Literals([
 export type AttachmentRelationship = typeof AttachmentRelationship.Type;
 export const ComposeAttachment = Schema.Struct({
   name: Printable.check(Schema.isPattern(/^[^/\\]{1,160}$/)),
-  bytes: ClonedBytes,
+  bytes: DedicatedBytes,
   mediaType: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/)),
   description: Schema.optional(Printable),
   modifiedAt: Schema.optional(PdfDate),
@@ -797,7 +797,7 @@ export const ComposeFont = Schema.Struct({
   family: Schema.NonEmptyString,
   weight: Weight,
   style: FontStyle,
-  bytes: ClonedBytes,
+  bytes: DedicatedBytes,
 });
 export type ComposeFont = typeof ComposeFont.Type;
 

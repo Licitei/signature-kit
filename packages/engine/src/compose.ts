@@ -79,46 +79,19 @@ const formatIssue = (issue: SchemaIssue.Issue) => SchemaIssue.makeFormatterDefau
 const invalidDocument = ({ issue }: Schema.SchemaError) =>
   new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) });
 
-const decodeDocument = (document: ComposeDocument) =>
-  Schema.decodeUnknownEffect(DocumentSchema, { onExcessProperty: "error" })(document).pipe(
-    Effect.mapError(invalidDocument),
-  );
-
-const decodeOptions = (options: ComposeOptions) =>
-  Schema.decodeUnknownEffect(ComposeOptionsSchema, { onExcessProperty: "error" })(options).pipe(
-    Effect.mapError(invalidDocument),
-  );
-
-const composeTrusted = Effect.fnUntraced(function* (
-  runtime: ComposeRuntimeService,
-  document: ComposeDocument,
-  options: ComposeOptions,
-) {
-  const settings = yield* decodeOptions(options);
-  return yield* renderComposition(runtime, document, settings, runtime.fonts);
-});
-
 export const composeWithRuntime = Effect.fn(function* (
   runtime: ComposeRuntimeService,
   document: ComposeDocument,
   options: ComposeOptions = {},
 ) {
-  return yield* composeTrusted(runtime, yield* decodeDocument(document), options);
+  const tree = yield* Schema.decodeUnknownEffect(DocumentSchema, { onExcessProperty: "error" })(
+    document,
+  ).pipe(Effect.mapError(invalidDocument));
+  const settings = yield* Schema.decodeUnknownEffect(ComposeOptionsSchema, {
+    onExcessProperty: "error",
+  })(options).pipe(Effect.mapError(invalidDocument));
+  return yield* renderComposition(runtime, tree, settings, runtime.fonts);
 });
-
-export const composeDecoded = Effect.fn("composeDecoded")(
-  function* (document: ComposeDocument, options: ComposeOptions = {}) {
-    return yield* composeTrusted(yield* ComposeRuntime, document, options);
-  },
-  (effect, _document, options?) => observeCompose(effect, "view", options?.conformance),
-);
-
-const composeDecodedAsDocument = Effect.fn(
-  function* (document: ComposeDocument, options: ComposeOptions = {}) {
-    return yield* composeTrusted(yield* ComposeRuntime, document, options);
-  },
-  (effect, _document, options?) => observeCompose(effect, "document", options?.conformance),
-);
 
 export const compose = Effect.fn(
   function* (document: ComposeDocument, options: ComposeOptions = {}) {
@@ -132,11 +105,4 @@ export const composeDocument = Effect.fn(function* (
   options: ComposeOptions = {},
 ) {
   return yield* compose(document, yield* withFonts(document, options));
-});
-
-export const composeDecodedDocument = Effect.fn(function* (
-  document: ComposeDocument,
-  options: ComposeOptions = {},
-) {
-  return yield* composeDecodedAsDocument(document, yield* withFonts(document, options));
 });

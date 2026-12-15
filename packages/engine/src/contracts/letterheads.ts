@@ -1,6 +1,6 @@
 import { Schema, SchemaTransformation } from "effect";
 import { cnpjIssue, formattedCnpj, tryCnpj } from "../cnpj.js";
-import { ClonedBytes } from "../composition/config.js";
+import { DedicatedBytes } from "../composition/config.js";
 import { readImageDimensions } from "../composition/images.js";
 import { PhotoAdjustments, PhotoFocus, PhotoSource } from "../composition/schemas.js";
 import { FontFamilyName } from "./fonts.js";
@@ -22,7 +22,7 @@ export const Cnpj = Schema.String.pipe(
 const Pixels = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20000 }));
 const LogoBox = Schema.Finite.check(Schema.isGreaterThan(0));
 export const BrandLogo = Schema.Struct({
-  bytes: ClonedBytes,
+  bytes: DedicatedBytes,
   width: Schema.optional(Pixels),
   height: Schema.optional(Pixels),
   maxWidth: Schema.optional(LogoBox),
@@ -104,7 +104,7 @@ export type LetterheadDesign = typeof LetterheadDesign.Type;
 const margin = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
 export const CustomImageLetterhead = Schema.Struct({
   design: Schema.Literal("customImage"),
-  image: ClonedBytes,
+  image: DedicatedBytes,
   safeMargins: Schema.optional(Schema.Tuple([margin, margin, margin, margin])),
   brand: Schema.optional(Brand),
 });

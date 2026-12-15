@@ -1,6 +1,7 @@
 // @effect-diagnostics experimentalApiUsage:off
 import { expect, it } from "@effect/vitest";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Fiber, Layer, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { Component, Query } from "effect/ui";
 import { component, renderDocument } from "../../dist/pdf-ui.js";
 
@@ -14,6 +15,12 @@ class Signer extends Query.Service<Signer>()("test/Signer", {
   error: Schema.Never,
   staleTime: "30 seconds",
 }) {}
+
+const signers = (names: Readonly<Record<string, string>>) =>
+  Signer.toLayer(({ id }) => {
+    const name = names[id];
+    return name === undefined ? Effect.never : Effect.succeed({ name });
+  });
 
 const Empty = Schema.Struct({});
 const Line = component({ name: "Line", props: Empty, model: Empty, message: Schema.Never }).make({
@@ -31,6 +38,22 @@ const Secret = component({
   update: ($) => $.model,
   view: (h) => h.text().children("Selo"),
 });
+const SecretSigner = component({
+  name: "SecretSigner",
+  props: Empty,
+  model: Schema.Struct({ token: Schema.optional(Schema.Redacted(Schema.String)) }),
+  message: Schema.Never,
+  queries: { signer: { query: Signer, args: () => ({ id: "pending" }) } },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    h
+      .page()
+      .children(
+        h.text().children(h.queries.signer._tag === "Success" ? h.queries.signer.value.name : "…"),
+      ),
+});
 
 const page = (child: Component.Mountable<{}, never>) =>
   component({
@@ -45,56 +68,90 @@ const page = (child: Component.Mountable<{}, never>) =>
     view: (h) => h.page().children(h.text().children("Contrato"), h.children.line()),
   });
 
-const SignerName = component({
-  name: "SignerName",
-  props: Empty,
-  model: Empty,
-  message: Schema.Never,
-  queries: { signer: { query: Signer, args: () => ({ id: "1" }) } },
-}).make({
-  init: () => ({}),
-  update: ($) => $.model,
-  view: (h) =>
-    h
-      .page()
-      .children(
-        h.text().children(h.queries.signer._tag === "Success" ? h.queries.signer.value.name : "…"),
-      ),
-});
+const SignerList = (ids: ReadonlyArray<string>) =>
+  component({
+    name: "Signers",
+    props: Empty,
+    model: Empty,
+    message: Schema.Never,
+    queries: {
+      signers: { queryMany: Signer, args: () => ids.map((id) => ({ id })) },
+      lead: { query: Signer, args: () => undefined },
+    },
+  }).make({
+    init: () => ({}),
+    update: ($) => $.model,
+    view: (h) =>
+      h
+        .page()
+        .children(
+          h
+            .text()
+            .children(
+              `Signers: ${h.queries.signers
+                .map(({ result }) => (result._tag === "Success" ? result.value.name : "…"))
+                .join(", ")}`,
+            ),
+        ),
+  });
 
-it.effect("renders synchronous providers and intentionally deferred state", () =>
+const afterBudget = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(Effect.flip(effect));
+    yield* TestClock.adjust("2 seconds");
+    return yield* Fiber.join(fiber);
+  });
+
+it.effect("prints synchronous providers, settled queries and disabled or empty queries", () =>
   Effect.gen(function* () {
     const ready = Component.provide(Line, Layer.succeed(Letterhead, { name: "Licitei" }));
     expect((yield* renderDocument(page(ready), {})).pages).toHaveLength(1);
-    expect((yield* renderDocument(page(Secret), {})).pages).toHaveLength(1);
+    const settled = yield* renderDocument(SignerList(["1", "2"]), {}).pipe(
+      Effect.provide(signers({ "1": "Maria Souza", "2": "João Lima" })),
+    );
+    expect(JSON.stringify(settled)).toContain("Signers: Maria Souza, João Lima");
+    const empty = yield* renderDocument(SignerList([]), {}).pipe(Effect.provide(signers({})));
+    expect(JSON.stringify(empty)).toContain("Signers: ");
   }),
 );
 
-it.live(
-  "rejects content whose Layer is still building after the print budget",
-  () =>
-    Effect.gen(function* () {
-      const slow = Component.provide(Line, Layer.effect(Letterhead, Effect.never));
-      const error = yield* Effect.flip(renderDocument(page(slow), {}));
-      expect(error).toMatchObject({ code: "invalidDocument" });
-      expect(error.reason).toContain("still loading at /Contract/Line");
-    }),
-  10_000,
+it.effect("rejects a provider kept off the server and state it cannot inspect", () =>
+  Effect.gen(function* () {
+    const client = Component.provide(Line, Layer.succeed(Letterhead, { name: "Licitei" }), {
+      server: false,
+    });
+    expect(yield* Effect.flip(renderDocument(page(client), {}))).toMatchObject({
+      code: "invalidDocument",
+      reason: expect.stringContaining("/Contract/Line"),
+    });
+    expect(yield* Effect.flip(renderDocument(page(Secret), {}))).toMatchObject({
+      code: "invalidDocument",
+      reason: expect.stringContaining("/Contract/Secret"),
+    });
+  }),
 );
 
-it.live(
-  "waits for queries inside the print budget and rejects ones that never settle",
-  () =>
-    Effect.gen(function* () {
-      const settled = yield* renderDocument(SignerName, {}).pipe(
-        Effect.provide(Signer.toLayer(() => Effect.succeed({ name: "Maria Souza" }))),
-      );
-      expect(JSON.stringify(settled)).toContain("Maria Souza");
-      const error = yield* Effect.flip(
-        renderDocument(SignerName, {}).pipe(Effect.provide(Signer.toLayer(() => Effect.never))),
-      );
-      expect(error).toMatchObject({ code: "invalidDocument" });
-      expect(error.reason).toContain("still loading at /SignerName");
-    }),
-  10_000,
+it.effect("rejects a provider still building when the print budget ends", () =>
+  Effect.gen(function* () {
+    const slow = Component.provide(Line, Layer.effect(Letterhead, Effect.never));
+    expect(yield* afterBudget(renderDocument(page(slow), {}))).toMatchObject({
+      code: "invalidDocument",
+      reason: expect.stringContaining("did not finish loading"),
+    });
+  }),
+);
+
+it.effect("rejects partially settled queries, including under redacted state", () =>
+  Effect.gen(function* () {
+    expect(
+      yield* afterBudget(
+        renderDocument(SignerList(["1", "2"]), {}).pipe(
+          Effect.provide(signers({ "1": "Maria Souza" })),
+        ),
+      ),
+    ).toMatchObject({ code: "invalidDocument", reason: expect.stringContaining("loading") });
+    expect(
+      yield* afterBudget(renderDocument(SecretSigner, {}).pipe(Effect.provide(signers({})))),
+    ).toMatchObject({ code: "invalidDocument" });
+  }),
 );

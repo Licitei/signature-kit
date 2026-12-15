@@ -849,6 +849,12 @@ class Encoder {
         for (const label of node.labels) yield* this.label(payload, label, appearance);
         break;
     }
+    if (payload.overflowed) {
+      return yield* new ComposeError({
+        code: "invalidDocument",
+        reason: `The ${node.kind} graphic exceeds the 128 MiB compose request budget`,
+      });
+    }
     return payload.finish();
   }
 
@@ -981,6 +987,12 @@ const themed = (theme: ComposeOptions["theme"]): ReadonlyMap<string, number> => 
   return next;
 };
 
+const requestSize = (encoder: Encoder, body: number): number =>
+  [...encoder.fonts, ...encoder.images, ...encoder.photos].reduce(
+    (size, asset) => size + 4 + asset.length,
+    16 + body,
+  );
+
 const extension = Effect.fnUntraced(function* (
   encoder: Encoder,
   metadata: NonNullable<ComposeOptions["metadata"]>,
@@ -1007,18 +1019,38 @@ const extension = Effect.fnUntraced(function* (
   for (const [index, note] of encoder.notes.entries()) {
     yield* encoder.node(note, encoder.noteStyles[index] ?? {}, 1);
   }
-  wire.word(attachments.length);
-  wire.reserve(attachments.reduce((size, attachment) => size + attachment.bytes.length + 64, 0));
-  for (const attachment of attachments) {
-    wire.blob(attachment.bytes);
-    wire.text(attachment.name);
-    wire.text(attachment.mediaType);
-    wire.text(attachment.description ?? "");
-    wire.text(
+  const entries = attachments.map((attachment) => ({
+    bytes: attachment.bytes,
+    texts: [
+      attachment.name,
+      attachment.mediaType,
+      attachment.description ?? "",
       attachment.modifiedAt ??
         (conformance === undefined ? "" : (metadata.createdAt ?? "D:19700101000000Z")),
-    );
-    wire.byte(AttachmentRelationship.literals.indexOf(attachment.relationship ?? "Supplement"));
+    ].map((text) => utf8.encode(text)),
+    relationship: AttachmentRelationship.literals.indexOf(attachment.relationship ?? "Supplement"),
+  }));
+  const tail = entries.reduce(
+    (size, entry) =>
+      size +
+      4 +
+      entry.bytes.length +
+      entry.texts.reduce((total, text) => total + 4 + text.length, 0) +
+      1,
+    4 + (conformance === "pdfa-3b" ? 1 : 0),
+  );
+  if (requestSize(encoder, wire.length + tail) > composeLimits.requestBytes) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: "Compose request and its assets exceed 128 MiB",
+    });
+  }
+  wire.reserve(tail);
+  wire.word(entries.length);
+  for (const entry of entries) {
+    wire.blob(entry.bytes);
+    for (const text of entry.texts) wire.blob(text);
+    wire.byte(entry.relationship);
   }
   if (conformance === "pdfa-3b") wire.byte(1);
 });
@@ -1129,10 +1161,7 @@ export const encodeComposition = Effect.fn(function* (
   const assets = [...encoder.fonts, ...encoder.images, ...encoder.photos];
   const headerLength = 16 + assets.length * 4;
   const requestLength = headerLength + wire.length;
-  if (
-    wire.overflowed ||
-    assets.reduce((size, asset) => size + asset.length, requestLength) > composeLimits.requestBytes
-  ) {
+  if (wire.overflowed || requestSize(encoder, wire.length) > composeLimits.requestBytes) {
     return yield* new ComposeError({
       code: "invalidDocument",
       reason: "Compose request and its assets exceed 128 MiB",
