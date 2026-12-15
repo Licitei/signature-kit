@@ -11,13 +11,14 @@ import { open, readFile } from "node:fs/promises";
 import { basename } from "node:path";
 
 import { pdfCoreNodeSource } from "../dist/wasm/node.js";
-import { createPdfCoreClient } from "../dist/wasm/promise.js";
+import { Effect } from "effect";
+import { makePdfCore } from "../dist/wasm/pdf-core.js";
 
 const MODES = ["load", "text", "markdown", "tables", "lazy", "render"];
 const MIB = 1048576;
 
 const pagesOf = async (
-  core: Awaited<ReturnType<typeof createPdfCoreClient>>,
+  core: Effect.Success<ReturnType<typeof makePdfCore>>,
   pdfPath: string,
   mode: string,
 ) => {
@@ -26,29 +27,40 @@ const pagesOf = async (
   }
   const bytes = new Uint8Array(await readFile(pdfPath));
   if (mode === "text") {
-    return (await core.text(bytes)).length;
+    return (await Effect.runPromise(core.text(bytes))).length;
   }
   if (mode === "markdown") {
-    return (await core.text(bytes, { format: "markdown" })).length;
+    return (await Effect.runPromise(core.text(bytes, { format: "markdown" }))).length;
   }
   if (mode === "tables") {
-    return (await core.tables(bytes)).length;
+    return (await Effect.runPromise(core.tables(bytes))).length;
   }
   if (mode === "render") {
-    return (await core.renderPages(bytes, { pageIndexes: [0, 1, 2, 3, 4, 5, 6, 7] })).length;
+    return (
+      await Effect.runPromise(core.renderPages(bytes, { pageIndexes: [0, 1, 2, 3, 4, 5, 6, 7] }))
+    ).length;
   }
   await using file = await open(pdfPath);
   const { size } = await file.stat();
-  await using document = await core.openLazy(pdfCoreNodeSource(file, size));
-  return (await document.text({ format: "markdown" })).length;
+  return (
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(core.openLazy(pdfCoreNodeSource(file, size)), (document) =>
+          document.text({ format: "markdown" }),
+        ),
+      ),
+    )
+  ).length;
 };
 
 const probe = async (wasmPath: string, pdfPath: string, mode: string) => {
-  const core = await createPdfCoreClient(await WebAssembly.compile(await readFile(wasmPath)));
+  const core = await Effect.runPromise(
+    makePdfCore(await WebAssembly.compile(await readFile(wasmPath))),
+  );
   const started = performance.now();
   const pages = await pagesOf(core, pdfPath, mode);
   const ms = performance.now() - started;
-  const wasmBytes = await core.wasmMemoryBytes();
+  const wasmBytes = await Effect.runPromise(core.wasmMemoryBytes());
   const rssBytes = process.resourceUsage().maxRSS * 1024;
   process.stdout.write(`${wasmBytes} ${rssBytes} ${ms} ${pages}\n`);
 };

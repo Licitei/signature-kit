@@ -122,46 +122,48 @@ await Effect.runPromise(Effect.gen(function* () {
 }).pipe(Effect.provide(runtime)));
 `;
 
-const promiseProbe = `
+const runtimeProbe = `
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { Document, Page, Text } from "@signature-kit/engine/compose";
-import { formatSignatureKitError } from "@signature-kit/engine/errors";
-import { markdownNodesPromise, renderViewPromise } from "@signature-kit/engine/promise";
-import {
-  composePdfNode,
-  extractTextNode,
-  markdownToPdfNode,
-  parseA1Node,
-  signDetachedCmsNode,
-  verifyDetachedCmsNode,
-} from "@signature-kit/engine/wasm/node";
-const pdfHeader = (bytes) => new TextDecoder().decode(bytes.subarray(0, 5));
-const markdown = await markdownToPdfNode(${JSON.stringify("# Edital\n\nDesconto de R$-100,00 até R$-200,00.")});
-assert.equal(pdfHeader(markdown), "%PDF-");
-assert.match((await extractTextNode(markdown)).text, /R\\$-200,00/);
-assert.equal(pdfHeader(await composePdfNode(Document(Page([Text("Proposta")])))), "%PDF-");
-assert.equal((await renderViewPromise((h) => h.document(h.page(h.text("Ata"))))).pages.length, 1);
-assert.equal((await markdownNodesPromise("Texto")).length, 1);
-const pfx = await readFile(${JSON.stringify(join(root, "tooling/testing/fixtures/local/ecpf.p12"))});
-assert.ok((await parseA1Node({ pfx, password: "changeit" })).profile.subjectName);
-const content = new TextEncoder().encode("contrato");
-const cms = await signDetachedCmsNode({ pfx, password: "changeit", content });
-assert.equal((await verifyDetachedCmsNode(content, cms)).valid, true);
-await assert.rejects(parseA1Node({ pfx, password: "errada" }), (error) =>
-  formatSignatureKitError(error) === "Senha do certificado incorreta.");
+import { composeDocument, Document, Page, Text } from "@signature-kit/engine/compose";
+import { formatSignatureKitError, isSignatureKitError } from "@signature-kit/engine/errors";
+import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { nodeEngineLayer } from "@signature-kit/engine/node";
+import { readA1Certificate, openA1RawSigner } from "@signature-kit/engine/a1-raw";
+import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
+import { markdownNodes, markdownToPdf } from "@signature-kit/engine/markdown";
+import { renderView } from "@signature-kit/engine/pdf-ui";
+import { extractText } from "@signature-kit/engine/extract-text";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
+import { eventsLayer, toByteBucket } from "@signature-kit/engine/events";
 const events = [];
-const nodeEntry = await import("@signature-kit/engine/node");
-const { toByteBucket } = await import("@signature-kit/engine/events");
-const { isSignatureKitError } = await import("@signature-kit/engine/errors");
-await nodeEntry.extractTextNode(markdown, {}, { onEvent: (event) => events.push(event) });
-assert.equal(events[0]?.type, "parser.parsed");
-assert.equal(events[0]?.byteBucket, toByteBucket(markdown.byteLength));
+await using runtime = ManagedRuntime.make(
+  Layer.merge(nodeEngineLayer, eventsLayer({ onEvent: (event) => events.push(event), sampleRate: 1 })),
+);
+const pdfHeader = (bytes) => new TextDecoder().decode(bytes.subarray(0, 5));
+const markdown = await runtime.runPromise(markdownToPdf(${JSON.stringify("# Edital\n\nDesconto de R$-100,00 até R$-200,00.")}));
+assert.equal(pdfHeader(markdown), "%PDF-");
+assert.match((await runtime.runPromise(extractText(markdown))).text, /R\\$-200,00/);
+assert.equal(pdfHeader(await runtime.runPromise(composeDocument(Document(Page([Text("Proposta")]))))), "%PDF-");
+assert.equal((await runtime.runPromise(renderView((h) => h.document(h.page(h.text("Ata")))))).pages.length, 1);
+assert.equal((await runtime.runPromise(markdownNodes("Texto"))).length, 1);
+const pfx = await readFile(${JSON.stringify(join(root, "tooling/testing/fixtures/local/ecpf.p12"))});
+const credentials = { pfx, password: Redacted.make("changeit") };
+assert.ok((await runtime.runPromise(readA1Certificate(credentials))).profile.subjectName);
+const content = new TextEncoder().encode("contrato");
+const signer = await runtime.runPromise(openA1RawSigner(credentials));
+const cms = await runtime.runPromise(signDetachedCms(content, { signer }));
+assert.equal((await runtime.runPromise(verifyDetachedCms(content,cms))).valid, true);
+await assert.rejects(runtime.runPromise(readA1Certificate({ pfx, password: Redacted.make("errada") })), (error) =>
+  formatSignatureKitError(error) === "Senha do certificado incorreta.");
+const parsed = events.find((event) => event.type === "parser.parsed");
+assert.equal(parsed?.type, "parser.parsed");
+assert.equal(parsed?.byteBucket, toByteBucket(markdown.byteLength));
 assert.ok(typeof (await import("@signature-kit/engine/parsers")).parsersFileLayer === "object");
-const core = await nodeEntry.loadPdfCoreNode();
-assert.equal(pdfHeader(await core.decryptPdf(markdown, "")), "%PDF-");
-await assert.rejects(core.decryptPdf(new Uint8Array([1, 2, 3]), ""), isSignatureKitError);
-console.log("ran Promise entry points without importing effect");
+const core = await runtime.runPromise(Effect.service(PdfCore));
+assert.equal(pdfHeader(await runtime.runPromise(core.decryptPdf(markdown, Redacted.make("")))), "%PDF-");
+await assert.rejects(runtime.runPromise(core.decryptPdf(new Uint8Array([1, 2, 3]), Redacted.make(""))), isSignatureKitError);
+console.log("ran managed Effect services");
 `;
 
 const program = Effect.gen(function* () {
@@ -231,8 +233,8 @@ ${name === "engine" ? signingProbe : ""}`,
     );
     yield* run("node", ["core.mjs"], consumer);
     if (name === "engine") {
-      yield* Effect.promise(() => writeFile(join(consumer, "promise.mjs"), promiseProbe));
-      yield* run("node", ["promise.mjs"], consumer);
+      yield* Effect.promise(() => writeFile(join(consumer, "runtime.mjs"), runtimeProbe));
+      yield* run("node", ["runtime.mjs"], consumer);
     }
   }
 

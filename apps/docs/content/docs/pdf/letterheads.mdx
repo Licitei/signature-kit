@@ -121,4 +121,4 @@ Cada modelo coloca o timbre completo na primeira página e um cabeçalho reduzid
 
 Para conteúdo de um editor Tiptap, converta o JSON com `richText` de `@signature-kit/engine/rich-text` e insira o resultado com `h.fragment.nodes(nodes)`.
 
-No navegador, `renderDocument(component, props)` devolve o documento validado. Passe-o para `LocalClient.composePdf({ document, options })`, como na [composição de PDF](/docs/pdf/compose), para compor no worker.
+No navegador, `renderDocument(component, props)` devolve o documento validado. Passe-o para `LocalClient.composeDocument({ document, options })`, como na [composição de PDF](/docs/pdf/compose), para compor no worker.

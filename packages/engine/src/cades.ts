@@ -1,3 +1,5 @@
+import type { EventDetails } from "./events.js";
+import { observe, signFailed, toByteBucket } from "./events.js";
 import { Clock, Effect, Option, Schema } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue } from "./cms/config.js";
@@ -33,46 +35,56 @@ const DetachedCmsOptionsSchema = Schema.Union([
 ]);
 export type DetachedCmsOptions = typeof DetachedCmsOptionsSchema.Type;
 
-export const signDetachedCms = Effect.fn("cades.sign")(function* (
-  content: Uint8Array,
-  options: DetachedCmsOptions,
-) {
-  if (!Schema.is(DetachedCmsOptionsSchema)(options))
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.policyError,
-      operation: CmsOperationValue.sign,
+export const signDetachedCms = Effect.fn("cades.sign")(
+  function* (content: Uint8Array, options: DetachedCmsOptions) {
+    if (!Schema.is(DetachedCmsOptionsSchema)(options))
+      return yield* new CmsError({
+        code: CmsErrorCodeValue.policyError,
+        operation: CmsOperationValue.sign,
+      });
+    const codecs = yield* Codecs;
+    const digest = yield* Digest.Digest;
+    const signer = yield* bindExternalSigner(
+      options.signer,
+      digest,
+      yield* Signature.Signature,
+      codecs,
+    );
+    const signingTime = new Date(yield* Clock.currentTimeMillis);
+    const messageDigest = yield* digest.digest(digestAlgorithm(signer.hash), content);
+    const detached = yield* (yield* signer.cms)({
+      messageDigest,
+      signingTime,
+      icpBrasil: options.policy === undefined ? undefined : IcpBrasilCadesPolicy[options.policy],
     });
-  const codecs = yield* Codecs;
-  const digest = yield* Digest.Digest;
-  const signer = yield* bindExternalSigner(
-    options.signer,
-    digest,
-    yield* Signature.Signature,
-    codecs,
-  );
-  const signingTime = new Date(yield* Clock.currentTimeMillis);
-  const messageDigest = yield* digest.digest(digestAlgorithm(signer.hash), content);
-  const detached = yield* (yield* signer.cms)({
-    messageDigest,
-    signingTime,
-    icpBrasil: options.policy === undefined ? undefined : IcpBrasilCadesPolicy[options.policy],
-  });
-  const cms = yield* detached.sign((attributes) => signer.sign(attributes, messageDigest));
-  if (!(yield* detached.verify(cms)))
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.verifyError,
-      operation: CmsOperationValue.sign,
-    });
-  return options.timestamp === undefined
-    ? cms
-    : yield* timestampSignature(
-        cms,
-        options.timestamp,
-        yield* makeTimestampRequester,
-        codecs,
-        digest,
-      );
-});
+    const cms = yield* detached.sign((attributes) => signer.sign(attributes, messageDigest));
+    if (!(yield* detached.verify(cms)))
+      return yield* new CmsError({
+        code: CmsErrorCodeValue.verifyError,
+        operation: CmsOperationValue.sign,
+      });
+    return options.timestamp === undefined
+      ? cms
+      : yield* timestampSignature(
+          cms,
+          options.timestamp,
+          yield* makeTimestampRequester,
+          codecs,
+          digest,
+        );
+  },
+  (effect, content, options) =>
+    observe(
+      effect,
+      () => ({
+        type: "pdf.signed",
+        format: "cades",
+        policy: options.policy ?? "cades",
+        byteBucket: toByteBucket(content.byteLength),
+      }),
+      signFailed("cades"),
+    ),
+);
 
 const DetachedCmsVerificationOptionsSchema = Schema.Struct({
   trustedRoots: Schema.optional(Schema.Array(Schema.Uint8Array)),
@@ -82,61 +94,75 @@ const DetachedCmsVerificationOptionsSchema = Schema.Struct({
 });
 export type DetachedCmsVerificationOptions = typeof DetachedCmsVerificationOptionsSchema.Type;
 
-export const verifyDetachedCms = Effect.fn("cades.verify")(function* (
-  content: Uint8Array,
-  cms: Uint8Array,
-  options: DetachedCmsVerificationOptions = {},
-) {
-  if (!Schema.is(DetachedCmsVerificationOptionsSchema)(options))
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.verifyError,
-      operation: CmsOperationValue.verify,
+export const verifyDetachedCms = Effect.fn("cades.verify")(
+  function* (content: Uint8Array, cms: Uint8Array, options: DetachedCmsVerificationOptions = {}) {
+    if (!Schema.is(DetachedCmsVerificationOptionsSchema)(options))
+      return yield* new CmsError({
+        code: CmsErrorCodeValue.verifyError,
+        operation: CmsOperationValue.verify,
+      });
+    const store = Option.getOrUndefined(yield* Effect.serviceOption(TrustStore));
+    const trustedRoots =
+      options.trustedRoots ?? store?.anchors.map(({ certificate }) => certificate);
+    const services = {
+      codecs: yield* Codecs,
+      digest: yield* Digest.Digest,
+      signature: yield* Signature.Signature,
+    };
+    const at = options.at ?? new Date(yield* Clock.currentTimeMillis);
+    const verify = (time: Date) =>
+      verifySignedData(
+        { content, cms, at: time, trustedRoots, certificates: options.certificates },
+        true,
+        services,
+      );
+    const first = yield* verify(at);
+    const value = first.signatureValue;
+    const timestampEvidence =
+      first.result.valid && value !== undefined
+        ? yield* readTimestamp(
+            first.timestampTokens,
+            (hash) => services.digest.digest(digestAlgorithm(hash), value),
+            options.tsaTrust ?? trustedRoots ?? [],
+            at,
+            services,
+          )
+        : ({ kind: "absent" } satisfies Effect.Success<ReturnType<typeof readTimestamp>>);
+    const evaluatedAt = timestampEvidence.kind === "verified" ? timestampEvidence.genTime : at;
+    const evidence =
+      (trustedRoots?.length ?? 0) > 0 && evaluatedAt !== at ? yield* verify(evaluatedAt) : first;
+    const { policy } = evidence.signerReport;
+    return {
+      ...evidence.result,
+      integrity: evidence.outcome,
+      certificatePath: evidence.certificatePath,
+      pathFailure: evidence.pathFailure,
+      claimedSigningTime: evidence.claimedSigningTime,
+      evaluatedAt,
+      timestampEvidence,
+      policy:
+        policy === undefined
+          ? undefined
+          : {
+              oid: policy.oid,
+              hashValid: verifyIcpBrasilPolicyHash(policy.oid, policy.hashAlgorithm, policy.hash),
+            },
+    };
+  },
+  (effect, content, _cms, _options?) => {
+    const validated = (status: "valid" | "invalid" | "indeterminate"): EventDetails => ({
+      type: "pdf.validated",
+      check: "detachedCms",
+      status,
+      issueCodes: [],
+      ltvLevels: [],
+      byteBucket: toByteBucket(content.byteLength),
     });
-  const store = Option.getOrUndefined(yield* Effect.serviceOption(TrustStore));
-  const trustedRoots = options.trustedRoots ?? store?.anchors.map(({ certificate }) => certificate);
-  const services = {
-    codecs: yield* Codecs,
-    digest: yield* Digest.Digest,
-    signature: yield* Signature.Signature,
-  };
-  const at = options.at ?? new Date(yield* Clock.currentTimeMillis);
-  const verify = (time: Date) =>
-    verifySignedData(
-      { content, cms, at: time, trustedRoots, certificates: options.certificates },
-      true,
-      services,
+    return observe(
+      effect,
+      ({ valid }) => validated(valid ? "valid" : "invalid"),
+      () => validated("indeterminate"),
     );
-  const first = yield* verify(at);
-  const value = first.signatureValue;
-  const timestampEvidence =
-    first.result.valid && value !== undefined
-      ? yield* readTimestamp(
-          first.timestampTokens,
-          (hash) => services.digest.digest(digestAlgorithm(hash), value),
-          options.tsaTrust ?? trustedRoots ?? [],
-          at,
-          services,
-        )
-      : ({ kind: "absent" } as const);
-  const evaluatedAt = timestampEvidence.kind === "verified" ? timestampEvidence.genTime : at;
-  const evidence =
-    (trustedRoots?.length ?? 0) > 0 && evaluatedAt !== at ? yield* verify(evaluatedAt) : first;
-  const { policy } = evidence.signerReport;
-  return {
-    ...evidence.result,
-    integrity: evidence.outcome,
-    certificatePath: evidence.certificatePath,
-    pathFailure: evidence.pathFailure,
-    claimedSigningTime: evidence.claimedSigningTime,
-    evaluatedAt,
-    timestampEvidence,
-    policy:
-      policy === undefined
-        ? undefined
-        : {
-            oid: policy.oid,
-            hashValid: verifyIcpBrasilPolicyHash(policy.oid, policy.hashAlgorithm, policy.hash),
-          },
-  };
-});
+  },
+);
 export type DetachedCmsVerification = Effect.Success<ReturnType<typeof verifyDetachedCms>>;

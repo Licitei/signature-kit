@@ -1,10 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { ManagedRuntime, Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { readFile } from "node:fs/promises";
 import { describe } from "vitest";
 import { loadImage, readImage, readImageDimensions } from "../../dist/pdf-images.js";
-import { loadImagePromise, readImagePromise } from "../../dist/promise.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http.js";
 
 const fixture = (path: string) =>
@@ -73,7 +72,10 @@ const abortSlowLoad = async (
   requests: ReadonlyArray<{ readonly pathname: string }>,
 ) => {
   const controller = new AbortController();
-  const pending = loadImagePromise(`${baseUrl}/slow.png`, { signal: controller.signal });
+  await using runtime = ManagedRuntime.make(FetchHttpClient.layer);
+  const pending = runtime.runPromise(loadImage(`${baseUrl}/slow.png`), {
+    signal: controller.signal,
+  });
   while (!requests.some(({ pathname }) => pathname === "/slow.png"))
     await new Promise((resolve) => setTimeout(resolve, 5));
   controller.abort();
@@ -113,7 +115,7 @@ describe("readImage", () => {
       const failure = yield* Effect.flip(readImage(new TextEncoder().encode("not an image")));
       expect(failure).toMatchObject({ _tag: "ComposeError", code: "unsupportedImage" });
       expect(readImageDimensions(new Uint8Array([0x89, 0x50]))).toBeUndefined();
-      expect(yield* Effect.promise(() => readImagePromise(png))).toMatchObject({ format: "png" });
+      expect(yield* readImage(png)).toMatchObject({ format: "png" });
     }),
   );
 });
@@ -154,7 +156,7 @@ describe("loadImage", () => {
     ),
   );
 
-  it.live("loads through the Promise API and honors an abort signal", () =>
+  it.live("loads with a managed runtime and honors an abort signal", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const png = yield* fixture("pdf/tests/fixtures/photo/palette.png");
@@ -163,7 +165,9 @@ describe("loadImage", () => {
           if (request.pathname === "/slow.png") await gate.stalled;
           return { status: 200, headers: { "content-type": "image/png" }, body: png };
         });
-        const loaded = yield* Effect.promise(() => loadImagePromise(`${server.baseUrl}/fast.png`));
+        const loaded = yield* loadImage(`${server.baseUrl}/fast.png`).pipe(
+          Effect.provide(FetchHttpClient.layer),
+        );
         expect(loaded).toMatchObject({ format: "png", bytes: png });
         const outcome = yield* Effect.promise(() => abortSlowLoad(server.baseUrl, server.requests));
         gate.release();

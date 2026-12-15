@@ -28,17 +28,10 @@ export const roots = ["packages", "apps/docs", "tooling"];
 export const docsPathPrefix = "apps/docs/";
 export const toolingPathPrefix = "tooling/";
 
-export const promiseBoundaryModules: readonly string[] = [
-  "packages/engine/src/wasm/promise.ts",
-  "packages/engine/src/wasm/node.ts",
-  "packages/engine/src/promise.ts",
-  "packages/browser/src/promise.ts",
-];
-
 export const directiveScopes = {
-  run: [docsPathPrefix, ...promiseBoundaryModules],
+  run: [docsPathPrefix],
   provide: [docsPathPrefix],
-  "string-secret": [docsPathPrefix, ...promiseBoundaryModules],
+  "string-secret": [docsPathPrefix],
 } satisfies Record<string, readonly string[]>;
 export type DirectiveKind = keyof typeof directiveScopes;
 
@@ -51,7 +44,6 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "nodePdfBaseLayer",
     "nodePdfEngineLayer",
   ],
-  "packages/engine/src/promise.ts": ["SecureRandom.layerWebCrypto", "FetchHttpClient.layer"],
   "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/worker-server.ts": [
@@ -63,7 +55,6 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "FontLibrary,",
     "Parsers,",
   ],
-  "packages/browser/src/signing-worker-server.ts": ["unavailableHandlersLayer"],
   "packages/browser/src/local-worker-runtime.ts": [
     "Layer.succeed",
     "RpcServer.layerProtocolWorkerRunner",

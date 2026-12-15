@@ -128,7 +128,7 @@ it("signs a batch in the Chromium signing worker, exports one ZIP directly from 
         const archive = yield* client.exportZip(validEntries, { timestamp: 1_776_000_000 });
         expect(archive.byteLength).toBeGreaterThan(0);
 
-        const unavailable = yield* Effect.flip(client.extractZip(archive));
+        const unavailable = yield* Effect.flip(client.zipExtract(archive));
         expect(unavailable).toMatchObject({ code: "operationUnavailable" });
 
         yield* client.releaseBatch(reviewed.batchId);
@@ -141,7 +141,7 @@ it("signs a batch in the Chromium signing worker, exports one ZIP directly from 
     Effect.scoped(
       Effect.gen(function* () {
         const client = yield* LocalClient;
-        const extracted = yield* client.extractZip(zipBytes);
+        const extracted = yield* client.zipExtract(zipBytes);
         expect(extracted.map(({ name }) => name)).toEqual([
           "Declaração de Habilitação.pdf",
           "contrato.pdf",
@@ -162,14 +162,14 @@ it("signs a batch in the Chromium signing worker, exports one ZIP directly from 
         }
 
         const slipFailure = yield* Effect.flip(
-          client.extractZip(rawStoredZip("../escape.pdf", new TextEncoder().encode("nope"))),
+          client.zipExtract(rawStoredZip("../escape.pdf", new TextEncoder().encode("nope"))),
         );
         expect(slipFailure).toMatchObject({
           code: "zipExtractFailed",
           zipCode: "zip.UNSAFE_PATH",
         });
 
-        const limitFailure = yield* Effect.flip(client.extractZip(zipBytes, { maxEntries: 2 }));
+        const limitFailure = yield* Effect.flip(client.zipExtract(zipBytes, { maxEntries: 2 }));
         expect(limitFailure).toMatchObject({
           code: "zipExtractFailed",
           zipCode: "zip.LIMIT_EXCEEDED",

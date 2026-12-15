@@ -1,3 +1,5 @@
+import type { ParserFormat } from "../events.js";
+import { observeParser } from "../events.js";
 import type {
   XlsxCellValue,
   XlsxMatrixValue,
@@ -480,52 +482,63 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
     );
   };
   const parse = <O, A>(
+    format: ParserFormat,
     operation: number,
     options: Schema.Decoder<O>,
     request: (bytes: Uint8Array, options: O) => ReturnType<typeof documentRequest>,
     schema: Schema.Decoder<A>,
     read: (reader: PayloadReader) => unknown,
   ) =>
-    Effect.fn(function* (bytes: Uint8Array, raw?: O) {
-      if (!Schema.is(Schema.Uint8Array)(bytes)) return yield* invalidOptions();
-      const values = yield* Schema.decodeUnknownEffect(options)(raw === undefined ? {} : raw).pipe(
-        Effect.mapError(invalidOptions),
-      );
-      return yield* run(operation, request(bytes, values), (payload) => {
-        const reader = new PayloadReader(payload);
-        const result = read(reader);
-        return reader.done()
-          ? Schema.decodeUnknownEffect(schema)(result).pipe(Effect.mapError(invalidResult))
-          : Effect.fail(invalidResult());
-      });
-    });
+    Effect.fn(
+      function* (bytes: Uint8Array, raw?: O) {
+        if (!Schema.is(Schema.Uint8Array)(bytes)) return yield* invalidOptions();
+        const values = yield* Schema.decodeUnknownEffect(options)(
+          raw === undefined ? {} : raw,
+        ).pipe(Effect.mapError(invalidOptions));
+        return yield* run(operation, request(bytes, values), (payload) => {
+          const reader = new PayloadReader(payload);
+          const result = read(reader);
+          return reader.done()
+            ? Schema.decodeUnknownEffect(schema)(result).pipe(Effect.mapError(invalidResult))
+            : Effect.fail(invalidResult());
+        });
+      },
+      (effect, bytes, _raw?) => observeParser(effect, format, bytes),
+    );
   return {
-    writeCsv: Effect.fn(function* (
-      rows: ReadonlyArray<ReadonlyArray<string>>,
-      options: typeof CsvWriteOptions.Type = {},
-    ) {
-      const input = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Array(Schema.String)))(
-        rows,
-      ).pipe(Effect.mapError(invalidOptions));
-      const { format } = yield* Schema.decodeUnknownEffect(CsvWriteOptions)(options).pipe(
-        Effect.mapError(invalidOptions),
-      );
-      const writer = payloadWriter();
-      writer.u32(format === "excelBr" ? 1 : 0);
-      writer.u32(input.length);
-      for (const row of input) {
-        writer.u32(row.length);
-        row.forEach(writer.text);
-      }
-      return yield* run(WRITE_CSV, binaryRequest(writer.finish()), copyOutput);
-    }),
-    writeXlsx: Effect.fn(function* (workbook: typeof XlsxWriteWorkbook.Type) {
-      const input = yield* Schema.decodeUnknownEffect(XlsxWriteWorkbook)(workbook).pipe(
-        Effect.mapError(invalidOptions),
-      );
-      return yield* run(WRITE_XLSX, binaryRequest(encodeWorkbook(input)), copyOutput);
-    }),
+    writeCsv: Effect.fn(
+      function* (
+        rows: ReadonlyArray<ReadonlyArray<string>>,
+        options: typeof CsvWriteOptions.Type = {},
+      ) {
+        const input = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Array(Schema.String)))(
+          rows,
+        ).pipe(Effect.mapError(invalidOptions));
+        const { format } = yield* Schema.decodeUnknownEffect(CsvWriteOptions)(options).pipe(
+          Effect.mapError(invalidOptions),
+        );
+        const writer = payloadWriter();
+        writer.u32(format === "excelBr" ? 1 : 0);
+        writer.u32(input.length);
+        for (const row of input) {
+          writer.u32(row.length);
+          row.forEach(writer.text);
+        }
+        return yield* run(WRITE_CSV, binaryRequest(writer.finish()), copyOutput);
+      },
+      (effect, _rows, _options?) => observeParser(effect, "csv"),
+    ),
+    writeXlsx: Effect.fn(
+      function* (workbook: typeof XlsxWriteWorkbook.Type) {
+        const input = yield* Schema.decodeUnknownEffect(XlsxWriteWorkbook)(workbook).pipe(
+          Effect.mapError(invalidOptions),
+        );
+        return yield* run(WRITE_XLSX, binaryRequest(encodeWorkbook(input)), copyOutput);
+      },
+      (effect, _workbook) => observeParser(effect, "xlsx"),
+    ),
     scanXml: parse(
+      "xml",
       SCAN_XML,
       XmlLimits,
       (bytes, limits) => documentRequest(bytes, xmlOptions(limits)),
@@ -533,35 +546,40 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       readXml,
     ),
     zipList: parse(
+      "zip",
       ZIP_LIST,
       ZipLimitsSchema,
       (bytes, limits) => documentRequest(bytes, [], limits),
       Schema.Array(ZipEntryMetadata),
       readZipList,
     ),
-    zipReadEntry: Effect.fn(function* (bytes: Uint8Array, name: string, limits: ZipLimits = {}) {
-      if (!Schema.is(Schema.Uint8Array)(bytes) || typeof name !== "string")
-        return yield* invalidOptions();
-      const validated = yield* Schema.decodeUnknownEffect(ZipLimitsSchema)(limits).pipe(
-        Effect.mapError(invalidOptions),
-      );
-      const writer = payloadWriter();
-      writer.text(name);
-      const prefix = writer.finish();
-      const archive = documentRequest(bytes, [], validated);
-      return yield* run(
-        ZIP_READ_ENTRY,
-        {
-          totalLength: prefix.byteLength + archive.totalLength,
-          write: (target) => {
-            target.set(prefix);
-            archive.write(target.subarray(prefix.byteLength));
+    zipReadEntry: Effect.fn(
+      function* (bytes: Uint8Array, name: string, limits: ZipLimits = {}) {
+        if (!Schema.is(Schema.Uint8Array)(bytes) || typeof name !== "string")
+          return yield* invalidOptions();
+        const validated = yield* Schema.decodeUnknownEffect(ZipLimitsSchema)(limits).pipe(
+          Effect.mapError(invalidOptions),
+        );
+        const writer = payloadWriter();
+        writer.text(name);
+        const prefix = writer.finish();
+        const archive = documentRequest(bytes, [], validated);
+        return yield* run(
+          ZIP_READ_ENTRY,
+          {
+            totalLength: prefix.byteLength + archive.totalLength,
+            write: (target) => {
+              target.set(prefix);
+              archive.write(target.subarray(prefix.byteLength));
+            },
           },
-        },
-        copyOutput,
-      );
-    }),
+          copyOutput,
+        );
+      },
+      (effect, bytes, _name, _limits?) => observeParser(effect, "zip", bytes),
+    ),
     parseCsv: parse(
+      "csv",
       CSV,
       CsvOptions,
       (bytes, options) =>
@@ -575,38 +593,42 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       CsvDocument,
       readCsv,
     ),
-    parseDocx: parse(DOCX, OfficeLimits, officeRequest, DocxDocument, readDocx),
-    parseXlsx: parse(XLSX, OfficeLimits, officeRequest, XlsxWorkbook, readXlsx),
+    parseDocx: parse("docx", DOCX, OfficeLimits, officeRequest, DocxDocument, readDocx),
+    parseXlsx: parse("xlsx", XLSX, OfficeLimits, officeRequest, XlsxWorkbook, readXlsx),
     parseRtf: parse(
+      "rtf",
       RTF,
       RtfLimits,
       (bytes, limits) => documentRequest(bytes, [limits.maxBytes, limits.maxDepth]),
       RtfDocument,
       readRtf,
     ),
-    zipCreate: Effect.fn(function* (
-      entries: ReadonlyArray<ZipCreateEntry>,
-      options: ZipCreateOptions = {},
-    ) {
-      const input = yield* Schema.decodeUnknownEffect(Schema.Array(ZipCreateEntry))(entries).pipe(
-        Effect.mapError(invalidOptions),
-      );
-      const validated = yield* Schema.decodeUnknownEffect(ZipCreateOptionsSchema)(options).pipe(
-        Effect.mapError(invalidOptions),
-      );
-      return yield* run(
-        ZIP_CREATE,
-        zipCreateRequest(input.map(zipParts), validated),
-        decodeZipCreate,
-      );
-    }),
-    zipExtract: Effect.fn(function* (bytes: Uint8Array, limits: ZipLimits = {}) {
-      if (!Schema.is(Schema.Uint8Array)(bytes)) return yield* invalidOptions();
-      const validated = yield* Schema.decodeUnknownEffect(ZipLimitsSchema)(limits).pipe(
-        Effect.mapError(invalidOptions),
-      );
-      return yield* run(ZIP_EXTRACT, zipExtractRequest(bytes, validated), decodeZipExtract);
-    }),
+    zipCreate: Effect.fn(
+      function* (entries: ReadonlyArray<ZipCreateEntry>, options: ZipCreateOptions = {}) {
+        const input = yield* Schema.decodeUnknownEffect(Schema.Array(ZipCreateEntry))(entries).pipe(
+          Effect.mapError(invalidOptions),
+        );
+        const validated = yield* Schema.decodeUnknownEffect(ZipCreateOptionsSchema)(options).pipe(
+          Effect.mapError(invalidOptions),
+        );
+        return yield* run(
+          ZIP_CREATE,
+          zipCreateRequest(input.map(zipParts), validated),
+          decodeZipCreate,
+        );
+      },
+      (effect, _entries, _options?) => observeParser(effect, "zip"),
+    ),
+    zipExtract: Effect.fn(
+      function* (bytes: Uint8Array, limits: ZipLimits = {}) {
+        if (!Schema.is(Schema.Uint8Array)(bytes)) return yield* invalidOptions();
+        const validated = yield* Schema.decodeUnknownEffect(ZipLimitsSchema)(limits).pipe(
+          Effect.mapError(invalidOptions),
+        );
+        return yield* run(ZIP_EXTRACT, zipExtractRequest(bytes, validated), decodeZipExtract);
+      },
+      (effect, bytes, _limits?) => observeParser(effect, "zip", bytes),
+    ),
   };
 });
 

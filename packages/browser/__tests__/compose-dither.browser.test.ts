@@ -34,7 +34,7 @@ it("renders indexed, stencil and colour-keyed dithers in the local viewer", asyn
   await Effect.runPromise(
     Effect.gen(function* () {
       const client = yield* LocalClient;
-      const revision = yield* client.composePdf({ document });
+      const revision = yield* client.composeDocument({ document });
       const canvas = new OffscreenCanvas(1, 1);
       yield* paintPage(canvas, { handle: revision.handle, pageIndex: 0, scale: 1 });
       const context = canvas.getContext("2d");

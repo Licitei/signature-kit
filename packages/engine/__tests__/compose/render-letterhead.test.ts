@@ -1,14 +1,17 @@
 import { expect, it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
-import { describe } from "vitest";
-import { PageFooter, SignatureBlock, Text } from "../../dist/compose.js";
+import { ManagedRuntime, Effect, Schema } from "effect";
+import { afterAll, describe } from "vitest";
+import { composeDocument, PageFooter, SignatureBlock, Text } from "../../dist/compose.js";
 import type { ComposeNode } from "../../dist/compose.js";
 import { Brand, BrandLogo, fitLogo } from "../../dist/letterheads.js";
 import { footerGrowth, letterheadZones, renderLetterhead } from "../../dist/pdf-letterheads.js";
 import type { LetterheadContentProps } from "../../dist/pdf-letterheads.js";
-import { renderLetterheadPromise } from "../../dist/promise.js";
-import { composePdfNode, loadPdfCoreNode } from "../../dist/wasm/node.js";
+import { nodeEngineLayer } from "../../dist/wasm/node.js";
+import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { brands, squareLogo, wideLogo } from "./letterhead-fixtures.js";
+
+const runtime = ManagedRuntime.make(nodeEngineLayer);
+afterAll(() => runtime.dispose());
 
 const body = Array.from({ length: 45 }, (_, index) =>
   Text(`Cláusula ${index + 1}: o fornecedor entrega o objeto no prazo.`, { fontSize: 12 }),
@@ -20,10 +23,10 @@ const firstChild = (node: ComposeNode | undefined) =>
   node?.kind === "view" ? node.children[0] : undefined;
 
 const pagesOf = async (input: LetterheadContentProps, dropRunningHeaders = true) => {
-  const document = await renderLetterheadPromise(input);
-  const pdf = await composePdfNode(document);
-  const core = await loadPdfCoreNode();
-  return { document, pages: await core.text(pdf, { dropRunningHeaders }) };
+  const document = await runtime.runPromise(renderLetterhead(input));
+  const pdf = await runtime.runPromise(composeDocument(document));
+  const core = await runtime.runPromise(Effect.service(PdfCore));
+  return { document, pages: await runtime.runPromise(core.text(pdf, { dropRunningHeaders })) };
 };
 
 describe("renderLetterhead", () => {
@@ -52,7 +55,9 @@ describe("renderLetterhead", () => {
     const caller = PageFooter(footer, { pageCount: false });
     const footerOf = (document: { readonly pages: ReadonlyArray<{ readonly footer?: unknown }> }) =>
       JSON.stringify(document.pages[0]?.footer);
-    const standard = await renderLetterheadPromise({ design: "classic", brand: brands.logo, body });
+    const standard = await runtime.runPromise(
+      renderLetterhead({ design: "classic", brand: brands.logo, body }),
+    );
     expect(footerOf(standard)).toContain("licitacoes@axen.com.br");
     for (const custom of [[caller], caller]) {
       const { document, pages } = await pagesOf(
@@ -63,13 +68,15 @@ describe("renderLetterhead", () => {
       expect(footerOf(document)).not.toContain("licitacoes@axen.com.br");
       for (const page of pages) expect(page).toContain("Rodapé do cliente 2026");
     }
-    const removed = await renderLetterheadPromise({
-      design: "classic",
-      brand: brands.logo,
-      body,
-      footer: false,
-      signatories: [{ id: "ana", name: "Ana Souza" }],
-    });
+    const removed = await runtime.runPromise(
+      renderLetterhead({
+        design: "classic",
+        brand: brands.logo,
+        body,
+        footer: false,
+        signatories: [{ id: "ana", name: "Ana Souza" }],
+      }),
+    );
     expect(footerOf(removed)).not.toContain("licitacoes@axen.com.br");
     expect(footerOf(removed)).toContain("rubric-ana");
     const art = await pagesOf(
@@ -89,16 +96,20 @@ describe("renderLetterhead", () => {
     const bottom = (brand: Brand) => letterheadZones({ design: "institutional", brand }).safe[1];
     expect(bottom(brands.longName)).toBeGreaterThan(bottom(short));
     const zone = letterheadZones({ design: "institutional", brand: brands.longName });
-    const document = await renderLetterheadPromise({
-      design: "institutional",
-      brand: brands.longName,
-      body: [Text("Corpo")],
-    });
-    const core = await loadPdfCoreNode();
-    const inspection = await core.inspect(await composePdfNode(document), {
-      text: true,
-      links: false,
-    });
+    const document = await runtime.runPromise(
+      renderLetterhead({
+        design: "institutional",
+        brand: brands.longName,
+        body: [Text("Corpo")],
+      }),
+    );
+    const core = await runtime.runPromise(Effect.service(PdfCore));
+    const inspection = await runtime.runPromise(
+      core.inspect(await runtime.runPromise(composeDocument(document)), {
+        text: true,
+        links: false,
+      }),
+    );
     const [page] = inspection.text;
     if (page === undefined) return expect.fail("Missing page text");
     const footerTops = Array.from({ length: page.rects.length / 5 }, (_, item) => item * 5)
@@ -117,7 +128,9 @@ describe("renderLetterhead", () => {
         footer,
       };
       const document = yield* renderLetterhead(input);
-      expect(document).toEqual(yield* Effect.promise(() => renderLetterheadPromise(input)));
+      expect(document).toEqual(
+        yield* Effect.promise(() => runtime.runPromise(renderLetterhead(input))),
+      );
       const unchanged = yield* renderLetterhead({ ...input, footer: undefined });
       expect(JSON.stringify(unchanged.pages[0]?.footer)).not.toContain("Rodapé");
     }),

@@ -1,3 +1,4 @@
+import { observeParser } from "./events.js";
 import { Effect, Option, Schema } from "effect";
 import { Parsers, ParsersError } from "./wasm/parsers.js";
 import type { ParsersService, XlsxCellValue } from "./wasm/parsers.js";
@@ -207,12 +208,13 @@ const extractWith = Effect.fnUntraced(function* (
   return document;
 });
 
-export const extractText = Effect.fn("extractText")(function* (
-  bytes: Uint8Array,
-  options: ExtractTextOptions = {},
-) {
-  return yield* extractWith(bytes, options, yield* Effect.serviceOption(PdfCore));
-});
+export const extractText = Effect.fn("extractText")(
+  function* (bytes: Uint8Array, options: ExtractTextOptions = {}) {
+    return yield* extractWith(bytes, options, yield* Effect.serviceOption(PdfCore));
+  },
+  (effect, bytes, options?) =>
+    observeParser(effect, options?.format, bytes, undefined, (value) => value),
+);
 
 export const extractTextWithPdf = Effect.fn("extractTextWithPdf")(function* (
   bytes: Uint8Array,

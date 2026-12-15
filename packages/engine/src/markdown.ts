@@ -1,6 +1,13 @@
+import { LinkUri, PageSchema, ComposeOptionsSchema } from "./composition/schemas.js";
+import { withFonts } from "./fonts.js";
+import { observeCompose } from "./events.js";
 import { Effect, Result, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import {
+  Document,
+  Page,
+  composeWithRuntime,
+  ComposeRuntime,
   Diagram,
   Drawing,
   HardBreak,
@@ -23,7 +30,6 @@ import {
 } from "./compose.js";
 import type { ComposeNode, Inline, Style, TextStyle } from "./compose.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
-import { LinkUri } from "./composition/schemas.js";
 import { resolveImageBatch } from "./composition/sources.js";
 import type { ImageBatchResolver } from "./composition/sources.js";
 
@@ -1528,3 +1534,33 @@ export const markdownNodes = Effect.fn("markdownNodes")(function* (
   );
   return nodes;
 });
+
+export const MarkdownPdfOptionsSchema = Schema.Struct({
+  ...MarkdownComposeOptionsSchema.fields,
+  page: Schema.optional(
+    Schema.Struct({
+      size: Schema.optionalKey(PageSchema.fields.size),
+      margins: Schema.optionalKey(PageSchema.fields.margins),
+    }),
+  ),
+  compose: Schema.optional(ComposeOptionsSchema),
+});
+export type MarkdownPdfOptions = typeof MarkdownPdfOptionsSchema.Type;
+
+export const markdownToPdf = Effect.fn(
+  function* (
+    source: string,
+    { page, compose = {}, ...options }: MarkdownPdfOptions = {},
+    resolveImages?: ImageBatchResolver,
+  ) {
+    const nodes = yield* markdownNodes(source, options, resolveImages);
+    const document = Document(Page([...nodes], page));
+    return yield* composeWithRuntime(
+      yield* ComposeRuntime,
+      document,
+      yield* withFonts(document, compose),
+    );
+  },
+  (effect, _source, options?, _resolveImages?) =>
+    observeCompose(effect, "markdown", options?.compose?.conformance),
+);

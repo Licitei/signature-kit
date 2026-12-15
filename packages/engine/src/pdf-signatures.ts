@@ -1,3 +1,6 @@
+import { makeWithA1 } from "./scoped-pdf.js";
+import { resolveStampOptions } from "./pdf-stamps.js";
+import type { FontLibrary } from "./fonts.js";
 import { bindExternalSigner, ExternalSignerSchema } from "./cms/signer.js";
 import type { ExternalSigner } from "./cms/signer.js";
 import {
@@ -27,6 +30,8 @@ import {
   PreparationId,
 } from "./rpc-signing.js";
 import type {
+  A1OpenInput,
+  A1Signer,
   PdfPreparation,
   PdfPrepareOptions,
   PdfValidationData,
@@ -677,3 +682,20 @@ export const pdfSignaturesLayer = Layer.effect(
     });
   }),
 );
+
+export const withA1 = <A, E, R>(
+  input: A1OpenInput,
+  use: (signer: A1Signer<ComposeRuntime | FontLibrary | PdfCore>) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const sessions = yield* A1Sessions;
+    const signatures = yield* PdfSignatures;
+    return yield* makeWithA1(sessions.sessionLock, yield* Documents, sessions, {
+      confirm: signatures.confirm,
+      release: signatures.release,
+      prepare: (revision, options) =>
+        resolveStampOptions(signatures, revision, options).pipe(
+          Effect.flatMap((settings) => signatures.prepare(revision, settings)),
+        ),
+    })(input, use);
+  });

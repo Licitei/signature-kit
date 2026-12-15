@@ -54,7 +54,7 @@ const composeContract = withClient(
   Effect.gen(function* () {
     const client = yield* LocalClient;
     const document = yield* renderDocument(Contract, {});
-    const revision = yield* client.composePdf({ document });
+    const revision = yield* client.composeDocument({ document });
     const bytes = yield* client.exportDocument(revision.handle);
     const context = yield* client.pdfPlacementContext(revision);
     return { bytes, context };
@@ -92,7 +92,7 @@ const composeSignatories = withClient(
   Effect.gen(function* () {
     const client = yield* LocalClient;
     const document = yield* renderDocument(Signatories, {});
-    const revision = yield* client.composePdf({ document });
+    const revision = yield* client.composeDocument({ document });
     const bytes = yield* client.exportDocument(revision.handle);
     const context = yield* client.pdfPlacementContext(revision);
     return { bytes, context };

@@ -1,7 +1,7 @@
 import { Context, Effect, Layer, ScopedCache, Semaphore } from "effect";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
-import { withFonts, FontLibrary } from "@signature-kit/engine/fonts";
+import { FontLibrary } from "@signature-kit/engine/fonts";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { PdfCore, PdfCoreLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
 import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/wasm/parsers";
@@ -28,7 +28,7 @@ import type {
 } from "@signature-kit/engine/rpc";
 import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
 import { addRubricFields } from "./rubric-fields.js";
-import { compose, ComposeRuntime } from "@signature-kit/engine/compose";
+import { composeDocument, ComposeRuntime } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
 import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
 import {
@@ -53,10 +53,9 @@ import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { localWorkerRuntime, StampResolver } from "./local-worker-runtime.js";
 import type { LocalWorkerOptions } from "./local-worker-runtime.js";
 
-const composeDocument = Effect.fn(function* (input: PdfComposeDocumentInput) {
-  if ("pages" in input) return yield* compose(input, yield* withFonts(input));
-  if ("document" in input)
-    return yield* compose(input.document, yield* withFonts(input.document, input.options));
+const composeInput = Effect.fn(function* (input: PdfComposeDocumentInput) {
+  if ("pages" in input) return yield* composeDocument(input);
+  if ("document" in input) return yield* composeDocument(input.document, input.options);
   const { markdown, letterhead, signatories = [], stampPreview, options } = input;
   const nodes = yield* markdownNodes(markdown);
   const preview =
@@ -85,7 +84,7 @@ const composeDocument = Effect.fn(function* (input: PdfComposeDocumentInput) {
   });
   const settings =
     letterhead?.brand === undefined ? options : { theme: brandTheme(letterhead.brand), ...options };
-  return yield* compose(document, yield* withFonts(document, settings));
+  return yield* composeDocument(document, settings);
 });
 
 const stampResolverLayer = Layer.effect(
@@ -162,7 +161,7 @@ const viewerHandlers = Effect.gen(function* () {
     ),
   );
   const openComposed = (input: PdfComposeDocumentInput) =>
-    composeDocument(input).pipe(
+    composeInput(input).pipe(
       Effect.mapError(
         ({ code, reason }) =>
           new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason }),
@@ -177,7 +176,6 @@ const viewerHandlers = Effect.gen(function* () {
     PdfSanitize: pdf.sanitize,
     PdfDecrypt: pdf.decrypt,
     PdfOptimizeToTarget: pdf.optimizeToTarget,
-    PdfCompose: openComposed,
     PdfComposeDocument: openComposed,
     PdfValidationReport: ({ report, options }) =>
       validationReportPdf(report, options).pipe(
@@ -204,8 +202,6 @@ const viewerHandlers = Effect.gen(function* () {
       Effect.flatMap(parsers, (service) => service.zipReadEntry(bytes, name, options)),
     ParserZipCreate: ({ entries, options }) =>
       Effect.flatMap(parsers, (service) => service.zipCreate(entries, options)),
-    ParserZipExtract: ({ bytes, options }) =>
-      Effect.flatMap(parsers, (service) => service.zipExtract(bytes, options)),
     ParserExtractText: Effect.fn(function* ({ bytes, options }) {
       const service = yield* parsers;
       const core = yield* load.pipe(

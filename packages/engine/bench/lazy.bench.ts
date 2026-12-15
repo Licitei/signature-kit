@@ -3,8 +3,9 @@ import { join, relative } from "node:path";
 
 import type { PdfCoreLazyOptions } from "../dist/wasm/tool-schemas.js";
 import { pdfCoreNodeSource } from "../dist/wasm/node.js";
-import { createPdfCoreClient } from "../dist/wasm/promise.js";
-import type { PdfCoreClient, PdfCorePromiseRangeSource } from "../dist/wasm/promise.js";
+import { Effect } from "effect";
+import { makePdfCore } from "../dist/wasm/pdf-core.js";
+import type { PdfCoreService, PdfCoreRangeSource } from "../dist/wasm/pdf-core.js";
 
 const RTT_MS = 40;
 const HTTP_SAMPLE_SIZE = 12;
@@ -25,8 +26,8 @@ const pdfs = async (dir: string) => {
 };
 
 const measure = async (
-  core: PdfCoreClient,
-  source: PdfCorePromiseRangeSource,
+  core: PdfCoreService,
+  source: PdfCoreRangeSource,
   download: () => Promise<Uint8Array>,
   lazy: boolean,
 ) => {
@@ -36,12 +37,18 @@ const measure = async (
   const started = performance.now();
   const result = await (async () => {
     if (lazy) {
-      await using doc = await core.openLazy(source, tuning);
-      const markdown = await doc.text(options);
-      return { markdown, ...(await doc.stats()) };
+      return Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const doc = yield* core.openLazy(source, tuning);
+            const markdown = yield* doc.text(options);
+            return { markdown, ...(yield* doc.stats) };
+          }),
+        ),
+      );
     }
     const bytes = await download();
-    const markdown = await core.text(bytes, options);
+    const markdown = await Effect.runPromise(core.text(bytes, options));
     return { markdown, bytesRead: bytes.byteLength, rounds: 1, strategy: "full" };
   })();
   const latencyMs = performance.now() - started;
@@ -49,14 +56,14 @@ const measure = async (
     ...result,
     size: source.size,
     latencyMs,
-    wasmBytes: await core.wasmMemoryBytes(),
+    wasmBytes: await Effect.runPromise(core.wasmMemoryBytes()),
     peakRssBytes: process.resourceUsage().maxRSS * 1024,
   };
 };
 
 type Measurement = Awaited<ReturnType<typeof measure>>;
 
-const local = async (path: string, core: PdfCoreClient, lazy: boolean, rtt = 0) => {
+const local = async (path: string, core: PdfCoreService, lazy: boolean, rtt = 0) => {
   await using file = await open(path);
   const size = (await file.stat()).size;
   const source = pdfCoreNodeSource(file, size);
@@ -66,10 +73,7 @@ const local = async (path: string, core: PdfCoreClient, lazy: boolean, rtt = 0) 
       ? source
       : {
           size,
-          read: async (offset, length) => {
-            await Bun.sleep(rtt);
-            return source.read(offset, length);
-          },
+          read: (offset, length) => Effect.delay(source.read(offset, length), rtt),
         },
     async () => {
       if (rtt > 0) {
@@ -164,23 +168,24 @@ const rangeServer = (files: ReadonlyArray<string>) =>
     },
   });
 
-const http = (core: PdfCoreClient, url: URL, size: number, lazy: boolean) =>
+const http = (core: PdfCoreService, url: URL, size: number, lazy: boolean) =>
   measure(
     core,
     {
       size,
-      read: async (offset, length) => {
-        const range = `${offset}-${offset + length - 1}`;
-        const response = await fetch(url, { headers: { Range: `bytes=${range}` } });
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (
-          response.status !== 206 ||
-          response.headers.get("Content-Range") !== `bytes ${range}/${size}`
-        ) {
-          throw new Error(`Invalid HTTP response for requested range ${range}.`);
-        }
-        return bytes;
-      },
+      read: (offset, length) =>
+        Effect.promise(async (signal) => {
+          const range = `${offset}-${offset + length - 1}`;
+          const response = await fetch(url, { signal, headers: { Range: `bytes=${range}` } });
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (
+            response.status !== 206 ||
+            response.headers.get("Content-Range") !== `bytes ${range}/${size}`
+          ) {
+            throw new Error(`Invalid HTTP response for requested range ${range}.`);
+          }
+          return bytes;
+        }),
     },
     async () => {
       const response = await fetch(url);
@@ -205,7 +210,7 @@ const run = async (corpus: string, mode: string | undefined) => {
       : paths;
   using server = mode === "--http" ? rangeServer(files) : undefined;
   const [lazyCore, fullCore] = await Promise.all(
-    [0, 1].map(async () => createPdfCoreClient(await WebAssembly.compile(wasm))),
+    [0, 1].map(async () => Effect.runPromise(makePdfCore(await WebAssembly.compile(wasm)))),
   );
   if (lazyCore === undefined || fullCore === undefined) {
     throw new Error("Could not initialize benchmark instances.");
@@ -217,7 +222,7 @@ const run = async (corpus: string, mode: string | undefined) => {
   let failures = 0;
   for (const [index, path] of files.entries()) {
     const file = relative(corpus, path);
-    const trial = (core: PdfCoreClient, partial: boolean) => {
+    const trial = (core: PdfCoreService, partial: boolean) => {
       if (server !== undefined) {
         return http(core, new URL(String(index), server.url), Bun.file(path).size, partial);
       }
@@ -281,7 +286,9 @@ const run = async (corpus: string, mode: string | undefined) => {
 const [, , mode, document] = process.argv;
 const corpus = process.env.PDF_CORPUS;
 if ((mode === "--lazy" || mode === "--full") && document !== undefined) {
-  const core = await createPdfCoreClient(await WebAssembly.compile(await Bun.stdin.arrayBuffer()));
+  const core = await Effect.runPromise(
+    makePdfCore(await WebAssembly.compile(await Bun.stdin.arrayBuffer())),
+  );
   console.log(JSON.stringify(await local(document, core, mode === "--lazy")));
 } else if (
   corpus !== undefined &&

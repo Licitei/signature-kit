@@ -1,3 +1,5 @@
+import { makeFitPdf } from "./scoped-pdf.js";
+import { observe, a1Failed } from "./events.js";
 import { makeDetachedSigner } from "./cms/detached.js";
 import { Codecs } from "./wasm/codecs.js";
 import { displayListViewport } from "./wasm/display-list.js";
@@ -121,6 +123,7 @@ export class Documents extends Context.Service<
 export class A1Sessions extends Context.Service<
   A1Sessions,
   {
+    readonly sessionLock: Semaphore.Semaphore;
     readonly open: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly close: (generation?: number) => Effect.Effect<void, LocalError>;
     readonly validate: (session: A1SessionBinding) => Effect.Effect<void, LocalError>;
@@ -426,49 +429,72 @@ const a1SessionsLayer = (hash: A1Hash) =>
         );
 
       return A1Sessions.of({
-        open: Effect.fn("local.a1.open")(function* ({ pfx, password, validateValidity }) {
-          const generation = yield* advance();
-          const owned = new Uint8Array(Redacted.value(pfx));
+        sessionLock: yield* Semaphore.make(1),
+        open: Effect.fn("local.a1.open")(
+          function* ({ pfx, password, validateValidity }) {
+            const generation = yield* advance();
+            const owned = new Uint8Array(Redacted.value(pfx));
 
-          const { certificate, chain, privateKey } = yield* parseA1Pkcs12(owned, password, codecs);
-          const { profile, keyKind, sessionHash, key, signatureBytes } = yield* Effect.gen(
-            function* () {
-              const { profile, keyKind } = yield* a1SessionCertificate(certificate, digest, codecs);
-              if (validateValidity === true) yield* validateA1Validity(profile);
-              const sessionHash = a1KeyHash(keyKind, hash);
-              const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind);
-              const imported = yield* signingKey(key, sessionHash, keyKind);
-              const signatureBytes =
-                imported.algorithm._tag === "RsaPkcs1v15"
-                  ? Math.ceil(imported.algorithm.modulusLength / 8)
-                  : imported.algorithm.namedCurve === "P-256"
-                    ? 72
-                    : 104;
-              return { profile, keyKind, sessionHash, key, signatureBytes };
-            },
-          ).pipe(Effect.ensuring(Effect.sync(() => privateKey.fill(0))));
-          const sessionId = yield* random.uuidV4();
-          const active = yield* activate({
-            sessionId,
-            generation,
-            key,
-            keyKind,
-            hash: sessionHash,
-            profile,
-            certificateDer: certificate,
-            chainDer: chain,
-            signatureBytes,
-          });
+            const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
+              owned,
+              password,
+              codecs,
+            );
+            const { profile, keyKind, sessionHash, key, signatureBytes } = yield* Effect.gen(
+              function* () {
+                const { profile, keyKind } = yield* a1SessionCertificate(
+                  certificate,
+                  digest,
+                  codecs,
+                );
+                if (validateValidity === true) yield* validateA1Validity(profile);
+                const sessionHash = a1KeyHash(keyKind, hash);
+                const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind);
+                const imported = yield* signingKey(key, sessionHash, keyKind);
+                const signatureBytes =
+                  imported.algorithm._tag === "RsaPkcs1v15"
+                    ? Math.ceil(imported.algorithm.modulusLength / 8)
+                    : imported.algorithm.namedCurve === "P-256"
+                      ? 72
+                      : 104;
+                return { profile, keyKind, sessionHash, key, signatureBytes };
+              },
+            ).pipe(Effect.ensuring(Effect.sync(() => privateKey.fill(0))));
+            const sessionId = yield* random.uuidV4();
+            const active = yield* activate({
+              sessionId,
+              generation,
+              key,
+              keyKind,
+              hash: sessionHash,
+              profile,
+              certificateDer: certificate,
+              chainDer: chain,
+              signatureBytes,
+            });
 
-          const installed = yield* Ref.modify(state, (current) =>
-            current?.generation === generation ? [true, { generation, active }] : [false, current],
-          );
-          if (!installed) return yield* new LocalError({ code: "staleGeneration" });
+            const installed = yield* Ref.modify(state, (current) =>
+              current?.generation === generation
+                ? [true, { generation, active }]
+                : [false, current],
+            );
+            if (!installed) return yield* new LocalError({ code: "staleGeneration" });
 
-          yield* Effect.annotateCurrentSpan("holderKind", profile.holderKind);
-          const { brazilian: _brazilian, organization: _organization, ...publicProfile } = profile;
-          return { sessionId, generation, profile: publicProfile };
-        }),
+            yield* Effect.annotateCurrentSpan("holderKind", profile.holderKind);
+            const {
+              brazilian: _brazilian,
+              organization: _organization,
+              ...publicProfile
+            } = profile;
+            return { sessionId, generation, profile: publicProfile };
+          },
+          (effect, _input) =>
+            observe(
+              effect,
+              ({ profile }) => ({ type: "a1.opened", holderKind: profile.holderKind }),
+              a1Failed,
+            ),
+        ),
         close: (generation) =>
           advance(generation).pipe(Effect.asVoid, Effect.withSpan("local.a1.close")),
         validate: ({ sessionId, generation }) =>
@@ -604,6 +630,7 @@ export class PdfEngine extends Context.Service<
     readonly redact: (input: PdfRedactInput) => Effect.Effect<PdfRedactResult, LocalError>;
     readonly sanitize: (input: PdfSanitizeInput) => Effect.Effect<PdfSanitizeResult, LocalError>;
     readonly decrypt: (input: PdfDecryptInput) => Effect.Effect<RevisionRef, LocalError>;
+    readonly fitPdf: ReturnType<typeof makeFitPdf>;
     readonly optimizeToTarget: (
       input: PdfOptimizeToTargetInput,
     ) => Effect.Effect<PdfOptimizeToTargetResult, LocalError>;
@@ -813,9 +840,43 @@ export const pdfEngineLayer = Layer.effectContext(
           ),
         ),
       );
+    const split: PdfEngine["Service"]["split"] = (revision, plan, options = {}) =>
+      tool("pdfSplitFailed", (backend) =>
+        Effect.gen(function* () {
+          const documentsOut = yield* backend.split(yield* revisionBytes(revision), plan, options);
+          const revisions = yield* documents[storeDocuments](
+            Arr.map(documentsOut, ({ bytes }) => bytes),
+          );
+          const overBudget = documentsOut.flatMap(({ overBudget: flagged }, index) =>
+            flagged ? [index] : [],
+          );
+          return { revisions, overBudget };
+        }),
+      ).pipe(Effect.withSpan("local.pdf.split"));
+    const optimizeToTarget: PdfEngine["Service"]["optimizeToTarget"] = ({
+      revision,
+      targetMaxBytes,
+      options,
+    }) =>
+      tool("pdfOptimizeFailed", (backend) =>
+        Effect.gen(function* () {
+          const { bytes, ...report } = yield* backend.optimizeToTargetSize(
+            yield* revisionBytes(revision),
+            targetMaxBytes,
+            options,
+          );
+          return { revision: yield* documents.open(bytes, { transfer: true }), ...report };
+        }),
+      );
     return Context.make(
       PdfEngine,
       PdfEngine.of({
+        fitPdf: makeFitPdf(
+          documents,
+          (revision, targetMaxBytes, options) =>
+            optimizeToTarget({ revision, targetMaxBytes, options }),
+          split,
+        ),
         withRevision: (revision, use) =>
           lock(
             documents.validate(revision).pipe(Effect.andThen(getDocument(revision.handle))),
@@ -847,23 +908,7 @@ export const pdfEngineLayer = Layer.effectContext(
               return { revision: stored };
             }),
           ).pipe(Effect.withSpan("local.pdf.transform")),
-        split: (revision, plan, options = {}) =>
-          tool("pdfSplitFailed", (backend) =>
-            Effect.gen(function* () {
-              const documentsOut = yield* backend.split(
-                yield* revisionBytes(revision),
-                plan,
-                options,
-              );
-              const revisions = yield* documents[storeDocuments](
-                Arr.map(documentsOut, ({ bytes }) => bytes),
-              );
-              const overBudget = documentsOut.flatMap(({ overBudget: flagged }, index) =>
-                flagged ? [index] : [],
-              );
-              return { revisions, overBudget };
-            }),
-          ).pipe(Effect.withSpan("local.pdf.split")),
+        split,
         readPage: ({ handle, pageIndex }) =>
           tool("pdfInspectFailed", (backend) =>
             Effect.gen(function* () {
@@ -954,17 +999,7 @@ export const pdfEngineLayer = Layer.effectContext(
               return { revision: yield* documents.open(bytes, { transfer: true }), stats };
             }),
           ),
-        optimizeToTarget: ({ revision, targetMaxBytes, options }) =>
-          tool("pdfOptimizeFailed", (backend) =>
-            Effect.gen(function* () {
-              const { bytes, ...report } = yield* backend.optimizeToTargetSize(
-                yield* revisionBytes(revision),
-                targetMaxBytes,
-                options,
-              );
-              return { revision: yield* documents.open(bytes, { transfer: true }), ...report };
-            }),
-          ),
+        optimizeToTarget,
         renderPage: Effect.fn(
           function* ({ handle, pageIndex, scale, rotation = 0 }) {
             const { pdf } = yield* getView(handle);

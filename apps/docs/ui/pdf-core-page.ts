@@ -170,13 +170,14 @@ const capabilities: ReadonlyArray<{ glyph: IconName; title: string; body: string
   },
 ];
 
-const promiseSnippet = `import { loadPdfCoreBrowser } from "@signature-kit/engine/wasm/promise"
+const browserSnippet = `import { Effect, ManagedRuntime } from "effect"
+import LocalWorker from "@signature-kit/browser/worker?worker"
+import { LocalClient, localClientLayer } from "@signature-kit/browser/client"
 
-const core = await loadPdfCoreBrowser()
-
-// pdf: Uint8Array com os bytes do arquivo
-const pages = await core.text(pdf, { format: "markdown" })
-const tables = await core.tables(pdf, { pageIndexes: [0] })`;
+await using runtime = ManagedRuntime.make(localClientLayer(() => new LocalWorker()))
+const text = await runtime.runPromise(
+  LocalClient.use(client => client.extractText(pdf, { format: "pdf" }))
+)`;
 
 const effectSnippet = `import { NodeServices } from "@effect/platform-node"
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core"
@@ -420,17 +421,17 @@ export const pdfCoreView = <Msg>(
       h.div
         .attr("class", cx(landing.head, "reveal-scroll"))
         .children(
-          h.h2.attr("class", cx(landing.sectionTitle)).children("Com Promises ou com Effect"),
+          h.h2.attr("class", cx(landing.sectionTitle)).children("No navegador e no Node.js"),
           h.p
             .attr("class", cx(landing.lead))
             .children(
-              "O cliente com Promises atende apps sem Effect. O serviço PdfCore entra em programas Effect como qualquer outra dependência.",
+              "No navegador, o processamento roda no worker. No Node.js, o serviço PdfCore usa o mesmo motor de PDF.",
             ),
         ),
       h.div
         .attr("class", cx(pages.snippets, "reveal-scroll"))
         .children(
-          codeBlock(h, { label: "navegador.ts", source: promiseSnippet, language: "ts" }),
+          codeBlock(h, { label: "navegador.ts", source: browserSnippet, language: "ts" }),
           codeBlock(h, { label: "servidor.ts", source: effectSnippet, language: "ts" }),
         ),
     ),

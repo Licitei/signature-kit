@@ -351,7 +351,7 @@ export const exportComparisonReport = Schema.encodeEffect(
   ),
 );
 
-export const PdfComposeInputSchema = Schema.Struct({
+const PdfComposeInputSchema = Schema.Struct({
   document: DocumentSchema,
   options: Schema.optional(ComposeOptionsSchema),
 }).pipe(
@@ -364,7 +364,6 @@ export const PdfComposeInputSchema = Schema.Struct({
     encode: SchemaGetter.passthrough(),
   }),
 );
-export type PdfComposeInput = typeof PdfComposeInputSchema.Type;
 
 export const ZipExtractInputSchema = Schema.Struct({
   bytes: Transferable.Uint8Array,
@@ -487,11 +486,6 @@ export const ToolsRpcs = RpcGroup.make(
     success: Transferable.Uint8Array,
     error: parserErrors,
   }),
-  Rpc.make("ParserZipExtract", {
-    payload: { bytes: Schema.Uint8Array, options: Schema.optional(ZipLimitsSchema) },
-    success: Schema.Array(ZipExtractedEntrySchema),
-    error: parserErrors,
-  }),
   Rpc.make("ParserExtractText", {
     payload: { bytes: Schema.Uint8Array, options: Schema.optional(P.ExtractTextOptionsSchema) },
     success: P.ExtractedTextSchema,
@@ -528,11 +522,6 @@ export const ToolsRpcs = RpcGroup.make(
     error: LocalError,
   }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
 
-  Rpc.make("PdfCompose", {
-    payload: PdfComposeInputSchema,
-    success: RevisionRef,
-    error: LocalError,
-  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
   Rpc.make("PdfOptimize", {
     payload: PdfOptimizeInputSchema,
     success: PdfOptimizeResultSchema,
@@ -578,3 +567,16 @@ export const ToolsRpcs = RpcGroup.make(
 export const LocalRpcs: RpcGroup.RpcGroup<
   RpcGroup.Rpcs<typeof SigningRpcs> | RpcGroup.Rpcs<typeof ToolsRpcs>
 > = SigningRpcs.merge(ToolsRpcs);
+
+export { makeFitPdf, makeWithA1, PdfFitOptionsSchema } from "./scoped-pdf.js";
+export type { PdfFitOptions } from "./scoped-pdf.js";
+
+export {
+  observe,
+  observeParser,
+  signFailed,
+  a1Failed,
+  classifyUnsupportedFeature,
+  toByteBucket,
+  toPageBucket,
+} from "./events.js";

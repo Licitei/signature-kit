@@ -90,7 +90,7 @@ class PrepareContractBatch extends Command.Service<PrepareContractBatch>()(
     Effect.gen(function* () {
       const client = yield* LocalClient;
       const openContract = (itemId: string) =>
-        Effect.acquireRelease(client.composePdf({ document: exampleContract() }), (revision) =>
+        Effect.acquireRelease(client.composeDocument({ document: exampleContract() }), (revision) =>
           client.releaseDocument(revision.handle).pipe(Effect.ignore),
         ).pipe(Effect.map((revision) => ({ itemId, revision })));
       return ({ certificate, password }) =>

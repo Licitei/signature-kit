@@ -171,7 +171,7 @@ export const DemoMount = Mount.make("DemoMount", { args: {} }, (element: HTMLEle
             const client = yield* LocalClient;
             return yield* Effect.forEach(variants, (variant, index) =>
               Effect.acquireUseRelease(
-                client.composePdf({
+                client.composeDocument({
                   document: demonstrativeDocument(variant, names[index] ?? "Example"),
                 }),
                 (revision) =>

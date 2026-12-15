@@ -28,7 +28,7 @@ const runBatch = (count: number, session: A1SessionBinding) =>
         Array.from({ length: count }, (_, index) => index),
         (index) =>
           Effect.acquireRelease(
-            client.composePdf({ document: contractDocument(2 + (index % 2)) }),
+            client.composeDocument({ document: contractDocument(2 + (index % 2)) }),
             (revision) => client.releaseDocument(revision.handle).pipe(Effect.ignore),
           ).pipe(Effect.map((revision) => ({ itemId: String(index + 1), revision }))),
       );
