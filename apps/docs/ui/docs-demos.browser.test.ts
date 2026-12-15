@@ -27,7 +27,8 @@ const button = (root: Element, label: string) =>
     (candidate) => candidate.textContent?.includes(label) === true,
   );
 
-const painted = (canvas: HTMLCanvasElement) => canvas.width > 0 && canvas.height > 0;
+const painted = (canvas: HTMLCanvasElement) =>
+  canvas.width > 0 && canvas.height > 0 && (canvas.width !== 300 || canvas.height !== 150);
 
 it("composes and paints the selected template from the compose docs page", async () => {
   await Effect.runPromise(

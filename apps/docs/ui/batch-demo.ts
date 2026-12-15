@@ -432,7 +432,8 @@ const BatchDemoView = BatchDemoDef.make({
     ClickedDownload: ($, { itemId, handle }) =>
       $.run(DownloadSignedPdf.make({ handle, fileName: `contrato-${itemId}-assinado.pdf` })),
     FailedDownloadSignedPdf: ($, { code }) => $.evolve({ notice: code }),
-    FailedPaintBatchPreview: ($, { code }) => $.evolve({ notice: code }),
+    FailedPaintBatchPreview: ($, { code }) =>
+      $.model.phase._tag === "reviewing" ? $.evolve({ notice: code }) : $.model,
     ClickedRestart: ($) => $.evolve({ phase: Collecting.make({}), notice: null }),
     FailedStartBatchWorker: ($) => $.evolve({ phase: Failed.make({ code: "workerUnavailable" }) }),
   },
