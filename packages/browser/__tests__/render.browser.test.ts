@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { Digest } from "effect/crypto";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
@@ -16,6 +16,7 @@ import {
   renderDisplayListImage,
 } from "../src/canvas.js";
 import type { PdfCoreImageSource } from "../src/canvas.js";
+import { buildOffscreenCanvas, scopedOffscreenCanvas } from "../src/offscreen-canvas.js";
 import type { PdfCoreDisplayList } from "@signature-kit/engine/wasm/tool-schemas";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 
@@ -327,23 +328,78 @@ describe("pdf-core page rendering", () => {
     expect(midtones / values.length).toBeLessThan(0.02);
   }, 30_000);
 
-  it("releases decoded images when the paint scope closes", async () => {
-    const url = fixtures["../../../crates/pdf/tests/fixtures/pdf/render/images.pdf"];
-    if (url === undefined) return expect.fail("images fixture missing");
-    const [list] = await renderList(await fetchBytes(url));
-    if (list === undefined) return expect.fail("missing display list");
-    const captured: Array<PdfCoreImageSource> = [];
-    await Effect.runPromise(
-      prepareDisplayListImages(list).pipe(
-        Effect.tap((images) => Effect.sync(() => captured.push(...images.values()))),
-        Effect.scoped,
+  it("releases decoded and masked images when the paint scope closes", async () => {
+    for (const name of ["images.pdf", "masks.pdf"]) {
+      const url = fixtures[`../../../crates/pdf/tests/fixtures/pdf/render/${name}`];
+      if (url === undefined) return expect.fail(`${name} fixture missing`);
+      const [list] = await renderList(await fetchBytes(url));
+      if (list === undefined) return expect.fail("missing display list");
+      const captured: Array<PdfCoreImageSource> = [];
+      await Effect.runPromise(
+        prepareDisplayListImages(list).pipe(
+          Effect.tap((images) => Effect.sync(() => captured.push(...images.values()))),
+          Effect.scoped,
+        ),
+      );
+      expect(captured.length).toBeGreaterThanOrEqual(name === "images.pdf" ? 3 : 1);
+      for (const source of captured) {
+        expect(source.width).toBe(0);
+        expect(source.height).toBe(0);
+      }
+    }
+  }, 30_000);
+
+  it("zeroes scoped canvases when work after acquisition fails or is interrupted", async () => {
+    const captured: Array<OffscreenCanvas> = [];
+    for (const after of [Effect.fail("paint failed"), Effect.interrupt]) {
+      const exit = await Effect.runPromiseExit(
+        scopedOffscreenCanvas(64, 32, (step) => step).pipe(
+          Effect.tap(({ canvas }) => Effect.sync(() => captured.push(canvas))),
+          Effect.andThen(after),
+          Effect.scoped,
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+    }
+    expect(captured).toHaveLength(2);
+    for (const canvas of captured) expect([canvas.width, canvas.height]).toEqual([0, 0]);
+  });
+
+  it("releases a masked image canvas whose build fails midway and keeps a built one", async () => {
+    const captured: Array<OffscreenCanvas> = [];
+    const failed = await Effect.runPromiseExit(
+      buildOffscreenCanvas(
+        64,
+        32,
+        (step) => step,
+        ({ canvas, context }) =>
+          Effect.sync(() => {
+            captured.push(canvas);
+            context.fillRect(0, 0, 8, 8);
+          }).pipe(Effect.andThen(Effect.fail("mask failed"))),
       ),
     );
-    expect(captured.length).toBeGreaterThanOrEqual(3);
-    for (const source of captured) {
-      expect(source.width).toBe(0);
-      expect(source.height).toBe(0);
-    }
+    expect(Exit.isFailure(failed)).toBe(true);
+    expect([captured[0]?.width, captured[0]?.height]).toEqual([0, 0]);
+    const built = await Effect.runPromise(
+      buildOffscreenCanvas(
+        64,
+        32,
+        (step) => step,
+        ({ context }) => Effect.sync(() => context.fillRect(0, 0, 8, 8)),
+      ),
+    );
+    expect([built.width, built.height]).toEqual([64, 32]);
+  });
+
+  it("fails page image rendering with a typed error on malformed display lists", async () => {
+    const [list] = await renderList(singlePage("0 0 1 rg 10 10 50 50 re f"));
+    if (list === undefined) return expect.fail("missing display list");
+    const failure = await Effect.runPromise(
+      Effect.flip(renderDisplayListImage({ ...list, ops: Uint8Array.from([99]) })),
+    );
+    expect(failure.code).toBe("pdfCore.PAINT_FAILED");
+    expect(failure.operation).toBe("pdfCore.paint");
   }, 30_000);
 
   it("returns decoded images as blobs referenced by image operations", async () => {

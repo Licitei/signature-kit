@@ -2,6 +2,8 @@ import { Effect, MutableRef, Option, Schema } from "effect";
 import type { Scope } from "effect";
 import { Digest } from "effect/crypto";
 import { fitScale } from "./bitmap-limits.js";
+import { buildOffscreenCanvas, scopedOffscreenCanvas } from "./offscreen-canvas.js";
+import type { OffscreenCanvasStep } from "./offscreen-canvas.js";
 
 import {
   PdfCoreError,
@@ -960,32 +962,19 @@ const decodeJpeg = (bytes: Uint8Array): Effect.Effect<ImageBitmap, PdfCoreError>
       }),
   });
 
-const offscreen = (
-  width: number,
-  height: number,
-): Effect.Effect<
-  { readonly canvas: OffscreenCanvas; readonly context: OffscreenCanvasRenderingContext2D },
-  PdfCoreError
-> =>
-  Effect.gen(function* () {
-    const canvas = yield* Effect.try({
-      try: () => new OffscreenCanvas(width, height),
-      catch: () =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.paintFailed,
-          operation: PdfCoreOperationValue.paint,
-          reason: "An image canvas could not be created.",
-        }),
+const canvasFailure =
+  (subject: "An image" | "The page") =>
+  (step: OffscreenCanvasStep): PdfCoreError =>
+    new PdfCoreError({
+      code: PdfCoreErrorCodeValue.paintFailed,
+      operation: PdfCoreOperationValue.paint,
+      reason:
+        step === "create"
+          ? `${subject} canvas could not be created.`
+          : `${subject} canvas has no 2D context.`,
     });
-    const context = canvas.getContext("2d");
-    if (context === null)
-      return yield* new PdfCoreError({
-        code: PdfCoreErrorCodeValue.paintFailed,
-        operation: PdfCoreOperationValue.paint,
-        reason: "An image canvas has no 2D context.",
-      });
-    return { canvas, context };
-  });
+const imageCanvasFailure = canvasFailure("An image");
+const pageCanvasFailure = canvasFailure("The page");
 
 const releaseBitmap = (bitmap: Option.Option<ImageBitmap>): Effect.Effect<void> =>
   Effect.sync(() => {
@@ -1002,15 +991,27 @@ const maskAlpha = (
         (bitmap) =>
           Option.isNone(bitmap)
             ? Effect.succeed(undefined)
-            : Effect.gen(function* () {
-                const { context } = yield* offscreen(bitmap.value.width, bitmap.value.height);
-                context.drawImage(bitmap.value, 0, 0);
-                const pixels = context.getImageData(0, 0, image.maskWidth, image.maskHeight).data;
-                return Uint8Array.from(
-                  { length: image.maskWidth * image.maskHeight },
-                  (_, index) => pixels[index * 4] ?? 255,
-                );
-              }),
+            : Effect.scoped(
+                scopedOffscreenCanvas(
+                  bitmap.value.width,
+                  bitmap.value.height,
+                  imageCanvasFailure,
+                ).pipe(
+                  Effect.map(({ context }) => {
+                    context.drawImage(bitmap.value, 0, 0);
+                    const pixels = context.getImageData(
+                      0,
+                      0,
+                      image.maskWidth,
+                      image.maskHeight,
+                    ).data;
+                    return Uint8Array.from(
+                      { length: image.maskWidth * image.maskHeight },
+                      (_, index) => pixels[index * 4] ?? 255,
+                    );
+                  }),
+                ),
+              ),
         releaseBitmap,
       )
     : Effect.succeed(bytes);
@@ -1020,40 +1021,40 @@ const maskedImage = (
   image: ImageOp,
   mask: Uint8Array,
 ): Effect.Effect<PdfCoreImageSource, PdfCoreError> =>
-  Effect.gen(function* () {
-    const { canvas, context } = yield* offscreen(bitmap.width, bitmap.height);
-    context.drawImage(bitmap, 0, 0);
-    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-    const data = pixels.data;
-    const matte = image.matte;
-    const maskRows = Array.from(
-      { length: canvas.height },
-      (_, y) => Math.floor((y * image.maskHeight) / canvas.height) * image.maskWidth,
-    );
-    const maskColumns = Array.from({ length: canvas.width }, (_, x) =>
-      Math.floor((x * image.maskWidth) / canvas.width),
-    );
-    const rows = Array.from({ length: canvas.height }, (_, y) => y);
-    const columns = Array.from({ length: canvas.width }, (_, x) => x);
-    const unmatte = (at: number, base: number, alpha: number): void => {
-      data[at] = base + (((data[at] ?? 0) - base) * 255) / alpha;
-    };
-    for (const y of rows) {
-      const row = maskRows[y] ?? 0;
-      for (const x of columns) {
-        const alpha = mask[row + (maskColumns[x] ?? 0)] ?? 255;
-        const at = (y * canvas.width + x) * 4;
-        if (matte !== undefined && alpha > 0 && alpha < 255) {
-          unmatte(at, matte[0], alpha);
-          unmatte(at + 1, matte[1], alpha);
-          unmatte(at + 2, matte[2], alpha);
+  buildOffscreenCanvas(bitmap.width, bitmap.height, imageCanvasFailure, ({ canvas, context }) =>
+    Effect.sync(() => {
+      context.drawImage(bitmap, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      const data = pixels.data;
+      const matte = image.matte;
+      const maskRows = Array.from(
+        { length: canvas.height },
+        (_, y) => Math.floor((y * image.maskHeight) / canvas.height) * image.maskWidth,
+      );
+      const maskColumns = Array.from({ length: canvas.width }, (_, x) =>
+        Math.floor((x * image.maskWidth) / canvas.width),
+      );
+      const rows = Array.from({ length: canvas.height }, (_, y) => y);
+      const columns = Array.from({ length: canvas.width }, (_, x) => x);
+      const unmatte = (at: number, base: number, alpha: number): void => {
+        data[at] = base + (((data[at] ?? 0) - base) * 255) / alpha;
+      };
+      for (const y of rows) {
+        const row = maskRows[y] ?? 0;
+        for (const x of columns) {
+          const alpha = mask[row + (maskColumns[x] ?? 0)] ?? 255;
+          const at = (y * canvas.width + x) * 4;
+          if (matte !== undefined && alpha > 0 && alpha < 255) {
+            unmatte(at, matte[0], alpha);
+            unmatte(at + 1, matte[1], alpha);
+            unmatte(at + 2, matte[2], alpha);
+          }
+          data[at + 3] = ((data[at + 3] ?? 255) * alpha) / 255;
         }
-        data[at + 3] = ((data[at + 3] ?? 255) * alpha) / 255;
       }
-    }
-    context.putImageData(pixels, 0, 0);
-    return canvas;
-  });
+      context.putImageData(pixels, 0, 0);
+    }),
+  );
 
 const decodeImage = (
   image: ImageOp,
@@ -1147,23 +1148,11 @@ export const renderDisplayListImage = (
     );
     const viewport = displayListViewport(list, scale);
     const images = yield* prepareDisplayListImages(list);
-    const canvas = yield* Effect.try({
-      try: () => new OffscreenCanvas(viewport.width, viewport.height),
-      catch: () =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.paintFailed,
-          operation: PdfCoreOperationValue.paint,
-          reason: "The page canvas could not be created.",
-        }),
-    });
-    const context = canvas.getContext("2d");
-    if (context === null) {
-      return yield* new PdfCoreError({
-        code: PdfCoreErrorCodeValue.paintFailed,
-        operation: PdfCoreOperationValue.paint,
-        reason: "The page canvas has no 2D context.",
-      });
-    }
+    const { canvas, context } = yield* scopedOffscreenCanvas(
+      viewport.width,
+      viewport.height,
+      pageCanvasFailure,
+    );
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, viewport.width, viewport.height);
     const diagnostics = yield* paintDisplayList(context, list, images, scale);
