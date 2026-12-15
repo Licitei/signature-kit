@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import * as Transferable from "effect/workers/Transferable";
 
 export const Hex = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
 
@@ -115,6 +116,14 @@ export const ThemeSchema = Schema.Struct({
   space: Schema.optional(ThemeSpaceScaleSchema),
 });
 export type Theme = typeof ThemeSchema.Type;
+
+export const composeLimits = {
+  assetBytes: 64 * 1024 * 1024,
+  requestBytes: 128 * 1024 * 1024,
+  registryCapacity: 512,
+} as const;
+
+export const ClonedBytes = Transferable.schema(Schema.Uint8Array, () => []);
 
 export const ComposeErrorCode = Schema.Literals([
   "invalidDocument",

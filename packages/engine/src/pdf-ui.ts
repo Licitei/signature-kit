@@ -1,5 +1,5 @@
 import { Component, Renderer, View } from "effect/ui";
-import { Effect, Predicate, Schema, SchemaIssue } from "effect";
+import { Duration, Effect, Predicate, Schema, SchemaIssue } from "effect";
 import { composeDecoded, DocumentSchema } from "./compose.js";
 import type {
   BookMaster,
@@ -912,6 +912,27 @@ export const lowerTree = Effect.fn("lowerTree")(function* (nodes: ReadonlyArray<
   }).pipe(Effect.mapError(({ issue }) => invalid(formatIssue(issue))));
 });
 
+const printBudget = Duration.seconds(2);
+const LayerStatuses = Schema.Record(Schema.String, Schema.Literals(["Pending", "Failed"]));
+const QueryState = Schema.Struct({
+  queries: Schema.Record(Schema.String, Schema.Array(Schema.Unknown)),
+});
+const isLayerStatuses = Schema.is(LayerStatuses);
+const isQueryState = Schema.is(QueryState);
+
+const pendingPath = (state: Renderer.State): string | undefined => {
+  const statuses = state["~status"];
+  if (isLayerStatuses(statuses)) {
+    const [path] = Object.keys(statuses);
+    if (path !== undefined) return path;
+  }
+  for (const [path, value] of Object.entries(state)) {
+    if (path.startsWith("~") || !isQueryState(value)) continue;
+    if (Object.values(value.queries).some((entry) => entry.length === 0)) return path;
+  }
+  return undefined;
+};
+
 export const renderDocument = Effect.fn("renderDocument")(function* <
   Name extends string,
   Props,
@@ -923,12 +944,19 @@ export const renderDocument = Effect.fn("renderDocument")(function* <
   view: Component.Members<Name, Props, Model, Msg, Events, R, Elements, unknown>,
   props: Component.PropsInput<Props>,
 ) {
-  const rendered = yield* Renderer.prerender(view, props, { elements: [name], budget: "0 millis" });
+  const rendered = yield* Renderer.prerender(view, props, { elements: [name], budget: printBudget });
   const [failure] = rendered.failures;
   if (failure !== undefined) {
     return yield* new ComposeError({
       code: "invalidDocument",
       reason: `The document view failed at ${failure.path} in ${failure.in}`,
+    });
+  }
+  const pending = pendingPath(rendered.state);
+  if (pending !== undefined) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: `The document view is still loading at ${pending}`,
     });
   }
   return yield* lowerTree(rendered.nodes);

@@ -2,6 +2,7 @@ import { Effect, Match } from "effect";
 import {
   BlendMode,
   ComposeError,
+  composeLimits,
   detectPhotoFormat,
   DitherMethod,
   resolveSpaceScale,
@@ -1007,6 +1008,7 @@ const extension = Effect.fnUntraced(function* (
     yield* encoder.node(note, encoder.noteStyles[index] ?? {}, 1);
   }
   wire.word(attachments.length);
+  wire.reserve(attachments.reduce((size, attachment) => size + attachment.bytes.length + 64, 0));
   for (const attachment of attachments) {
     wire.blob(attachment.bytes);
     wire.text(attachment.name);
@@ -1026,6 +1028,16 @@ export const encodeComposition = Effect.fn(function* (
   defaults: readonly ComposeFont[],
   options: ComposeOptions,
 ) {
+  const attachmentBytes = (options.attachments ?? []).reduce(
+    (size, attachment) => size + attachment.bytes.length,
+    0,
+  );
+  if (attachmentBytes > composeLimits.requestBytes) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: "Compose attachments exceed 128 MiB",
+    });
+  }
   const family = options.theme?.fontFamily ?? "Plex Sans";
   const encoder = new Encoder(
     [...defaults, ...(options.fonts ?? [])],
@@ -1114,16 +1126,28 @@ export const encodeComposition = Effect.fn(function* (
   if (encoder.photos.length > 64) {
     return yield* new ComposeError({ code: "invalidDocument", reason: "Too many photo assets" });
   }
-  const result = new Wire();
-  result.bytes(utf8.encode("SKC2"));
   const assets = [...encoder.fonts, ...encoder.images, ...encoder.photos];
-  result.word(encoder.fonts.length);
-  result.word(encoder.images.length);
-  result.word(encoder.photos.length);
-  for (let index = 0; index < assets.length; index++) result.word(0);
-  result.bytes(wire.finish());
+  const headerLength = 16 + assets.length * 4;
+  const requestLength = headerLength + wire.length;
+  if (
+    wire.overflowed ||
+    assets.reduce((size, asset) => size + asset.length, requestLength) >
+      composeLimits.requestBytes
+  ) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: "Compose request and its assets exceed 128 MiB",
+    });
+  }
+  const request = new Uint8Array(requestLength);
+  request.set(utf8.encode("SKC2"));
+  const header = new DataView(request.buffer);
+  header.setUint32(4, encoder.fonts.length, true);
+  header.setUint32(8, encoder.images.length, true);
+  header.setUint32(12, encoder.photos.length, true);
+  request.set(wire.finish(), headerLength);
   return {
-    request: result.finish(),
+    request,
     assets,
     art: encoder.art || encoder.photos.length > 0,
   };

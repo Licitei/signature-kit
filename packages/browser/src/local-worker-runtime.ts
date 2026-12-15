@@ -24,6 +24,7 @@ import {
 import {
   BatchConfigSchema,
   LocalError,
+  protocolMismatchError,
   SigningRpcs,
   PROTOCOL_VERSION,
 } from "@signature-kit/engine/rpc-signing";
@@ -55,7 +56,7 @@ const signingHandlersLayer = (
       return SigningRpcs.of({
         Hello: Effect.fn("local.hello")(function* ({ version }) {
           if (version !== PROTOCOL_VERSION)
-            return yield* new LocalError({ code: "protocolMismatch" });
+            return yield* protocolMismatchError();
           return {
             instanceId,
             capabilities,

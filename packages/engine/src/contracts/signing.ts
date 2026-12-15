@@ -1,5 +1,5 @@
 import { StampConfigSchema, StampFieldsSchema, StampPreset } from "./stamp.js";
-import { ComposeErrorCode, ThemeSchema } from "../composition/config.js";
+import { ClonedBytes, ComposeErrorCode, ThemeSchema } from "../composition/config.js";
 import { CmsErrorCodeSchema } from "../cms/config.js";
 import {
   PdfCoreBoxSchema,
@@ -92,7 +92,7 @@ export const PdfPreparationPolicy = Schema.Literals([
 ]);
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-export const PROTOCOL_VERSION = 20;
+export const PROTOCOL_VERSION = 21;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -226,12 +226,12 @@ export const PdfSignatureBadgeSchema = Schema.Struct({
     ),
   ),
   logo: Schema.optional(
-    Schema.Uint8Array.check(Schema.isMinLength(1), Schema.isMaxLength(256 * 1024)),
+    ClonedBytes.check(Schema.isMinLength(1), Schema.isMaxLength(256 * 1024)),
   ),
 });
 export type PdfSignatureBadge = (typeof PdfSignatureBadgeSchema)["Type"];
 
-const VectorAppearance = Schema.Uint8Array.check(
+const VectorAppearance = ClonedBytes.check(
   Schema.isMinLength(64),
   Schema.isMaxLength(2 * 1024 * 1024),
 );
@@ -683,6 +683,13 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
   }
 }
 
+export type ProtocolMismatchError = LocalError & { readonly code: "protocolMismatch" };
+export const ProtocolMismatchError = LocalError.pipe(
+  Schema.refine((error): error is ProtocolMismatchError => error.code === "protocolMismatch"),
+);
+export const protocolMismatchError = (): ProtocolMismatchError =>
+  Object.assign(new LocalError({ code: "protocolMismatch" }), { code: "protocolMismatch" as const });
+
 const NonEmptyText = Schema.String.check(Schema.isMinLength(1));
 const PositiveCount = Schema.Int.check(Schema.isGreaterThan(0));
 export const BatchId = Schema.String.check(Schema.isUUID());
@@ -821,7 +828,7 @@ export const SigningRpcs = RpcGroup.make(
       capabilities: Schema.Array(ToolMethod),
       ...OperationalCapabilities.fields,
     }),
-    error: LocalError,
+    error: ProtocolMismatchError,
   }),
   Rpc.make("DocumentsOpenBlob", {
     payload: Schema.Struct({ blob: Transferable.schema(Schema.instanceOf(Blob), () => []) }),
