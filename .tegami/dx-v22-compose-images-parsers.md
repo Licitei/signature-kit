@@ -1,6 +1,8 @@
 ---
 packages:
-  "@signature-kit/engine": minor
+  "@signature-kit/engine":
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Compose blocks, image loading, rich-text images, font families and spreadsheet matrices

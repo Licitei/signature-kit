@@ -1,3 +1,33 @@
+## @signature-kit/engine@2.0.0-rc.6 (rc)
+
+### Compose blocks, image loading, rich-text images, font families and spreadsheet matrices
+
+- `@signature-kit/engine/compose` exports `mergeStyles` (`cx` stays as an alias) and `ComposeNode` builders for `SignatureBlock`, `PageCount`, `PageFooter` and `Facts` (`columns`, `layout: "stacked" | "inline"`, per-fact `hint`, `itemStyle`, `labelStyle`, `valueStyle`, `hintStyle`). The `pdf-blocks`, `pdf-models` and letterhead view helpers now render through these builders. `DataTable` can expand each row into several table rows with `fragments`, columns choose `repeat: "all" | "first" | "last"` or `renderFragment`, `rowStyle` receives fragment metadata, and `headerRowStyle` and `footer` rows are available. Tables without `fragments` render as before.
+- `renderLetterhead` (`pdf-letterheads`) and `renderLetterheadPromise` (`promise`) build a letterhead document from `body`, `beforeFooter` and `footer` nodes. `Letterhead` accepts `footer`, which is placed in the footer band of every design, including `customImage` without a brand. `BrandLogo` may omit `width` and `height`: they are read from the PNG, JPEG or WebP header. `maxWidth` and `maxHeight` cap the logo box.
+- `pdf-images` exports `readImageDimensions`, `readImage` and `loadImage`. `loadImage` accepts bytes, a `Blob`, an http(s), data or blob URL, or an async loader, through `HttpClient`. The Promise entry points are `readImagePromise` and `loadImagePromise(source, { signal })`.
+- Rich text keeps inline images in paragraphs and headings instead of dropping them, accepts a document, a single node or an array of nodes, and adds `plainTextBullets` to turn typed `•`, `-`, `*` or `–` lines into lists. `richText` and `markdownNodes` take an optional batch image resolver. `richTextNodesPromise` and `markdownNodesPromise` accept `resolveImages(sources)`, which is called once with every unique image source in the tree.
+- `fonts` exports `loadFontFamily` and `createFontFamily({ family, faces })`. Faces load from URLs, bytes or async loaders. Concurrent `load` calls share one request per face, and a failed load is retried on the next call. `promise` exports a `createFontFamily` that returns `{ load(): Promise<ComposeFont[]> }`.
+- `writeXlsx` also accepts matrix sheets (`rows: (string | number | boolean | null | undefined | XlsxCellValue)[][]`), and `mergedRanges` accepts plain references. `xlsxRows(sheet, { values: "text" | "raw", empty })` returns a sheet as a 2D array with sparse cells kept at their row and column positions. `zipCreate` accepts `{ name, data }` entries with bytes or UTF-8 text, and the Promise client also accepts `Blob` data. The Promise `parseCsv` accepts a string, and `writeCsv` returns text with `output: "text"`.
+
+### Scoped A1 signing, stamp placement and browser resource management
+
+Read A1 details and sign multiple PDFs in one scoped session on Node and in the browser. Choose existing fields or visible page coordinates, control rubric placement and preview customized stamps. Share browser clients and release owned viewer, thumbnail, composition and byte-budget revisions automatically.
+
+Upgrade the browser client and worker together for RPC protocol 17. The new certificate read operation preserves an active signing session.
+
+### Placement, stamps, validation and composition UX fixes
+
+- Signature placement rejects `create` rectangles outside the page crop box with `placementRectOutsidePage` (zero-area invisible fields are still accepted). Text-anchored stamps try the opposite side of the anchor before covering it, unless the position is `over`. `autoPlace` never gives two signers overlapping boxes and never places a box over a signed field.
+- Visible signatures print the signing date in the stamp time zone (Brasília by default), for example `31/12/2026, 21:41 (UTC-03:00)`.
+- Stamps and badges compose at the field size, print the organization on its own line apart from the CPF or CNPJ, wrap long text and keep a 4 pt minimum font (`MIN_STAMP_FONT_SIZE`). Text that would leave the stamp now fails a `strict` fit with a `ComposeError` and makes a `shrink` fit retry at a larger size.
+- A main `stampConfig` without the `name` field, or with the `rubric` layout, fails before signing with `stampNameMissing` ("Inclua o nome do titular no selo da assinatura.").
+- Previews are honest: `previewFacts` defaults to the `electronic` level, `SignaturePreview` accepts `level` to simulate ICP-Brasil, and `pages` leaves rubric previews empty on single-page documents. `SignaturePanel` wraps its cells into one column on narrow pages.
+- Encrypted PDFs report `encryptedDocument` in validation instead of an unreadable document, and errors carrying the encrypted PDF code format as `pdfPasswordRequired`. `PdfEngine.decrypt` with a wrong password fails with `pdfWrongPassword` ("A senha do PDF está incorreta.").
+- Validation summaries name algorithms for people (`SHA-256 · RSA PKCS#1 v1.5`, `ECDSA P-256`), say "Não foi possível identificar os algoritmos" for malformed or missing evidence, and hide generated `signature-*` field names. Reports carry the ECDSA `curve`.
+- Rich-text tables keep cells under their columns when earlier rows use `rowspan`.
+- `ProposalItems` splits very long descriptions (`descriptionFragments`) into rows that can break across pages, with the quantity, prices and totals on the last fragment.
+- Classic letterhead safe zones grow when long legal names, addresses or contacts wrap (`footerGrowth`). `BrandLogo.scale` shrinks the logo box. `Letterhead` and `renderLetterhead` accept `footer` as one node, an array of nodes that replaces the design footer, or `false` to remove it; the rubric strip and art footers stay.
+
 ## @signature-kit/engine@2.0.0-rc.5 (rc)
 
 ### Composition, signing and viewer improvements
