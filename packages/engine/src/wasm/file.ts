@@ -3,31 +3,32 @@ import { Effect, FileSystem, Layer, Path } from "effect";
 import { codecsLayer } from "./codecs.js";
 import type { Codecs } from "./codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
-import { fileWasmModule } from "./instance.js";
+import { makeWasmModuleCache } from "./instance.js";
+import type { WasmModuleCache } from "./instance.js";
 import { PdfCore, pooledPdfCore } from "./pdf-core.js";
 import type { PdfCoreRangeSource } from "./pdf-core.js";
 
 const readFileWasmModule = (
+  modules: WasmModuleCache,
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   url: URL,
   label: string,
 ) =>
-  fileWasmModule(
-    fileSystem,
-    path,
-    url,
-    (stage) =>
-      new PdfCoreError({
-        code: PdfCoreErrorCodeValue.wasmLoadFailed,
-        operation: PdfCoreOperationValue.load,
-        reason:
-          stage === "location"
-            ? `The ${label} WebAssembly location is not a file URL.`
-            : stage === "read"
-              ? `The ${label} WebAssembly module could not be read.`
-              : `The ${label} WebAssembly module could not be compiled.`,
-      }),
+  modules.file(fileSystem, path, url).pipe(
+    Effect.mapError(
+      (stage) =>
+        new PdfCoreError({
+          code: PdfCoreErrorCodeValue.wasmLoadFailed,
+          operation: PdfCoreOperationValue.load,
+          reason:
+            stage === "location"
+              ? `The ${label} WebAssembly location is not a file URL.`
+              : stage === "read"
+                ? `The ${label} WebAssembly module could not be read.`
+                : `The ${label} WebAssembly module could not be compiled.`,
+        }),
+    ),
   );
 
 export const pdfCoreFileLayer: Layer.Layer<
@@ -40,6 +41,7 @@ export const pdfCoreFileLayer: Layer.Layer<
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const module = yield* readFileWasmModule(
+      yield* makeWasmModuleCache,
       fileSystem,
       path,
       new URL("./signature-kit.wasm", import.meta.url),
@@ -54,8 +56,15 @@ export const codecsFileLayer: Layer.Layer<Codecs, never, FileSystem.FileSystem |
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      const modules = yield* makeWasmModuleCache;
       return codecsLayer(
-        readFileWasmModule(fileSystem, path, new URL("./codecs.wasm", import.meta.url), "codecs"),
+        readFileWasmModule(
+          modules,
+          fileSystem,
+          path,
+          new URL("./codecs.wasm", import.meta.url),
+          "codecs",
+        ),
       );
     }),
   );

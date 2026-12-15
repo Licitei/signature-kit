@@ -53,7 +53,7 @@ import {
 import type { ParsersErrorMessages, ZipCreateOptions, ZipLimits } from "./config.js";
 import {
   compileWasmResponse,
-  fileWasmModule,
+  makeWasmModuleCache,
   wasmInstanceRef,
   withWasmInstance,
 } from "./instance.js";
@@ -711,7 +711,8 @@ export const parsersFileLayer = parsersLayer(
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    return yield* fileWasmModule(fileSystem, path, wasm, loadFailed);
+    const modules = yield* makeWasmModuleCache;
+    return yield* modules.file(fileSystem, path, wasm).pipe(Effect.mapError(loadFailed));
   }),
 );
 export const parsersBrowserLayer = parsersLayer(

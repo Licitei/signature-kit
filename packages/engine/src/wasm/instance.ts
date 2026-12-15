@@ -1,53 +1,120 @@
-import { Deferred, Effect, Exit, RcRef, Schema } from "effect";
-import type { Duration, FileSystem, Path, Scope } from "effect";
+import { Cache, Duration, Effect, Equal, Exit, Hash, RcRef, Schema } from "effect";
+import type { FileSystem, Path, Scope } from "effect";
 
-export const compileWasmResponse = (response: Response): Promise<WebAssembly.Module> =>
-  WebAssembly.compileStreaming(response.clone()).then(
-    (module) => module,
-    () => response.arrayBuffer().then((bytes) => WebAssembly.compile(bytes)),
-  );
+const untilAborted = <A>(signal: AbortSignal | undefined, run: () => Promise<A>): Promise<A> => {
+  if (signal === undefined) return run();
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<A>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    void run()
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
+};
 
-const compiledFileModules = new Map<string, Deferred.Deferred<WebAssembly.Module, void>>();
+const releaseBody = (response: Response) => {
+  if (!response.bodyUsed) void response.body?.cancel().catch(() => undefined);
+};
+
+const streamsWasm = (response: Response) =>
+  typeof WebAssembly.compileStreaming === "function" &&
+  response.headers.get("content-type") === "application/wasm";
+
+export const compileWasmResponse = (
+  response: Response,
+  signal?: AbortSignal,
+): Promise<WebAssembly.Module> =>
+  untilAborted(signal, () =>
+    streamsWasm(response)
+      ? WebAssembly.compileStreaming(response)
+      : response.arrayBuffer().then((bytes) => WebAssembly.compile(bytes)),
+  ).catch((cause: unknown) => {
+    releaseBody(response);
+    return Promise.reject(cause);
+  });
 
 export type WasmFileStage = "location" | "read" | "compile";
+export type WasmFetchStage = "fetch" | "compile";
 
-const compileFile = <E>(
-  fileSystem: FileSystem.FileSystem,
-  path: Path.Path,
-  url: URL,
-  failure: (stage: WasmFileStage) => E,
-): Effect.Effect<WebAssembly.Module, E> =>
+class WasmSourceKey<Platform extends object, Locator extends object> implements Equal.Equal {
+  constructor(
+    readonly platform: Platform,
+    readonly locator: Locator,
+    readonly url: URL,
+  ) {}
+  [Equal.symbol](that: Equal.Equal): boolean {
+    return (
+      isWasmSourceKey(that) &&
+      that.platform === this.platform &&
+      that.locator === this.locator &&
+      that.url.href === this.url.href
+    );
+  }
+  [Hash.symbol](): number {
+    return Hash.string(this.url.href);
+  }
+}
+
+const isWasmSourceKey = Schema.is(Schema.instanceOf(WasmSourceKey));
+
+type Fetch = typeof globalThis.fetch;
+type FileSourceKey = WasmSourceKey<FileSystem.FileSystem, Path.Path>;
+type FetchSourceKey = WasmSourceKey<Fetch, Fetch>;
+
+export interface WasmModuleCache {
+  readonly file: (
+    fileSystem: FileSystem.FileSystem,
+    path: Path.Path,
+    url: URL,
+  ) => Effect.Effect<WebAssembly.Module, WasmFileStage>;
+  readonly fetch: (url: URL) => Effect.Effect<WebAssembly.Module, WasmFetchStage>;
+}
+
+const isCompileError = Schema.is(Schema.instanceOf(WebAssembly.CompileError));
+
+const readFileModule = ({ platform: fileSystem, locator: path, url }: FileSourceKey) =>
   Effect.gen(function* () {
-    const location = yield* path.fromFileUrl(url).pipe(Effect.mapError(() => failure("location")));
-    const bytes = yield* fileSystem.readFile(location).pipe(Effect.mapError(() => failure("read")));
+    const location = yield* path
+      .fromFileUrl(url)
+      .pipe(Effect.mapError((): WasmFileStage => "location"));
+    const bytes = yield* fileSystem
+      .readFile(location)
+      .pipe(Effect.mapError((): WasmFileStage => "read"));
     return yield* Effect.tryPromise({
       try: () => WebAssembly.compile(new Uint8Array(bytes)),
-      catch: () => failure("compile"),
+      catch: (): WasmFileStage => "compile",
     });
   });
 
-export const fileWasmModule = <E>(
-  fileSystem: FileSystem.FileSystem,
-  path: Path.Path,
-  url: URL,
-  failure: (stage: WasmFileStage) => E,
-): Effect.Effect<WebAssembly.Module, E> =>
-  Effect.suspend(() => {
-    const pending = compiledFileModules.get(url.href);
-    if (pending !== undefined)
-      return Deferred.await(pending).pipe(
-        Effect.catch(() => fileWasmModule(fileSystem, path, url, failure)),
-      );
-    const compiled = Deferred.makeUnsafe<WebAssembly.Module, void>();
-    compiledFileModules.set(url.href, compiled);
-    return compileFile(fileSystem, path, url, failure).pipe(
-      Effect.onExit((exit) => {
-        if (Exit.isSuccess(exit)) return Deferred.succeed(compiled, exit.value);
-        compiledFileModules.delete(url.href);
-        return Deferred.fail(compiled, undefined);
-      }),
-    );
+const fetchModule = ({ platform: fetch, url }: FetchSourceKey) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetch(url, { signal });
+      if (response.ok) return compileWasmResponse(response, signal);
+      releaseBody(response);
+      return Promise.reject(response.status);
+    },
+    catch: (cause): WasmFetchStage => (isCompileError(cause) ? "compile" : "fetch"),
   });
+
+const cacheSuccesses = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
+
+export const makeWasmModuleCache = Effect.gen(function* () {
+  const files = yield* Cache.makeWith(readFileModule, {
+    capacity: 64,
+    timeToLive: cacheSuccesses,
+  });
+  const fetched = yield* Cache.makeWith(fetchModule, {
+    capacity: 64,
+    timeToLive: cacheSuccesses,
+  });
+  return {
+    file: (fileSystem, path, url) => Cache.get(files, new WasmSourceKey(fileSystem, path, url)),
+    fetch: (url) => Cache.get(fetched, new WasmSourceKey(globalThis.fetch, globalThis.fetch, url)),
+  } satisfies WasmModuleCache;
+});
 
 export const wasmInstanceRef = <A, E, R>(
   acquire: Effect.Effect<A, E, R>,

@@ -1,7 +1,8 @@
+import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
-import { Cause, Effect, Exit, FileSystem, Layer, Path, Redacted } from "effect";
+import { Cause, Effect, Exit, Fiber, FileSystem, Layer, Path, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { describe } from "vitest";
 import { Codecs, makeCodecs } from "../../dist/wasm/codecs.js";
@@ -12,8 +13,8 @@ import {
 } from "../../dist/wasm/config.js";
 import { codecsFileLayer } from "../../dist/wasm/file.js";
 import {
-  fileWasmModule,
   isWasmTrap,
+  makeWasmModuleCache,
   wasmInstanceRef,
   withWasmInstance,
 } from "../../dist/wasm/instance.js";
@@ -61,6 +62,12 @@ const trappingCodecs = () => {
   module.dispose();
   return new WebAssembly.Module(new Uint8Array(binary));
 };
+
+const builtWasm = (name: string) =>
+  fileURLToPath(new URL(`../../dist/wasm/${name}`, import.meta.url));
+
+const exportNames = (module: WebAssembly.Module) =>
+  WebAssembly.Module.exports(module).map(({ name }) => name);
 
 const trapped = <A, E>(exit: Exit.Exit<A, E>) =>
   Exit.isFailure(exit) && isWasmTrap(Cause.squash(exit.cause));
@@ -121,20 +128,21 @@ describe("WebAssembly instance lifecycle", () => {
           operation: PdfCoreOperationValue.load,
           reason: stage,
         });
-      const load = fileWasmModule(fileSystem, path, url, failure);
+      const modules = yield* makeWasmModuleCache;
+      const load = modules.file(fileSystem, path, url).pipe(Effect.mapError(failure));
       expect((yield* Effect.flip(load)).reason).toBe("read");
-      const built = yield* path.fromFileUrl(
-        new URL("../../dist/wasm/codecs.wasm", import.meta.url),
-      );
-      yield* fileSystem.copyFile(built, target);
+      yield* fileSystem.writeFileString(target, "not wasm");
+      expect((yield* Effect.flip(load)).reason).toBe("compile");
+      yield* fileSystem.copyFile(builtWasm("codecs.wasm"), target);
       const first = yield* load;
       yield* fileSystem.remove(target);
       expect(yield* load).toBe(first);
       const shared = Effect.gen(function* () {
         const { module } = yield* Codecs;
-        return yield* module;
+        return [yield* module, yield* module] as const;
       }).pipe(Effect.provide(codecsFileLayer.pipe(Layer.provide(nodeFileSystemLayer))));
-      expect(yield* shared).toBe(yield* shared);
+      const [warm, again] = yield* shared;
+      expect(again).toBe(warm);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -144,25 +152,104 @@ describe("WebAssembly instance lifecycle", () => {
       const path = yield* Path.Path;
       const directory = yield* fileSystem.makeTempDirectoryScoped();
       const target = path.join(directory, "concurrent.wasm");
-      yield* fileSystem.copyFile(
-        yield* path.fromFileUrl(new URL("../../dist/wasm/codecs.wasm", import.meta.url)),
-        target,
-      );
+      yield* fileSystem.copyFile(builtWasm("codecs.wasm"), target);
       const url = yield* path.toFileUrl(target);
-      let reads = 0;
-      const counting = FileSystem.makeNoop({
-        readFile: (location) => {
-          reads += 1;
-          return fileSystem.readFile(location);
-        },
-      });
-      const load = fileWasmModule(counting, path, url, (stage) => stage);
+      const modules = yield* makeWasmModuleCache;
+      const load = modules.file(fileSystem, path, url);
       const [first, second, third] = yield* Effect.all([load, load, load], {
         concurrency: "unbounded",
       });
-      expect(reads).toBe(1);
       expect(second).toBe(first);
       expect(third).toBe(first);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps modules of distinct file platforms for the same URL apart", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const target = path.join(directory, "engine.wasm");
+      const url = yield* path.toFileUrl(target);
+      yield* fileSystem.copyFile(builtWasm("codecs.wasm"), target);
+      const modules = yield* makeWasmModuleCache;
+      const viaServices = yield* modules.file(fileSystem, path, url);
+      yield* fileSystem.remove(target);
+      yield* fileSystem.copyFile(builtWasm("compose.wasm"), target);
+      const viaNode = yield* Effect.gen(function* () {
+        const nodeFileSystem = yield* FileSystem.FileSystem;
+        const nodePath = yield* Path.Path;
+        return yield* modules.file(nodeFileSystem, nodePath, url);
+      }).pipe(Effect.provide(nodeFileSystemLayer));
+      expect(viaNode).not.toBe(viaServices);
+      expect(exportNames(viaServices)).toContain("codecs_pkcs12_open");
+      expect(exportNames(viaNode)).not.toContain("codecs_pkcs12_open");
+      expect(yield* modules.file(fileSystem, path, url)).toBe(viaServices);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("fetches a module once for concurrent loads and retries transient failures", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const wasm = yield* fileSystem.readFile(builtWasm("codecs.wasm"));
+      let available = false;
+      const server = yield* localHttpServer(async (request) =>
+        request.pathname === "/broken.wasm"
+          ? { status: 200, headers: { "content-type": "application/wasm" }, body: "not wasm" }
+          : request.pathname === "/mixed.wasm"
+            ? { status: 200, headers: { "content-type": "Application/Wasm" }, body: wasm }
+            : available
+              ? { status: 200, headers: { "content-type": "application/wasm" }, body: wasm }
+              : { status: 503, body: "unavailable" },
+      );
+      const url = new URL("/codecs.wasm", server.baseUrl);
+      const modules = yield* makeWasmModuleCache;
+      const load = modules.fetch(url);
+      expect(yield* Effect.flip(load)).toBe("fetch");
+      available = true;
+      const [first, second, third] = yield* Effect.all([load, load, load], {
+        concurrency: "unbounded",
+      });
+      expect(second).toBe(first);
+      expect(third).toBe(first);
+      expect(yield* load).toBe(first);
+      expect(server.requests.filter(({ pathname }) => pathname === "/codecs.wasm")).toHaveLength(2);
+      expect(yield* Effect.flip(modules.fetch(new URL("/broken.wasm", server.baseUrl)))).toBe(
+        "compile",
+      );
+      const mixed = yield* modules.fetch(new URL("/mixed.wasm", server.baseUrl));
+      expect(exportNames(mixed)).toContain("codecs_pkcs12_open");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("releases the response when a fetch is interrupted mid-body and retries later", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const wasm = yield* fileSystem.readFile(builtWasm("codecs.wasm"));
+      const started = Promise.withResolvers<void>();
+      const closed = Promise.withResolvers<void>();
+      let stalls = true;
+      const server = yield* localHttpServer(async () => {
+        if (!stalls)
+          return { status: 200, headers: { "content-type": "application/wasm" }, body: wasm };
+        started.resolve();
+        return {
+          status: 200,
+          headers: { "content-type": "application/wasm" },
+          body: "\0asm",
+          keepOpen: true,
+          onClose: () => closed.resolve(),
+        };
+      });
+      const modules = yield* makeWasmModuleCache;
+      const load = modules.fetch(new URL("/stall.wasm", server.baseUrl));
+      const pending = yield* Effect.forkChild(load);
+      yield* Effect.promise(() => started.promise);
+      yield* Fiber.interrupt(pending);
+      yield* Effect.promise(() => closed.promise).pipe(Effect.timeout("5 seconds"));
+      stalls = false;
+      expect(exportNames(yield* load)).toContain("codecs_pkcs12_open");
+      expect(server.requests).toHaveLength(2);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
