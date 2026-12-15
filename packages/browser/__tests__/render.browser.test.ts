@@ -1,4 +1,4 @@
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Scope } from "effect";
 import { Digest } from "effect/crypto";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
@@ -544,5 +544,55 @@ describe("pdf-core page rendering", () => {
       expect(source.width).toBe(0);
       expect(source.height).toBe(0);
     }
+  }, 30_000);
+  it("bypasses oversize images, clears entries and keeps held leases across cache close", async () => {
+    const url = fixtures["../../../crates/pdf/tests/fixtures/pdf/render/images.pdf"];
+    if (url === undefined) return expect.fail("images fixture missing");
+    const [list] = await renderList(await fetchBytes(url));
+    if (list === undefined) return expect.fail("missing display list");
+    const oversize: Array<PdfCoreImageSource> = [];
+    const cleared: Array<PdfCoreImageSource> = [];
+    const held: Array<PdfCoreImageSource> = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const tiny = yield* makeDisplayListImageCache({ maxBytes: 1 });
+        yield* prepareDisplayListImages(list, tiny).pipe(
+          Effect.tap((images) =>
+            Effect.sync(() => {
+              oversize.push(...images.values());
+              for (const source of images.values()) expect(source.width).toBeGreaterThan(0);
+            }),
+          ),
+          Effect.scoped,
+        );
+        expect(yield* tiny.stats).toMatchObject({ entries: 0, bytes: 0, evictions: 0 });
+        expect((yield* tiny.stats).misses).toBe(oversize.length);
+        for (const source of oversize) expect(source.width).toBe(0);
+
+        const cache = yield* makeDisplayListImageCache();
+        yield* prepareDisplayListImages(list, cache).pipe(
+          Effect.tap((images) => Effect.sync(() => cleared.push(...images.values()))),
+          Effect.scoped,
+        );
+        expect((yield* cache.stats).bytes).toBeGreaterThan(0);
+        yield* cache.clear;
+        expect(yield* cache.stats).toMatchObject({ entries: 0, bytes: 0, hits: 0 });
+        for (const source of cleared) expect(source.width).toBe(0);
+
+        const cacheScope = yield* Scope.make();
+        const leaseScope = yield* Scope.make();
+        const closing = yield* makeDisplayListImageCache().pipe(Scope.provide(cacheScope));
+        const images = yield* prepareDisplayListImages(list, closing).pipe(
+          Scope.provide(leaseScope),
+        );
+        held.push(...images.values());
+        yield* Scope.close(cacheScope, Exit.void);
+        for (const source of held) expect(source.width).toBeGreaterThan(0);
+        yield* Scope.close(leaseScope, Exit.void);
+        for (const source of held) expect(source.width).toBe(0);
+      }).pipe(Effect.scoped, Effect.provide(Digest.layerWebCrypto)),
+    );
+    expect(oversize.length).toBeGreaterThanOrEqual(3);
+    expect(held.length).toBeGreaterThanOrEqual(3);
   }, 30_000);
 });

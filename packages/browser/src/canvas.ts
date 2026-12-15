@@ -1,4 +1,15 @@
-import { Effect, MutableRef, Option, Schema } from "effect";
+import {
+  Duration,
+  Effect,
+  Equal,
+  Exit,
+  Hash,
+  Metric,
+  Option,
+  RcMap,
+  Schema,
+  SynchronizedRef,
+} from "effect";
 import type { Scope } from "effect";
 import { Digest } from "effect/crypto";
 import { fitScale } from "./bitmap-limits.js";
@@ -802,12 +813,46 @@ const closeImageSource = (source: PdfCoreImageSource): void => {
   }
 };
 
-type CachedImageEntry = {
-  readonly source: PdfCoreImageSource;
+const releaseImageSource = (source: Option.Option<PdfCoreImageSource>): Effect.Effect<void> =>
+  Effect.sync(() => {
+    if (Option.isSome(source)) closeImageSource(source.value);
+  });
+
+class ImageCacheKey implements Equal.Equal {
+  constructor(
+    readonly id: string,
+    readonly decode: Effect.Effect<Option.Option<PdfCoreImageSource>, PdfCoreError>,
+  ) {}
+
+  [Equal.symbol](other: Equal.Equal): boolean {
+    return other instanceof ImageCacheKey && other.id === this.id;
+  }
+
+  [Hash.symbol](): number {
+    return Hash.string(this.id);
+  }
+}
+
+type ResidentImage = { readonly key: ImageCacheKey; readonly bytes: number };
+type ImageCacheState = {
+  readonly closed: boolean;
+  readonly resident: ReadonlyMap<string, ResidentImage>;
   readonly bytes: number;
-  refs: number;
-  evicted: boolean;
+  readonly hits: number;
+  readonly misses: number;
+  readonly evictions: number;
 };
+
+const imageCacheLookups = Metric.counter("signatureKit.canvas.imageCache.lookups", {
+  description: "Display-list image cache lookups by result",
+  incremental: true,
+});
+const imageCacheHits = Metric.withAttributes(imageCacheLookups, { result: "hit" });
+const imageCacheMisses = Metric.withAttributes(imageCacheLookups, { result: "miss" });
+const imageCacheEvictions = Metric.counter("signatureKit.canvas.imageCache.evictions", {
+  description: "Display-list image cache entries evicted by the entry or byte budget",
+  incremental: true,
+});
 
 export const makeDisplayListImageCache = (
   rawOptions: DisplayListImageCacheOptions = {},
@@ -829,39 +874,31 @@ export const makeDisplayListImageCache = (
     const digest = yield* Digest.Digest;
     const maxEntries = options.maxEntries ?? DEFAULT_IMAGE_CACHE_MAX_ENTRIES;
     const maxBytes = options.maxBytes ?? DEFAULT_IMAGE_CACHE_MAX_BYTES;
-    const entries = new Map<string, CachedImageEntry>();
-    const totalBytes = MutableRef.make(0);
-    const hits = MutableRef.make(0);
-    const misses = MutableRef.make(0);
-    const evictions = MutableRef.make(0);
-    const closed = MutableRef.make(false);
+    const images = yield* RcMap.make({
+      lookup: (key: ImageCacheKey) => Effect.acquireRelease(key.decode, releaseImageSource),
+      idleTimeToLive: Duration.infinity,
+    });
+    const state = yield* SynchronizedRef.make<ImageCacheState>({
+      closed: false,
+      resident: new Map(),
+      bytes: 0,
+      hits: 0,
+      misses: 0,
+      evictions: 0,
+    });
 
-    const releaseEntry = (entry: CachedImageEntry): void => {
-      entry.evicted = true;
-      if (entry.refs === 0) closeImageSource(entry.source);
-    };
+    const invalidateAll = (resident: ReadonlyMap<string, ResidentImage>) =>
+      Effect.forEach(resident.values(), ({ key }) => RcMap.invalidate(images, key), {
+        discard: true,
+      });
 
-    const evictOverflow = (protectedKey: string): void => {
-      for (const [candidateKey, candidate] of entries) {
-        if (entries.size <= maxEntries && MutableRef.get(totalBytes) <= maxBytes) break;
-        if (candidateKey === protectedKey) continue;
-        entries.delete(candidateKey);
-        MutableRef.update(totalBytes, (bytes) => bytes - candidate.bytes);
-        MutableRef.increment(evictions);
-        releaseEntry(candidate);
-      }
-    };
-
-    const clearAll = (markClosed: boolean): void => {
-      if (markClosed) MutableRef.set(closed, true);
-      for (const entry of entries.values()) {
-        releaseEntry(entry);
-      }
-      entries.clear();
-      MutableRef.set(totalBytes, 0);
-    };
-
-    yield* Effect.addFinalizer(() => Effect.sync(() => clearAll(true)));
+    yield* Effect.addFinalizer(() =>
+      SynchronizedRef.updateEffect(state, (current) =>
+        invalidateAll(current.resident).pipe(
+          Effect.as({ ...current, closed: true, resident: new Map(), bytes: 0 }),
+        ),
+      ),
+    );
 
     const hashBytes = (bytes: Uint8Array): Effect.Effect<string, PdfCoreError> =>
       digest.digestHex(Digest.sha256, bytes).pipe(
@@ -887,67 +924,84 @@ export const makeDisplayListImageCache = (
         return `${image.jpeg ? 1 : 0}:${image.width}x${image.height}:${imageHash}:${image.maskJpeg ? 1 : 0}:${image.maskWidth}x${image.maskHeight}:${matteKey}:${maskHash}`;
       });
 
+    const admit = Effect.fnUntraced(function* (
+      current: ImageCacheState,
+      key: ImageCacheKey,
+      bytes: number,
+    ) {
+      const resident = new Map(current.resident);
+      const previous = resident.get(key.id);
+      resident.delete(key.id);
+      resident.set(key.id, { key, bytes });
+      const budget = { bytes: current.bytes - (previous?.bytes ?? 0) + bytes };
+      const evicted: Array<ImageCacheKey> = [];
+      for (const [id, victim] of resident) {
+        if (resident.size <= maxEntries && budget.bytes <= maxBytes) break;
+        if (id === key.id) continue;
+        resident.delete(id);
+        budget.bytes -= victim.bytes;
+        evicted.push(victim.key);
+      }
+      yield* Effect.forEach(evicted, (victim) => RcMap.invalidate(images, victim), {
+        discard: true,
+      });
+      if (evicted.length > 0) yield* Metric.update(imageCacheEvictions, evicted.length);
+      return {
+        ...current,
+        resident,
+        bytes: budget.bytes,
+        evictions: current.evictions + evicted.length,
+      };
+    });
+
+    const lease = Effect.fnUntraced(function* (current: ImageCacheState, key: ImageCacheKey) {
+      if (current.closed) {
+        yield* Metric.update(imageCacheMisses, 1);
+        const decoded = yield* Effect.exit(Effect.acquireRelease(key.decode, releaseImageSource));
+        return [decoded, { ...current, misses: current.misses + 1 }] as const;
+      }
+      const hit = yield* RcMap.has(images, key);
+      yield* Metric.update(hit ? imageCacheHits : imageCacheMisses, 1);
+      const counted = hit
+        ? { ...current, hits: current.hits + 1 }
+        : { ...current, misses: current.misses + 1 };
+      const decoded = yield* Effect.exit(RcMap.get(images, key));
+      if (Exit.isFailure(decoded) || Option.isNone(decoded.value)) {
+        yield* RcMap.invalidate(images, key);
+        return [decoded, counted] as const;
+      }
+      const source = decoded.value.value;
+      const pixelBytes = source.width * source.height * 4;
+      if (pixelBytes > maxBytes) {
+        yield* RcMap.invalidate(images, key);
+        return [decoded, counted] as const;
+      }
+      return [decoded, yield* admit(counted, key, pixelBytes)] as const;
+    });
+
     return {
-      acquire: (image, bytes, maskBytes, decode) =>
-        Effect.acquireRelease(
-          Effect.gen(function* () {
-            const key = yield* cacheKey(image, bytes, maskBytes);
-            const existing = entries.get(key);
-            if (existing !== undefined && !MutableRef.get(closed)) {
-              entries.delete(key);
-              entries.set(key, existing);
-              existing.refs += 1;
-              MutableRef.increment(hits);
-              return Option.some(existing);
-            }
-            MutableRef.increment(misses);
-            const decoded = yield* decode;
-            if (Option.isNone(decoded)) return Option.none<CachedImageEntry>();
-            const source = decoded.value;
-            const pixelBytes = source.width * source.height * 4;
-            if (MutableRef.get(closed) || pixelBytes > maxBytes) {
-              return Option.some<CachedImageEntry>({
-                source,
-                bytes: pixelBytes,
-                refs: 1,
-                evicted: true,
-              });
-            }
-            const duplicate = entries.get(key);
-            if (duplicate !== undefined) {
-              closeImageSource(source);
-              entries.delete(key);
-              entries.set(key, duplicate);
-              duplicate.refs += 1;
-              return Option.some(duplicate);
-            }
-            const entry: CachedImageEntry = {
-              source,
-              bytes: pixelBytes,
-              refs: 1,
-              evicted: false,
-            };
-            entries.set(key, entry);
-            MutableRef.update(totalBytes, (bytes) => bytes + pixelBytes);
-            evictOverflow(key);
-            return Option.some(entry);
-          }),
-          (maybeEntry) =>
-            Effect.sync(() => {
-              if (Option.isNone(maybeEntry)) return;
-              const entry = maybeEntry.value;
-              entry.refs -= 1;
-              if (entry.evicted && entry.refs === 0) closeImageSource(entry.source);
-            }),
-        ).pipe(Effect.map(Option.map((entry) => entry.source))),
-      clear: Effect.sync(() => clearAll(false)),
-      stats: Effect.sync(() => ({
-        entries: entries.size,
-        bytes: MutableRef.get(totalBytes),
-        hits: MutableRef.get(hits),
-        misses: MutableRef.get(misses),
-        evictions: MutableRef.get(evictions),
-      })),
+      acquire: Effect.fn(function* (image, bytes, maskBytes, decode) {
+        const key = new ImageCacheKey(yield* cacheKey(image, bytes, maskBytes), decode);
+        const leased = yield* Effect.uninterruptible(
+          SynchronizedRef.modifyEffect(state, (current) => lease(current, key)),
+        );
+        return yield* leased;
+      }),
+      clear: SynchronizedRef.updateEffect(state, (current) =>
+        invalidateAll(current.resident).pipe(
+          Effect.as({ ...current, resident: new Map(), bytes: 0 }),
+        ),
+      ),
+      stats: Effect.sync(() => {
+        const current = SynchronizedRef.getUnsafe(state);
+        return {
+          entries: current.resident.size,
+          bytes: current.bytes,
+          hits: current.hits,
+          misses: current.misses,
+          evictions: current.evictions,
+        };
+      }),
     };
   });
 
@@ -1090,11 +1144,6 @@ const decodeImageSource = (
           : maskedImage(bitmap.value, image, alpha).pipe(Effect.asSome),
       releaseBitmap,
     );
-  });
-
-const releaseImageSource = (source: Option.Option<PdfCoreImageSource>): Effect.Effect<void> =>
-  Effect.sync(() => {
-    if (Option.isSome(source)) closeImageSource(source.value);
   });
 
 export const prepareDisplayListImages = (
