@@ -5,6 +5,8 @@ import { Documents } from "@signature-kit/engine/engine";
 import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
 import { PdfVerification } from "@signature-kit/engine/pdf-verification";
 import { Deferred, Effect, Fiber, Redacted } from "effect";
+import { TestClock } from "effect/testing";
+import { trustAt } from "../../../tooling/testing/cosign.js";
 import { validationFixture } from "../../../tooling/testing/evidence-servers.js";
 import { ecPfx } from "./fixtures/ec-pfx.js";
 import { signingLayer, sourcePdf } from "./fixtures/pdf-signing.js";
@@ -56,8 +58,9 @@ it.live("binds RSA and ECDSA callbacks to the preview and confirms exactly once"
   }).pipe(Effect.provide(signingLayer)),
 );
 
-it.live("rejects a valid signature made with a different key and releases the preparation", () =>
+it.effect("rejects a valid signature made with a different key and releases the preparation", () =>
   Effect.gen(function* () {
+    yield* TestClock.setTime(trustAt.getTime());
     const pdf = yield* PdfSignatures;
     const source = yield* (yield* Documents).open(yield* sourcePdf);
     const key = yield* openA1RawSigner({
@@ -76,9 +79,10 @@ it.live("rejects a valid signature made with a different key and releases the pr
   }).pipe(Effect.provide(signingLayer)),
 );
 
-it.live("interrupts pending external approval and releases the preparation lock", () =>
+it.effect("interrupts pending external approval and releases the preparation lock", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      yield* TestClock.setTime(trustAt.getTime());
       const pdf = yield* PdfSignatures;
       const source = yield* (yield* Documents).open(yield* sourcePdf);
       const key = yield* openA1RawSigner({

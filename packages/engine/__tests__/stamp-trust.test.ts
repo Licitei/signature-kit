@@ -26,7 +26,7 @@ const password = Redacted.make("changeit");
 const at = new Date("2027-01-01T00:00:00Z");
 
 describe("stamp chain trust", () => {
-  it.layer(layer)((it) => {
+  it.layer(layer, { buildPerTest: true })((it) => {
     it.effect("trusts a chain only when it ends at one of the given anchors", () =>
       Effect.gen(function* () {
         const a1 = yield* A1Sessions;

@@ -60,7 +60,7 @@ const listen = () =>
       const address = server.address();
       if (typeof address === "object" && address !== null)
         resolve({ server, baseUrl: `http://127.0.0.1:${address.port}`, requests });
-      else reject(new Error("OTLP receiver did not expose a TCP port"));
+      else server.close(() => reject(new Error("OTLP receiver did not expose a TCP port")));
     });
   });
 

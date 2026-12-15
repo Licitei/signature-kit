@@ -69,7 +69,7 @@ it("round trips CSV, XLSX and ZIP bytes through the parsers namespace", async ()
 }, 20000);
 
 it("streams lifecycle and anonymous telemetry to service subscribers until the runtime is disposed", async () => {
-  const runtime = ManagedRuntime.make(
+  await using runtime = ManagedRuntime.make(
     SignatureKit.layer({ workers: tools, telemetry: { sampleRate: 1 } }),
   );
   const lifecycle: string[] = [];

@@ -202,7 +202,7 @@ const geometryCases = [
 ] satisfies ReadonlyArray<Draft & { readonly sign: boolean }>;
 
 describe("signable documents", () => {
-  layer(signableLayer)((it) => {
+  layer(signableLayer, { buildPerTest: true })((it) => {
     it.effect.each(geometryCases)(
       "$kind on $design with $count signatories keeps every signing zone clear",
       ({ sign, ...input }) =>

@@ -4,7 +4,7 @@ import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import standardFontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
 import jbig2WasmUrl from "pdfjs-dist/wasm/jbig2.wasm?url";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
 import { displayListViewport } from "@signature-kit/engine/wasm/display-list";
@@ -40,10 +40,12 @@ const fixtures = import.meta.glob<string>(
   },
 );
 
-GlobalWorkerOptions.workerPort = new Worker(
+const pdfJsWorker = new Worker(
   new URL("../node_modules/pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url),
   { type: "module" },
 );
+GlobalWorkerOptions.workerPort = pdfJsWorker;
+afterAll(() => pdfJsWorker.terminate());
 
 const fetchBytes = (url: string): Promise<Uint8Array> =>
   fetch(url).then(async (response) => new Uint8Array(await response.arrayBuffer()));
@@ -217,6 +219,7 @@ describe("pdf-core page rendering", () => {
       const pdf = await fetchBytes(url);
       const lists = await renderList(pdf);
       const task = openReference(pdf);
+      onTestFinished(() => task.destroy());
       const reference = await task.promise;
       expect(lists).toHaveLength(reference.numPages);
       const tolerance = path.startsWith("../../../crates/pdf/tests/fixtures/pdf/render/")
@@ -243,7 +246,6 @@ describe("pdf-core page rendering", () => {
           ).toBe(false);
         }
       }
-      await task.destroy();
       expect(inked, `${path} has no page with ink`).toBeGreaterThan(0);
     }, 120_000);
   }

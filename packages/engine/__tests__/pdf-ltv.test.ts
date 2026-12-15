@@ -1,6 +1,7 @@
 import { signingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
+import { TestClock } from "effect/testing";
 import { Digest } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { FetchHttpClient } from "effect/http";
@@ -28,7 +29,7 @@ import {
 } from "../src/evidence-fetcher.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
-import { existingField } from "../../../tooling/testing/cosign.js";
+import { existingField, trustAt } from "../../../tooling/testing/cosign.js";
 import {
   localEvidenceServers,
   validationFixture,
@@ -424,8 +425,9 @@ const otherSigners = (issuer: Uint8Array, count: number) =>
     );
   });
 
-it.live("trusts a signature whose DSS carries the certificates of 120 other signers", () =>
+it.effect("trusts a signature whose DSS carries the certificates of 120 other signers", () =>
   Effect.gen(function* () {
+    yield* TestClock.setTime(trustAt.getTime());
     const pdf = yield* PdfSignatures;
     const verification = yield* PdfVerification;
     const [ca, signer] = yield* Effect.all([

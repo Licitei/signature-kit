@@ -1,6 +1,7 @@
 import { pdfBackendTestLayer, signingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { describe, expect, it } from "@effect/vitest";
 import { Context, Effect, Layer, Redacted, Ref, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { Digest, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { createHash } from "node:crypto";
@@ -377,8 +378,9 @@ describe("validateDocument", () => {
     }).pipe(Effect.provide(withStore(customStore(root)))),
   );
 
-  it.live("verifies ICP-Brasil AD-RB SigPolicyHash before reporting policy conformance", () =>
+  it.effect("verifies ICP-Brasil AD-RB SigPolicyHash before reporting policy conformance", () =>
     Effect.gen(function* () {
+      yield* TestClock.setTime(trustAt.getTime());
       const documents = yield* Documents;
       const a1 = yield* A1Sessions;
       const pdf = yield* PdfSignatures;
