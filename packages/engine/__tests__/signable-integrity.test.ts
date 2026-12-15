@@ -70,7 +70,7 @@ const forgeValue = (bytes: Uint8Array, original: Uint8Array, name: string, value
   return { forged, found: number > 0 };
 };
 
-layer(signableLayer)((it) => {
+layer(signableLayer, { buildPerTest: true })((it) => {
   describe("rubric integrity", () => {
     it.effect.each([
       { count: 1, docMdp: undefined },

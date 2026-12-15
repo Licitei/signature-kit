@@ -151,7 +151,7 @@ const hideUpdateBehindZeroStartxref = (pdf: Uint8Array) => {
   );
 };
 
-layer(baseLayer)("local PDF signatures", (it) => {
+layer(baseLayer, { buildPerTest: true })("local PDF signatures", (it) => {
   it.effect.each(["sha384", "sha512"] satisfies A1Hash[])(
     "confirms and verifies a PDF with %s",
     (a1Hash) =>

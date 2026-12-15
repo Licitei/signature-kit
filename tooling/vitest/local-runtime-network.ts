@@ -28,27 +28,35 @@ const syncFrames = (page: Page) =>
     { discard: true },
   );
 
+const detach = (session: CDPSession) => answered("CDP session detach", () => session.detach());
+
 const block = (page: Page) =>
   Effect.gen(function* () {
     if (blocks.has(page)) return;
     const session = yield* answered("CDP session", () => page.context().newCDPSession(page));
     blocks.set(page, session);
-    session.on("Fetch.requestPaused", ({ requestId }) => {
-      void session
-        .send("Fetch.failRequest", { requestId, errorReason: "Failed" })
-        .catch(() => undefined);
-    });
-    yield* answered("Network.enable", () => session.send("Network.enable"));
-    yield* answered("Network.setCacheDisabled", () =>
-      session.send("Network.setCacheDisabled", { cacheDisabled: true }),
+    yield* Effect.gen(function* () {
+      session.on("Fetch.requestPaused", ({ requestId }) => {
+        void session
+          .send("Fetch.failRequest", { requestId, errorReason: "Failed" })
+          .catch(() => undefined);
+      });
+      yield* answered("Network.enable", () => session.send("Network.enable"));
+      yield* answered("Network.setCacheDisabled", () =>
+        session.send("Network.setCacheDisabled", { cacheDisabled: true }),
+      );
+      yield* answered("Network.setBlockedURLs(block)", () =>
+        session.send("Network.setBlockedURLs", { urls: ["http://*", "https://*"] }),
+      );
+      yield* answered("Fetch.enable", () =>
+        session.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }),
+      );
+      yield* syncFrames(page);
+    }).pipe(
+      Effect.onError(() =>
+        Effect.sync(() => blocks.delete(page)).pipe(Effect.andThen(Effect.exit(detach(session)))),
+      ),
     );
-    yield* answered("Network.setBlockedURLs(block)", () =>
-      session.send("Network.setBlockedURLs", { urls: ["http://*", "https://*"] }),
-    );
-    yield* answered("Fetch.enable", () =>
-      session.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }),
-    );
-    yield* syncFrames(page);
   });
 
 const unblock = (page: Page) =>
@@ -56,11 +64,12 @@ const unblock = (page: Page) =>
     const session = blocks.get(page);
     if (session === undefined) return;
     blocks.delete(page);
-    yield* answered("Network.setBlockedURLs(unblock)", () =>
-      session.send("Network.setBlockedURLs", { urls: [] }).catch(() => undefined),
-    );
-    yield* answered("Fetch.disable", () => session.send("Fetch.disable").catch(() => undefined));
-    yield* answered("CDP session detach", () => session.detach());
+    yield* Effect.gen(function* () {
+      yield* answered("Network.setBlockedURLs(unblock)", () =>
+        session.send("Network.setBlockedURLs", { urls: [] }).catch(() => undefined),
+      );
+      yield* answered("Fetch.disable", () => session.send("Fetch.disable").catch(() => undefined));
+    }).pipe(Effect.ensuring(detach(session)));
     yield* syncFrames(page);
   });
 

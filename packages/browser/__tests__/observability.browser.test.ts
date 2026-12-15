@@ -101,7 +101,7 @@ it("links page spans to worker spans, isolates app metrics and logs zero-PII lin
   onTestFinished(async () => {
     await commands.captureConsole("stop");
   });
-  const runtime = ManagedRuntime.make(
+  await using runtime = ManagedRuntime.make(
     SignatureKit.layer({ workers, observability: workerConfig(baseUrl) }).pipe(
       Layer.provideMerge(pageTracer(baseUrl)),
     ),
@@ -192,7 +192,7 @@ it("ends failed spans with sanitized causes on the page, over RPC and in the wor
     "senha-Fulano-123",
   ];
   const batchId = crypto.randomUUID();
-  const runtime = ManagedRuntime.make(
+  await using runtime = ManagedRuntime.make(
     SignatureKit.layer({
       workers,
       observability: {
@@ -267,7 +267,7 @@ it("stays silent without console config and honors the minimum level", async ({
     await commands.captureConsole("stop");
   });
   for (const observability of [undefined, { console: { level: "Warning" as const } }]) {
-    const runtime = ManagedRuntime.make(
+    await using runtime = ManagedRuntime.make(
       SignatureKit.layer({ workers, ...(observability === undefined ? {} : { observability }) }),
     );
     await runtime.runPromise(

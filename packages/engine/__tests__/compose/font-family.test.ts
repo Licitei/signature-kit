@@ -60,7 +60,7 @@ describe("createFontFamily", () => {
     ),
   );
 
-  it.live("retries after a failed load instead of caching the failure", () =>
+  it.effect("retries after a failed load instead of caching the failure", () =>
     Effect.gen(function* () {
       const regular = yield* Effect.promise(() => font("Geist-Regular.ttf"));
       let calls = 0;

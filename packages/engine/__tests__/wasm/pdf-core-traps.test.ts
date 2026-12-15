@@ -210,7 +210,7 @@ describe("PDF core traps", () => {
   ];
 
   for (const { name, make } of pools) {
-    it.live(`lets only one concurrent call trap an instance in the ${name}`, () =>
+    it.effect(`lets only one concurrent call trap an instance in the ${name}`, () =>
       Effect.gen(function* () {
         const core = yield* make(countedLoad().load);
         const session = yield* core.openSigningDocument([pdf], 16);
@@ -233,7 +233,7 @@ describe("PDF core traps", () => {
       }).pipe(Effect.scoped, interleaved),
     );
 
-    it.live(`replaces a trapped instance once under concurrent calls in the ${name}`, () =>
+    it.effect(`replaces a trapped instance once under concurrent calls in the ${name}`, () =>
       Effect.gen(function* () {
         const { load, loads } = countedLoad();
         const core = yield* make(load);

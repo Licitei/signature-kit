@@ -7,8 +7,6 @@ import { PdfCore } from "../../dist/wasm/pdf-core.js";
 
 const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 
-const enabled = process.env["SIGNATURE_KIT_PDF_CORPUS"] === "1";
-
 const download = (url: string) =>
   Effect.promise(async () => {
     const response = await fetch(url);
@@ -32,7 +30,7 @@ const ordered = (text: string, needles: ReadonlyArray<string>): void => {
   expect(positions).toEqual([...positions].sort((left, right) => left - right));
 };
 
-describe.runIf(enabled)("PdfCore reading order on public documents", () => {
+describe("PdfCore reading order on public documents", () => {
   it.effect(
     "reads the tracemonkey paper column by column",
     () =>

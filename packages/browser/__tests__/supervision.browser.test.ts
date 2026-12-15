@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { Cause, Duration, Effect, Exit, ManagedRuntime, Redacted, Schema } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { isSignatureKitError } from "@signature-kit/engine/errors";
@@ -29,9 +29,10 @@ const credentials = async () => ({
   pfx: Redacted.make(new Uint8Array(await (await fetch(pfxUrl)).arrayBuffer())),
   password: Redacted.make("changeit"),
 });
-const block = (name: string, milliseconds: number) =>
-  new Promise<void>((resolve) => {
-    const channel = new BroadcastChannel(name);
+const block = (name: string, milliseconds: number) => {
+  const channel = new BroadcastChannel(name);
+  onTestFinished(() => channel.close());
+  return new Promise<void>((resolve) => {
     channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
       if (data !== "busy") return;
       channel.close();
@@ -39,6 +40,7 @@ const block = (name: string, milliseconds: number) =>
     });
     channel.postMessage(milliseconds);
   });
+};
 
 it("keeps a busy tools worker and its open handles when its calls are interrupted", async () => {
   const name = crypto.randomUUID();
@@ -293,14 +295,12 @@ it("keeps open documents across executor pauses longer than the idle timeout", a
 
 it("spawns a fresh worker after a worker that never completes its handshake", async () => {
   let starts = 0;
+  const silentWorker = URL.createObjectURL(new Blob([""], { type: "text/javascript" }));
+  onTestFinished(() => URL.revokeObjectURL(silentWorker));
   await using runtime = ManagedRuntime.make(
-    localClientLayer(
-      () =>
-        starts++ === 0
-          ? new Worker(URL.createObjectURL(new Blob([""], { type: "text/javascript" })))
-          : tools(),
-      { timeouts: { control: Duration.millis(1500) } },
-    ),
+    localClientLayer(() => (starts++ === 0 ? new Worker(silentWorker) : tools()), {
+      timeouts: { control: Duration.millis(1500) },
+    }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   await expect(runtime.runPromise(client.instanceId)).rejects.toMatchObject({
@@ -526,7 +526,7 @@ it("provides the Effect-native service from SignatureKit.layer", async () => {
 });
 
 it("closes controllers on disposed app runtimes with runtimeClosed and rejects attachments after close", async () => {
-  const runtime = ManagedRuntime.make(SignatureKit.layer({ workers: tools }));
+  await using runtime = ManagedRuntime.make(SignatureKit.layer({ workers: tools }));
   const run = runIn(runtime);
   const placement = await run(
     createPlacementController({

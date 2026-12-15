@@ -386,7 +386,7 @@ describe("stamp configuration", () => {
   });
 });
 
-layer(signableLayer)((it) => {
+layer(signableLayer, { buildPerTest: true })((it) => {
   describe("stamp components", () => {
     it.effect("previews customized stamp and rubric presets using the signing renderer", () =>
       Effect.gen(function* () {

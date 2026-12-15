@@ -152,7 +152,7 @@ const planned = Effect.fn(function* (design: LetterheadDesign) {
   return { pdf, source, context, suggestion, plan, rubrics: plan.placements };
 });
 
-layer(testLayer)((it) => {
+layer(testLayer, { buildPerTest: true })((it) => {
   describe.each(["classic", "stipple"] satisfies ReadonlyArray<LetterheadDesign>)(
     "%s letterhead placement",
     (design) => {
