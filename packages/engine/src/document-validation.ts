@@ -28,7 +28,13 @@ import {
 } from "./validation/decisions.js";
 import { verifyIcpBrasilPolicyHash } from "./cms/icp-brasil.js";
 import { Documents, PdfEngine } from "./engine.js";
-import { hasNonWhitespaceFrom, readVerification, reportPolicy } from "./verification-evidence.js";
+import {
+  contentEvidence,
+  hasNonWhitespaceFrom,
+  pdfDocumentFaultCodes,
+  readVerification,
+  reportPolicy,
+} from "./verification-evidence.js";
 import type {
   SignatureEvidence,
   VerificationServices,
@@ -76,7 +82,6 @@ import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type {
   PdfCoreError,
-  PdfCoreErrorCode,
   PdfCoreRevisionChanges,
   PdfCoreSignatureFields,
 } from "./wasm/config.js";
@@ -1006,18 +1011,9 @@ const unreadableCodes: ReadonlySet<LocalErrorCode> = new Set([
   "pdfRenderFailed",
 ]);
 
-const documentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
-  PdfCoreErrorCodeValue.invalidPdf,
-  PdfCoreErrorCodeValue.encryptedPdf,
-  PdfCoreErrorCodeValue.limitExceeded,
-  PdfCoreErrorCodeValue.unsupportedFeature,
-  PdfCoreErrorCodeValue.damagedXref,
-  PdfCoreErrorCodeValue.incompleteRevision,
-]);
-
 const isDocumentFault = (error: LocalError) =>
   unreadableCodes.has(error.code) &&
-  (error.pdfCode === undefined || documentFaultCodes.has(error.pdfCode));
+  (error.pdfCode === undefined || pdfDocumentFaultCodes.has(error.pdfCode));
 
 const unreadableReport = (
   sha256: string,
@@ -1053,7 +1049,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   source: Effect.Effect<Parameters<typeof readVerification>[0], LocalError>,
   input: unknown,
   services: VerificationServices,
-  trustIndex: Effect.Effect<TrustIndex, LocalError>,
+  trustIndex: Effect.Effect<TrustIndex, LocalError | ValidationError>,
   store: TrustStore["Service"],
   network: Omit<Network, "timeoutMillis" | "hosts"> | undefined,
 ) {
@@ -1150,7 +1146,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   const allChanges =
     firstEnd === undefined
       ? undefined
-      : Option.getOrUndefined(yield* signing.success.changes(firstEnd).pipe(Effect.option));
+      : Option.getOrUndefined(yield* contentEvidence(signing.success.changes(firstEnd)));
   const fieldNames = pass.fields.fields.map(({ name }) => name);
   const signatures = yield* Effect.forEach(pass.signatures, (verification, index) =>
     signatureReport(
@@ -1228,6 +1224,10 @@ export class DocumentValidation extends Context.Service<
   }
 >()("@signature-kit/engine/DocumentValidation") {}
 
+const embeddedAnchorDigests: ReadonlySet<string> = new Set(
+  icpBrasilTrustStoreSource.anchors.map(({ sha256 }) => sha256),
+);
+
 const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined) =>
   Effect.gen(function* () {
     const documents = yield* Documents;
@@ -1242,12 +1242,19 @@ const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined)
       Effect.gen(function* () {
         const roots = store.anchors.map(({ certificate }) => certificate);
         const anchorDigests = new Map(store.anchors.map((anchor) => [anchor.sha256, anchor]));
-        const subjects = yield* Effect.forEach(store.anchors, ({ id, certificate }) =>
+        const subjects = yield* Effect.forEach(store.anchors, ({ id, certificate, sha256 }) =>
           services.codecs.certificate(certificate).pipe(
             Effect.map(({ subject }) => subject.raw),
             Effect.catchTags({
-              CertificateError: () =>
-                Effect.die(`Trust anchor ${id} is not a decodable X.509 certificate.`),
+              CertificateError: (cause) =>
+                embeddedAnchorDigests.has(sha256)
+                  ? Effect.die(`Trust anchor ${id} is not a decodable X.509 certificate.`)
+                  : Effect.fail(
+                      new ValidationError({
+                        code: "invalidTrustAnchor",
+                        issueMessage: `Trust anchor ${id}: ${cause.code}`,
+                      }),
+                    ),
               PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
             }),
           ),

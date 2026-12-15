@@ -1125,7 +1125,7 @@ export const makeSigningBindings = <
       call === undefined
         ? Effect.fail(
             new PdfCoreError({
-              code: PdfCoreErrorCodeValue.unsupportedFeature,
+              code: PdfCoreErrorCodeValue.wasmLoadFailed,
               operation,
               reason: "The PDF core module does not export this signing operation.",
             }),

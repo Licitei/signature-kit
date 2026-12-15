@@ -609,6 +609,7 @@ export const ValidationErrorCode = Schema.Literals([
   "signatureNotFound",
   "reportFailed",
   "invalidVerificationLink",
+  "invalidTrustAnchor",
 ]);
 export type ValidationErrorCode = (typeof ValidationErrorCode)["Type"];
 
@@ -620,6 +621,8 @@ export const validationErrorMessages = {
     signatureNotFound: "A assinatura indicada não existe neste relatório.",
     reportFailed: "Não foi possível gerar o relatório de validação.",
     invalidVerificationLink: "O conteúdo do QR Code não é um link de verificação reconhecido.",
+    invalidTrustAnchor:
+      "Uma âncora de confiança da lista informada não é um certificado X.509 válido.",
   },
   "en-US": {
     invalidOptions: "The validation options are invalid.",
@@ -628,6 +631,8 @@ export const validationErrorMessages = {
     signatureNotFound: "The requested signature does not exist in this report.",
     reportFailed: "The validation report could not be produced.",
     invalidVerificationLink: "The QR code content is not a recognised verification link.",
+    invalidTrustAnchor:
+      "A trust anchor in the provided trust store is not a valid X.509 certificate.",
   },
 } satisfies Record<ValidationLocale, Record<ValidationErrorCode, string>>;
 

@@ -9,8 +9,9 @@ import { CmsError, CmsErrorCodeValue, CmsOperationValue } from "./cms/config.js"
 import { dedicatedBytes, recordCopy } from "./bytes.js";
 import type { RevisionHash } from "./revision-hash.js";
 import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
-import { isSigningChangeKind, PdfCoreErrorCodeValue } from "./wasm/config.js";
+import { isSigningChangeKind, PdfCoreError, PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type {
+  PdfCoreErrorCode,
   PdfCorePreparedSignature,
   PdfCoreRevisionChanges,
   PdfCoreSignatureFields,
@@ -57,6 +58,25 @@ const equalRange = (
   }
   return true;
 };
+
+export const pdfDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
+  PdfCoreErrorCodeValue.invalidPdf,
+  PdfCoreErrorCodeValue.encryptedPdf,
+  PdfCoreErrorCodeValue.limitExceeded,
+  PdfCoreErrorCodeValue.unsupportedFeature,
+  PdfCoreErrorCodeValue.damagedXref,
+  PdfCoreErrorCodeValue.incompleteRevision,
+]);
+
+export const contentEvidence = <A, E>(effect: Effect.Effect<A, E>) =>
+  effect.pipe(
+    Effect.asSome,
+    Effect.catch((error) =>
+      error instanceof PdfCoreError && !pdfDocumentFaultCodes.has(error.code)
+        ? Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: error.code }))
+        : Effect.succeedNone,
+    ),
+  );
 
 export const partsHavePrefix = (
   sentParts: ReadonlyArray<Uint8Array>,
@@ -353,7 +373,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
   const fields = yield* signing.fields.pipe(
     Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
   );
-  const dss = yield* signing.validationData.pipe(Effect.option);
+  const dss = yield* contentEvidence(signing.validationData);
   const embeddedData = Option.getOrUndefined(dss);
   const validationData =
     extra === undefined
@@ -377,12 +397,13 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
         if (range === undefined || range[0] !== 0 || dictionary.subFilter !== "ETSI.RFC3161") {
           return undefined;
         }
-        const changes = yield* signing.changes(range[2] + range[3]).pipe(Effect.option);
+        const changes = yield* contentEvidence(signing.changes(range[2] + range[3]));
         if (Option.isNone(changes)) return undefined;
-        const token = yield* signaturePartsContents(parts, byteLength, dictionary).pipe(
-          Effect.flatMap(decodeSignatureContents),
-          Effect.flatMap((padded) => unpadSignedData(padded, codecs)),
-          Effect.option,
+        const token = yield* contentEvidence(
+          signaturePartsContents(parts, byteLength, dictionary).pipe(
+            Effect.flatMap(decodeSignatureContents),
+            Effect.flatMap((padded) => unpadSignedData(padded, codecs)),
+          ),
         );
         if (Option.isNone(token)) return undefined;
         const field = fields.fields.find(({ signature }) =>
@@ -454,7 +475,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           Effect.option,
         );
         if (Option.isNone(contents) || range[0] !== 0) return initial;
-        const changes = yield* signing.changes(revisionEnd).pipe(Effect.option);
+        const changes = yield* contentEvidence(signing.changes(revisionEnd));
         if (Option.isNone(changes)) return initial;
         revisionChanges[dictionaryIndex] = changes.value;
         const policy = changes.value.policies.find(({ byteRange }) =>
@@ -503,9 +524,10 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           return { ...covered, integrity: "unsupported" };
         }
 
-        const der = yield* decodeSignatureContents(contents.value).pipe(
-          Effect.flatMap((padded) => unpadSignedData(padded, codecs)),
-          Effect.option,
+        const der = yield* contentEvidence(
+          decodeSignatureContents(contents.value).pipe(
+            Effect.flatMap((padded) => unpadSignedData(padded, codecs)),
+          ),
         );
         if (Option.isNone(der)) return covered;
         const digests = yield* Cache.makeWith(
