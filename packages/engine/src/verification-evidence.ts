@@ -72,7 +72,7 @@ export const contentEvidence = <A, E>(effect: Effect.Effect<A, E>) =>
   effect.pipe(
     Effect.asSome,
     Effect.catch((error) =>
-      error instanceof PdfCoreError && !pdfDocumentFaultCodes.has(error.code)
+      Schema.is(PdfCoreError)(error) && !pdfDocumentFaultCodes.has(error.code)
         ? Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: error.code }))
         : Effect.succeedNone,
     ),
