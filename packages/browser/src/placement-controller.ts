@@ -1,5 +1,6 @@
 import { Brand, Schema } from "effect";
 import {
+  clampPlacement,
   fromVisible,
   pageSize,
   toVisible,
@@ -110,14 +111,27 @@ export const createPlacementController = ({
   readonly label?: string;
 }) => {
   Schema.asserts(Schema.Literal(initial.pageIndex), page.pageIndex);
-  const store = createControllerStore(initial);
+  if (!resizable) {
+    const [cx0, cy0, cx1, cy1] = page.cropBox;
+    const [x0, y0, x1, y1] = initial.rect;
+    const fits = (limit: number) => Schema.Finite.check(Schema.isLessThanOrEqualTo(limit + 1e-9));
+    Schema.asserts(fits(Math.abs(cx1 - cx0)), Math.abs(x1 - x0));
+    Schema.asserts(fits(Math.abs(cy1 - cy0)), Math.abs(y1 - y0));
+  }
+  const store = createControllerStore({
+    ...initial,
+    rect: PdfRect(
+      clampPlacement(page, { page: initial.pageIndex, rect: initial.rect }, { safeMargin: 0 }).rect,
+    ),
+  });
   const transform = createPageTransform(viewport);
   const [a, b, c, d] = viewport.transform;
   const pointScale = Math.sqrt(Math.abs(a * d - b * c));
   const { width, height } = viewport;
-  const bounds = pageSize(page);
+  const view = { ...page, rotate: viewport.rotation ?? page.rotate };
+  const bounds = pageSize(view);
   const commit = (next: Rectangle) => {
-    const rect = PdfRect(fromVisible(page, next));
+    const rect = PdfRect(fromVisible(view, next));
     const current = store.getState();
     if (rect.every((value, index) => value === current.rect[index])) return;
     store.set({ ...current, rect });
@@ -127,7 +141,7 @@ export const createPlacementController = ({
     const clampedTop = Math.max(0, Math.min(bounds.height - bottom + y, top));
     commit([clampedLeft, clampedTop, clampedLeft + right - x, clampedTop + bottom - y]);
   };
-  const visibleRect = () => toVisible(page, store.getState().rect);
+  const visibleRect = () => toVisible(view, store.getState().rect);
   let detach = () => {};
   let closed = false;
   const attach = (container: HTMLElement) => {
@@ -220,6 +234,10 @@ export const createPlacementController = ({
     const tapCancel = (event: PointerEvent) => {
       if (tap?.pointer === event.pointerId) tap = undefined;
     };
+    const tapMove = (event: PointerEvent) => {
+      if (tap?.pointer !== event.pointerId) return;
+      if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > tapSlop) tap = undefined;
+    };
     const tapEnd = (event: PointerEvent) => {
       const start = tap;
       tap = undefined;
@@ -238,6 +256,7 @@ export const createPlacementController = ({
       container.addEventListener("pointerdown", tapStart);
       container.addEventListener("pointerup", tapEnd);
       container.addEventListener("pointercancel", tapCancel);
+      container.ownerDocument.addEventListener("pointermove", tapMove);
     }
     const remove = () => {
       if (detach !== remove) return;
@@ -247,6 +266,7 @@ export const createPlacementController = ({
       container.removeEventListener("pointerdown", tapStart);
       container.removeEventListener("pointerup", tapEnd);
       container.removeEventListener("pointercancel", tapCancel);
+      container.ownerDocument.removeEventListener("pointermove", tapMove);
       overlay.remove();
       container.style.position = originalPosition;
       detach = () => {};
@@ -263,7 +283,7 @@ export const createPlacementController = ({
     attach,
     detach: () => detach(),
     getState: store.getState,
-    toVisibleRect: () => toVisibleRect(store.getState(), viewport),
+    toVisibleRect: () => toVisibleRect(store.getState(), page),
     subscribe: store.subscribe,
     changes: store.changes,
     close,

@@ -82,7 +82,7 @@ const field = placement.toVisibleRect();
 ```
 
 - `resizable: false` não mostra a alça de redimensionar: o carimbo mantém o tamanho, como no selo ICP-Brasil. O padrão é `true`.
-- `page` é a geometria da página (CropBox e `/Rotate`). Todo movimento fica dentro da CropBox exata, então o retângulo sempre passa pela checagem de página do engine, mesmo quando o bitmap renderizado foi arredondado para cima.
+- `page` é a geometria da página (CropBox e `/Rotate`). Todo movimento fica dentro da CropBox exata, então o retângulo sempre passa pela checagem de página do engine, mesmo quando o bitmap renderizado foi arredondado para cima. O movimento segue a página como ela aparece na tela (`/Rotate` mais a rotação do visualizador, em `viewport.rotation`), e `toVisibleRect()` converte de volta para a página original. A posição inicial é encaixada dentro da página; com `resizable: false`, um carimbo maior que a CropBox falha na criação do controlador.
 - `clickToPlace: true` centraliza o carimbo no ponto em que a pessoa clica ou toca na página, sem sair dela. O carimbo só muda quando a pessoa solta o dedo ou o botão perto de onde começou: rolar a página, arrastar sobre ela ou mexer no próprio carimbo não o reposiciona.
 - O carimbo recebe foco pelo teclado (`role="button"`). As setas movem 1 pt do PDF; com `Shift`, 10 pt. O movimento avisa `subscribe` e `changes`, como o arrastar.
 - `label` vira o `aria-label` do carimbo. O padrão é `"Signature placement"`.

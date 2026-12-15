@@ -271,7 +271,7 @@ it("converts placements to visibleRect fields that sign at the same PDF rectangl
     page: { pageIndex: read.pageIndex, ...read.page },
     initial: placement,
   });
-  expect(controller.toVisibleRect()).toEqual(fromViewport);
+  expect(controller.toVisibleRect()).toEqual(fromPage);
   await controller.close();
   const signed = await kit.signer.signPdf(await credentials(), { pdf, field: fromPage });
   const output = await kit.runPromise(client.openDocument(signed.pdf));

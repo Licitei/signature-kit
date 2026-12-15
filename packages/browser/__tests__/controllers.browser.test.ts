@@ -12,6 +12,7 @@ import {
   createPlacementController,
   createPageTransform,
   PdfRect,
+  toVisibleRect,
   LocalClient,
   toSignatureField,
   type SignatureKitEvent,
@@ -432,6 +433,129 @@ it("ignores cancelled taps, page drags and placement gestures for clickToPlace",
   expect(resized[3]).toBeCloseTo(moved[3], 6);
   expect(resized[2]).toBeGreaterThan(moved[2]);
   expect(resized[1]).toBeLessThan(moved[1]);
+});
+
+it.for([
+  [0, 0, 0],
+  [0, 90, 90],
+  [90, 0, 90],
+  [90, 90, 180],
+] as const)(
+  "places, nudges and exports in the viewer frame (intrinsic %i, viewer %i)",
+  async ([intrinsic, , rotation], { onTestFinished }) => {
+    const page = {
+      pageIndex: 0,
+      mediaBox: [0, 0, 200, 100],
+      cropBox: [0, 0, 200, 100],
+      rotate: intrinsic,
+    } satisfies PlacementPage;
+    const viewport = {
+      ...displayListViewport({ view: page.cropBox, rotate: rotation, scale: 1 }, 1),
+      rotation,
+    };
+    const host = placementHost(onTestFinished, viewport);
+    await using controller = createPlacementController({
+      viewport,
+      page,
+      initial: { name: "Turned", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
+      clickToPlace: true,
+    });
+    controller.attach(host);
+    const overlay = host.firstElementChild ?? expect.fail("Missing placement");
+    await userEvent.click(host, { position: { x: 50, y: 60 } });
+    const box = host.getBoundingClientRect();
+    const drawn = (): readonly [number, number, number, number] => {
+      const rect = overlay.getBoundingClientRect();
+      return [
+        rect.left - box.left,
+        rect.top - box.top,
+        rect.right - box.left,
+        rect.bottom - box.top,
+      ];
+    };
+    const [left, top, right, bottom] = drawn();
+    expect((left + right) / 2).toBeCloseTo(50, 0);
+    expect((top + bottom) / 2).toBeCloseTo(60, 0);
+    const field = controller.toVisibleRect();
+    expect(field).toEqual(toVisibleRect(controller.getState(), page));
+    const [x0, y0, x1, y1] = toVisible(page, controller.getState().rect);
+    expect(field).toMatchObject({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+    await expect(
+      Effect.runPromise(
+        signatureFieldsFor(
+          [page],
+          [{ name: "Turned", placement: { page: 0, rect: controller.getState().rect } }],
+        ),
+      ),
+    ).resolves.toHaveLength(1);
+    await userEvent.keyboard("{Shift>}{ArrowRight}{/Shift}");
+    const moved = drawn();
+    expect(moved[0] - left).toBeCloseTo(10, 0);
+    expect(moved[1] - top).toBeCloseTo(0, 0);
+  },
+);
+
+it("rejects fixed stamps larger than the page and fits resizable ones inside it", async ({
+  onTestFinished,
+}) => {
+  const host = placementHost(onTestFinished);
+  const initial = { name: "Wide", pageIndex: 0, rect: PdfRect([0, 10, 220, 80]) };
+  expect(() =>
+    createPlacementController({
+      viewport: placementViewport,
+      page: placementPage,
+      initial,
+      resizable: false,
+    }),
+  ).toThrow();
+  await using controller = createPlacementController({
+    viewport: placementViewport,
+    page: placementPage,
+    initial,
+  });
+  const [x0, y0, x1, y1] = controller.getState().rect;
+  expect(x0).toBeGreaterThanOrEqual(0);
+  expect(x1).toBeLessThanOrEqual(200);
+  expect((x1 - x0) / (y1 - y0)).toBeCloseTo(220 / 70, 6);
+  const valid = () =>
+    Effect.runPromise(
+      signatureFieldsFor(
+        [placementPage],
+        [{ name: "Wide", placement: { page: 0, rect: controller.getState().rect } }],
+      ),
+    );
+  await expect(valid()).resolves.toHaveLength(1);
+  controller.attach(host);
+  await userEvent.tab();
+  await userEvent.keyboard("{ArrowUp}{ArrowRight}");
+  await expect(valid()).resolves.toHaveLength(1);
+});
+
+it("drops a pending tap once the pointer leaves the slop, even if it returns", async ({
+  onTestFinished,
+}) => {
+  const host = placementHost(onTestFinished);
+  const rect = PdfRect([10, 10, 50, 30]);
+  await using controller = createPlacementController({
+    viewport: placementViewport,
+    page: placementPage,
+    initial: { name: "Client", pageIndex: 0, rect },
+    clickToPlace: true,
+  });
+  controller.attach(host);
+  const overlay = host.firstElementChild ?? expect.fail("Missing placement");
+  const box = host.getBoundingClientRect();
+  pointer(host, "pointerdown", box.left + 300, box.top + 40);
+  pointer(document.body, "pointermove", box.left + 600, box.top + 400);
+  pointer(host, "pointermove", box.left + 302, box.top + 42);
+  pointer(host, "pointerup", box.left + 302, box.top + 42);
+  expect(controller.getState().rect).toEqual(rect);
+  expect(document.activeElement).not.toBe(overlay);
+  pointer(host, "pointerdown", box.left + 300, box.top + 40);
+  pointer(host, "pointermove", box.left + 303, box.top + 43);
+  pointer(host, "pointerup", box.left + 303, box.top + 43);
+  expect(controller.getState().rect).not.toEqual(rect);
+  expect(document.activeElement).toBe(overlay);
 });
 
 it("transfers a custom font once and reuses the worker face for repeated compositions", async () => {
