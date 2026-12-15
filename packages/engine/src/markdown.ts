@@ -194,13 +194,20 @@ const at = (lines: readonly string[], index: number) => lines[index] ?? "";
 const blank = (line: string) => /^[ \t]*$/.test(line);
 const indentOf = (line: string) => /^ */.exec(line)?.[0].length ?? 0;
 
+const advanceColumn = (column: number, gap: string) =>
+  gap.includes("\t")
+    ? gap
+        .split("")
+        .reduce(
+          (current, character) => (character === "\t" ? current + 4 - (current % 4) : current + 1),
+          column,
+        )
+    : column + gap.length;
+
 const expandTabs = (line: string) => {
   const lead = /^[ \t]*/.exec(line)?.[0] ?? "";
   if (!lead.includes("\t")) return line;
-  let column = 0;
-  for (const character of lead)
-    column = character === "\t" ? column + 4 - (column % 4) : column + 1;
-  return " ".repeat(column) + line.slice(lead.length);
+  return " ".repeat(advanceColumn(0, lead)) + line.slice(lead.length);
 };
 
 const decodeEntities = (text: string) =>
@@ -235,8 +242,7 @@ const listMarker = (line: string) => {
   const prefix = match[0];
   const rest = line.slice(prefix.length);
   const gap = /^[ \t]*/.exec(rest)?.[0] ?? "";
-  let column = prefix.length;
-  for (const character of gap) column = character === "\t" ? column + 4 - (column % 4) : column + 1;
+  const column = advanceColumn(prefix.length, gap);
   const spaces = column - prefix.length;
   const content = rest.slice(gap.length);
   const empty = blank(content);
@@ -261,25 +267,10 @@ const interrupts = (line: string) => {
 };
 
 const splitRow = (line: string): string[] => {
-  let text = line.trim();
-  if (text.startsWith("|")) text = text.slice(1);
-  if (text.endsWith("|") && !text.endsWith("\\|")) text = text.slice(0, -1);
-  const cells: string[] = [];
-  let cell = "";
-  for (let index = 0; index < text.length; index++) {
-    const character = text.charAt(index);
-    if (character === "\\" && text.charAt(index + 1) === "|") {
-      cell += "|";
-      index++;
-    } else if (character === "|") {
-      cells.push(cell.trim());
-      cell = "";
-    } else {
-      cell += character;
-    }
-  }
-  cells.push(cell.trim());
-  return cells;
+  const trimmed = line.trim();
+  const opened = trimmed.startsWith("|") ? trimmed.slice(1) : trimmed;
+  const text = opened.endsWith("|") && !opened.endsWith("\\|") ? opened.slice(0, -1) : opened;
+  return text.split(/(?<!\\)\|/).map((cell) => cell.replaceAll("\\|", "|").trim());
 };
 
 const alignment = (cell: string): MarkdownAlignment => {
@@ -288,217 +279,270 @@ const alignment = (cell: string): MarkdownAlignment => {
   return left && right ? "center" : right ? "right" : left ? "left" : "none";
 };
 
-const parseBlocks = (lines: readonly string[], references: References): RawBlock[] => {
-  const blocks: RawBlock[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const line = at(lines, index);
-    if (blank(line)) {
-      index++;
-      continue;
+class LineCursor {
+  #index = 0;
+  constructor(readonly lines: readonly string[]) {}
+  get index() {
+    return this.#index;
+  }
+  get done() {
+    return this.#index >= this.lines.length;
+  }
+  peek(offset = 0) {
+    return at(this.lines, this.#index + offset);
+  }
+  advance(count = 1) {
+    this.#index += count;
+  }
+}
+
+const indentedCode = (cursor: LineCursor): RawBlock => {
+  const body: string[] = [];
+  while (!cursor.done) {
+    const next = cursor.peek();
+    if (blank(next)) body.push(next.slice(Math.min(4, indentOf(next))));
+    else if (indentOf(next) >= 4) body.push(next.slice(4));
+    else break;
+    cursor.advance();
+  }
+  while (body.length > 0 && blank(at(body, body.length - 1))) body.pop();
+  return { kind: "code", language: "", value: body.join("\n") };
+};
+
+const fencedCode = (
+  cursor: LineCursor,
+  opening: { readonly indent: number; readonly marker: string; readonly info: string },
+): RawBlock => {
+  cursor.advance();
+  const body: string[] = [];
+  while (!cursor.done) {
+    const next = cursor.peek();
+    const close = FENCE_CLOSE.exec(next)?.[1];
+    cursor.advance();
+    if (
+      close !== undefined &&
+      close.charAt(0) === opening.marker.charAt(0) &&
+      close.length >= opening.marker.length
+    ) {
+      break;
     }
-    if (indentOf(line) >= 4) {
-      const body: string[] = [];
-      while (index < lines.length) {
-        const next = at(lines, index);
-        if (blank(next)) body.push(next.slice(Math.min(4, indentOf(next))));
-        else if (indentOf(next) >= 4) body.push(next.slice(4));
-        else break;
-        index++;
-      }
-      while (body.length > 0 && blank(at(body, body.length - 1))) body.pop();
-      blocks.push({ kind: "code", language: "", value: body.join("\n") });
-      continue;
-    }
-    const opening = fence(line);
-    if (opening !== undefined) {
-      index++;
-      const body: string[] = [];
-      while (index < lines.length) {
-        const next = at(lines, index);
-        const close = FENCE_CLOSE.exec(next)?.[1];
-        index++;
-        if (
-          close !== undefined &&
-          close.charAt(0) === opening.marker.charAt(0) &&
-          close.length >= opening.marker.length
-        ) {
-          break;
-        }
-        body.push(next.slice(Math.min(opening.indent, indentOf(next))));
-      }
-      const language = opening.info.split(/[ \t]/)[0] ?? "";
-      const value = body.join("\n");
-      const kind = language.toLowerCase();
-      if ((kind === "mermaid" || kind === "math") && value.trim() !== "") {
-        blocks.push({ kind: kind === "mermaid" ? "diagram" : "math", value: value.trim() });
-      } else {
-        blocks.push({ kind: "code", language, value });
-      }
-      continue;
-    }
-    if (DISPLAY_MATH.test(line)) {
-      const first = line.trim().slice(2);
-      const body: string[] = [];
-      index++;
-      if (first.length >= 2 && first.endsWith("$$")) {
-        body.push(first.slice(0, -2));
-      } else {
-        body.push(first);
-        while (index < lines.length) {
-          const next = at(lines, index).trim();
-          index++;
-          if (next.endsWith("$$")) {
-            body.push(next.slice(0, -2));
-            break;
-          }
-          body.push(next);
-        }
-      }
-      const value = body.join("\n").trim();
-      if (value !== "") blocks.push({ kind: "math", value });
-      continue;
-    }
-    const heading = ATX.exec(line);
-    if (heading !== null) {
-      blocks.push({
-        kind: "heading",
-        level: (heading[1] ?? "#").length,
-        text: (heading[2] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim(),
-      });
-      index++;
-      continue;
-    }
-    if (THEMATIC.test(line)) {
-      blocks.push({ kind: "thematicBreak" });
-      index++;
-      continue;
-    }
-    if (QUOTE.test(line)) {
-      const inner: string[] = [];
-      while (index < lines.length) {
-        const next = at(lines, index);
-        const quote = QUOTE.exec(next);
-        if (quote !== null) {
-          inner.push(expandTabs(next.slice(quote[0].length)));
-        } else if (
-          !blank(next) &&
-          inner.length > 0 &&
-          !blank(at(inner, inner.length - 1)) &&
-          !interrupts(next)
-        ) {
-          inner.push(next);
-        } else {
-          break;
-        }
-        index++;
-      }
-      blocks.push({ kind: "blockquote", children: parseBlocks(inner, references) });
-      continue;
-    }
-    const first = listMarker(line);
-    if (first !== undefined) {
-      const items: RawItem[] = [];
-      let tight = true;
-      while (index < lines.length) {
-        const marker = listMarker(at(lines, index));
-        if (
-          marker === undefined ||
-          marker.ordered !== first.ordered ||
-          marker.symbol !== first.symbol
-        ) {
-          break;
-        }
-        const body = [marker.content];
-        index++;
-        let blanks = 0;
-        while (index < lines.length) {
-          const next = at(lines, index);
-          if (blank(next)) {
-            if (marker.empty && body.length === 1) break;
-            body.push("");
-            blanks++;
-            index++;
-            continue;
-          }
-          if (indentOf(next) >= marker.width) {
-            if (blanks > 0 && indentOf(next) === marker.width) tight = false;
-            body.push(expandTabs(next.slice(marker.width)));
-          } else if (
-            blanks === 0 &&
-            listMarker(next) === undefined &&
-            !interrupts(next) &&
-            !blank(at(body, body.length - 1))
-          ) {
-            body.push(next.trimStart());
-          } else {
-            break;
-          }
-          blanks = 0;
-          index++;
-        }
-        while (body.length > 1 && blank(at(body, body.length - 1))) body.pop();
-        if (blanks > 0 && listMarker(at(lines, index))?.symbol === first.symbol) tight = false;
-        const task = TASK.exec(at(body, 0));
-        if (task !== null) body[0] = at(body, 0).slice(task[0].length);
-        items.push({
-          checked: task === null ? undefined : task[1] !== " ",
-          children: parseBlocks(body, references),
-        });
-      }
-      blocks.push({ kind: "list", ordered: first.ordered, start: first.start, tight, items });
-      continue;
-    }
-    const next = at(lines, index + 1);
-    if (line.includes("|") && next.includes("|") && DELIMITER_ROW.test(next)) {
-      const header = splitRow(line);
-      const delimiters = splitRow(next);
-      if (header.length === delimiters.length) {
-        const rows: string[][] = [];
-        index += 2;
-        while (index < lines.length) {
-          const row = at(lines, index);
-          if (blank(row) || interrupts(row)) break;
-          const cells = splitRow(row);
-          rows.push(header.map((_, column) => cells[column] ?? ""));
-          index++;
-        }
-        blocks.push({ kind: "table", align: delimiters.map(alignment), header, rows });
-        continue;
-      }
-    }
-    const body = [line.trimStart()];
-    let level = 0;
-    index++;
-    while (index < lines.length) {
-      const following = at(lines, index);
-      if (blank(following)) break;
-      const setext = SETEXT.exec(following);
-      if (setext !== null) {
-        level = setext[1]?.startsWith("=") === true ? 1 : 2;
-        index++;
+    body.push(next.slice(Math.min(opening.indent, indentOf(next))));
+  }
+  const language = opening.info.split(/[ \t]/)[0] ?? "";
+  const value = body.join("\n");
+  const kind = language.toLowerCase();
+  return (kind === "mermaid" || kind === "math") && value.trim() !== ""
+    ? { kind: kind === "mermaid" ? "diagram" : "math", value: value.trim() }
+    : { kind: "code", language, value };
+};
+
+const displayMath = (cursor: LineCursor): RawBlock | undefined => {
+  const first = cursor.peek().trim().slice(2);
+  const body: string[] = [];
+  cursor.advance();
+  if (first.length >= 2 && first.endsWith("$$")) {
+    body.push(first.slice(0, -2));
+  } else {
+    body.push(first);
+    while (!cursor.done) {
+      const next = cursor.peek().trim();
+      cursor.advance();
+      if (next.endsWith("$$")) {
+        body.push(next.slice(0, -2));
         break;
       }
-      if (interrupts(following)) break;
-      body.push(following.trimStart());
-      index++;
+      body.push(next);
     }
-    while (body.length > 0) {
-      const definition = DEFINITION.exec(at(body, 0));
-      if (definition === null) break;
-      const label = normalizeLabel(definition[1] ?? "");
-      const title = definition[4] ?? definition[5] ?? definition[6];
-      if (label !== "" && !references.has(label)) {
-        references.set(label, {
-          href: unescape(definition[2] ?? definition[3] ?? ""),
-          title: title === undefined ? undefined : unescape(title),
-        });
-      }
-      body.shift();
+  }
+  const value = body.join("\n").trim();
+  return value === "" ? undefined : { kind: "math", value };
+};
+
+const blockquote = (cursor: LineCursor, references: References): RawBlock => {
+  const inner: string[] = [];
+  while (!cursor.done) {
+    const next = cursor.peek();
+    const quote = QUOTE.exec(next);
+    if (quote !== null) {
+      inner.push(expandTabs(next.slice(quote[0].length)));
+    } else if (
+      !blank(next) &&
+      inner.length > 0 &&
+      !blank(at(inner, inner.length - 1)) &&
+      !interrupts(next)
+    ) {
+      inner.push(next);
+    } else {
+      break;
     }
-    const text = body.join("\n").trimEnd();
-    if (text === "") continue;
-    blocks.push(level === 0 ? { kind: "paragraph", text } : { kind: "heading", level, text });
+    cursor.advance();
+  }
+  return { kind: "blockquote", children: parseBlocks(inner, references) };
+};
+
+type ListMarker = NonNullable<ReturnType<typeof listMarker>>;
+
+const listItem = (
+  cursor: LineCursor,
+  first: ListMarker,
+  marker: ListMarker,
+  references: References,
+): { readonly item: RawItem; readonly loose: boolean } => {
+  const start = cursor.index;
+  const body = [marker.content];
+  cursor.advance();
+  while (!cursor.done) {
+    const next = cursor.peek();
+    if (blank(next)) {
+      if (marker.empty && body.length === 1) break;
+      body.push("");
+    } else if (indentOf(next) >= marker.width) {
+      body.push(expandTabs(next.slice(marker.width)));
+    } else if (
+      !blank(cursor.peek(-1)) &&
+      listMarker(next) === undefined &&
+      !interrupts(next) &&
+      !blank(at(body, body.length - 1))
+    ) {
+      body.push(next.trimStart());
+    } else {
+      break;
+    }
+    cursor.advance();
+  }
+  const separated = cursor.lines
+    .slice(start + 1, cursor.index)
+    .some(
+      (line, offset) =>
+        !blank(line) && indentOf(line) === marker.width && blank(at(cursor.lines, start + offset)),
+    );
+  const trailing = blank(cursor.peek(-1)) && listMarker(cursor.peek())?.symbol === first.symbol;
+  while (body.length > 1 && blank(at(body, body.length - 1))) body.pop();
+  const task = TASK.exec(at(body, 0));
+  if (task !== null) body[0] = at(body, 0).slice(task[0].length);
+  return {
+    item: {
+      checked: task === null ? undefined : task[1] !== " ",
+      children: parseBlocks(body, references),
+    },
+    loose: separated || trailing,
+  };
+};
+
+const list = (cursor: LineCursor, first: ListMarker, references: References): RawBlock => {
+  const items: { readonly item: RawItem; readonly loose: boolean }[] = [];
+  while (!cursor.done) {
+    const marker = listMarker(cursor.peek());
+    if (
+      marker === undefined ||
+      marker.ordered !== first.ordered ||
+      marker.symbol !== first.symbol
+    ) {
+      break;
+    }
+    items.push(listItem(cursor, first, marker, references));
+  }
+  return {
+    kind: "list",
+    ordered: first.ordered,
+    start: first.start,
+    tight: !items.some((entry) => entry.loose),
+    items: items.map((entry) => entry.item),
+  };
+};
+
+const table = (cursor: LineCursor): RawBlock | undefined => {
+  const line = cursor.peek();
+  const next = cursor.peek(1);
+  if (!line.includes("|") || !next.includes("|") || !DELIMITER_ROW.test(next)) return undefined;
+  const header = splitRow(line);
+  const delimiters = splitRow(next);
+  if (header.length !== delimiters.length) return undefined;
+  const rows: string[][] = [];
+  cursor.advance(2);
+  while (!cursor.done) {
+    const row = cursor.peek();
+    if (blank(row) || interrupts(row)) break;
+    const cells = splitRow(row);
+    rows.push(header.map((_, column) => cells[column] ?? ""));
+    cursor.advance();
+  }
+  return { kind: "table", align: delimiters.map(alignment), header, rows };
+};
+
+const paragraphLines = (cursor: LineCursor, body: string[]): number => {
+  while (!cursor.done) {
+    const following = cursor.peek();
+    if (blank(following)) return 0;
+    const setext = SETEXT.exec(following);
+    if (setext !== null) {
+      cursor.advance();
+      return setext[1]?.startsWith("=") === true ? 1 : 2;
+    }
+    if (interrupts(following)) return 0;
+    body.push(following.trimStart());
+    cursor.advance();
+  }
+  return 0;
+};
+
+const paragraph = (cursor: LineCursor, references: References): RawBlock | undefined => {
+  const body = [cursor.peek().trimStart()];
+  cursor.advance();
+  const level = paragraphLines(cursor, body);
+  while (body.length > 0) {
+    const definition = DEFINITION.exec(at(body, 0));
+    if (definition === null) break;
+    const label = normalizeLabel(definition[1] ?? "");
+    const title = definition[4] ?? definition[5] ?? definition[6];
+    if (label !== "" && !references.has(label)) {
+      references.set(label, {
+        href: unescape(definition[2] ?? definition[3] ?? ""),
+        title: title === undefined ? undefined : unescape(title),
+      });
+    }
+    body.shift();
+  }
+  const text = body.join("\n").trimEnd();
+  if (text === "") return undefined;
+  return level === 0 ? { kind: "paragraph", text } : { kind: "heading", level, text };
+};
+
+const parseBlock = (cursor: LineCursor, references: References): RawBlock | undefined => {
+  const line = cursor.peek();
+  if (blank(line)) {
+    cursor.advance();
+    return undefined;
+  }
+  if (indentOf(line) >= 4) return indentedCode(cursor);
+  const opening = fence(line);
+  if (opening !== undefined) return fencedCode(cursor, opening);
+  if (DISPLAY_MATH.test(line)) return displayMath(cursor);
+  const heading = ATX.exec(line);
+  if (heading !== null) {
+    cursor.advance();
+    return {
+      kind: "heading",
+      level: (heading[1] ?? "#").length,
+      text: (heading[2] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim(),
+    };
+  }
+  if (THEMATIC.test(line)) {
+    cursor.advance();
+    return { kind: "thematicBreak" };
+  }
+  if (QUOTE.test(line)) return blockquote(cursor, references);
+  const first = listMarker(line);
+  if (first !== undefined) return list(cursor, first, references);
+  return table(cursor) ?? paragraph(cursor, references);
+};
+
+const parseBlocks = (lines: readonly string[], references: References): RawBlock[] => {
+  const cursor = new LineCursor(lines);
+  const blocks: RawBlock[] = [];
+  while (!cursor.done) {
+    const block = parseBlock(cursor, references);
+    if (block !== undefined) blocks.push(block);
   }
   return blocks;
 };
@@ -522,17 +566,21 @@ const punctuation = (character: string) => /[\p{P}\p{S}]/u.test(character);
 
 const toInlines = (tokens: readonly Token[]): MarkdownInline[] => {
   const nodes: MarkdownInline[] = [];
-  let text = "";
+  const text: string[] = [];
+  const flush = () => {
+    const value = text.join("");
+    if (value !== "") nodes.push({ kind: "text", value });
+    text.length = 0;
+  };
   for (const token of tokens) {
     if (token.type === "node") {
-      if (text !== "") nodes.push({ kind: "text", value: text });
-      text = "";
+      flush();
       nodes.push(token.node);
     } else {
-      text += token.type === "text" ? token.value : token.character.repeat(token.count);
+      text.push(token.type === "text" ? token.value : token.character.repeat(token.count));
     }
   }
-  if (text !== "") nodes.push({ kind: "text", value: text });
+  flush();
   return nodes;
 };
 
@@ -545,53 +593,51 @@ const matches = (opener: Delimiter, closer: Delimiter) =>
         !(opener.length % 3 === 0 && closer.length % 3 === 0)
       );
 
-const resolveEmphasis = (tokens: Token[]): MarkdownInline[] => {
-  const bottoms = new Map<string, number>();
-  let position = 0;
-  while (position < tokens.length) {
-    const closer = tokens[position];
-    if (closer?.type !== "delimiter" || !closer.close || closer.count === 0) {
-      position++;
-      continue;
-    }
+const closeEmphasis = (stack: Token[], closer: Delimiter, bottoms: Map<string, number>) => {
+  while (closer.count > 0) {
+    const top = stack.length - 1;
     const key = `${closer.character}${closer.open ? 1 : 0}${closer.length % 3}`;
     const bottom = bottoms.get(key) ?? -1;
-    let index = position - 1;
-    let opener: Delimiter | undefined;
-    for (; index > bottom; index--) {
-      const candidate = tokens[index];
-      if (
-        candidate?.type === "delimiter" &&
-        candidate.character === closer.character &&
-        candidate.open &&
-        candidate.count > 0 &&
-        matches(candidate, closer)
-      ) {
-        opener = candidate;
-        break;
-      }
-    }
-    if (opener === undefined) {
-      bottoms.set(key, position - 1);
-      position++;
-      continue;
+    const offset = stack
+      .slice(bottom + 1, top)
+      .reverse()
+      .findIndex(
+        (candidate) =>
+          candidate.type === "delimiter" &&
+          candidate.character === closer.character &&
+          candidate.open &&
+          candidate.count > 0 &&
+          matches(candidate, closer),
+      );
+    const index = top - 1 - offset;
+    const opener = offset < 0 ? undefined : stack[index];
+    if (opener?.type !== "delimiter") {
+      bottoms.set(key, top - 1);
+      return;
     }
     const used =
       closer.character === "~" ? closer.count : opener.count >= 2 && closer.count >= 2 ? 2 : 1;
-    const children = toInlines(tokens.splice(index + 1, position - index - 1));
+    const children = toInlines(stack.splice(index + 1, top - index - 1));
     const kind = closer.character === "~" ? "strikethrough" : used === 2 ? "strong" : "emphasis";
-    tokens.splice(index + 1, 0, { type: "node", node: { kind, children } });
+    stack.splice(index + 1, 0, { type: "node", node: { kind, children } });
     opener.count -= used;
     closer.count -= used;
     for (const [name, value] of bottoms) if (value > index) bottoms.set(name, index);
-    position = index + 2;
-    if (opener.count === 0) {
-      tokens.splice(index, 1);
-      position--;
-    }
-    if (closer.count === 0) tokens.splice(position, 1);
+    if (opener.count === 0) stack.splice(index, 1);
   }
-  return toInlines(tokens);
+  stack.pop();
+};
+
+const resolveEmphasis = (tokens: readonly Token[]): MarkdownInline[] => {
+  const bottoms = new Map<string, number>();
+  const stack: Token[] = [];
+  for (const token of tokens) {
+    stack.push(token);
+    if (token.type === "delimiter" && token.close && token.count > 0) {
+      closeEmphasis(stack, token, bottoms);
+    }
+  }
+  return toInlines(stack);
 };
 
 const AUTOLINK = /^<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>/;
@@ -599,68 +645,112 @@ const EMAIL =
   /^<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/;
 const BARE_LINK = /^(?:https?:\/\/|www\.)[^\s<]*/;
 
+const AUTOLINK_TRAIL = /[?!.,:*_~'"]+$/;
+
 const trimAutolink = (candidate: string) => {
-  let link = candidate.replace(/[?!.,:*_~'"]+$/, "");
-  while (link.endsWith(")")) {
-    const opened = link.split("(").length;
-    const closed = link.split(")").length;
-    if (closed <= opened) break;
-    link = link.slice(0, -1).replace(/[?!.,:*_~'"]+$/, "");
-  }
-  return link;
+  const link = candidate.replace(AUTOLINK_TRAIL, "");
+  const excess = link.split(")").length - link.split("(").length;
+  const tail = /[)?!.,:*_~'"]*$/.exec(link)?.[0] ?? "";
+  const closers = [...tail.matchAll(/\)/g)];
+  const removed = Math.min(excess, closers.length);
+  const cut = closers[closers.length - removed]?.index;
+  return removed <= 0 || cut === undefined
+    ? link
+    : link.slice(0, link.length - tail.length + cut).replace(AUTOLINK_TRAIL, "");
 };
+
+class TextCursor {
+  #position: number;
+  constructor(
+    readonly text: string,
+    position = 0,
+  ) {
+    this.#position = position;
+  }
+  get position() {
+    return this.#position;
+  }
+  get done() {
+    return this.#position >= this.text.length;
+  }
+  char(offset = 0) {
+    return this.text.charAt(this.#position + offset);
+  }
+  rest() {
+    return this.text.slice(this.#position);
+  }
+  advance(count = 1) {
+    this.#position += count;
+  }
+  seek(position: number) {
+    this.#position = position;
+  }
+  skip(pattern: RegExp) {
+    while (!this.done && pattern.test(this.char())) this.#position++;
+  }
+}
+
+const RAW_DESTINATION = /^(?:\\[^]|\\$|[^\s\\])*/;
+
+type DestinationScan = { readonly depth: number; readonly end: number | undefined };
+
+const rawDestination = (cursor: TextCursor): string | undefined => {
+  const span = RAW_DESTINATION.exec(cursor.rest())?.[0] ?? "";
+  const scan = [...span.matchAll(/\\[^]|[()]|\p{Cc}/gu)].reduce<DestinationScan>(
+    (state, token) =>
+      state.end !== undefined || token[0].length > 1
+        ? state
+        : token[0].charCodeAt(0) <= 32 || (token[0] === ")" && state.depth === 0)
+          ? { depth: state.depth, end: token.index }
+          : token[0] === "("
+            ? { depth: state.depth + 1, end: undefined }
+            : token[0] === ")"
+              ? { depth: state.depth - 1, end: undefined }
+              : state,
+    { depth: 0, end: undefined },
+  );
+  if (scan.depth !== 0) return undefined;
+  const href = span.slice(0, scan.end ?? span.length);
+  cursor.advance(href.length);
+  return href;
+};
+
+const angleDestination = (cursor: TextCursor): string | undefined => {
+  const close = cursor.text.indexOf(">", cursor.position);
+  if (close < 0) return undefined;
+  const href = cursor.text.slice(cursor.position + 1, close);
+  if (/[<\n]/.test(href)) return undefined;
+  cursor.seek(close + 1);
+  return href;
+};
+
+const titleEnd = (text: string, start: number, end: string) => {
+  const cursor = new TextCursor(text, start);
+  while (!cursor.done && cursor.char() !== end) cursor.advance(cursor.char() === "\\" ? 2 : 1);
+  return cursor.position;
+};
+
+const SPACING = /[ \t\n]/;
 
 const destination = (text: string, start: number) => {
   if (text.charAt(start) !== "(") return undefined;
-  let index = start + 1;
-  const skip = () => {
-    while (/[ \t\n]/.test(text.charAt(index)) && index < text.length) index++;
-  };
-  skip();
-  let href = "";
-  if (text.charAt(index) === "<") {
-    const close = text.indexOf(">", index);
-    if (close < 0) return undefined;
-    href = text.slice(index + 1, close);
-    if (/[<\n]/.test(href)) return undefined;
-    index = close + 1;
-  } else {
-    let depth = 0;
-    const from = index;
-    while (index < text.length) {
-      const character = text.charAt(index);
-      if (character === "\\" && index + 1 < text.length) {
-        index += 2;
-        continue;
-      }
-      if (character.charCodeAt(0) <= 32 || /\s/.test(character)) break;
-      if (character === "(") depth++;
-      if (character === ")") {
-        if (depth === 0) break;
-        depth--;
-      }
-      index++;
-    }
-    if (depth !== 0) return undefined;
-    href = text.slice(from, index);
+  const cursor = new TextCursor(text, start + 1);
+  cursor.skip(SPACING);
+  const href = cursor.char() === "<" ? angleDestination(cursor) : rawDestination(cursor);
+  if (href === undefined) return undefined;
+  const beforeTitle = cursor.position;
+  cursor.skip(SPACING);
+  const quote = cursor.char();
+  const quoted = cursor.position > beforeTitle && (quote === '"' || quote === "'" || quote === "(");
+  const close = quoted ? titleEnd(text, cursor.position + 1, quote === "(" ? ")" : quote) : 0;
+  if (quoted && close >= text.length) return undefined;
+  const title = quoted ? unescape(text.slice(cursor.position + 1, close)) : undefined;
+  if (quoted) {
+    cursor.seek(close + 1);
+    cursor.skip(SPACING);
   }
-  const beforeTitle = index;
-  skip();
-  let title: string | undefined;
-  const quote = text.charAt(index);
-  if (index > beforeTitle && (quote === '"' || quote === "'" || quote === "(")) {
-    const end = quote === "(" ? ")" : quote;
-    let cursor = index + 1;
-    while (cursor < text.length && text.charAt(cursor) !== end) {
-      cursor += text.charAt(cursor) === "\\" ? 2 : 1;
-    }
-    if (cursor >= text.length) return undefined;
-    title = unescape(text.slice(index + 1, cursor));
-    index = cursor + 1;
-    skip();
-  }
-  if (text.charAt(index) !== ")") return undefined;
-  return { href: unescape(href), title, end: index + 1 };
+  if (cursor.char() !== ")") return undefined;
+  return { href: unescape(href), title, end: cursor.position + 1 };
 };
 
 const plain = (nodes: readonly MarkdownInline[]): string =>
@@ -688,138 +778,156 @@ const plain = (nodes: readonly MarkdownInline[]): string =>
 
 const titled = (title: string | undefined) => (title === undefined ? {} : { title });
 
+const codeSpanClose = (text: string, from: number, run: number) => {
+  const cursor = new TextCursor(text, from);
+  while (!cursor.done) {
+    const found = text.indexOf("`", cursor.position);
+    if (found < 0) return -1;
+    const length = /^`+/.exec(text.slice(found))?.[0].length ?? 1;
+    if (length === run) return found;
+    cursor.seek(found + length);
+  }
+  return -1;
+};
+
+const mathClose = (text: string, from: number, display: boolean) => {
+  const cursor = new TextCursor(text, from);
+  while (!cursor.done) {
+    const found = text.indexOf(display ? "$$" : "$", cursor.position);
+    if (found < 0) return -1;
+    const escaped = text.charAt(found - 1) === "\\";
+    const spaced = whitespace(text.charAt(found - 1));
+    const digit = /\d/.test(text.charAt(found + (display ? 2 : 1)));
+    if (!escaped && !spaced && (display || !digit)) return found;
+    cursor.seek(found + 1);
+  }
+  return -1;
+};
+
+type LinkTarget = {
+  readonly href: string;
+  readonly title: string | undefined;
+  readonly end: number;
+};
+
+const linkTarget = (
+  text: string,
+  position: number,
+  label: string,
+  references: References,
+): LinkTarget | undefined => {
+  const inline = destination(text, position + 1);
+  if (inline !== undefined) return inline;
+  const reference = /^\[((?:[^\\[\]]|\\.){0,999})\]/.exec(text.slice(position + 1));
+  const key = normalizeLabel(
+    reference === null || reference[1] === "" ? label : (reference[1] ?? ""),
+  );
+  const found = references.get(key);
+  return found === undefined
+    ? undefined
+    : { ...found, end: position + 1 + (reference === null ? 0 : reference[0].length) };
+};
+
+const PLAIN_RUN = /[^\\`$![\]<*_~\n&hw]+/y;
+
 const parseInlines = (text: string, references: References): MarkdownInline[] => {
   const tokens: Token[] = [];
   const brackets: Bracket[] = [];
-  let buffer = "";
-  let position = 0;
+  const buffer: string[] = [];
+  const cursor = new TextCursor(text);
   const flush = () => {
-    if (buffer !== "") tokens.push({ type: "text", value: buffer });
-    buffer = "";
+    if (buffer.length === 0) return;
+    const value = buffer.join("");
+    if (value !== "") tokens.push({ type: "text", value });
+    buffer.length = 0;
   };
   const push = (node: MarkdownInline) => {
     flush();
     tokens.push({ type: "node", node });
   };
-  const skipIndent = () => {
-    while (text.charAt(position) === " ") position++;
-  };
-  while (position < text.length) {
-    const character = text.charAt(position);
-    const rest = text.slice(position);
+  while (!cursor.done) {
+    const position = cursor.position;
+    PLAIN_RUN.lastIndex = position;
+    const plainRun = PLAIN_RUN.exec(text)?.[0];
+    if (plainRun !== undefined) {
+      buffer.push(plainRun);
+      cursor.advance(plainRun.length);
+      continue;
+    }
+    const character = cursor.char();
+    const rest = cursor.rest();
     if (character === "\\") {
-      const next = text.charAt(position + 1);
+      const next = cursor.char(1);
       if (next === "\n") {
         push({ kind: "hardBreak" });
-        position += 2;
-        skipIndent();
+        cursor.advance(2);
+        cursor.skip(/ /);
       } else if (/[!-/:-@[-`{-~]/.test(next) && next !== "") {
-        buffer += next;
-        position += 2;
+        buffer.push(next);
+        cursor.advance(2);
       } else {
-        buffer += character;
-        position++;
+        buffer.push(character);
+        cursor.advance();
       }
       continue;
     }
     if (character === "`") {
       const run = /^`+/.exec(rest)?.[0].length ?? 1;
-      let search = position + run;
-      let close = -1;
-      while (search < text.length) {
-        const found = text.indexOf("`", search);
-        if (found < 0) break;
-        const length = /^`+/.exec(text.slice(found))?.[0].length ?? 1;
-        if (length === run) {
-          close = found;
-          break;
-        }
-        search = found + length;
-      }
+      const close = codeSpanClose(text, position + run, run);
       if (close < 0) {
-        buffer += "`".repeat(run);
-        position += run;
+        buffer.push("`".repeat(run));
+        cursor.advance(run);
         continue;
       }
-      let code = text.slice(position + run, close).replace(/\n/g, " ");
-      if (/^ [^]*[^ ][^]* $/.test(code)) code = code.slice(1, -1);
-      push({ kind: "code", value: code });
-      position = close + run;
+      const code = text.slice(position + run, close).replace(/\n/g, " ");
+      push({ kind: "code", value: /^ [^]*[^ ][^]* $/.test(code) ? code.slice(1, -1) : code });
+      cursor.seek(close + run);
       continue;
     }
     if (character === "$") {
-      const display = text.charAt(position + 1) === "$";
+      const display = cursor.char(1) === "$";
       const open = display ? 2 : 1;
-      const first = text.charAt(position + open);
+      const first = cursor.char(open);
       const currency =
         !display &&
         (/[A-Za-z]/.test(text.charAt(position - 1)) || /^[-+]?\d/.test(text.slice(position + 1)));
-      let close = -1;
-      if (!currency && !whitespace(first) && first !== "$") {
-        let search = position + open;
-        while (search < text.length) {
-          const found = text.indexOf(display ? "$$" : "$", search);
-          if (found < 0) break;
-          const escaped = text.charAt(found - 1) === "\\";
-          const spaced = whitespace(text.charAt(found - 1));
-          const digit = /\d/.test(text.charAt(found + open));
-          if (!escaped && !spaced && (display || !digit)) {
-            close = found;
-            break;
-          }
-          search = found + 1;
-        }
-      }
+      const close =
+        !currency && !whitespace(first) && first !== "$"
+          ? mathClose(text, position + open, display)
+          : -1;
       if (close > position + open) {
         push({ kind: "math", value: text.slice(position + open, close).replace(/\\\$/g, "$") });
-        position = close + open;
+        cursor.seek(close + open);
       } else {
-        buffer += "$".repeat(open);
-        position += open;
+        buffer.push("$".repeat(open));
+        cursor.advance(open);
       }
       continue;
     }
-    if (character === "!" && text.charAt(position + 1) === "[") {
+    if (character === "!" && cursor.char(1) === "[") {
       flush();
       tokens.push({ type: "text", value: "![" });
       brackets.push({ index: tokens.length - 1, start: position + 2, image: true });
-      position += 2;
+      cursor.advance(2);
       continue;
     }
     if (character === "[") {
       flush();
       tokens.push({ type: "text", value: "[" });
       brackets.push({ index: tokens.length - 1, start: position + 1, image: false });
-      position++;
+      cursor.advance();
       continue;
     }
     if (character === "]") {
       flush();
       const bracket = brackets.pop();
-      if (bracket === undefined) {
+      const target =
+        bracket === undefined
+          ? undefined
+          : linkTarget(text, position, text.slice(bracket.start, position), references);
+      if (bracket === undefined || target === undefined) {
         tokens.push({ type: "text", value: "]" });
-        position++;
-        continue;
-      }
-      const label = text.slice(bracket.start, position);
-      let target: { href: string; title: string | undefined; end: number } | undefined =
-        destination(text, position + 1);
-      if (target === undefined) {
-        const reference = /^\[((?:[^\\[\]]|\\.){0,999})\]/.exec(text.slice(position + 1));
-        const key = normalizeLabel(
-          reference === null || reference[1] === "" ? label : (reference[1] ?? ""),
-        );
-        const found = references.get(key);
-        if (found !== undefined) {
-          target = {
-            ...found,
-            end: position + 1 + (reference === null ? 0 : reference[0].length),
-          };
-        }
-      }
-      if (target === undefined) {
-        tokens.push({ type: "text", value: "]" });
-        position++;
+        cursor.advance();
         continue;
       }
       const children = resolveEmphasis(tokens.splice(bracket.index + 1));
@@ -831,11 +939,10 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
           : { kind: "link", href: target.href, children, ...titled(target.title) },
       });
       if (!bracket.image) {
-        for (let index = brackets.length - 1; index >= 0; index--) {
-          if (brackets[index]?.image === false) brackets.splice(index, 1);
-        }
+        const images = brackets.filter((entry) => entry.image);
+        brackets.splice(0, brackets.length, ...images);
       }
-      position = target.end;
+      cursor.seek(target.end);
       continue;
     }
     if (character === "<") {
@@ -848,7 +955,7 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
           href: uri === null ? `mailto:${address}` : address,
           children: [{ kind: "text", value: address }],
         });
-        position += (uri ?? email)?.[0].length ?? 1;
+        cursor.advance((uri ?? email)?.[0].length ?? 1);
         continue;
       }
     }
@@ -857,8 +964,8 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
         .length;
       const length = count ?? 1;
       if (character === "~" && length > 2) {
-        buffer += rest.slice(0, length);
-        position += length;
+        buffer.push(rest.slice(0, length));
+        cursor.advance(length);
         continue;
       }
       const before = position === 0 ? "" : text.charAt(position - 1);
@@ -876,22 +983,23 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
         open: character === "_" ? left && (!right || punctuation(before)) : left,
         close: character === "_" ? right && (!left || punctuation(after)) : right,
       });
-      position += length;
+      cursor.advance(length);
       continue;
     }
     if (character === "\n") {
-      const hard = / {2,}$/.test(buffer);
-      buffer = buffer.replace(/ +$/, "");
-      push({ kind: hard ? "hardBreak" : "softBreak" });
-      position++;
-      skipIndent();
+      const line = buffer.join("");
+      buffer.length = 0;
+      buffer.push(line.replace(/ +$/, ""));
+      push({ kind: / {2,}$/.test(line) ? "hardBreak" : "softBreak" });
+      cursor.advance();
+      cursor.skip(/ /);
       continue;
     }
     if (character === "&") {
       const entity = /^&(?:#[xX][0-9a-fA-F]{1,6}|#\d{1,7}|[A-Za-z][A-Za-z0-9]{1,31});/.exec(rest);
       if (entity !== null) {
-        buffer += decodeEntities(entity[0]);
-        position += entity[0].length;
+        buffer.push(decodeEntities(entity[0]));
+        cursor.advance(entity[0].length);
         continue;
       }
     }
@@ -904,12 +1012,12 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
           href: link.startsWith("www.") ? `http://${link}` : link,
           children: [{ kind: "text", value: link }],
         });
-        position += link.length;
+        cursor.advance(link.length);
         continue;
       }
     }
-    buffer += character;
-    position++;
+    buffer.push(character);
+    cursor.advance();
   }
   flush();
   return resolveEmphasis(tokens);
@@ -1063,21 +1171,38 @@ type MathScript = "base" | "sup" | "sub";
 type MathPiece = { readonly text: string; readonly script: MathScript };
 type MathAtom = { readonly text: string; readonly end: number };
 
+type GroupScan = { readonly depth: number; readonly close: number | undefined };
+
 const mathGroup = (source: string, start: number): MathAtom => {
-  let depth = 1;
-  let index = start + 1;
-  while (index < source.length && depth > 0) {
-    const character = source.charAt(index);
-    if (character === "\\") index++;
-    else if (character === "{") depth++;
-    else if (character === "}") depth--;
-    index++;
-  }
-  return { text: source.slice(start + 1, depth === 0 ? index - 1 : index), end: index };
+  const rest = source.slice(start + 1);
+  const { close } = [...rest.matchAll(/\\[^]?|[{}]/g)].reduce<GroupScan>(
+    (state, token) =>
+      state.close !== undefined
+        ? state
+        : token[0] === "{"
+          ? { depth: state.depth + 1, close: undefined }
+          : token[0] !== "}"
+            ? state
+            : state.depth === 1
+              ? { depth: 0, close: token.index }
+              : { depth: state.depth - 1, close: undefined },
+    { depth: 1, close: undefined },
+  );
+  return close === undefined
+    ? { text: rest, end: source.length }
+    : { text: rest.slice(0, close), end: start + 2 + close };
 };
 
 const fractionPart = (text: string) =>
   /^[\p{L}\p{N}.,′]+$/u.test(text) || /^\(.*\)$/.test(text) ? text : `(${text})`;
+
+const skipSpaces = (source: string, from: number) =>
+  from + (/^ */.exec(source.slice(from))?.[0].length ?? 0);
+
+const mathArgument = (source: string, from: number): MathAtom => {
+  const start = skipSpaces(source, from);
+  return start >= source.length ? { text: "", end: start } : mathAtom(source, start);
+};
 
 const mathAtom = (source: string, start: number): MathAtom => {
   const character = source.charAt(start);
@@ -1094,29 +1219,27 @@ const mathAtom = (source: string, start: number): MathAtom => {
     const escaped = source.charAt(start + 1);
     return { text: /[,;:! ]/.test(escaped) ? " " : escaped, end: start + 2 };
   }
-  let end = start + 1 + name.length;
-  while (source.charAt(end) === " ") end++;
-  const argument = () => {
-    while (source.charAt(end) === " ") end++;
-    if (end >= source.length) return "";
-    const next = mathAtom(source, end);
-    end = next.end;
-    return next.text;
-  };
+  const end = skipSpaces(source, start + 1 + name.length);
   if (MATH_TEXT.has(name) && source.charAt(end) === "{") {
     const group = mathGroup(source, end);
     return { text: group.text, end: group.end };
   }
-  if (MATH_STYLE.has(name)) return { text: argument(), end };
+  if (MATH_STYLE.has(name)) return mathArgument(source, end);
   if (name === "frac" || name === "dfrac" || name === "tfrac") {
-    const numerator = argument();
-    const denominator = argument();
-    return { text: `${fractionPart(numerator)}/${fractionPart(denominator)}`, end };
+    const numerator = mathArgument(source, end);
+    const denominator = mathArgument(source, numerator.end);
+    return {
+      text: `${fractionPart(numerator.text)}/${fractionPart(denominator.text)}`,
+      end: denominator.end,
+    };
   }
   if (name === "sqrt") {
-    if (source.charAt(end) === "[") end = Math.max(end, source.indexOf("]", end) + 1);
-    const radicand = argument();
-    return { text: `√${radicand.length > 1 ? `(${radicand})` : radicand}`, end };
+    const radicand = mathArgument(
+      source,
+      source.charAt(end) === "[" ? Math.max(end, source.indexOf("]", end) + 1) : end,
+    );
+    const text = radicand.text;
+    return { text: `√${text.length > 1 ? `(${text})` : text}`, end: radicand.end };
   }
   if (MATH_SIZING.test(name)) return { text: "", end };
   const operator = MATH_OPERATORS[name];
@@ -1140,22 +1263,22 @@ const mathPieces = (source: string): MathPiece[] => {
     if (last?.script === script) pieces[pieces.length - 1] = { text: last.text + text, script };
     else pieces.push({ text, script });
   };
-  let index = 0;
-  while (index < source.length) {
-    const character = source.charAt(index);
-    if ((character === "^" || character === "_") && index + 1 < source.length) {
+  const cursor = new TextCursor(source);
+  while (!cursor.done) {
+    const character = cursor.char();
+    if ((character === "^" || character === "_") && cursor.position + 1 < source.length) {
       const script = character === "^" ? "sup" : "sub";
-      const atom = mathAtom(source, index + 1);
+      const atom = mathAtom(source, cursor.position + 1);
       const text = atom.text.replace(/\s+/g, "");
       const digits = scriptDigits(text, script);
       if (digits === undefined) emit(text, script);
       else emit(digits, "base");
-      index = atom.end;
+      cursor.seek(atom.end);
       continue;
     }
-    const atom = mathAtom(source, index);
+    const atom = mathAtom(source, cursor.position);
     emit(atom.text, "base");
-    index = atom.end;
+    cursor.seek(atom.end);
   }
   const tidy = pieces.map((piece) => ({ ...piece, text: piece.text.replace(/ {2,}/g, " ") }));
   const first = tidy[0];
@@ -1265,6 +1388,23 @@ type Compilation = {
   readonly headings: Map<string, number>;
 };
 
+const headingId = (base: string, index: number) => {
+  const suffix = `-${index}`;
+  return base.slice(0, 128 - suffix.length) + suffix;
+};
+
+const uniqueHeading = (
+  headings: ReadonlyMap<string, number>,
+  base: string,
+): { readonly id: string; readonly index: number } => {
+  const used = headings.get(base) ?? 0;
+  if (!headings.has(base)) return { id: base, index: used };
+  const index = Array.from({ length: headings.size + 1 }, (_, offset) => used + 1 + offset).find(
+    (candidate) => !headings.has(headingId(base, candidate)),
+  );
+  return index === undefined ? { id: base, index: used } : { id: headingId(base, index), index };
+};
+
 const spacing = (gap: number): Style["margin"] => [0, 0, gap, 0];
 
 const richText = Effect.fnUntraced(function* (
@@ -1276,11 +1416,11 @@ const richText = Effect.fnUntraced(function* (
   size = BODY_SIZE,
 ) {
   const pieces: ComposeNode[] = [];
-  let pending: Inline[] = [];
+  const pending: Inline[] = [];
   const flush = () => {
-    if (pending.some((part) => typeof part === "string" || part.kind !== "hardBreak"))
-      pieces.push(text(pending));
-    pending = [];
+    const content = pending.splice(0);
+    if (content.some((part) => typeof part === "string" || part.kind !== "hardBreak"))
+      pieces.push(text(content));
   };
   for (const part of runs(nodes, look, undefined, size)) {
     if (typeof part === "string" || part.kind !== "image") {
@@ -1368,12 +1508,7 @@ const compileBlocks = (
       }
       const title = plain(block.children).replace(/\s+/g, " ").trim();
       const base = slug(title);
-      let id = base;
-      let index = context.headings.get(base) ?? 0;
-      while (context.headings.has(id)) {
-        const suffix = "-" + ++index;
-        id = base.slice(0, 128 - suffix.length) + suffix;
-      }
+      const { id, index } = uniqueHeading(context.headings, base);
       context.headings.set(base, index);
       context.headings.set(id, 0);
       nodes.push(

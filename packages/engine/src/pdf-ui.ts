@@ -930,20 +930,16 @@ const QueryEntry = Schema.Union([
 const QueryState = Schema.Record(Schema.String, Schema.Array(QueryEntry));
 const decodeQueryState = Schema.decodeUnknownOption(QueryState);
 
-const structuralPath = (path: string): string => {
-  let out = "";
-  let at = 0;
-  while (at < path.length) {
-    const open = path.indexOf("[", at);
-    if (open === -1) return out + path.slice(at);
-    out += path.slice(at, open + 1);
-    const close = path.indexOf("]/", open + 1);
-    if (close === -1) return `${out}]`;
-    out += "]";
-    at = close + 1;
-  }
-  return out;
+const structuralSegments = (path: string, at: number): string => {
+  if (at >= path.length) return "";
+  const open = path.indexOf("[", at);
+  if (open === -1) return path.slice(at);
+  const close = path.indexOf("]/", open + 1);
+  const head = `${path.slice(at, open + 1)}]`;
+  return close === -1 ? head : head + structuralSegments(path, close + 1);
 };
+
+const structuralPath = (path: string): string => structuralSegments(path, 0);
 
 const unsettledPath = (state: Renderer.State): string | undefined => {
   const deferred = state["~deferred"];

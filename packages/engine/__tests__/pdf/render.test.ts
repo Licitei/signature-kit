@@ -23,16 +23,22 @@ const singlePage = (content: string, resources = "<< >>"): Uint8Array => {
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources ${resources} >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
   ];
-  let pdf = "%PDF-1.7\n";
-  const offsets: Array<number> = [];
-  objects.forEach((body, index) => {
-    offsets.push(pdf.length);
-    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  pdf += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const pdfHeader = "%PDF-1.7\n";
+  const pdfBodies = objects.map((body, index) => `${index + 1} 0 obj\n${body}\nendobj\n`);
+  const pdfStarts = pdfBodies.reduce<number[]>(
+    (list, chunk) => {
+      list.push((list.at(-1) ?? 0) + chunk.length);
+      return list;
+    },
+    [pdfHeader.length],
+  );
+  const offsets = pdfStarts.slice(0, pdfBodies.length);
+  const xref = pdfStarts[pdfBodies.length] ?? pdfHeader.length;
+  const pdf =
+    `${pdfHeader}${pdfBodies.join("")}` +
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+    offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("") +
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return new TextEncoder().encode(pdf);
 };
 
@@ -140,10 +146,14 @@ layer(testLayer)("PdfCore.renderPages", (it) => {
     Effect.gen(function* () {
       const core = yield* PdfCore;
       const pdf = readFixture("habilitacao-150.pdf");
-      for (let round = 0; round < 20; round += 1) {
-        const lists = yield* core.renderPages(pdf, { pageIndexes: [round] });
-        expect(lists).toHaveLength(1);
-      }
+      yield* Effect.forEach(
+        Array.from({ length: 20 }, (_, round) => round),
+        (round) =>
+          core
+            .renderPages(pdf, { pageIndexes: [round] })
+            .pipe(Effect.map((lists) => expect(lists).toHaveLength(1))),
+        { discard: true },
+      );
       const all = yield* core.renderPages(pdf);
       expect(all).toHaveLength(150);
     }),

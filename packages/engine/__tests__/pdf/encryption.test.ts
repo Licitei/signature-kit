@@ -52,23 +52,30 @@ const encryptedObjectStreamPdf = (): Buffer => {
     r5Dictionary,
     stream(members, ` /Type /ObjStm /N 1 /First 4${filters}`),
   ];
-  let body = "%PDF-1.7\n";
-  const rows = objects.map((object, index) => {
-    const number = index + 1;
-    if (number === 4) return xrefRow(2, 8, 0);
-    const row = xrefRow(1, body.length, 0);
-    body += indirect(number, object);
-    return row;
-  });
-  const startxref = body.length;
+  const header = "%PDF-1.7\n";
+  const chunks = objects.map((object, index) => (index === 3 ? "" : indirect(index + 1, object)));
+  const starts = chunks.reduce(
+    (list, chunk) => {
+      list.push((list.at(-1) ?? 0) + chunk.length);
+      return list;
+    },
+    [header.length],
+  );
+  const rows = chunks.map((_, index) =>
+    index === 3 ? xrefRow(2, 8, 0) : xrefRow(1, starts[index] ?? 0, 0),
+  );
+  const startxref = starts.at(-1) ?? header.length;
   const xref = deflateSync(
     Buffer.concat([xrefRow(0, 0, 65535), ...rows, xrefRow(1, startxref, 0)]),
   );
-  body += indirect(
+  const trailer = indirect(
     9,
     stream(xref, ` /Type /XRef /Size 10 /Root 1 0 R /W [1 4 2]${encryptedTrailer}${filters}`),
   );
-  return Buffer.from(`${body}startxref\n${startxref}\n%%EOF\n`, "latin1");
+  return Buffer.from(
+    `${header}${chunks.join("")}${trailer}startxref\n${startxref}\n%%EOF\n`,
+    "latin1",
+  );
 };
 
 const compareLazy = Effect.fn(function* (
@@ -348,15 +355,20 @@ layer(testLayer)("PdfCore encrypted PDFs", (it) => {
       const locked = fixture(vectors.locked);
       const open = fixture(vectors.r6);
       const expected = yield* core.decryptPdf(open, Redacted.make(""));
-      for (let attempt = 0; attempt < 32; attempt += 1) {
-        const failed = yield* Effect.flip(
-          core.decryptPdf(locked, Redacted.make(`wrong-${attempt}`)),
-        );
-        expect(failed.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
-        const pending = yield* Effect.forkChild(core.decryptPdf(open, Redacted.make("")));
-        yield* Effect.yieldNow;
-        yield* Fiber.interrupt(pending);
-      }
+      yield* Effect.forEach(
+        Array.from({ length: 32 }, (_, attempt) => attempt),
+        (attempt) =>
+          Effect.gen(function* () {
+            const failed = yield* Effect.flip(
+              core.decryptPdf(locked, Redacted.make(`wrong-${attempt}`)),
+            );
+            expect(failed.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
+            const pending = yield* Effect.forkChild(core.decryptPdf(open, Redacted.make("")));
+            yield* Effect.yieldNow;
+            yield* Fiber.interrupt(pending);
+          }),
+        { discard: true },
+      );
       expect(yield* core.decryptPdf(open, Redacted.make(""))).toEqual(expected);
     }),
   );

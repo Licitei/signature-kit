@@ -1,4 +1,5 @@
 import { readTimestamp } from "./cms/timestamp.js";
+import { Cursor } from "./cursor.js";
 import type { Digest, Signature } from "effect/crypto";
 import { digestAlgorithm } from "./crypto/config.js";
 import { evaluateRevocation } from "./validation/revocation.js";
@@ -50,12 +51,15 @@ const equalRange = (
 ) => {
   const leftView = new DataView(left.buffer, left.byteOffset + leftOffset, length);
   const rightView = new DataView(right.buffer, right.byteOffset + rightOffset, length);
-  let offset = 0;
-  for (; offset + 4 <= length; offset += 4) {
-    if (leftView.getUint32(offset, true) !== rightView.getUint32(offset, true)) return false;
+  const offset = new Cursor();
+  while (offset.position + 4 <= length) {
+    if (leftView.getUint32(offset.position, true) !== rightView.getUint32(offset.position, true))
+      return false;
+    offset.advance(4);
   }
-  for (; offset < length; offset += 1) {
-    if (leftView.getUint8(offset) !== rightView.getUint8(offset)) return false;
+  while (offset.position < length) {
+    if (leftView.getUint8(offset.position) !== rightView.getUint8(offset.position)) return false;
+    offset.advance();
   }
   return true;
 };
@@ -103,26 +107,21 @@ export const partsHavePrefix = (
 ) => {
   if (sentLength > returnedLength) return false;
   if (sentParts.every((part, index) => returnedParts[index] === part)) return true;
-  let sentIndex = 0;
-  let sentOffset = 0;
-  let returnedIndex = 0;
-  let returnedOffset = 0;
-  let remaining = sentLength;
-  while (remaining > 0) {
-    while (sentIndex < sentParts.length && (sentParts[sentIndex]?.byteLength ?? 0) === sentOffset) {
-      sentIndex += 1;
-      sentOffset = 0;
-    }
-    while (
-      returnedIndex < returnedParts.length &&
-      (returnedParts[returnedIndex]?.byteLength ?? 0) === returnedOffset
-    ) {
-      returnedIndex += 1;
-      returnedOffset = 0;
-    }
+  const compare = (
+    sentIndex: number,
+    sentOffset: number,
+    returnedIndex: number,
+    returnedOffset: number,
+    remaining: number,
+  ): boolean => {
+    if (remaining <= 0) return true;
     const sent = sentParts[sentIndex];
     const returned = returnedParts[returnedIndex];
     if (sent === undefined || returned === undefined) return false;
+    if (sent.byteLength === sentOffset)
+      return compare(sentIndex + 1, 0, returnedIndex, returnedOffset, remaining);
+    if (returned.byteLength === returnedOffset)
+      return compare(sentIndex, sentOffset, returnedIndex + 1, 0, remaining);
     const length = Math.min(
       sent.byteLength - sentOffset,
       returned.byteLength - returnedOffset,
@@ -134,11 +133,15 @@ export const partsHavePrefix = (
     ) {
       return false;
     }
-    sentOffset += length;
-    returnedOffset += length;
-    remaining -= length;
-  }
-  return true;
+    return compare(
+      sentIndex,
+      sentOffset + length,
+      returnedIndex,
+      returnedOffset + length,
+      remaining - length,
+    );
+  };
+  return compare(0, 0, 0, 0, sentLength);
 };
 
 const reportChanges = ({ changes, pageContentChanged }: PdfCoreRevisionChanges) => {
@@ -279,19 +282,18 @@ export const hasNonWhitespaceFrom = (
   parts: ReadonlyArray<Uint8Array>,
   fromOffset: number,
 ): boolean => {
-  let offset = 0;
-  for (const part of parts) {
-    const partEnd = offset + part.byteLength;
-    if (partEnd > fromOffset) {
-      const start = Math.max(0, fromOffset - offset);
-      for (let index = start; index < part.byteLength; index += 1) {
-        const byte = part[index];
-        if (byte !== undefined && !isPdfWhitespace(byte)) return true;
-      }
-    }
-    offset = partEnd;
-  }
-  return false;
+  const starts = parts.reduce<number[]>(
+    (offsets, part) => {
+      offsets.push((offsets.at(-1) ?? 0) + part.byteLength);
+      return offsets;
+    },
+    [0],
+  );
+  return parts.some((part, index) =>
+    part
+      .subarray(Math.max(0, fromOffset - (starts[index] ?? 0)))
+      .some((byte) => !isPdfWhitespace(byte)),
+  );
 };
 
 const pdfRangeDigest =
@@ -569,23 +571,18 @@ export const readVerification = Effect.fn(function* (
           content,
           services,
         ).pipe(Effect.result);
-        let firstTrustError: PdfSignatureVerification["trustError"] = undefined;
-        let reusedTrusted = roots !== undefined;
-        let verifiedValue: Effect.Success<ReturnType<typeof verifyDetachedSignedDataEvidence>>;
-        if (Result.isFailure(primaryAttempt)) {
-          if (roots === undefined || primaryAttempt.failure._tag === "PdfCoreError")
-            return yield* unverifiedSignature(covered, primaryAttempt.failure);
-          firstTrustError = primaryAttempt.failure.code;
-          reusedTrusted = false;
-          const fallback = yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(
-            Effect.result,
-          );
-          if (Result.isFailure(fallback))
-            return yield* unverifiedSignature(covered, fallback.failure);
-          verifiedValue = fallback.success;
-        } else {
-          verifiedValue = primaryAttempt.success;
-        }
+        const retried = Result.isFailure(primaryAttempt) ? primaryAttempt.failure : undefined;
+        if (retried?._tag === "PdfCoreError" || (retried !== undefined && roots === undefined))
+          return yield* unverifiedSignature(covered, retried);
+        const verified =
+          retried === undefined
+            ? primaryAttempt
+            : yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(Effect.result);
+        if (Result.isFailure(verified))
+          return yield* unverifiedSignature(covered, verified.failure);
+        const verifiedValue = verified.success;
+        const firstTrustError: PdfSignatureVerification["trustError"] = retried?.code;
+        const reusedTrusted = roots !== undefined && retried === undefined;
 
         const { result, revocation, timestampTokens, signatureValue, claimedSigningTime } =
           verifiedValue;

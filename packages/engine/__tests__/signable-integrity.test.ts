@@ -2,6 +2,7 @@ import { describe, expect, layer } from "@effect/vitest";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { trustAt } from "../../../tooling/testing/cosign.js";
+import { pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { Documents } from "@signature-kit/engine/engine";
 import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
 import { composeStamp, signatoryAppearance, stampViews } from "@signature-kit/engine/pdf-stamps";
@@ -88,13 +89,15 @@ layer(signableLayer, { buildPerTest: true })((it) => {
           const verification = yield* PdfVerification;
           const people = signers(count);
           const sent = yield* documents.open(yield* contract(people));
-          let current: RevisionRef = sent;
-          for (const [index, signatory] of people.entries()) {
-            current = yield* signAs(current, {
-              signatory,
-              options: index === 0 && docMdp !== undefined ? { docMdp } : {},
-            });
-          }
+          const current = yield* Effect.reduce(
+            people,
+            (): RevisionRef => sent,
+            (revision, signatory, index) =>
+              signAs(revision, {
+                signatory,
+                options: index === 0 && docMdp !== undefined ? { docMdp } : {},
+              }),
+          );
           const bytes = yield* exported(current);
           expect(yield* signatureReport(bytes)).toEqual({ valid: count, coversWhole: true });
           expect(latin.decode(bytes)).toMatch(/\/Subtype \/Widget \/T \(1\) \/F 4 \/Parent/);
@@ -125,15 +128,18 @@ layer(signableLayer, { buildPerTest: true })((it) => {
           const verification = yield* PdfVerification;
           const people = signers(2);
           const sent = yield* documents.open(yield* contract(people));
-          let current: RevisionRef = sent;
-          for (const [step, index] of order.entries()) {
-            const signatory = people[index];
-            if (signatory === undefined) return yield* Effect.die("signers");
-            current = yield* signAs(current, {
-              signatory,
-              options: step === 0 ? { docMdp: 2 } : {},
-            });
-          }
+          const current = yield* Effect.reduce(
+            order,
+            (): RevisionRef => sent,
+            (revision, index, step) => {
+              const signatory = people[index];
+              if (signatory === undefined) return Effect.die("signers");
+              return signAs(revision, {
+                signatory,
+                options: step === 0 ? { docMdp: 2 } : {},
+              });
+            },
+          );
           const report = yield* verification.compare(sent, current, {
             trust: [yield* trustRoot],
             at: trustAt,
@@ -225,17 +231,7 @@ layer(signableLayer, { buildPerTest: true })((it) => {
             button("rubric-solto", 65536, ""),
             button("rubric-acao", 65537, "/A << /S /Named /N /Print >>"),
           ];
-          let source = "%PDF-1.7\n";
-          const offsets = objects.map((object, index) => {
-            const offset = source.length;
-            source += `${index + 1} 0 obj\n${object}\nendobj\n`;
-            return String(offset).padStart(10, "0");
-          });
-          const xref = source.length;
-          source += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-          source += offsets.map((offset) => `${offset} 00000 n \n`).join("");
-          source += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
-          const foreign = yield* documents.open(new TextEncoder().encode(source));
+          const foreign = yield* documents.open(pdfObjects(objects));
           const report = yield* pdf.fields(foreign);
           expect(report.rubrics).toEqual([]);
           expect([...(report.otherNames ?? [])].sort()).toEqual([

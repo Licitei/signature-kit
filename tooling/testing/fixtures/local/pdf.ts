@@ -1,17 +1,20 @@
 export const marker: readonly [number, number, number, number] = [40, 30, 100, 65];
 
 export const pdfObjects = (objects: readonly string[]): Uint8Array => {
-  let source = "%PDF-1.7\n";
-  const offsets = objects.map((object, index) => {
-    const offset = source.length;
-    source += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return String(offset).padStart(10, "0");
-  });
-  const xref = source.length;
-  source += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  source += offsets.map((offset) => `${offset} 00000 n \n`).join("");
-  source += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new TextEncoder().encode(source);
+  const header = "%PDF-1.7\n";
+  const bodies = objects.map((object, index) => `${index + 1} 0 obj\n${object}\nendobj\n`);
+  const starts = bodies.reduce<ReadonlyArray<number>>(
+    (list, body, index) => [...list, (list[index] ?? 0) + body.length],
+    [header.length],
+  );
+  const xref = starts[bodies.length] ?? header.length;
+  const rows = starts
+    .slice(0, bodies.length)
+    .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+    .join("");
+  return new TextEncoder().encode(
+    `${header}${bodies.join("")}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${rows}trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`,
+  );
 };
 
 export const createPages = (count: number): Uint8Array => {

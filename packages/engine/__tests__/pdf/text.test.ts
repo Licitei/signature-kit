@@ -21,10 +21,11 @@ const encryptedFixture = (): Uint8Array => {
     "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n",
   ].join("");
   const encoder = new TextEncoder();
-  let pdf = `%PDF-1.7\n${body}`;
-  const xref = encoder.encode(pdf).byteLength;
-  pdf += `trailer\n<< /Size 4 /Root 1 0 R /Encrypt << /Filter /Standard >> >>\nstartxref\n${xref}\n%%EOF\n`;
-  return encoder.encode(pdf);
+  const head = `%PDF-1.7\n${body}`;
+  const xref = encoder.encode(head).byteLength;
+  return encoder.encode(
+    `${head}trailer\n<< /Size 4 /Root 1 0 R /Encrypt << /Filter /Standard >> >>\nstartxref\n${xref}\n%%EOF\n`,
+  );
 };
 
 layer(testLayer)("PdfCore.text", (it) => {
@@ -127,9 +128,8 @@ layer(testLayer)("PdfCore.text", (it) => {
       const core = yield* PdfCore;
       const bytes = readFixture("habilitacao-150.pdf");
       const first = yield* core.text(bytes);
-      for (let round = 0; round < 20; round += 1) {
-        expect(yield* core.text(bytes)).toEqual(first);
-      }
+      const rounds = yield* Effect.forEach(Array.from({ length: 20 }), () => core.text(bytes));
+      for (const round of rounds) expect(round).toEqual(first);
     }),
   );
 });

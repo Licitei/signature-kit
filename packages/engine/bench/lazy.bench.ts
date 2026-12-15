@@ -223,8 +223,7 @@ const run = async (corpus: string, mode: string | undefined) => {
 
   const lazy: Array<Measurement> = [];
   const full: Array<Measurement> = [];
-  let mismatches = 0;
-  let failures = 0;
+  const outcomes: Array<"equal" | "mismatch" | "failure"> = [];
   for (const [index, path] of files.entries()) {
     const file = relative(corpus, path);
     const trial = (core: PdfCoreService, partial: boolean) => {
@@ -244,7 +243,7 @@ const run = async (corpus: string, mode: string | undefined) => {
         await local(path, fullCore, false);
       }
       const trials = mode === "--warm" || mode === "--http" ? 3 : 1;
-      for (let index = 0; index < trials; index += 1) {
+      for (const _index of Array.from({ length: trials }, (_, index) => index)) {
         partialTrials.push(await trial(lazyCore, true));
         completeTrials.push(await trial(fullCore, false));
       }
@@ -254,7 +253,7 @@ const run = async (corpus: string, mode: string | undefined) => {
       const { markdown: right, ...completeStats } = complete;
       const equal =
         left.length === right.length && left.every((page, index) => page === right[index]);
-      mismatches += equal ? 0 : 1;
+      outcomes.push(equal ? "equal" : "mismatch");
       console.log(
         JSON.stringify({
           file,
@@ -268,10 +267,12 @@ const run = async (corpus: string, mode: string | undefined) => {
       lazy.push(partial);
       full.push(complete);
     } catch (cause) {
-      failures += 1;
+      outcomes.push("failure");
       console.error(file, cause);
     }
   }
+  const mismatches = outcomes.filter((outcome) => outcome === "mismatch").length;
+  const failures = outcomes.filter((outcome) => outcome === "failure").length;
   console.log(
     JSON.stringify({
       mode: mode ?? "fresh",

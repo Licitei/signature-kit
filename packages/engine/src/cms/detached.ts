@@ -13,6 +13,47 @@ import {
 } from "./config.js";
 import type { DetachedSignatureOptions, DetachedSignerOptions } from "./config.js";
 
+const ecdsaDigestMismatch = () =>
+  new CmsError({
+    code: CmsErrorCodeValue.unsupportedAlgorithm,
+    reason: "The ECDSA signature algorithm does not match the digest algorithm.",
+    operation: CmsOperationValue.parse,
+  });
+
+const verifyAlgorithmFor = (
+  publicKey: { readonly kind: string; readonly bits: number } | undefined,
+  hashAlgorithm: typeof DetachedSignerOptionsSchema.Type.hashAlgorithm,
+): Effect.Effect<
+  Signature.RsaPkcs1v15 | Signature.Ecdsa<"P-256"> | Signature.Ecdsa<"P-384">,
+  CmsError
+> => {
+  if (publicKey?.kind === "rsa") {
+    return Effect.succeed(
+      Signature.rsaPkcs1v15({
+        hash: digestAlgorithm(hashAlgorithm),
+        modulusLength: publicKey.bits > 0 ? publicKey.bits : 2048,
+      }),
+    );
+  }
+  if (publicKey?.kind === "ec" && publicKey.bits === 256) {
+    return hashAlgorithm === "sha256"
+      ? Effect.succeed(Signature.ecdsaP256)
+      : Effect.fail(ecdsaDigestMismatch());
+  }
+  if (publicKey?.kind === "ec" && publicKey.bits === 384) {
+    return hashAlgorithm === "sha384"
+      ? Effect.succeed(Signature.ecdsaP384)
+      : Effect.fail(ecdsaDigestMismatch());
+  }
+  return Effect.fail(
+    new CmsError({
+      code: CmsErrorCodeValue.unsupportedAlgorithm,
+      reason: "The detached CMS signer requires an RSA or ECDSA P-256/P-384 certificate.",
+      operation: CmsOperationValue.parse,
+    }),
+  );
+};
+
 export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
   input: DetachedSignerOptions,
   signatureService: Signature.Signature["Service"],
@@ -44,37 +85,7 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
   );
   const publicKey = signer.profile?.publicKey;
   const isEcdsa = publicKey?.kind === "ec";
-  let verifyAlgorithm: Signature.RsaPkcs1v15 | Signature.Ecdsa<"P-256"> | Signature.Ecdsa<"P-384">;
-  if (publicKey?.kind === "rsa") {
-    verifyAlgorithm = Signature.rsaPkcs1v15({
-      hash: digestAlgorithm(hashAlgorithm),
-      modulusLength: publicKey.bits > 0 ? publicKey.bits : 2048,
-    });
-  } else if (publicKey?.kind === "ec" && publicKey.bits === 256) {
-    if (hashAlgorithm !== "sha256") {
-      return yield* new CmsError({
-        code: CmsErrorCodeValue.unsupportedAlgorithm,
-        reason: "The ECDSA signature algorithm does not match the digest algorithm.",
-        operation: CmsOperationValue.parse,
-      });
-    }
-    verifyAlgorithm = Signature.ecdsaP256;
-  } else if (publicKey?.kind === "ec" && publicKey.bits === 384) {
-    if (hashAlgorithm !== "sha384") {
-      return yield* new CmsError({
-        code: CmsErrorCodeValue.unsupportedAlgorithm,
-        reason: "The ECDSA signature algorithm does not match the digest algorithm.",
-        operation: CmsOperationValue.parse,
-      });
-    }
-    verifyAlgorithm = Signature.ecdsaP384;
-  } else {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.unsupportedAlgorithm,
-      reason: "The detached CMS signer requires an RSA or ECDSA P-256/P-384 certificate.",
-      operation: CmsOperationValue.parse,
-    });
-  }
+  const verifyAlgorithm = yield* verifyAlgorithmFor(publicKey, hashAlgorithm);
   const key = yield* KeyFormat.decodePublic(
     KeyFormat.spki,
     verifyAlgorithm,

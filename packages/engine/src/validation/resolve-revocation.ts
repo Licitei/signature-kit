@@ -13,6 +13,14 @@ type OcspKey = {
 };
 type CrlKey = { readonly url: string; readonly timeoutMillis: number };
 
+const retryStale = Effect.fnUntraced(function* <E, R>(
+  cached: boolean,
+  attempt: Effect.Effect<Uint8Array | "missing" | "stale", E, R>,
+) {
+  const first = yield* attempt;
+  return first === "stale" && cached ? yield* attempt : first;
+});
+
 export const fetchTimeoutMillis = (timeout: Duration.Duration) =>
   Math.min(MAX_NATIVE_TIMEOUT_MILLIS, Math.ceil(Duration.toMillis(timeout)));
 
@@ -61,33 +69,38 @@ export const resolveRevocation = Effect.fn(function* (
     if (Option.isSome(request)) {
       const key = { url: ocspUrl, request: request.value, timeoutMillis };
       const cached = yield* Cache.has(caches.ocsp, key);
-      for (let attempt = 0; attempt <= Number(cached); attempt++) {
+      const attempt = Effect.gen(function* () {
         const response = yield* Cache.get(caches.ocsp, key).pipe(
           Effect.timeout(timeout),
           Effect.option,
         );
-        if (Option.isNone(response)) break;
+        if (Option.isNone(response)) return "missing" as const;
         const now = new Date(yield* Clock.currentTimeMillis);
         if (
           (yield* evaluate("ocsp", response.value, at)) &&
           (now <= at || (yield* evaluate("ocsp", response.value, now)))
         ) {
-          return { source: "ocsp", bytes: response.value } as const;
+          return response.value;
         }
         yield* Cache.invalidate(caches.ocsp, key);
-      }
+        return "stale" as const;
+      });
+      const bytes = yield* retryStale(cached, attempt);
+      if (typeof bytes !== "string") return { source: "ocsp", bytes } as const;
     }
   }
   if (crlUrl !== undefined && take()) {
     const key = { url: crlUrl, timeoutMillis };
     const cached = yield* Cache.has(caches.crls, key);
-    for (let attempt = 0; attempt <= Number(cached); attempt++) {
+    const attempt = Effect.gen(function* () {
       const crl = yield* Cache.get(caches.crls, key).pipe(Effect.timeout(timeout), Effect.option);
-      if (Option.isNone(crl)) break;
-      if (yield* evaluate("crl", crl.value, at))
-        return { source: "crl", bytes: crl.value } as const;
+      if (Option.isNone(crl)) return "missing" as const;
+      if (yield* evaluate("crl", crl.value, at)) return crl.value;
       yield* Cache.invalidate(caches.crls, key);
-    }
+      return "stale" as const;
+    });
+    const bytes = yield* retryStale(cached, attempt);
+    if (typeof bytes !== "string") return { source: "crl", bytes } as const;
   }
   return undefined;
 }, Traced.withSpan("validation.resolveRevocation"));

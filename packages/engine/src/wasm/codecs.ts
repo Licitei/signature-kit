@@ -86,72 +86,70 @@ const fieldLength = (field: Field): number =>
 
 const writeRequest = (fields: ReadonlyArray<Field>, request: Uint8Array) => {
   const view = inputDataView(request);
-  let offset = 0;
-  const put = (value: Uint8Array) => {
+  const put = (offset: number, value: Uint8Array) => {
     const length = inputLength(value);
     view.setUint32(offset, length, true);
     request.set(inputView(value), offset + 4);
-    offset += 4 + length;
+    return offset + 4 + length;
   };
-  for (const field of fields) {
-    if (field.kind === "bytes") put(field.value);
-    else if (field.kind === "u32") {
+  const end = fields.reduce((offset, field) => {
+    if (field.kind === "bytes") return put(offset, field.value);
+    if (field.kind === "u32") {
       view.setUint32(offset, field.value, true);
-      offset += 4;
-    } else if (field.kind === "i64") {
-      view.setBigInt64(offset, BigInt(Math.trunc(field.value)), true);
-      offset += 8;
-    } else {
-      view.setUint32(offset, field.value.length, true);
-      offset += 4;
-      for (const entry of field.value) put(entry);
+      return offset + 4;
     }
-  }
-  return offset === inputLength(request);
+    if (field.kind === "i64") {
+      view.setBigInt64(offset, BigInt(Math.trunc(field.value)), true);
+      return offset + 8;
+    }
+    view.setUint32(offset, field.value.length, true);
+    return field.value.reduce(put, offset + 4);
+  }, 0);
+  return end === inputLength(request);
 };
 
-const reader = (payload: Uint8Array) => {
-  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-  let offset = 0;
-  const readU32 = () => {
-    const value = view.getUint32(offset, true);
-    offset += 4;
+class Reader {
+  readonly #payload: Uint8Array;
+  readonly #view: DataView;
+  #offset = 0;
+  constructor(payload: Uint8Array) {
+    this.#payload = payload;
+    this.#view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  }
+  readonly u32 = () => {
+    const value = this.#view.getUint32(this.#offset, true);
+    this.#offset += 4;
     return value;
   };
-  const readI64 = () => {
-    const value = Number(view.getBigInt64(offset, true));
-    offset += 8;
+  readonly i64 = () => {
+    const value = Number(this.#view.getBigInt64(this.#offset, true));
+    this.#offset += 8;
     return value;
   };
-  const readBytes = () => {
-    const length = readU32();
-    if (offset + length > payload.byteLength) return Effect.die("Malformed codec result.");
-    const value = payload.slice(offset, offset + length);
-    offset += length;
+  readonly flag = () => this.u32() !== 0;
+  readonly bytes = () => {
+    const length = this.u32();
+    if (this.#offset + length > this.#payload.byteLength) {
+      return Effect.die("Malformed codec result.");
+    }
+    const value = this.#payload.slice(this.#offset, this.#offset + length);
+    this.#offset += length;
     return Effect.succeed(value);
   };
-  const readFlag = () => readU32() !== 0;
-  return {
-    u32: readU32,
-    i64: readI64,
-    flag: readFlag,
-    bytes: readBytes,
-    text: () => Effect.map(readBytes(), (value) => decoder.decode(value)),
-    optionalBytes: () => (readFlag() ? Effect.asSome(readBytes()) : Effect.succeedNone),
-    optionalText: () =>
-      readFlag()
-        ? Effect.map(readBytes(), (value) => Option.some(decoder.decode(value)))
-        : Effect.succeedNone,
-    optionalI64: () => {
-      const present = readFlag();
-      const value = readI64();
-      return present ? Option.some(value) : Option.none<number>();
-    },
-    list: <A, E>(read: () => Effect.Effect<A, E>) =>
-      Effect.forEach(Array.from({ length: readU32() }), read),
+  readonly text = () => Effect.map(this.bytes(), (value) => decoder.decode(value));
+  readonly optionalBytes = () => (this.flag() ? Effect.asSome(this.bytes()) : Effect.succeedNone);
+  readonly optionalText = () =>
+    this.flag()
+      ? Effect.map(this.bytes(), (value) => Option.some(decoder.decode(value)))
+      : Effect.succeedNone;
+  readonly optionalI64 = () => {
+    const present = this.flag();
+    const value = this.i64();
+    return present ? Option.some(value) : Option.none<number>();
   };
-};
-type Reader = ReturnType<typeof reader>;
+  readonly list = <A, E>(read: () => Effect.Effect<A, E>) =>
+    Effect.forEach(Array.from({ length: this.u32() }), read);
+}
 
 type CodecFailure = {
   readonly code: string;
@@ -161,7 +159,7 @@ type CodecFailure = {
 };
 
 const decodeFailure = Effect.fnUntraced(function* (payload: Uint8Array) {
-  const read = reader(payload);
+  const read = new Reader(payload);
   const code = yield* read.text();
   const asn1 = yield* read.text();
   const operation = yield* read.text();
@@ -711,7 +709,7 @@ const call = <A, E>(
       Effect.gen(function* () {
         if (status === STATUS_FAILED) return yield* fail(yield* decodeFailure(payload));
         if (status !== STATUS_OK) return yield* Effect.die("Unknown codecs result status.");
-        return yield* decode(reader(payload));
+        return yield* decode(new Reader(payload));
       }),
     ({ payload }) =>
       Effect.sync(() => {

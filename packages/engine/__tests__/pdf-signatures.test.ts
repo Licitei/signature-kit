@@ -9,6 +9,7 @@ import { Cause, Clock, Effect, Exit, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile, writeFile } from "node:fs/promises";
 import { rewriteWithQpdf, verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
+import { pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.ts";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
 import {
   A1Sessions,
@@ -99,17 +100,7 @@ const shadowFixture = () => {
     stream("q 1 1 1 rg 0 0 320 400 re f Q"),
     stream("q 1 0 0 rg 20 20 220 60 re f Q"),
   ];
-  let pdf = "%PDF-1.7\n";
-  const xrefRows = objects.map((object, index) => {
-    const offset = pdf.length.toString().padStart(10, "0");
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return `${offset} 00000 n \n`;
-  });
-  const offset = pdf.length;
-  return encoder.encode(
-    pdf +
-      `xref\n0 7\n0000000000 65535 f \n${xrefRows.join("")}trailer\n<< /Root 1 0 R /Size 7 >>\nstartxref\n${offset}\n%%EOF\n`,
-  );
+  return pdfObjects(objects);
 };
 
 const twoPageFormFixture = () => {
@@ -129,17 +120,7 @@ const twoPageFormFixture = () => {
     widget("Contratada", "320 60 560 130"),
     "<< /Fields 7 0 R >>",
   ];
-  let pdf = "%PDF-1.7\n";
-  const rows = objects.map((object, index) => {
-    const offset = pdf.length.toString().padStart(10, "0");
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return `${offset} 00000 n \n`;
-  });
-  const offset = pdf.length;
-  return encoder.encode(
-    pdf +
-      `xref\n0 11\n0000000000 65535 f \n${rows.join("")}trailer\n<< /Root 1 0 R /Size 11 >>\nstartxref\n${offset}\n%%EOF\n`,
-  );
+  return pdfObjects(objects);
 };
 
 const hideUpdateBehindZeroStartxref = (pdf: Uint8Array) => {
@@ -982,24 +963,30 @@ layer(baseLayer, { buildPerTest: true })("local PDF signatures", (it) => {
           expect(text.slice(0, 1024)).toContain("/Linearized");
           expect(text).toMatch(/\/AcroForm \d+ 0 R/);
           expect(text).toMatch(/\/Fields \d+ 0 R/);
-          let revision = yield* documents.open(linearized);
-          expect((yield* pdf.fields(revision)).fields.map(({ name }) => name).sort()).toEqual([
+          const opened = yield* documents.open(linearized);
+          expect((yield* pdf.fields(opened)).fields.map(({ name }) => name).sort()).toEqual([
             "Contratada",
             "Contratante",
           ]);
-          for (const [name, holder] of [
-            ["Contratante", "ecpf"],
-            ["Contratada", "ecnpj"],
-          ] satisfies Array<[string, "ecpf" | "ecnpj"]>) {
-            const session = yield* a1.open({ pfx: yield* fixture(holder), password });
-            const preparation = yield* pdf.prepare(revision, {
-              ...options(session, name),
-              field: { kind: "existing", name },
-              appearance: { kind: "badge" },
-            });
-            revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
-            yield* TestClock.adjust("1 minute");
-          }
+          const revision = yield* Effect.reduce(
+            [
+              ["Contratante", "ecpf"],
+              ["Contratada", "ecnpj"],
+            ] satisfies Array<[string, "ecpf" | "ecnpj"]>,
+            () => opened,
+            (current, [name, holder]) =>
+              Effect.gen(function* () {
+                const session = yield* a1.open({ pfx: yield* fixture(holder), password });
+                const preparation = yield* pdf.prepare(current, {
+                  ...options(session, name),
+                  field: { kind: "existing", name },
+                  appearance: { kind: "badge" },
+                });
+                const signed = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+                yield* TestClock.adjust("1 minute");
+                return signed;
+              }),
+          );
           const report = yield* verification.verify(revision);
           expect(
             report.signatures.map(({ fieldName, integrity }) => [fieldName, integrity]),
@@ -1076,24 +1063,28 @@ layer(baseLayer, { buildPerTest: true })("local PDF signatures", (it) => {
           const a1 = yield* A1Sessions;
           const linearized = yield* rewriteWithQpdf(yield* readPdfFixture(), args);
           expect(new TextDecoder().decode(linearized.subarray(0, 1024))).toContain("/Linearized");
-          let revision = yield* documents.open(linearized);
-          for (const [index, holder] of (
-            ["ecpf", "ecnpj"] satisfies Array<"ecpf" | "ecnpj">
-          ).entries()) {
-            const session = yield* a1.open({ pfx: yield* fixture(holder), password });
-            const preparation = yield* pdf.prepare(revision, {
-              ...options(session, `Signer${index}`),
-              field: {
-                kind: "create",
-                name: `Signer${index}`,
-                page: 0,
-                rect: [32 + index * 200, 28, 222 + index * 200, 98],
-              },
-              appearance: { kind: "badge" },
-            });
-            revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
-            yield* TestClock.adjust("1 minute");
-          }
+          const opened = yield* documents.open(linearized);
+          const revision = yield* Effect.reduce(
+            ["ecpf", "ecnpj"] satisfies Array<"ecpf" | "ecnpj">,
+            () => opened,
+            (current, holder, index) =>
+              Effect.gen(function* () {
+                const session = yield* a1.open({ pfx: yield* fixture(holder), password });
+                const preparation = yield* pdf.prepare(current, {
+                  ...options(session, `Signer${index}`),
+                  field: {
+                    kind: "create",
+                    name: `Signer${index}`,
+                    page: 0,
+                    rect: [32 + index * 200, 28, 222 + index * 200, 98],
+                  },
+                  appearance: { kind: "badge" },
+                });
+                const signed = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+                yield* TestClock.adjust("1 minute");
+                return signed;
+              }),
+          );
           expect((yield* verification.verify(revision)).signatures).toMatchObject([
             { integrity: "valid", coverage: { kind: "partial" } },
             { integrity: "valid", coverage: { kind: "wholeFile" } },
@@ -1123,31 +1114,37 @@ layer(baseLayer, { buildPerTest: true })("local PDF signatures", (it) => {
               80 + Math.floor(index / 2) * 60,
             ],
           });
-          let revision = yield* pdf.addFields(yield* documents.open(yield* readPdfFixture()), [
+          const fielded = yield* pdf.addFields(yield* documents.open(yield* readPdfFixture()), [
             field(0),
             ...names.slice(1).map((_, index) => field(index + 1)),
           ]);
-          for (const [index, name] of names.entries()) {
-            const session = yield* a1.open({
-              pfx: yield* fixture(index % 2 === 0 ? "ecpf" : "ecnpj"),
-              password,
-            });
-            const preparation = yield* pdf.prepare(revision, {
-              ...options(session, name),
-              field: { kind: "existing", name },
-              appearance: { kind: "badge" },
-            });
-            revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
-            const report = yield* verification.verify(revision);
-            expect(report.signatures).toHaveLength(index + 1);
-            expect(
-              report.signatures.every(
-                ({ integrity, changes }) =>
-                  integrity === "valid" && changes?.pageContentChanged !== true,
-              ),
-            ).toBe(true);
-            yield* TestClock.adjust("1 minute");
-          }
+          const revision = yield* Effect.reduce(
+            names,
+            () => fielded,
+            (current, name, index) =>
+              Effect.gen(function* () {
+                const session = yield* a1.open({
+                  pfx: yield* fixture(index % 2 === 0 ? "ecpf" : "ecnpj"),
+                  password,
+                });
+                const preparation = yield* pdf.prepare(current, {
+                  ...options(session, name),
+                  field: { kind: "existing", name },
+                  appearance: { kind: "badge" },
+                });
+                const signed = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+                const report = yield* verification.verify(signed);
+                expect(report.signatures).toHaveLength(index + 1);
+                expect(
+                  report.signatures.every(
+                    ({ integrity, changes }) =>
+                      integrity === "valid" && changes?.pageContentChanged !== true,
+                  ),
+                ).toBe(true);
+                yield* TestClock.adjust("1 minute");
+                return signed;
+              }),
+          );
           const fields = (yield* pdf.fields(revision)).fields;
           expect(fields.filter(({ signature }) => signature !== undefined)).toHaveLength(10);
           yield* verifyIndependently(yield* documents.export(revision.handle), 10);
@@ -1171,25 +1168,29 @@ layer(baseLayer, { buildPerTest: true })("local PDF signatures", (it) => {
                   links.filter(({ uri }) => uri === "https://validar.iti.gov.br").length,
               ),
             );
-        let revision = yield* documents.open(yield* readPdfFixture());
+        const opened = yield* documents.open(yield* readPdfFixture());
         const counts: Array<number> = [];
-        for (const [index, holder] of (
-          ["ecpf", "ecnpj", "ecpf"] satisfies Array<"ecpf" | "ecnpj">
-        ).entries()) {
-          const session = yield* a1.open({ pfx: yield* fixture(holder), password });
-          const preparation = yield* pdf.prepare(revision, {
-            ...options(session, `Badge${index}`),
-            field: {
-              kind: "create",
-              name: `Badge${index}`,
-              page: 0,
-              rect: [32, 28 + index * 80, 252, 98 + index * 80],
-            },
-            appearance: { kind: "badge" },
-          });
-          revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
-          counts.push(yield* validarLinks(yield* documents.export(revision.handle)));
-        }
+        const revision = yield* Effect.reduce(
+          ["ecpf", "ecnpj", "ecpf"] satisfies Array<"ecpf" | "ecnpj">,
+          () => opened,
+          (current, holder, index) =>
+            Effect.gen(function* () {
+              const session = yield* a1.open({ pfx: yield* fixture(holder), password });
+              const preparation = yield* pdf.prepare(current, {
+                ...options(session, `Badge${index}`),
+                field: {
+                  kind: "create",
+                  name: `Badge${index}`,
+                  page: 0,
+                  rect: [32, 28 + index * 80, 252, 98 + index * 80],
+                },
+                appearance: { kind: "badge" },
+              });
+              const signed = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+              counts.push(yield* validarLinks(yield* documents.export(signed.handle)));
+              return signed;
+            }),
+        );
         expect(counts).toEqual([1, 1, 1]);
         const { signatures } = yield* (yield* PdfVerification).verify(revision);
         expect(signatures).toHaveLength(3);

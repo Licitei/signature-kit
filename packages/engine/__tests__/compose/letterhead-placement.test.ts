@@ -116,18 +116,18 @@ const inkUnder = (
   placement: SignaturePlacement,
 ) => {
   const box = pdfToViewer(page, { zoom: dpi / 72 }, placement.rect);
-  let ink = 0;
-  let total = 0;
-  for (let y = Math.ceil(box.y) + 1; y < Math.floor(box.y + box.height) - 1; y += 1)
-    for (let x = Math.ceil(box.x) + 1; x < Math.floor(box.x + box.width) - 1; x += 1) {
-      const at = (y * image.width + x) * 3;
-      total += 1;
-      if (
-        Math.min(image.pixels[at] ?? 0, image.pixels[at + 1] ?? 0, image.pixels[at + 2] ?? 0) < 200
-      )
-        ink += 1;
-    }
-  return total === 0 ? 1 : ink / total;
+  const span = (from: number, to: number) =>
+    Array.from({ length: Math.max(0, to - from) }, (_, offset) => from + offset);
+  const pixels = span(Math.ceil(box.y) + 1, Math.floor(box.y + box.height) - 1).flatMap((y) =>
+    span(Math.ceil(box.x) + 1, Math.floor(box.x + box.width) - 1).map(
+      (x) => (y * image.width + x) * 3,
+    ),
+  );
+  const ink = pixels.filter(
+    (at) =>
+      Math.min(image.pixels[at] ?? 0, image.pixels[at + 1] ?? 0, image.pixels[at + 2] ?? 0) < 200,
+  ).length;
+  return pixels.length === 0 ? 1 : ink / pixels.length;
 };
 
 const planned = Effect.fn(function* (design: LetterheadDesign) {

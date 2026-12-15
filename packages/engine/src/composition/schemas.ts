@@ -39,13 +39,14 @@ export const Palette = Schema.Literals([
 ]);
 const Color = Schema.Union([Palette, Hex]);
 const Printable = Schema.String.check(
-  Schema.makeFilter((value: string) => {
-    for (let index = 0; index < value.length; index++) {
-      const code = value.charCodeAt(index);
-      if (code < 32 || code === 127) return "Control characters are not allowed";
-    }
-    return true;
-  }),
+  Schema.makeFilter((value: string) =>
+    value.split("").some((character) => {
+      const code = character.charCodeAt(0);
+      return code < 32 || code === 127;
+    })
+      ? "Control characters are not allowed"
+      : true,
+  ),
 );
 const Dimension = Schema.Union([Positive, Fraction]);
 const Space = Schema.Union([Measure, Spacing]);

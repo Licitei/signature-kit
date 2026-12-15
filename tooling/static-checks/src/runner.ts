@@ -19,18 +19,13 @@ export const importDeclarationLineMap = (
   rawLines: readonly string[],
   sourceFile = parseSourceFile("fixture.ts", rawLines.join("\n")),
 ): readonly boolean[] => {
-  const lines = rawLines.map(() => false);
-  for (const statement of sourceFile.statements) {
-    if (!ts.isImportDeclaration(statement)) {
-      continue;
-    }
-    const start = sourceFile.getLineAndCharacterOfPosition(statement.getStart(sourceFile)).line;
-    const end = sourceFile.getLineAndCharacterOfPosition(statement.end).line;
-    for (let index = start; index <= end && index < lines.length; index += 1) {
-      lines[index] = true;
-    }
-  }
-  return lines;
+  const ranges = sourceFile.statements.filter(ts.isImportDeclaration).map((statement) => ({
+    start: sourceFile.getLineAndCharacterOfPosition(statement.getStart(sourceFile)).line,
+    end: sourceFile.getLineAndCharacterOfPosition(statement.end).line,
+  }));
+  return rawLines.map((_, index) =>
+    ranges.some(({ start, end }) => index >= start && index <= end),
+  );
 };
 
 const codeExtensionPattern = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
@@ -74,55 +69,44 @@ export const runFileDeclarativeChecks = (
     sourceFile,
   );
   const activeChecks = checksForPath(displayPath);
-  let failed = false;
-
-  if (codeExtensionPattern.test(displayPath)) {
-    for (const line of misplacedDirectiveLines(sourceFile, displayPath)) {
-      console.error(`${displayPath}:${line + 1}: ${contexts[line]?.rawLine.trim() ?? ""}`);
-      console.error(`Declarative error handling check failed. ${directiveMessage}`);
-      failed = true;
-    }
+  const misplaced = codeExtensionPattern.test(displayPath)
+    ? misplacedDirectiveLines(sourceFile, displayPath)
+    : new Set<number>();
+  for (const line of misplaced) {
+    console.error(`${displayPath}:${line + 1}: ${contexts[line]?.rawLine.trim() ?? ""}`);
+    console.error(`Declarative error handling check failed. ${directiveMessage}`);
   }
 
-  for (const [index, context] of contexts.entries()) {
+  const violations = contexts.flatMap((context, index) => {
     if (
       context.line.length === 0 ||
       context.line.startsWith("*") ||
       context.line.startsWith("//")
     ) {
-      continue;
+      return [];
     }
-
-    for (const check of activeChecks) {
-      if (check.ignoreImportLine && importLines[index] === true) {
-        continue;
-      }
-      if (!check.test(context)) {
-        continue;
-      }
-
-      console.error(`${displayPath}:${context.lineNumber}: ${context.line}`);
-      console.error(`Declarative error handling check failed. ${check.message}`);
-      failed = true;
-      break;
-    }
+    const check = activeChecks.find(
+      (candidate) =>
+        !(candidate.ignoreImportLine && importLines[index] === true) && candidate.test(context),
+    );
+    return check === undefined ? [] : [{ context, check }];
+  });
+  for (const { context, check } of violations) {
+    console.error(`${displayPath}:${context.lineNumber}: ${context.line}`);
+    console.error(`Declarative error handling check failed. ${check.message}`);
   }
-  return failed;
+  return misplaced.size > 0 || violations.length > 0;
 };
 
 export const runDeclarativeChecks = (
   rootDirectory = process.cwd(),
   selectedRoots: readonly string[] = roots,
 ): boolean => {
-  let failed = runWorkspaceLayerChecks(rootDirectory);
-  for (const configuredRoot of selectedRoots) {
-    const root = resolve(rootDirectory, configuredRoot);
-    for (const file of walk(root)) {
-      const source = readFileSync(file, "utf8");
-      if (runFileDeclarativeChecks(file, source, rootDirectory)) {
-        failed = true;
-      }
-    }
-  }
-  return failed;
+  const layerFailed = runWorkspaceLayerChecks(rootDirectory);
+  const fileFailures = selectedRoots.flatMap((configuredRoot) =>
+    Array.from(walk(resolve(rootDirectory, configuredRoot)), (file) =>
+      runFileDeclarativeChecks(file, readFileSync(file, "utf8"), rootDirectory),
+    ),
+  );
+  return layerFailed || fileFailures.some(Boolean);
 };

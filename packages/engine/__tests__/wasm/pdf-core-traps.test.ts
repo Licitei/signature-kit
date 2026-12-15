@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
-import { Cause, Deferred, Effect, Exit, Fiber, References, Tracer } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, MutableRef, References, Tracer } from "effect";
 import { describe } from "vitest";
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import type { PdfCoreError } from "../../dist/wasm/config.js";
@@ -56,13 +56,13 @@ const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
 
 const countedLoad = () => {
   const module = trappingPdfCore();
-  let loads = 0;
+  const loads = MutableRef.make(0);
   return {
     load: Effect.sync(() => {
-      loads += 1;
+      MutableRef.increment(loads);
       return module;
     }),
-    loads: () => loads,
+    loads: () => MutableRef.get(loads),
   };
 };
 
@@ -96,10 +96,10 @@ describe("PDF core traps", () => {
   it.effect("routes trace enable and drain through the trap guard of a traced instance", () =>
     Effect.gen(function* () {
       const module = trappingPdfCore(traceExports);
-      let loads = 0;
+      const loads = MutableRef.make(0);
       const core = yield* pooledPdfCore(
         Effect.sync(() => {
-          loads += 1;
+          MutableRef.increment(loads);
           return module;
         }),
       );
@@ -112,7 +112,7 @@ describe("PDF core traps", () => {
         expect(closed(yield* Effect.flip(session.signatures("dictionaries")))).toBe(true);
       }).pipe(Effect.scoped);
       expect(yield* fresh).toBe(true);
-      expect(loads).toBe(3);
+      expect(MutableRef.get(loads)).toBe(3);
     }).pipe(
       Effect.scoped,
       Effect.withSpan("test.operation"),

@@ -9,7 +9,7 @@ import type {
   PdfCoreFontMetrics,
 } from "../src/wasm/tool-schemas.ts";
 import { PdfCore, pdfCoreLayer } from "../src/wasm/pdf-core.ts";
-import { Effect } from "effect";
+import { Effect, MutableRef } from "effect";
 
 import { LINK_FIXTURE_URIS, PDF_CORE_FIXTURES_DIR } from "../__tests__/pdf/corpus.ts";
 
@@ -79,12 +79,14 @@ const winAnsiHex = (metrics: PdfCoreFontMetrics, text: string): string => {
   ).join("");
 };
 
+const range = (length: number): ReadonlyArray<number> =>
+  Array.from({ length }, (_, index) => index);
+
 const textWidth = (metrics: PdfCoreFontMetrics, text: string, size: number): number => {
-  let units = 0;
-  for (const character of text) {
+  const units = Array.from(text).reduce((sum, character) => {
     const code = metrics.unicode.indexOf(character.codePointAt(0) ?? 0);
-    units += code < 0 ? 0 : (metrics.widths[code] ?? 0);
-  }
+    return sum + (code < 0 ? 0 : (metrics.widths[code] ?? 0));
+  }, 0);
   return (units * size) / 1000;
 };
 
@@ -115,10 +117,13 @@ const buildPdf = (
       pages: pages.map(() => ({ width: PAGE_SIZE[0], height: PAGE_SIZE[1] })),
     });
     const { nextObjectNumber } = yield* core.document(created);
-    let next = nextObjectNumber;
-    const allocate = (): PdfCoreObjectRef => ({ number: next++, generation: 0 });
+    const next = MutableRef.make(nextObjectNumber);
+    const allocate = (): PdfCoreObjectRef => ({
+      number: MutableRef.getAndIncrement(next),
+      generation: 0,
+    });
     const fontRefs = new Map<FontName, PdfCoreObjectRef>();
-    let imageRef: PdfCoreObjectRef | undefined;
+    const imageRefs = new Map<"Im1", PdfCoreObjectRef>();
     const operations: Array<PdfCoreEditOperation> = [];
     const fontRef = (font: FontName): PdfCoreObjectRef => {
       const found = fontRefs.get(font);
@@ -132,7 +137,7 @@ const buildPdf = (
       const content: Array<string> = [];
       const links: Array<LinkSpec> = [];
       const usedFonts = new Set<FontName>();
-      let usesImage = false;
+      const usedImages = new Set<"Im1">();
       page.draw({
         text: (text, { x, y, size, font = "Helvetica", color = [0, 0, 0] }) => {
           usedFonts.add(font);
@@ -143,7 +148,7 @@ const buildPdf = (
         rect: ([x, y, width, height], lineWidth) =>
           content.push(`q 0 0 0 RG ${lineWidth} w ${x} ${y} ${width} ${height} re S Q`),
         image: ([x, y, width, height]) => {
-          usesImage = true;
+          usedImages.add("Im1");
           content.push(`q ${width} 0 0 ${height} ${x} ${y} cm /Im1 Do Q`);
         },
         link: (uri, rect, linkOptions) =>
@@ -177,16 +182,18 @@ const buildPdf = (
           value: `${ref.number} 0 R`,
         });
       }
-      if (usesImage) {
-        if (imageRef === undefined) {
-          imageRef = allocate();
+      for (const image of usedImages) {
+        const known = imageRefs.get(image);
+        const imageRef = known ?? allocate();
+        if (known === undefined) {
+          imageRefs.set(image, imageRef);
           operations.push({ op: "png", ref: imageRef, softMaskRef: allocate(), png: MINIMAL_PNG });
         }
         operations.push({
           op: "addResource",
           pageIndex,
           category: "XObject",
-          name: "Im1",
+          name: image,
           value: `${imageRef.number} 0 R`,
         });
       }
@@ -238,8 +245,7 @@ const buildHelveticaWinansi = buildPdf([
         "CPF 123.456.789-09 e CNPJ 12.345.678/0001-95.",
         "Âncoras [[licitei-assinatura]] e {{signature}}.",
       ];
-      let y = 720;
-      for (const [index, line] of lines.entries()) {
+      lines.reduce((y, line, index) => {
         const size = index === 0 ? 16 : 12;
         painter.text(line, {
           x: 72,
@@ -248,8 +254,8 @@ const buildHelveticaWinansi = buildPdf([
           font: index === 0 ? "Helvetica-Bold" : "Helvetica",
           color: [0.1, 0.1, 0.1],
         });
-        y -= size + 10;
-      }
+        return y - (size + 10);
+      }, 720);
     },
   },
 ]);
@@ -292,19 +298,16 @@ const wrapWords = (
   width: (candidate: string) => number,
   maxWidth: number,
 ): string[] => {
-  const lines: string[] = [];
-  let current = "";
-  for (const word of text.split(" ")) {
-    const candidate = current === "" ? word : `${current} ${word}`;
-    if (current !== "" && width(candidate) > maxWidth) {
-      lines.push(current);
-      current = word;
-    } else {
-      current = candidate;
-    }
-  }
-  if (current !== "") lines.push(current);
-  return lines;
+  const wrapped = text.split(" ").reduce<{ readonly lines: string[]; readonly current: string }>(
+    ({ lines, current }, word) => {
+      const candidate = current === "" ? word : `${current} ${word}`;
+      return current !== "" && width(candidate) > maxWidth
+        ? { lines: [...lines, current], current: word }
+        : { lines, current: candidate };
+    },
+    { lines: [], current: "" },
+  );
+  return wrapped.current === "" ? wrapped.lines : [...wrapped.lines, wrapped.current];
 };
 
 const buildHabilitacao150 = buildPdf(
@@ -320,8 +323,8 @@ const buildHabilitacao150 = buildPdf(
         (line, index) => painter.text(line, { x: 72, y: 700 - index * 12, size: 10 }),
       );
       if (pageIndex % 12 === 5) {
-        for (let row = 0; row < 4; row += 1) {
-          for (let col = 0; col < 3; col += 1) {
+        for (const row of range(4)) {
+          for (const col of range(3)) {
             const x = 72 + col * 150;
             const y = 520 - row * 50;
             painter.rect([x, y, 130, 30], 0.5);
@@ -410,11 +413,10 @@ const drawJustified = (
       continue;
     }
     const extra = (width - painter.width(line, size)) / (words.length - 1);
-    let cursor = x;
-    for (const word of words) {
+    words.reduce((cursor, word) => {
       painter.text(word, { x: cursor, y: baseline, size });
-      cursor += painter.width(`${word} `, size) + extra;
-    }
+      return cursor + (painter.width(`${word} `, size) + extra);
+    }, x);
   }
 };
 
@@ -422,15 +424,16 @@ const buildMarkdownBasics = buildPdf([
   {
     draw: (painter) => {
       painter.text("1. INFORMAÇÕES GERAIS", { x: 72, y: 720, size: 14, font: "Helvetica-Bold" });
-      let cursor = 72;
-      for (const [text, font] of [
-        ["Texto de corpo com destaque ", "Helvetica"],
-        ["CONCORRÊNCIA", "Helvetica-Bold"],
-        [" aberta.", "Helvetica"],
-      ] satisfies ReadonlyArray<readonly [string, FontName]>) {
+      (
+        [
+          ["Texto de corpo com destaque ", "Helvetica"],
+          ["CONCORRÊNCIA", "Helvetica-Bold"],
+          [" aberta.", "Helvetica"],
+        ] satisfies ReadonlyArray<readonly [string, FontName]>
+      ).reduce((cursor, [text, font]) => {
         painter.text(text, { x: cursor, y: 690, size: 11, font });
-        cursor += painter.width(text, 11, font);
-      }
+        return cursor + painter.width(text, 11, font);
+      }, 72);
       painter.text("• primeiro item", { x: 72, y: 660, size: 11 });
       painter.text("• segundo item", { x: 72, y: 642, size: 11 });
       painter.text("1.1. cláusula numerada permanece parágrafo.", {
@@ -441,8 +444,8 @@ const buildMarkdownBasics = buildPdf([
       });
       painter.link("https://signature-kit.dev/corpus/markdown-link", [72, 520, 260, 540]);
       painter.text("Link para documentação", { x: 72, y: 528, size: 11 });
-      for (let row = 0; row < 2; row += 1) {
-        for (let col = 0; col < 2; col += 1) {
+      for (const row of range(2)) {
+        for (const col of range(2)) {
           painter.rect([72 + col * 150, 440 - row * 28, 150, 28], 0.5);
         }
       }
@@ -477,11 +480,10 @@ const buildMarkdownHyphenation = buildPdf([
           lines.slice(0, -1).map((line) => painter.width(line, size)),
         ),
       );
-      let y = 700;
-      for (const lines of HYPHENATED_PARAGRAPHS) {
+      HYPHENATED_PARAGRAPHS.reduce((y, lines) => {
         drawJustified(painter, lines, { x: 72, y, width, size, leading: 14 });
-        y -= lines.length * 14 + 14;
-      }
+        return y - (lines.length * 14 + 14);
+      }, 700);
     },
   },
 ]);
@@ -513,14 +515,14 @@ const buildMarkdownPageContinue = buildPdf(
         size: 9,
         font: "Helvetica-Oblique",
       });
-      let y = 700;
-      for (const lines of paragraphs) {
-        for (const line of lines) {
-          painter.text(line, { x: 72, y, size: 11 });
-          y -= 14;
-        }
-        y -= 12;
-      }
+      paragraphs.reduce(
+        (top, lines) =>
+          lines.reduce((y, line) => {
+            painter.text(line, { x: 72, y, size: 11 });
+            return y - 14;
+          }, top) - 12,
+        700,
+      );
     },
   })),
 );
@@ -565,18 +567,17 @@ const buildMarkdownTwoColumn = buildPdf([
       const width = 230;
       for (const [column, paragraphs] of TWO_COLUMN_TEXT.entries()) {
         const x = 72 + column * (width + 20);
-        let y = 700;
-        for (const paragraph of paragraphs) {
-          for (const line of wrapWords(
-            paragraph,
-            (candidate) => painter.width(candidate, size),
-            width,
-          )) {
-            painter.text(line, { x, y, size });
-            y -= 13;
-          }
-          y -= 10;
-        }
+        paragraphs.reduce(
+          (top, paragraph) =>
+            wrapWords(paragraph, (candidate) => painter.width(candidate, size), width).reduce(
+              (y, line) => {
+                painter.text(line, { x, y, size });
+                return y - 13;
+              },
+              top,
+            ) - 10,
+          700,
+        );
       }
     },
   },
@@ -588,45 +589,45 @@ const bytesOf = (text: string): Uint8Array => Uint8Array.from(text, (char) => ch
 
 const concatBytes = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
-  let offset = 0;
-  for (const part of parts) {
+  parts.reduce((offset, part) => {
     out.set(part, offset);
-    offset += part.byteLength;
-  }
+    return offset + part.byteLength;
+  }, 0);
   return out;
 };
 
 const rawPdf = (objects: ReadonlyArray<RawObject>): Uint8Array => {
-  const parts: Array<Uint8Array> = [bytesOf("%PDF-1.7\n%âãÏÓ\n")];
-  let length = parts[0]?.byteLength ?? 0;
-  const offsets: Array<number> = [];
-  const push = (part: Uint8Array): void => {
-    parts.push(part);
-    length += part.byteLength;
-  };
-  objects.forEach((object, index) => {
-    offsets.push(length);
-    push(bytesOf(`${index + 1} 0 obj\n`));
-    if (typeof object === "string") {
-      push(bytesOf(object));
-    } else {
-      push(bytesOf(`<< ${object.dict} /Length ${object.data.byteLength} >>\nstream\n`));
-      push(object.data);
-      push(bytesOf("\nendstream"));
-    }
-    push(bytesOf("\nendobj\n"));
-  });
-  const xref = length;
-  push(
+  const header = bytesOf("%PDF-1.7\n%âãÏÓ\n");
+  const bodies = objects.map((object, index) =>
+    concatBytes([
+      bytesOf(`${index + 1} 0 obj\n`),
+      ...(typeof object === "string"
+        ? [bytesOf(object)]
+        : [
+            bytesOf(`<< ${object.dict} /Length ${object.data.byteLength} >>\nstream\n`),
+            object.data,
+            bytesOf("\nendstream"),
+          ]),
+      bytesOf("\nendobj\n"),
+    ]),
+  );
+  const offsets = bodies.reduce<ReadonlyArray<number>>(
+    (starts, body, index) => [...starts, (starts[index] ?? 0) + body.byteLength],
+    [header.byteLength],
+  );
+  const xref = offsets[bodies.length] ?? header.byteLength;
+  return concatBytes([
+    header,
+    ...bodies,
     bytesOf(
       `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets
+        .slice(0, bodies.length)
         .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
         .join(
           "",
         )}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`,
     ),
-  );
-  return concatBytes(parts);
+  ]);
 };
 
 type RenderPage = {
@@ -659,11 +660,12 @@ const renderPdf = (
 };
 
 const seeded = (seed: number): (() => number) => {
-  let state = seed;
-  return () => {
-    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
-    return state >>> 24;
-  };
+  const state = MutableRef.make(seed);
+  return () =>
+    MutableRef.updateAndGet(
+      state,
+      (current) => (Math.imul(current, 1_664_525) + 1_013_904_223) >>> 0,
+    ) >>> 24;
 };
 
 const buildRenderImages = (): Uint8Array => {
@@ -877,27 +879,26 @@ const BLACK_CODES: ReadonlyArray<readonly [number, number]> = [
 const group4 = (rows: ReadonlyArray<ReadonlyArray<boolean>>): Uint8Array => {
   const bits: Array<number> = [];
   const write = ([length, code]: readonly [number, number]): void => {
-    for (let bit = length - 1; bit >= 0; bit -= 1) bits.push((code >> bit) & 1);
+    bits.push(...range(length).map((bit) => (code >> (length - 1 - bit)) & 1));
   };
   for (const row of rows) {
-    const runs: Array<number> = [];
-    let color = false;
-    let run = 0;
-    for (const black of row) {
-      if (black === color) {
-        run += 1;
-      } else {
-        runs.push(run);
-        color = black;
-        run = 1;
-      }
-    }
-    runs.push(run);
-    if (runs.length % 2 === 1) runs.push(0);
-    for (let index = 0; index < runs.length; index += 2) {
+    const scan = row.reduce<{
+      readonly runs: ReadonlyArray<number>;
+      readonly color: boolean;
+      readonly run: number;
+    }>(
+      (state, black) =>
+        black === state.color
+          ? { ...state, run: state.run + 1 }
+          : { runs: [...state.runs, state.run], color: black, run: 1 },
+      { runs: [], color: false, run: 0 },
+    );
+    const closed = [...scan.runs, scan.run];
+    const runs = closed.length % 2 === 1 ? [...closed, 0] : closed;
+    for (const pair of range(runs.length / 2)) {
       write([3, 0x01]);
-      write(WHITE_CODES[runs[index] ?? 0] ?? [8, 0x35]);
-      write(BLACK_CODES[runs[index + 1] ?? 0] ?? [10, 0x37]);
+      write(WHITE_CODES[runs[pair * 2] ?? 0] ?? [8, 0x35]);
+      write(BLACK_CODES[runs[pair * 2 + 1] ?? 0] ?? [10, 0x37]);
     }
   }
   write([12, 0x001]);
@@ -974,18 +975,22 @@ const charstring = (program: ReadonlyArray<CharstringItem>): Array<number> =>
 
 const cffIndex = (items: ReadonlyArray<ReadonlyArray<number>>): Array<number> => {
   if (items.length === 0) return [0, 0];
-  const out = [items.length >> 8, items.length & 0xff, 4];
-  let offset = 1;
-  const pushOffset = (value: number): void => {
-    out.push((value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff);
-  };
-  pushOffset(offset);
-  for (const item of items) {
-    offset += item.length;
-    pushOffset(offset);
-  }
-  for (const item of items) out.push(...item);
-  return out;
+  const offsets = items.reduce<ReadonlyArray<number>>(
+    (list, item, index) => [...list, (list[index] ?? 0) + item.length],
+    [1],
+  );
+  return [
+    items.length >> 8,
+    items.length & 0xff,
+    4,
+    ...offsets.flatMap((value) => [
+      (value >>> 24) & 0xff,
+      (value >>> 16) & 0xff,
+      (value >>> 8) & 0xff,
+      value & 0xff,
+    ]),
+    ...items.flat(),
+  ];
 };
 
 const dictInt = (value: number): Array<number> => [
@@ -1045,12 +1050,13 @@ const buildCff = (): Uint8Array => {
 };
 
 const encrypt = (plain: Uint8Array, key: number): Uint8Array => {
-  let state = key;
-  return plain.map((byte) => {
-    const cipher = byte ^ (state >> 8);
-    state = ((cipher + state) * 52845 + 22719) & 0xffff;
-    return cipher;
-  });
+  const cipher = new Uint8Array(plain.byteLength);
+  plain.reduce((state, byte, index) => {
+    const value = byte ^ (state >> 8);
+    cipher[index] = value;
+    return ((value + state) * 52845 + 22719) & 0xffff;
+  }, key);
+  return cipher;
 };
 
 const buildType1 = (): {
@@ -1129,8 +1135,8 @@ const buildRenderQr = (): Uint8Array => {
   };
   const rowBytes = Math.ceil(size / 8);
   const data = new Uint8Array(rowBytes * size);
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
+  for (const y of range(size)) {
+    for (const x of range(size)) {
       const dark = finder(x, y) ?? next() % 2 === 0;
       const at = y * rowBytes + (x >> 3);
       if (!dark) data[at] = (data[at] ?? 0) | (0x80 >> (x & 7));
@@ -1205,25 +1211,13 @@ const RENDER_FIXTURES: ReadonlyArray<readonly [string, () => Uint8Array]> = [
 
 const corruptStartxref = (bytes: Uint8Array): Uint8Array => {
   const needle = encoder.encode("startxref");
-  let at = -1;
-  outer: for (let index = bytes.byteLength - needle.byteLength; index >= 0; index -= 1) {
-    for (let offset = 0; offset < needle.byteLength; offset += 1) {
-      if (bytes[index + offset] !== needle[offset]) continue outer;
-    }
-    at = index;
-    break;
-  }
+  const text = new TextDecoder("latin1").decode(bytes);
+  const at = text.lastIndexOf("startxref");
   if (at < 0) return bytes;
-  let lineBreak = -1;
-  for (let index = at + needle.byteLength; index < bytes.byteLength; index += 1) {
-    if (bytes[index] === 0x0a) {
-      lineBreak = index;
-      break;
-    }
-  }
+  const lineBreak = text.indexOf("\n", at + needle.byteLength);
   if (lineBreak < 0) return bytes;
-  let offsetEnd = lineBreak + 1;
-  while (offsetEnd < bytes.byteLength && bytes[offsetEnd] !== 0x0a) offsetEnd += 1;
+  const nextBreak = text.indexOf("\n", lineBreak + 1);
+  const offsetEnd = nextBreak < 0 ? bytes.byteLength : nextBreak;
   const replacement = encoder.encode("999999999");
   const out = new Uint8Array(
     bytes.byteLength - (offsetEnd - (lineBreak + 1)) + replacement.byteLength,

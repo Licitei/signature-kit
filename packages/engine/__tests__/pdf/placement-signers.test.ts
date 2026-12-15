@@ -64,14 +64,18 @@ const visibleLines = (layout: TextLayout, width: number, height: number) => {
   const lines: Array<{ readonly rect: Box; readonly text: string }> = [];
   const row = (top: number, x0: number, x1: number, text: string) =>
     lines.push({ rect: [x0, top, x1, top + 11], text });
+  const steps = (start: number, end: number, step: number) =>
+    Array.from(
+      { length: Math.max(0, Math.ceil((end - start) / step)) },
+      (_, index) => start + index * step,
+    );
   if (layout === "paragraphs")
-    for (let top = 60; top < height * 0.6; top += 16)
+    for (const top of steps(60, height * 0.6, 16))
       row(top, 50, width - 50, "Cláusula do contrato.");
   if (layout === "full")
-    for (let top = 10; top < height - 10; top += 14) row(top, 10, width - 10, "Texto denso.");
+    for (const top of steps(10, height - 10, 14)) row(top, 10, width - 10, "Texto denso.");
   if (layout === "column")
-    for (let top = 40; top < height - 40; top += 14)
-      row(top, width / 2 - 20, width / 2 + 20, "col");
+    for (const top of steps(40, height - 40, 14)) row(top, width / 2 - 20, width / 2 + 20, "col");
   if (layout === "signatureLines") {
     row(60, 50, width - 50, "Contrato de prestação de serviços.");
     const base = Math.min(height - 120, 420);
@@ -208,8 +212,7 @@ const pairs = <A>(values: ReadonlyArray<A>) =>
 
 describe("placements of N ≤ 6 signers (bounded exhaustive over the real planner)", () => {
   it("suggested stamps never overlap each other, text, art or fields, and stay in the safe area", () => {
-    let checked = 0;
-    let crowded = 0;
+    const outcomes: Array<{ readonly crowded: boolean; readonly checked: number }> = [];
     const tags = new Set<string>();
     for (const entry of cases)
       for (const size of [
@@ -223,7 +226,6 @@ describe("placements of N ≤ 6 signers (bounded exhaustive over the real planne
           signers: maxSigners,
         });
         expect(suggestions.length, label).toBeLessThanOrEqual(maxSigners);
-        if (suggestions.length >= 3) crowded += 1;
         for (const suggestion of suggestions) tags.add(suggestion._tag);
         const visible = suggestions.map((suggestion) => {
           const page = context.pages[suggestion.placement.page];
@@ -239,8 +241,8 @@ describe("placements of N ≤ 6 signers (bounded exhaustive over the real planne
         for (const [left, right] of pairs(visible))
           if (left.suggestion.placement.page === right.suggestion.placement.page)
             expect(overlap(left.rect, right.rect), `${label} signers overlap`).toBe(0);
+        outcomes.push({ crowded: suggestions.length >= 3, checked: visible.length });
         for (const { suggestion, page, rect } of visible) {
-          checked += 1;
           expect(page, label).toBeDefined();
           if (page === undefined || suggestion._tag === "zone") continue;
           const area = exact.safeArea(entry.rotate, page.cropBox, defaultSafeMargin);
@@ -261,6 +263,8 @@ describe("placements of N ≤ 6 signers (bounded exhaustive over the real planne
           }
         }
       }
+    const checked = outcomes.reduce((total, outcome) => total + outcome.checked, 0);
+    const crowded = outcomes.filter((outcome) => outcome.crowded).length;
     expect(checked).toBeGreaterThan(cases.length * 2);
     expect(crowded).toBeGreaterThan(cases.length / 2);
     expect([...tags].sort()).toEqual(["anchor", "freeSpace", "zone"]);

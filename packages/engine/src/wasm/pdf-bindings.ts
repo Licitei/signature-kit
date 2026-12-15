@@ -157,6 +157,19 @@ export type SigningPdfCoreService = {
   ) => Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError>;
 };
 
+const sequence = <A>(
+  count: number,
+  start: number,
+  read: (cursor: number) => readonly [A, number],
+): { readonly items: Array<A>; readonly end: number } =>
+  Array.from({ length: count }).reduce<{ readonly items: Array<A>; readonly end: number }>(
+    (state) => {
+      const [item, next] = read(state.end);
+      state.items.push(item);
+      return { items: state.items, end: next };
+    },
+    { items: [], end: start },
+  );
 const FLAG_TEXT = 1;
 
 const FLAG_LINKS = 2;
@@ -469,11 +482,11 @@ export const makeSigningBindings = <
       const pages = yield* allocate(operation, count * Uint32Array.BYTES_PER_ELEMENT);
       if (indexes.length !== count) return yield* inputChanged(operation);
       const target = new Uint32Array(core.memory.buffer, pages.pointer, count);
-      for (let index = 0; index < count; index++) {
-        const page = indexes[index];
-        if (page === undefined) return yield* inputChanged(operation);
-        target[index] = page;
+      const values = indexes.slice(0, count);
+      if (values.length !== count || values.some((page) => page === undefined)) {
+        return yield* inputChanged(operation);
       }
+      target.set(values);
       return { ...pages, count };
     });
 
@@ -868,16 +881,14 @@ export const makeSigningBindings = <
           };
         });
 
-        const text = [];
-        let cursor = textStart;
-        for (let index = 0; index < textCount; index += 1) {
+        const { items: text, end: textEnd } = sequence(textCount, textStart, (cursor) => {
           const itemCount = view.getUint32(cursor + 4, true);
           const textLength = view.getUint32(cursor + 8, true);
           const rectsAt = cursor + TEXT_PAGE_HEADER_BYTES;
           const offsetsAt = rectsAt + itemCount * TEXT_ITEM_FLOATS * Float64Array.BYTES_PER_ELEMENT;
           const stylesAt = align8(offsetsAt + (itemCount + 1) * Uint32Array.BYTES_PER_ELEMENT);
           const blobAt = align8(stylesAt + itemCount);
-          text.push({
+          const page = {
             pageIndex: view.getUint32(cursor, true),
             rects: new Float64Array(
               block.memory,
@@ -891,27 +902,28 @@ export const makeSigningBindings = <
             ).slice(),
             styles: bytes(stylesAt, itemCount).slice(),
             text: utf8.decode(bytes(blobAt, textLength)),
-          });
-          cursor = align8(blobAt + textLength);
-        }
+          };
+          return [page, align8(blobAt + textLength)] as const;
+        });
 
-        const graphicsCount = cursor < block.length ? view.getUint32(cursor, true) : 0;
-        cursor += 8;
+        const graphicsCount = textEnd < block.length ? view.getUint32(textEnd, true) : 0;
         const floats = (at: number, length: number) =>
           new Float64Array(block.memory, block.pointer + at, length).slice();
-        const graphics = [];
-        for (let index = 0; index < graphicsCount; index += 1) {
+        const { items: graphics } = sequence(graphicsCount, textEnd + 8, (cursor) => {
           const rulingCount = view.getUint32(cursor + 4, true);
           const imageCount = view.getUint32(cursor + 8, true);
           const rulingsAt = cursor + GRAPHICS_PAGE_HEADER_BYTES;
           const imagesAt = rulingsAt + rulingCount * RULING_FLOATS * Float64Array.BYTES_PER_ELEMENT;
-          graphics.push({
+          const page = {
             pageIndex: view.getUint32(cursor, true),
             rulings: floats(rulingsAt, rulingCount * RULING_FLOATS),
             images: floats(imagesAt, imageCount * IMAGE_FLOATS),
-          });
-          cursor = imagesAt + imageCount * IMAGE_FLOATS * Float64Array.BYTES_PER_ELEMENT;
-        }
+          };
+          return [
+            page,
+            imagesAt + imageCount * IMAGE_FLOATS * Float64Array.BYTES_PER_ELEMENT,
+          ] as const;
+        });
 
         return yield* Schema.decodeUnknownEffect(PdfCoreInspectionSchema)({
           pages,
@@ -1008,9 +1020,7 @@ export const makeSigningBindings = <
             userUnit: view.getFloat64(at + 80, true),
           };
         });
-        const matches = [];
-        let cursor = matchesStart;
-        for (let index = 0; index < matchCount; index += 1) {
+        const { items: matches } = sequence(matchCount, matchesStart, (cursor) => {
           const pageIndex = view.getUint32(cursor, true);
           const quadCount = view.getUint32(cursor + 4, true);
           const quads = Array.from({ length: quadCount }, (_, quadIndex) =>
@@ -1019,9 +1029,8 @@ export const makeSigningBindings = <
           const length = view.getUint32(cursor + 8, true);
           const at = cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadCount * 32;
           const text = utf8.decode(new Uint8Array(block.memory, block.pointer + at, length));
-          matches.push({ pageIndex, quads, text });
-          cursor = align8(at + length);
-        }
+          return [{ pageIndex, quads, text }, align8(at + length)] as const;
+        });
         return yield* Schema.decodeUnknownEffect(PdfCoreFindTextSchema)({
           pageCount,
           pages,

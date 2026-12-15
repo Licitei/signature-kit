@@ -20,7 +20,7 @@ const summary = await Effect.runPromise(
     const reference = yield* compose(document, { metadata: { title: "Relatório de Licitações" } });
     const digest = createHash("sha256").update(reference).digest("hex");
     const timings: number[] = [];
-    for (let trial = 0; trial < trials; trial += 1) {
+    for (const _trial of Array.from({ length: trials }, (_, index) => index)) {
       const started = performance.now();
       const pdf = yield* compose(document, { metadata: { title: "Relatório de Licitações" } });
       timings.push(performance.now() - started);

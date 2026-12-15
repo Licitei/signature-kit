@@ -526,10 +526,7 @@ it.live(
         );
         objectEntries.sort((left, right) => left.num - right.num);
 
-        let appendixText = "\n";
-        let tsObjOffset = -1;
-        const offsets: Array<{ readonly num: number; readonly offset: number }> = [];
-        for (const entry of objectEntries) {
+        const patched = objectEntries.map((entry) => {
           const isTs = entry.body.includes("/Type /DocTimeStamp");
           const patchedBody = isTs
             ? entry.body.replace(
@@ -537,16 +534,29 @@ it.live(
                 "/ByteRange [0000000000 0000000000 0000000000 0000000000]",
               )
             : entry.body;
-          if (isTs) tsObjOffset = appendixText.length;
-          offsets.push({ num: entry.num, offset: baseLen + appendixText.length });
-          appendixText += `${patchedBody}\n`;
-        }
-        const xrefOffset = baseLen + appendixText.length;
-        appendixText += "xref\n";
-        for (const { num, offset } of offsets) {
-          appendixText += `${num} 1\n${String(offset).padStart(10, "0")} 00000 n \n`;
-        }
-        appendixText += `trailer\n<< /Size ${piggyFieldNum + 1} /Root ${rootMatch[1]} /Prev ${prevMatch[1]} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+          return { num: entry.num, isTs, text: `${patchedBody}\n` };
+        });
+        const starts = patched.reduce(
+          (list, entry) => {
+            list.push((list.at(-1) ?? 0) + entry.text.length);
+            return list;
+          },
+          [1],
+        );
+        const tsObjOffset = patched.reduce(
+          (found, entry, index) => (entry.isTs ? (starts[index] ?? found) : found),
+          -1,
+        );
+        const bodyText = `\n${patched.map((entry) => entry.text).join("")}`;
+        const xrefOffset = baseLen + bodyText.length;
+        const appendixText = `${bodyText}xref\n${patched
+          .map(
+            (entry, index) =>
+              `${entry.num} 1\n${String(baseLen + (starts[index] ?? 0)).padStart(10, "0")} 00000 n \n`,
+          )
+          .join(
+            "",
+          )}trailer\n<< /Size ${piggyFieldNum + 1} /Root ${rootMatch[1]} /Prev ${prevMatch[1]} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
 
         const contentsTag = appendixText.indexOf("/Contents <", tsObjOffset);
         const openAngle = appendixText.indexOf("<", contentsTag);

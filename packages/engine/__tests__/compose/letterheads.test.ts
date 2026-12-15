@@ -328,13 +328,9 @@ layer(testLayer)((it) => {
     if (header === null) return expect.fail("pdftoppm did not write a binary PPM");
     const [width, height] = [Number(header[1]), Number(header[2])];
     return (top: number, bottom: number) => {
-      let total = 0;
-      for (
-        let at = header[0].length + top * width * 3;
-        at < header[0].length + bottom * width * 3;
-        at += 1
-      )
-        if ((ppm[at] ?? 255) < 200) total += 1;
+      const total = ppm
+        .subarray(header[0].length + top * width * 3, header[0].length + bottom * width * 3)
+        .reduce((count, value) => (value < 200 ? count + 1 : count), 0);
       return { total, height };
     };
   });

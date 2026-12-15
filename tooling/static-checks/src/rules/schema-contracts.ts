@@ -51,11 +51,7 @@ const hasManualSchemaContract = (context: CheckContext): boolean => {
       }
     }
 
-    let hasSchemaBinding = false;
-    const visit = (node: ts.Node): void => {
-      if (hasSchemaBinding) {
-        return;
-      }
+    const bindsSchema = (node: ts.Node): boolean => {
       if (
         ts.isVariableDeclaration(node) &&
         ts.isIdentifier(node.name) &&
@@ -65,24 +61,20 @@ const hasManualSchemaContract = (context: CheckContext): boolean => {
         const annotation = node.type?.getText(context.sourceFile) ?? "";
         const initializerText = initializer?.getText(context.sourceFile) ?? "";
         if (annotation.startsWith("Schema.") || initializerText.startsWith("Schema.")) {
-          hasSchemaBinding = true;
-          return;
+          return true;
         }
       }
       if (ts.isTypeAliasDeclaration(node) && node.name.text === name) {
         const typeText = node.type.getText(context.sourceFile);
         if ([...schemaCandidates].some((candidate) => typeText.includes(`typeof ${candidate}`))) {
-          hasSchemaBinding = true;
-          return;
+          return true;
         }
       }
-      ts.forEachChild(node, visit);
+      return ts.forEachChild(node, (child) => (bindsSchema(child) ? true : undefined)) === true;
     };
-    visit(context.sourceFile);
-    if (context.source.includes(`Context.Reference<${name}>`)) {
-      hasSchemaBinding = true;
-    }
-    return !hasSchemaBinding;
+    return (
+      !bindsSchema(context.sourceFile) && !context.source.includes(`Context.Reference<${name}>`)
+    );
   }
   return false;
 };
@@ -91,6 +83,12 @@ const literalCodeArrayDeclarationPattern =
   /^(?:[A-Za-z_$][\w$]*(?:Code|Codes|Status|Statuses|Reason|Reasons|Event|Events|code|codes|status|statuses|reason|reasons|event|events)|[A-Z][A-Z0-9_]*(?:CODE|CODES|STATUS|STATUSES|REASON|REASONS|EVENT|EVENTS))$/;
 
 const literalCodeArrayLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
+
+const unwrapInitializer = (node: ts.Expression | undefined): ts.Expression | undefined =>
+  node !== undefined &&
+  (ts.isAsExpression(node) || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node))
+    ? unwrapInitializer(node.expression)
+    : node;
 
 const getLiteralCodeArrayLines = (sourceFile: ts.SourceFile): ReadonlySet<number> => {
   const cached = literalCodeArrayLines.get(sourceFile);
@@ -109,15 +107,7 @@ const getLiteralCodeArrayLines = (sourceFile: ts.SourceFile): ReadonlySet<number
       ) {
         continue;
       }
-      let initializer = declaration.initializer;
-      while (
-        initializer !== undefined &&
-        (ts.isAsExpression(initializer) ||
-          ts.isParenthesizedExpression(initializer) ||
-          ts.isSatisfiesExpression(initializer))
-      ) {
-        initializer = initializer.expression;
-      }
+      const initializer = unwrapInitializer(declaration.initializer);
       if (
         initializer !== undefined &&
         ts.isArrayLiteralExpression(initializer) &&

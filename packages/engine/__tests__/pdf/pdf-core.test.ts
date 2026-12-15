@@ -55,18 +55,22 @@ const encryptedFixture = (): Uint8Array => {
     "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n",
   ].join("");
   const encoder = new TextEncoder();
-  let pdf = `%PDF-1.7\n${body}`;
-  const xref = encoder.encode(pdf).byteLength;
-  pdf += `trailer\n<< /Size 4 /Root 1 0 R /Encrypt << /Filter /Standard >> >>\nstartxref\n${xref}\n%%EOF\n`;
-  return encoder.encode(pdf);
+  const head = `%PDF-1.7\n${body}`;
+  const xref = encoder.encode(head).byteLength;
+  return encoder.encode(
+    `${head}trailer\n<< /Size 4 /Root 1 0 R /Encrypt << /Filter /Standard >> >>\nstartxref\n${xref}\n%%EOF\n`,
+  );
 };
 
 const manyItemsFixture = (pageCount: number, itemsPerPage: number): Uint8Array => {
-  const lines = ["BT /F1 10 Tf"];
-  for (let index = 0; index < itemsPerPage; index += 1) {
-    lines.push(`1 0 0 1 ${Math.floor(index / 700) * 30} ${(index % 700) + 20} Tm (a) Tj`);
-  }
-  lines.push("ET");
+  const lines = [
+    "BT /F1 10 Tf",
+    ...Array.from(
+      { length: itemsPerPage },
+      (_, index) => `1 0 0 1 ${Math.floor(index / 700) * 30} ${(index % 700) + 20} Tm (a) Tj`,
+    ),
+    "ET",
+  ];
   const content = lines.join("\n");
   const kids = Array.from({ length: pageCount }, (_, index) => `${index + 5} 0 R`).join(" ");
   const objects = [
@@ -80,16 +84,22 @@ const manyItemsFixture = (pageCount: number, itemsPerPage: number): Uint8Array =
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
     ),
   ];
-  let pdf = "%PDF-1.7\n";
-  const offsets: Array<number> = [];
-  objects.forEach((body, index) => {
-    offsets.push(pdf.length);
-    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  pdf += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const pdfHeader = "%PDF-1.7\n";
+  const pdfBodies = objects.map((body, index) => `${index + 1} 0 obj\n${body}\nendobj\n`);
+  const pdfStarts = pdfBodies.reduce<number[]>(
+    (list, chunk) => {
+      list.push((list.at(-1) ?? 0) + chunk.length);
+      return list;
+    },
+    [pdfHeader.length],
+  );
+  const offsets = pdfStarts.slice(0, pdfBodies.length);
+  const xref = pdfStarts[pdfBodies.length] ?? pdfHeader.length;
+  const pdf =
+    `${pdfHeader}${pdfBodies.join("")}` +
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+    offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("") +
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return new TextEncoder().encode(pdf);
 };
 
@@ -121,16 +131,22 @@ const styledFixture = (): Uint8Array => {
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     ]),
   ];
-  let pdf = "%PDF-1.7\n";
-  const offsets: Array<number> = [];
-  objects.forEach((body, index) => {
-    offsets.push(pdf.length);
-    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  pdf += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const pdfHeader = "%PDF-1.7\n";
+  const pdfBodies = objects.map((body, index) => `${index + 1} 0 obj\n${body}\nendobj\n`);
+  const pdfStarts = pdfBodies.reduce<number[]>(
+    (list, chunk) => {
+      list.push((list.at(-1) ?? 0) + chunk.length);
+      return list;
+    },
+    [pdfHeader.length],
+  );
+  const offsets = pdfStarts.slice(0, pdfBodies.length);
+  const xref = pdfStarts[pdfBodies.length] ?? pdfHeader.length;
+  const pdf =
+    `${pdfHeader}${pdfBodies.join("")}` +
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+    offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("") +
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return new TextEncoder().encode(pdf);
 };
 
@@ -322,16 +338,22 @@ layer(testLayer)("PdfCore", (it) => {
         `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
       ];
-      let source = "%PDF-1.7\n";
-      const offsets: Array<number> = [];
-      objects.forEach((body, index) => {
-        offsets.push(source.length);
-        source += `${index + 1} 0 obj\n${body}\nendobj\n`;
-      });
-      const xref = source.length;
-      source += `xref\n0 6\n0000000000 65535 f \n`;
-      source += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-      source += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+      const sourceHeader = "%PDF-1.7\n";
+      const sourceBodies = objects.map((body, index) => `${index + 1} 0 obj\n${body}\nendobj\n`);
+      const sourceStarts = sourceBodies.reduce<number[]>(
+        (list, chunk) => {
+          list.push((list.at(-1) ?? 0) + chunk.length);
+          return list;
+        },
+        [sourceHeader.length],
+      );
+      const offsets = sourceStarts.slice(0, sourceBodies.length);
+      const xref = sourceStarts[sourceBodies.length] ?? sourceHeader.length;
+      const source =
+        `${sourceHeader}${sourceBodies.join("")}` +
+        `xref\n0 6\n0000000000 65535 f \n` +
+        offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("") +
+        `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
       const inspection = yield* core.inspect(new TextEncoder().encode(source), {
         text: true,
         links: false,
@@ -533,9 +555,9 @@ layer(testLayer)("PdfCore", (it) => {
         "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /UserUnit 2.5 >>\nendobj\n",
       ].join("");
       const encoder = new TextEncoder();
-      let raw = `%PDF-1.7\n${body}`;
-      const xref = encoder.encode(raw).byteLength;
-      raw += `xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+      const head = `%PDF-1.7\n${body}`;
+      const xref = encoder.encode(head).byteLength;
+      const raw = `${head}xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
       const pdf = encoder.encode(raw);
       const inspected = yield* core.inspect(pdf, { text: false, links: false });
       expect(inspected.pages[0]?.userUnit).toBeCloseTo(2.5, 6);

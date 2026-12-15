@@ -15,29 +15,18 @@ type DependencyRecord = {
 
 const forbiddenDependencyKeys = new Set(["version", "git", "registry", "workspace"]);
 
+const TOML_TOKENS = /"(?:\\[^]|[^"\\])*"?|'[^']*'?|[^"']/g;
+
+const structuralCharacters = (text: string) =>
+  Array.from(text.matchAll(TOML_TOKENS)).flatMap((match) =>
+    match[0] === "" || match[0].startsWith('"') || match[0].startsWith("'")
+      ? []
+      : [{ character: match[0], index: match.index }],
+  );
+
 const stripTomlComment = (line: string): string => {
-  let quote: string | undefined;
-  let escaped = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const ch = line[index];
-    if (quote !== undefined) {
-      if (quote === '"' && ch === "\\" && !escaped) {
-        escaped = true;
-        continue;
-      }
-      if (ch === quote && !escaped) {
-        quote = undefined;
-      }
-      escaped = false;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === "#") {
-      return line.slice(0, index);
-    }
-  }
-  return line;
+  const comment = structuralCharacters(line).find(({ character }) => character === "#");
+  return comment === undefined ? line : line.slice(0, comment.index);
 };
 
 const isNonEmptyTomlString = (value: string): boolean => {
@@ -51,66 +40,30 @@ const isNonEmptyTomlString = (value: string): boolean => {
 };
 
 const splitTopLevel = (text: string, delimiter: string): readonly string[] => {
-  const parts: string[] = [];
-  let quote: string | undefined;
-  let escaped = false;
-  let depth = 0;
-  let start = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const ch = text[index];
-    if (quote !== undefined) {
-      if (quote === '"' && ch === "\\" && !escaped) {
-        escaped = true;
-        continue;
+  const cuts = structuralCharacters(text).reduce<{
+    readonly depth: number;
+    readonly cuts: ReadonlyArray<number>;
+  }>(
+    (state, { character, index }) => {
+      if (character === "{" || character === "[") return { ...state, depth: state.depth + 1 };
+      if (character === "}" || character === "]") {
+        return { ...state, depth: Math.max(0, state.depth - 1) };
       }
-      if (ch === quote && !escaped) {
-        quote = undefined;
-      }
-      escaped = false;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === "{" || ch === "[") {
-      depth += 1;
-    } else if (ch === "}" || ch === "]") {
-      depth = Math.max(0, depth - 1);
-    } else if (depth === 0 && ch === delimiter) {
-      parts.push(text.slice(start, index));
-      start = index + 1;
-    }
-  }
-  parts.push(text.slice(start));
-  return parts;
+      return state.depth === 0 && character === delimiter
+        ? { ...state, cuts: [...state.cuts, index] }
+        : state;
+    },
+    { depth: 0, cuts: [] },
+  ).cuts;
+  return [-1, ...cuts].map((cut, index) => text.slice(cut + 1, cuts[index]));
 };
 
-const braceBalance = (text: string): number => {
-  let quote: string | undefined;
-  let escaped = false;
-  let balance = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const ch = text[index];
-    if (quote !== undefined) {
-      if (quote === '"' && ch === "\\" && !escaped) {
-        escaped = true;
-        continue;
-      }
-      if (ch === quote && !escaped) {
-        quote = undefined;
-      }
-      escaped = false;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === "{") {
-      balance += 1;
-    } else if (ch === "}") {
-      balance -= 1;
-    }
-  }
-  return balance;
-};
+const braceBalance = (text: string): number =>
+  structuralCharacters(text).reduce(
+    (balance, { character }) =>
+      character === "{" ? balance + 1 : character === "}" ? balance - 1 : balance,
+    0,
+  );
 
 const unquoteKey = (raw: string): string => {
   const trimmed = raw.trim();
@@ -182,69 +135,34 @@ const checkManifest = (relativePath: string, source: string): readonly RustZeroD
     return created;
   };
 
-  let section: ReturnType<typeof parseDependencySection> = { kind: "other" };
-  let pendingLine = "";
-  let pendingBraces = 0;
-
-  for (const rawLine of source.split(/\r?\n/)) {
-    const cleaned = stripTomlComment(rawLine).trim();
-    if (cleaned.length === 0) {
-      continue;
-    }
-    if (pendingBraces > 0) {
-      pendingLine = `${pendingLine} ${cleaned}`;
-      pendingBraces += braceBalance(cleaned);
-      if (pendingBraces > 0) {
-        continue;
-      }
-    } else if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
-      const inner =
-        cleaned.startsWith("[[") && cleaned.endsWith("]]")
-          ? cleaned.slice(2, -2).trim()
-          : cleaned.slice(1, -1).trim();
-      section = parseDependencySection(inner);
-      if (section.kind === "dep-table") {
-        getRecord(section.scope, section.name);
-      }
-      continue;
-    } else {
-      const balance = braceBalance(cleaned);
-      if (balance > 0) {
-        pendingLine = cleaned;
-        pendingBraces = balance;
-        continue;
-      }
-      pendingLine = cleaned;
-    }
-
-    const statement = pendingLine;
-    pendingLine = "";
-    pendingBraces = 0;
-
+  const readStatement = (
+    section: ReturnType<typeof parseDependencySection>,
+    statement: string,
+  ): void => {
     if (section.kind === "other") {
-      continue;
+      return;
     }
     const equalsIndex = statement.indexOf("=");
     if (equalsIndex <= 0) {
-      continue;
+      return;
     }
     const left = statement.slice(0, equalsIndex).trim();
     const right = statement.slice(equalsIndex + 1).trim();
 
     if (section.kind === "dep-table") {
       recordAttribute(getRecord(section.scope, section.name), unquoteKey(left), right);
-      continue;
+      return;
     }
 
     const keyParts = splitTopLevel(left, ".").map(unquoteKey);
     const depName = keyParts[0];
     if (depName === undefined || depName.length === 0) {
-      continue;
+      return;
     }
     const record = getRecord(section.scope, depName);
     if (keyParts.length >= 2 && keyParts[1] !== undefined) {
       recordAttribute(record, keyParts[1], right);
-      continue;
+      return;
     }
 
     if (right.startsWith("{") && right.endsWith("}")) {
@@ -267,7 +185,56 @@ const checkManifest = (relativePath: string, source: string): readonly RustZeroD
     } else {
       record.nonInlineValue = true;
     }
-  }
+  };
+
+  type Line =
+    | { readonly kind: "header"; readonly inner: string }
+    | { readonly kind: "statement"; readonly text: string };
+  const joined = source.split(/\r?\n/).reduce<{
+    readonly lines: Line[];
+    readonly pending: string;
+    readonly braces: number;
+  }>(
+    (state, rawLine) => {
+      const cleaned = stripTomlComment(rawLine).trim();
+      if (cleaned.length === 0) return state;
+      if (state.braces > 0) {
+        const pending = `${state.pending} ${cleaned}`;
+        const braces = state.braces + braceBalance(cleaned);
+        if (braces > 0) return { ...state, pending, braces };
+        state.lines.push({ kind: "statement", text: pending });
+        return { lines: state.lines, pending: "", braces: 0 };
+      }
+      if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
+        const inner =
+          cleaned.startsWith("[[") && cleaned.endsWith("]]")
+            ? cleaned.slice(2, -2).trim()
+            : cleaned.slice(1, -1).trim();
+        state.lines.push({ kind: "header", inner });
+        return state;
+      }
+      const balance = braceBalance(cleaned);
+      if (balance > 0) return { ...state, pending: cleaned, braces: balance };
+      state.lines.push({ kind: "statement", text: cleaned });
+      return state;
+    },
+    { lines: [], pending: "", braces: 0 },
+  ).lines;
+
+  joined.reduce<ReturnType<typeof parseDependencySection>>(
+    (section, line) => {
+      if (line.kind === "header") {
+        const next = parseDependencySection(line.inner);
+        if (next.kind === "dep-table") {
+          getRecord(next.scope, next.name);
+        }
+        return next;
+      }
+      readStatement(section, line.text);
+      return section;
+    },
+    { kind: "other" },
+  );
 
   const diagnostics: RustZeroDepsDiagnostic[] = [];
   for (const record of records.values()) {

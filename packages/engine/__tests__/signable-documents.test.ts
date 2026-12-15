@@ -156,17 +156,24 @@ const signAll = Effect.fn(function* (
   design: LetterheadDesign,
 ) {
   const original = yield* exported(revision);
-  let current = revision;
-  let previous = original;
   const look = letterheadStamp(design, brand);
-  for (const [index, signatory] of order.entries()) {
-    current = yield* signAs(current, { signatory, stamp: look.stamp, rubric: look.rubric });
-    const bytes = yield* exported(current);
-    expect(bytes.subarray(0, previous.length)).toEqual(previous);
-    const report = yield* signatureReport(bytes);
-    expect(report).toEqual({ valid: index + 1, coversWhole: true });
-    previous = bytes;
-  }
+  const { current, previous } = yield* Effect.reduce(
+    order,
+    () => ({ current: revision, previous: original }),
+    (state, signatory, index) =>
+      Effect.gen(function* () {
+        const signed = yield* signAs(state.current, {
+          signatory,
+          stamp: look.stamp,
+          rubric: look.rubric,
+        });
+        const bytes = yield* exported(signed);
+        expect(bytes.subarray(0, state.previous.length)).toEqual(state.previous);
+        const report = yield* signatureReport(bytes);
+        expect(report).toEqual({ valid: index + 1, coversWhole: true });
+        return { current: signed, previous: bytes };
+      }),
+  );
   const pdf = yield* PdfSignatures;
   const progress = signatoryProgress(
     yield* pdf.fields(current),

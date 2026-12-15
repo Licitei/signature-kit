@@ -1,5 +1,5 @@
 import { compactCnpj, formattedCnpj } from "./cnpj.js";
-import { Schema } from "effect";
+import { Function, Schema } from "effect";
 
 export const DocumentId = Schema.Union([
   Schema.String.check(Schema.isPattern(/^(?:\d{11}|\d{3}\.\d{3}\.\d{3}-\d{2})$/)),
@@ -7,8 +7,12 @@ export const DocumentId = Schema.Union([
   Schema.String.check(Schema.isPattern(formattedCnpj)),
 ]);
 
-let zones: ReadonlySet<string> | undefined;
-const supportedZones = () => (zones ??= new Set(Intl.supportedValuesOf("timeZone")));
+const timeZoneCatalog: { readonly name: "timeZone" } = { name: "timeZone" };
+const zoneSet = Function.memoize(
+  (catalog: { readonly name: "timeZone" }): ReadonlySet<string> =>
+    new Set(Intl.supportedValuesOf(catalog.name)),
+);
+const supportedZones = () => zoneSet(timeZoneCatalog);
 
 export const StampTimeZone = Schema.String.check(
   Schema.makeFilter((zone: string) =>

@@ -52,11 +52,10 @@ export const isArrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<Array
 
 export const joinBytes = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
   const joined = new Uint8Array(parts.reduce((length, part) => length + part.byteLength, 0));
-  let offset = 0;
-  for (const part of parts) {
+  parts.reduce((offset, part) => {
     joined.set(part, offset);
-    offset += part.byteLength;
-  }
+    return offset + part.byteLength;
+  }, 0);
   return joined;
 };
 

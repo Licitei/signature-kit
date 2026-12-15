@@ -68,19 +68,16 @@ async function timeText(
   core: { text: (bytes: Uint8Array) => unknown },
   files: string[],
 ): Promise<{ msPerPage: number; totalMs: number; pages: number; ok: number }> {
-  let totalMs = 0;
-  let pages = 0;
-  let ok = 0;
+  const durations: number[] = [];
   for (const file of files) {
     const bytes = new Uint8Array(readFileSync(file));
-    const pageCount = pagesInName(basename(file));
     const t0 = performance.now();
     await Effect.runPromise(core.text(bytes));
-    totalMs += performance.now() - t0;
-    pages += pageCount;
-    ok += 1;
+    durations.push(performance.now() - t0);
   }
-  return { msPerPage: totalMs / pages, totalMs, pages, ok };
+  const totalMs = durations.reduce((sum, duration) => sum + duration, 0);
+  const pages = files.reduce((sum, file) => sum + pagesInName(basename(file)), 0);
+  return { msPerPage: totalMs / pages, totalMs, pages, ok: durations.length };
 }
 
 async function timeRender(
@@ -93,17 +90,17 @@ async function timeRender(
   },
   files: string[],
 ): Promise<{ msPerPage: number; totalMs: number; pages: number }> {
-  let totalMs = 0;
-  let pages = 0;
+  const renderedPages = (file: string) => Math.min(pagesInName(basename(file)), 8);
+  const durations: number[] = [];
   for (const file of files) {
     const bytes = new Uint8Array(readFileSync(file));
-    const pageCount = Math.min(pagesInName(basename(file)), 8);
-    const indexes = Array.from({ length: pageCount }, (_, i) => i);
+    const indexes = Array.from({ length: renderedPages(file) }, (_, i) => i);
     const t0 = performance.now();
     await Effect.runPromise(core.renderPages(bytes, { pageIndexes: indexes, scale: 1 }));
-    totalMs += performance.now() - t0;
-    pages += pageCount;
+    durations.push(performance.now() - t0);
   }
+  const totalMs = durations.reduce((sum, duration) => sum + duration, 0);
+  const pages = files.reduce((sum, file) => sum + renderedPages(file), 0);
   return { msPerPage: totalMs / pages, totalMs, pages };
 }
 
@@ -149,7 +146,7 @@ const renderRuns: number[] = [];
 const habRuns: Awaited<ReturnType<typeof timeSignatures>>[] = [];
 const largeRuns: Awaited<ReturnType<typeof timeSignatures>>[] = [];
 
-for (let warm = 0; warm < 3; warm += 1) {
+for (const _warm of Array.from({ length: 3 })) {
   await Effect.runPromise(core.text(new Uint8Array(readFileSync(warmText))));
   await Effect.runPromise(
     core.renderPages(new Uint8Array(readFileSync(warmRender)), {
@@ -160,7 +157,7 @@ for (let warm = 0; warm < 3; warm += 1) {
   await Effect.runPromise(core.signatures(new Uint8Array(readFileSync(habilitacao)), "scan"));
 }
 
-for (let i = 0; i < runs; i += 1) {
+for (const _run of Array.from({ length: runs })) {
   const text = await timeText(Effect, core, textFiles);
   textRuns.push(text.msPerPage);
   const render = await timeRender(Effect, core, renderFiles);

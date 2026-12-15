@@ -16,16 +16,22 @@ const readFixture = (name: string): Uint8Array =>
   new Uint8Array(readFileSync(join(PDF_CORE_FIXTURES_DIR, name)));
 
 const pdfFromObjects = (objects: ReadonlyArray<string>): Uint8Array => {
-  let pdf = "%PDF-1.7\n";
-  const offsets: Array<number> = [];
-  objects.forEach((body, index) => {
-    offsets.push(pdf.length);
-    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  pdf += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const pdfHeader = "%PDF-1.7\n";
+  const pdfBodies = objects.map((body, index) => `${index + 1} 0 obj\n${body}\nendobj\n`);
+  const pdfStarts = pdfBodies.reduce<number[]>(
+    (list, chunk) => {
+      list.push((list.at(-1) ?? 0) + chunk.length);
+      return list;
+    },
+    [pdfHeader.length],
+  );
+  const offsets = pdfStarts.slice(0, pdfBodies.length);
+  const xref = pdfStarts[pdfBodies.length] ?? pdfHeader.length;
+  const pdf =
+    `${pdfHeader}${pdfBodies.join("")}` +
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+    offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("") +
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return new TextEncoder().encode(pdf);
 };
 
@@ -44,16 +50,22 @@ const encryptedFixture = (): Uint8Array => {
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     "<< /Type /Page /Parent 2 0 R >>",
   ];
-  let pdf = "%PDF-1.7\n";
-  const offsets: Array<number> = [];
-  objects.forEach((body, index) => {
-    offsets.push(pdf.length);
-    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  pdf += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Encrypt << /Filter /Standard >> >>\nstartxref\n${xref}\n%%EOF\n`;
+  const pdfHeader = "%PDF-1.7\n";
+  const pdfBodies = objects.map((body, index) => `${index + 1} 0 obj\n${body}\nendobj\n`);
+  const pdfStarts = pdfBodies.reduce<number[]>(
+    (list, chunk) => {
+      list.push((list.at(-1) ?? 0) + chunk.length);
+      return list;
+    },
+    [pdfHeader.length],
+  );
+  const offsets = pdfStarts.slice(0, pdfBodies.length);
+  const xref = pdfStarts[pdfBodies.length] ?? pdfHeader.length;
+  const pdf =
+    `${pdfHeader}${pdfBodies.join("")}` +
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+    offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("") +
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Encrypt << /Filter /Standard >> >>\nstartxref\n${xref}\n%%EOF\n`;
   return new TextEncoder().encode(pdf);
 };
 
@@ -158,16 +170,17 @@ layer(testLayer)("PdfCore.optimize", (it) => {
     Effect.gen(function* () {
       const core = yield* PdfCore;
       const input = readFixture("habilitacao-150.pdf");
-      const durations: Array<number> = [];
-      let output = new Uint8Array();
-      let reportedInputBytes = 0;
-      for (let repeat = 0; repeat < 5; repeat += 1) {
-        const started = performance.now();
-        const optimized = yield* core.optimize(input);
-        durations.push(performance.now() - started);
-        output = optimized.bytes;
-        reportedInputBytes = optimized.stats.inputBytes;
-      }
+      const runs = yield* Effect.forEach(Array.from({ length: 5 }), () =>
+        Effect.gen(function* () {
+          const started = performance.now();
+          const optimized = yield* core.optimize(input);
+          return { duration: performance.now() - started, optimized };
+        }),
+      );
+      const durations = runs.map(({ duration }) => duration);
+      const last = runs.at(-1)?.optimized;
+      const output = last?.bytes ?? new Uint8Array();
+      const reportedInputBytes = last?.stats.inputBytes ?? 0;
       durations.sort((left, right) => left - right);
       const median = durations[Math.floor(durations.length / 2)] ?? 0;
       const inspection = yield* core.inspect(output, { text: false, links: false });

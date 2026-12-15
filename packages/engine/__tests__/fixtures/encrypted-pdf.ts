@@ -28,20 +28,26 @@ export const xrefTablePdf = (
   trailer = "",
   omittedObject?: number,
 ): Buffer => {
-  let result = "%PDF-1.7\n";
-  const offsets = objects.map((body, index) => {
-    const offset = result.length;
-    result += indirect(index + 1, body);
-    return index + 1 === omittedObject
+  const header = "%PDF-1.7\n";
+  const bodies = objects.map((body, index) => indirect(index + 1, body));
+  const starts = bodies.reduce(
+    (list, body) => {
+      list.push((list.at(-1) ?? 0) + body.length);
+      return list;
+    },
+    [header.length],
+  );
+  const offsets = bodies.map((_, index) =>
+    index + 1 === omittedObject
       ? "0000000000 00000 f \n"
-      : `${String(offset).padStart(10, "0")} 00000 n \n`;
-  });
-  const xref = result.length;
+      : `${String(starts[index] ?? 0).padStart(10, "0")} 00000 n \n`,
+  );
+  const xref = starts.at(-1) ?? header.length;
   const size = objects.length + 1;
-  result += `xref\n0 ${size}\n0000000000 65535 f \n`;
-  result += offsets.join("");
-  result += `trailer\n<< /Size ${size} /Root 1 0 R${trailer} >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(result, "latin1");
+  return Buffer.from(
+    `${header}${bodies.join("")}xref\n0 ${size}\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size ${size} /Root 1 0 R${trailer} >>\nstartxref\n${xref}\n%%EOF\n`,
+    "latin1",
+  );
 };
 
 export const pdf = (

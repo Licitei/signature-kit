@@ -1,5 +1,5 @@
 import { describe, expect, it, layer } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { Effect, MutableRef, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { trustAt } from "../../../tooling/testing/cosign.js";
 import { Documents } from "@signature-kit/engine/engine";
@@ -87,11 +87,10 @@ const designs = [
 ] satisfies ReadonlyArray<LetterheadDesign>;
 
 const random = (seed: number) => {
-  let state = seed >>> 0;
-  return () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 2 ** 32;
-  };
+  const state = MutableRef.make(seed >>> 0);
+  return () =>
+    MutableRef.updateAndGet(state, (value) => (Math.imul(value, 1664525) + 1013904223) >>> 0) /
+    2 ** 32;
 };
 
 const fitsPage = Effect.fn(function* (bytes: Uint8Array, size: { width: number; height: number }) {
@@ -363,7 +362,7 @@ describe("stamp configuration", () => {
 
   it("turns drawn strokes into closed, bounded outlines", () => {
     const next = random(7);
-    for (let round = 0; round < 60; round += 1) {
+    for (const _round of Array.from({ length: 60 }, (_, index) => index)) {
       const strokes = Array.from({ length: 1 + Math.floor(next() * 5) }, () =>
         Array.from(
           { length: 2 + Math.floor(next() * 80) },

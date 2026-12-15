@@ -1,6 +1,6 @@
 import { signingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { expect, it } from "@effect/vitest";
-import { Duration, Effect, Layer, Redacted, Schema } from "effect";
+import { Duration, Effect, Layer, MutableRef, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -68,7 +68,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
     unknownOcsp: false,
   };
   const file = (name: string) => join(dir, name);
-  let sequence = 0;
+  const sequence = MutableRef.make(0);
   const server = yield* localHttpServer(async (request): Promise<LocalResponse> => {
     if (request.method === "GET" && request.pathname === "/crl") {
       await new Promise((resolve) => setTimeout(resolve, state.crlDelayMillis));
@@ -92,9 +92,9 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
     }
     if (request.method === "POST" && request.pathname === "/ocsp" && !state.crlOnly) {
       await new Promise((resolve) => setTimeout(resolve, state.ocspDelayMillis));
-      sequence += 1;
-      const query = file(`ocsp-${sequence}.der`);
-      const reply = file(`ocsp-${sequence}-reply.der`);
+      const requestNumber = MutableRef.incrementAndGet(sequence);
+      const query = file(`ocsp-${requestNumber}.der`);
+      const reply = file(`ocsp-${requestNumber}-reply.der`);
       await writeFile(query, request.bodyBytes);
       await run(
         "openssl",
@@ -721,7 +721,7 @@ it.live("discards bad OCSP signatures, falls back to CRL and rechecks cached OCS
         const unknown = yield* validateDocument(pdf, online);
         expect(unknown.signatures[0]?.revocation).toMatchObject({ status: "good", source: "crl" });
         fixture.state.unknownOcsp = false;
-        for (let i = 0; i < 2; i++) {
+        for (const _i of Array.from({ length: 2 }, (_, index) => index)) {
           const report = yield* validateDocument(pdf, online);
           expect(report.signatures[0]?.revocation).toMatchObject({
             status: "good",

@@ -40,24 +40,27 @@ export function bookProjection(index: Uint8Array) {
     const segments: number[] = [];
     const nextIndex = index.slice();
     const rewritten = new DataView(nextIndex.buffer, nextIndex.byteOffset, nextIndex.byteLength);
-    let sourceCursor = 0;
-    let skipped = 0;
-    for (const [ordinal, { number, offset }] of slots.entries()) {
-      const following = slots[ordinal + 1]?.offset ?? pdf.length;
-      const cut =
-        owned.has(number) &&
-        !selected.has(number) &&
-        offset >= sourceCursor &&
-        slots[ordinal - 1]?.offset !== offset &&
-        following > offset &&
-        following <= pdf.length - TAIL;
-      rewritten.setUint32(HEADER + number * XREF_RECORD, cut ? REMOVED : offset - skipped, true);
-      if (cut) {
-        if (sourceCursor < offset) segments.push(sourceCursor, offset);
-        sourceCursor = following;
-        skipped += following - offset;
-      }
-    }
+    const { sourceCursor, skipped } = slots.reduce(
+      (state, { number, offset }, ordinal) => {
+        const following = slots[ordinal + 1]?.offset ?? pdf.length;
+        const cut =
+          owned.has(number) &&
+          !selected.has(number) &&
+          offset >= state.sourceCursor &&
+          slots[ordinal - 1]?.offset !== offset &&
+          following > offset &&
+          following <= pdf.length - TAIL;
+        rewritten.setUint32(
+          HEADER + number * XREF_RECORD,
+          cut ? REMOVED : offset - state.skipped,
+          true,
+        );
+        if (!cut) return state;
+        if (state.sourceCursor < offset) segments.push(state.sourceCursor, offset);
+        return { sourceCursor: following, skipped: state.skipped + (following - offset) };
+      },
+      { sourceCursor: 0, skipped: 0 },
+    );
     segments.push(sourceCursor, pdf.length);
     rewritten.setUint32(4, pdf.length - skipped, true);
     return { segments: Uint32Array.from(segments), index: nextIndex, bytes: pdf.length - skipped };
@@ -65,9 +68,7 @@ export function bookProjection(index: Uint8Array) {
 }
 
 export function bookParts(pdf: Uint8Array, segments: Uint32Array): ReadonlyArray<Uint8Array> {
-  const parts: Uint8Array[] = [];
-  for (let offset = 0; offset < segments.length; offset += 2) {
-    parts.push(pdf.subarray(segments[offset], segments[offset + 1]));
-  }
-  return parts;
+  return Array.from({ length: Math.ceil(segments.length / 2) }, (_, pair) =>
+    pdf.subarray(segments[pair * 2], segments[pair * 2 + 1]),
+  );
 }

@@ -1,9 +1,18 @@
 import type { PathSegment, ShapePaint, VectorShape } from "./schemas.js";
 
+const avalanche = (hash: number, shift: number, factor: number): number =>
+  Math.imul(hash ^ (hash >>> shift), factor);
+
 const lattice = (x: number, y: number, seed: number): number => {
-  let hash = Math.imul(x, 0x27d4eb2d) ^ Math.imul(y, 0x165667b1) ^ Math.imul(seed, 0x9e3779b1);
-  hash = Math.imul(hash ^ (hash >>> 15), 0x85ebca6b);
-  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+  const hash = avalanche(
+    avalanche(
+      Math.imul(x, 0x27d4eb2d) ^ Math.imul(y, 0x165667b1) ^ Math.imul(seed, 0x9e3779b1),
+      15,
+      0x85ebca6b,
+    ),
+    13,
+    0xc2b2ae35,
+  );
   return ((hash ^ (hash >>> 16)) >>> 0) / 4294967295;
 };
 
@@ -24,16 +33,21 @@ const valueNoise = (x: number, y: number, seed: number): number => {
 };
 
 const fractalNoise = (x: number, y: number, seed = 1, octaves = 4): number => {
-  let total = 0;
-  let weight = 0;
-  let amplitude = 1;
-  let frequency = 1;
-  for (let octave = 0; octave < octaves; octave += 1) {
-    total += valueNoise(x * frequency, y * frequency, seed + octave * 101) * amplitude;
-    weight += amplitude;
-    amplitude *= 0.5;
-    frequency *= 2;
-  }
+  const { total, weight } = Array.from({ length: Math.ceil(octaves) }).reduce<{
+    readonly total: number;
+    readonly weight: number;
+  }>(
+    (sum, _, octave) => {
+      const amplitude = 0.5 ** octave;
+      const frequency = 2 ** octave;
+      return {
+        total:
+          sum.total + valueNoise(x * frequency, y * frequency, seed + octave * 101) * amplitude,
+        weight: sum.weight + amplitude,
+      };
+    },
+    { total: 0, weight: 0 },
+  );
   return total / weight;
 };
 
@@ -77,11 +91,10 @@ export const LineGrid = ({
   color,
   strokeWidth = 0.35,
 }: Grid & Stroke): VectorShape => {
-  const segments: PathSegment[] = [];
-  for (let x = 0; x <= columns; x += 1)
-    segments.push(...rule(x * pitch, 0, x * pitch, rows * pitch));
-  for (let y = 0; y <= rows; y += 1)
-    segments.push(...rule(0, y * pitch, columns * pitch, y * pitch));
+  const segments = [
+    ...Array.from({ length: columns + 1 }, (_, x) => rule(x * pitch, 0, x * pitch, rows * pitch)),
+    ...Array.from({ length: rows + 1 }, (_, y) => rule(0, y * pitch, columns * pitch, y * pitch)),
+  ].flat();
   return PathShape(segments, { stroke: color, strokeWidth });
 };
 
@@ -95,20 +108,17 @@ export const RadialTicks = ({
   color,
   strokeWidth = 0.4,
 }: Circular & { readonly count: number; readonly length: number }): VectorShape => {
-  const segments: PathSegment[] = [];
-  for (let i = 0; i < count; i += 1) {
+  const segments = Array.from({ length: Math.ceil(count) }, (_, i) => {
     const angle = (2 * Math.PI * i) / count;
     const dx = Math.cos(angle);
     const dy = Math.sin(angle);
-    segments.push(
-      ...rule(
-        x + dx * (radius - length),
-        y + dy * (radius - length),
-        x + dx * radius,
-        y + dy * radius,
-      ),
+    return rule(
+      x + dx * (radius - length),
+      y + dy * (radius - length),
+      x + dx * radius,
+      y + dy * radius,
     );
-  }
+  }).flat();
   return PathShape(segments, { stroke: color, strokeWidth });
 };
 
@@ -130,15 +140,16 @@ export const Rosette = ({
     const dy = r * Math.sin(theta);
     return [x + dx - offset * dy, y + dy + offset * dx];
   };
-  const segments: PathSegment[] = [{ kind: "move", to: point(0) }];
-  for (let i = 1; i <= steps; i += 1)
-    segments.push({
+  const segments: PathSegment[] = [
+    { kind: "move", to: point(0) },
+    ...Array.from({ length: steps }, (_, index): PathSegment => ({
       kind: "cubic",
-      control1: point(i - 1, tangent),
-      control2: point(i, -tangent),
-      to: point(i),
-    });
-  segments.push({ kind: "close" });
+      control1: point(index, tangent),
+      control2: point(index + 1, -tangent),
+      to: point(index + 1),
+    })),
+    { kind: "close" },
+  ];
   return PathShape(segments, { stroke: color, strokeWidth: Math.max(0.35, strokeWidth) });
 };
 
@@ -154,20 +165,18 @@ export const PixelGrid = (options: PixelGridInput): VectorShape[] => {
   const size = options.size ?? pitch * 0.78;
   const square = options.shape === "square";
   const lead = square ? (pitch - size) * 0.5 : pitch * 0.5;
-  const segments: PathSegment[] = [];
-  for (let row = 0; row < rows; row += 1) {
-    let start = -1;
-    for (let column = 0; column <= columns; column += 1) {
-      const on = column < columns && options.lit(column, row);
-      if (on && start < 0) start = column;
-      if (!on && start >= 0) {
-        const y = (row + 0.5) * pitch;
-        const reach = square ? size : pitch * 0.5;
-        segments.push(...rule(start * pitch + lead, y, (column - 1) * pitch + lead + reach, y));
-        start = -1;
-      }
-    }
-  }
+  const reach = square ? size : pitch * 0.5;
+  const segments = Array.from({ length: Math.ceil(rows) }, (_, row) => {
+    const y = (row + 0.5) * pitch;
+    const lit = Array.from(
+      { length: columns + 1 },
+      (_, column) => column < columns && options.lit(column, row),
+    );
+    return lit.flatMap((on, start) => {
+      const stop = on && lit[start - 1] !== true ? lit.indexOf(false, start) : -1;
+      return stop < 0 ? [] : rule(start * pitch + lead, y, (stop - 1) * pitch + lead + reach, y);
+    });
+  }).flat();
   return segments.length === 0
     ? []
     : [

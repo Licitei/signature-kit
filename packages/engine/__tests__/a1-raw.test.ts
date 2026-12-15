@@ -100,7 +100,7 @@ layer(Layer.merge(webCryptoLayer, codecsTestLayer))("raw A1 signatures", (it) =>
       const original = pfx.slice();
       const expected = yield* readA1Certificate({ pfx, password });
       expect(expected).not.toHaveProperty("privateKey");
-      for (let attempt = 0; attempt < 8; attempt += 1) {
+      for (const attempt of Array.from({ length: 8 }, (_, index) => index)) {
         const failure = yield* Effect.flip(
           readA1Certificate({ pfx, password: Redacted.make(`wrong-${attempt}`) }),
         );

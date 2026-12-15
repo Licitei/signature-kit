@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, MutableRef } from "effect";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -76,7 +76,7 @@ export const localEvidenceServers = Effect.gen(function* () {
     { serial: await serial(signerDer), response: good },
     { serial: await serial(tsaDer), response: tsaGood },
   ]);
-  let sequence = 0;
+  const sequence = MutableRef.make(0);
   const server = yield* localHttpServer(async (request): Promise<LocalResponse> => {
     if (request.method === "OPTIONS")
       return {
@@ -96,8 +96,8 @@ export const localEvidenceServers = Effect.gen(function* () {
       };
     }
     if (request.method === "POST" && request.pathname === "/ocsp") {
-      sequence += 1;
-      const query = join(dir, `ocsp-${sequence}.der`);
+      const requestNumber = MutableRef.incrementAndGet(sequence);
+      const query = join(dir, `ocsp-${requestNumber}.der`);
       await writeFile(query, request.bodyBytes);
       const { stdout } = await run("openssl", ["ocsp", "-reqin", query, "-req_text"]);
       const requested = /Serial Number:\s*([0-9A-Fa-f]+)/.exec(stdout)?.[1]?.toUpperCase();
@@ -109,9 +109,9 @@ export const localEvidenceServers = Effect.gen(function* () {
       };
     }
     if (request.method === "POST" && request.pathname === "/tsa") {
-      sequence += 1;
-      const query = join(dir, `query-${sequence}.der`);
-      const reply = join(dir, `reply-${sequence}.der`);
+      const requestNumber = MutableRef.incrementAndGet(sequence);
+      const query = join(dir, `query-${requestNumber}.der`);
+      const reply = join(dir, `reply-${requestNumber}.der`);
       await writeFile(query, request.bodyBytes);
       await run("openssl", [
         "ts",

@@ -59,12 +59,13 @@ const render = Effect.fn(function* (children: readonly ComposeNode[]) {
     const at = offset + (y * width + x) * 3;
     return `${ppm[at] ?? -1},${ppm[at + 1] ?? -1},${ppm[at + 2] ?? -1}`;
   };
-  const count = (color: string, [left, top, right, bottom]: readonly number[]) => {
-    let total = 0;
-    for (let y = top ?? 0; y < (bottom ?? 0); y += 1)
-      for (let x = left ?? 0; x < (right ?? 0); x += 1) if (pixel(x, y) === color) total += 1;
-    return total;
-  };
+  const span = (from: number, to: number) =>
+    Array.from({ length: Math.max(0, Math.ceil(to - from)) }, (_, offset) => from + offset);
+  const count = (color: string, [left = 0, top = 0, right = 0, bottom = 0]: readonly number[]) =>
+    span(top, bottom).reduce(
+      (total, y) => total + span(left, right).filter((x) => pixel(x, y) === color).length,
+      0,
+    );
   return { pdf, text: Buffer.from(pdf).toString("latin1"), pixel, count };
 });
 

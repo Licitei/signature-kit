@@ -148,24 +148,38 @@ type AssetHashEntry = {
   readonly hi: number;
 };
 
-const assetFingerprint = (bytes: Uint8Array): readonly [number, number] => {
-  const length = inputLength(bytes);
-  let lo = 0x811c9dc5 ^ length;
-  let hi = 0x9e3779b9 ^ length;
-  const alignedEnd = length & ~3;
-  const view = inputDataView(bytes);
-  for (let offset = 0; offset < alignedEnd; offset += 4) {
-    const word = view.getUint32(offset, true);
-    lo = Math.imul(lo ^ word, 0x01000193);
-    hi = Math.imul(hi ^ (word + offset), 0x85ebca6b);
+class AssetFingerprint {
+  #lo: number;
+  #hi: number;
+  #offset = 0;
+
+  constructor(length: number) {
+    this.#lo = 0x811c9dc5 ^ length;
+    this.#hi = 0x9e3779b9 ^ length;
   }
-  for (let offset = alignedEnd; offset < length; offset += 1) {
-    const byte = bytes[offset] ?? 0;
-    lo = Math.imul(lo ^ byte, 0x01000193);
-    hi = Math.imul(hi ^ (byte + offset), 0x85ebca6b);
+
+  update(bytes: Uint8Array): this {
+    const view = inputDataView(bytes);
+    const length = inputLength(bytes);
+    const alignedEnd = length & ~3;
+    while (this.#offset < alignedEnd) this.#mix(view.getUint32(this.#offset, true), 4);
+    while (this.#offset < length) this.#mix(bytes[this.#offset] ?? 0, 1);
+    return this;
   }
-  return [lo >>> 0, hi >>> 0];
-};
+
+  digest(): readonly [number, number] {
+    return [this.#lo >>> 0, this.#hi >>> 0];
+  }
+
+  #mix(value: number, width: number): void {
+    this.#lo = Math.imul(this.#lo ^ value, 0x01000193);
+    this.#hi = Math.imul(this.#hi ^ (value + this.#offset), 0x85ebca6b);
+    this.#offset += width;
+  }
+}
+
+const assetFingerprint = (bytes: Uint8Array): readonly [number, number] =>
+  new AssetFingerprint(inputLength(bytes)).update(bytes).digest();
 
 const run = Effect.fnUntraced(function* (
   engine: Engine,
@@ -241,14 +255,9 @@ const run = Effect.fnUntraced(function* (
         () => new ComposeError({ code: "wasmFailed", reason }),
       ),
     );
-  let addedBytes = 0;
-  let addedCount = 0;
-  for (const [key, size] of required) {
-    if (!engine.registry.has(key)) {
-      addedBytes += size;
-      addedCount++;
-    }
-  }
+  const added = [...required].filter(([key]) => !engine.registry.has(key));
+  const addedBytes = added.reduce((total, [, size]) => total + size, 0);
+  const addedCount = added.length;
   for (const [key, asset] of engine.registry) {
     if (
       engine.resident + addedBytes <= requestLimit &&
@@ -345,6 +354,40 @@ const run = Effect.fnUntraced(function* (
   return body;
 }, Effect.scoped);
 
+const noFonts: ComposeRuntimeService["fonts"] = Effect.succeed([]);
+
+const bundledFonts = Effect.fnUntraced(function* (
+  readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
+  regularFont: BundledFontSpec,
+  extraFonts: ReadonlyArray<BundledFontSpec>,
+  mode: "file" | "browser" | "signing",
+  defaultBytes: WeakSet<Uint8Array>,
+) {
+  const readFace = ({ url, ...face }: BundledFontSpec) =>
+    readFont(url).pipe(
+      Effect.map((bytes) => {
+        defaultBytes.add(bytes);
+        return { ...face, bytes, family: "Plex Sans" };
+      }),
+    );
+  const badgeFonts: ComposeRuntimeService["fonts"] = yield* Effect.cachedWithTTL(
+    readFace(regularFont).pipe(Effect.map((face) => [face])),
+    (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+  );
+  if (mode !== "file") yield* badgeFonts.pipe(Effect.ignore, Effect.forkScoped);
+  const fonts: ComposeRuntimeService["fonts"] =
+    mode === "signing"
+      ? badgeFonts
+      : yield* Effect.cachedWithTTL(
+          Effect.all([
+            badgeFonts,
+            Effect.forEach(extraFonts, readFace, { concurrency: "unbounded" }),
+          ]).pipe(Effect.map(([badge, others]) => [...badge, ...others])),
+          (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+        );
+  return { badgeFonts, fonts };
+});
+
 export const makeComposeRuntime = (
   load: Effect.Effect<WebAssembly.Module, ComposeError>,
   loadArt: Effect.Effect<WebAssembly.Module, ComposeError>,
@@ -363,33 +406,10 @@ export const makeComposeRuntime = (
       const digest = yield* Digest.Digest;
       const defaultBytes = new WeakSet<Uint8Array>();
       const assetHashes = new WeakMap<Uint8Array, AssetHashEntry>();
-      let badgeFonts: ComposeRuntimeService["fonts"] = Effect.succeed([]);
-      let fonts = badgeFonts;
-      if (source.length !== 0) {
-        const [readFont, regularFont, extraFonts, mode] = source;
-        const readFace = ({ url, ...face }: BundledFontSpec) =>
-          readFont(url).pipe(
-            Effect.map((bytes) => {
-              defaultBytes.add(bytes);
-              return { ...face, bytes, family: "Plex Sans" };
-            }),
-          );
-        badgeFonts = yield* Effect.cachedWithTTL(
-          readFace(regularFont).pipe(Effect.map((face) => [face])),
-          (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-        );
-        if (mode !== "file") yield* badgeFonts.pipe(Effect.ignore, Effect.forkScoped);
-        fonts =
-          mode === "signing"
-            ? badgeFonts
-            : yield* Effect.cachedWithTTL(
-                Effect.all([
-                  badgeFonts,
-                  Effect.forEach(extraFonts, readFace, { concurrency: "unbounded" }),
-                ]).pipe(Effect.map(([badge, others]) => [...badge, ...others])),
-                (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-              );
-      }
+      const { badgeFonts, fonts } =
+        source.length === 0
+          ? { badgeFonts: noFonts, fonts: noFonts }
+          : yield* bundledFonts(...source, defaultBytes);
       const base = yield* engineOf(load);
       const art = loadArt === load ? base : yield* engineOf(loadArt);
       const permit = yield* Semaphore.make(1);

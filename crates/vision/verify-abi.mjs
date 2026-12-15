@@ -48,7 +48,8 @@ test("canonical models share one arena across load, run, release and reload", as
   const gray = (await read("det_db_v1.pixels")).filter((_, i) => i % 3 === 0);
   const rgb = await read("page_vision_v2.pixels");
   const rgba = new Uint8Array(640 * 896 * 4).fill(255);
-  for (let i = 0; i < rgb.length; i += 3) rgba.set(rgb.subarray(i, i + 3), (i / 3) * 4);
+  for (const pixel of Array.from({ length: Math.ceil(rgb.length / 3) }, (_, index) => index))
+    rgba.set(rgb.subarray(pixel * 3, pixel * 3 + 3), pixel * 4);
   const g = upload(gray);
   const p = upload(rgba);
   const det = await load("det_db_v1");
@@ -92,20 +93,19 @@ test("canonical models share one arena across load, run, release and reload", as
   assert.deepEqual(recognize(), bytes);
   assert.equal(abi.memory.buffer.byteLength, memory);
   const charset = (await read("charset.txt")).toString().split("\n");
-  const lines = [];
-  let offset = 8;
-  for (let count = bytes.readUInt32LE(4); count > 0; count--) {
-    offset += 36;
-    const tokens = bytes.readUInt32LE(offset);
-    offset += 4;
-    let text = "";
-    for (let i = 0; i < tokens; i++) {
-      text += charset[bytes.readUInt32LE(offset)];
-      offset += 12;
-    }
-    lines.push(text);
-    offset += 4 + 32 * bytes.readUInt32LE(offset);
-  }
+  const { lines, offset } = Array.from({ length: bytes.readUInt32LE(4) }).reduce(
+    (state) => {
+      const tokens = bytes.readUInt32LE(state.offset + 36);
+      const first = state.offset + 40;
+      const text = Array.from({ length: tokens }, (_, index) =>
+        String(charset[bytes.readUInt32LE(first + index * 12)]),
+      ).join("");
+      const after = first + tokens * 12;
+      state.lines.push(text);
+      return { lines: state.lines, offset: after + 4 + 32 * bytes.readUInt32LE(after) };
+    },
+    { lines: [], offset: 8 },
+  );
   assert.equal(offset, bytes.length);
   assert.equal(lines.join("\n"), (await read("lines.txt")).toString());
   assert.equal(abi.vision_free(apex), 0);

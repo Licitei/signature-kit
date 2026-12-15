@@ -225,12 +225,11 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
           ).toBe("zip.LIMIT_EXCEEDED");
           expect((yield* Effect.flip(zipExtract(bytes("junk")))).code).toMatch(/^zip\./);
           const unsafe = Buffer.from(archive);
-          for (
-            let index = unsafe.indexOf("xx/a.xml");
-            index !== -1;
-            index = unsafe.indexOf("xx/a.xml", index + 1)
-          )
-            unsafe.write("..", index);
+          const occurrences = (from: number): ReadonlyArray<number> => {
+            const index = unsafe.indexOf("xx/a.xml", from);
+            return index === -1 ? [] : [index, ...occurrences(index + 1)];
+          };
+          for (const index of occurrences(0)) unsafe.write("..", index);
           expect((yield* Effect.flip(zipExtract(unsafe))).code).toBe("zip.UNSAFE_PATH");
           expect((yield* Effect.flip(zipList(unsafe))).code).toBe("zip.UNSAFE_PATH");
           expect((yield* Effect.flip(zipReadEntry(unsafe, "../a.xml"))).code).toBe(

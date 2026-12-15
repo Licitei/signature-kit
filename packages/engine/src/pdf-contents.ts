@@ -4,7 +4,8 @@ import type {
   PdfCorePreparedUpdate,
   PdfCoreSignatureDictionary,
 } from "./wasm/config.js";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
+import { Hex } from "effect/encoding";
 import { LocalError } from "./rpc-signing.js";
 
 export const validUpdateRange = (
@@ -34,6 +35,15 @@ export const signedPartsBytes = (
   return content;
 };
 
+const partOffsets = (parts: ReadonlyArray<Uint8Array>) =>
+  parts.reduce<number[]>(
+    (offsets, part) => {
+      offsets.push((offsets.at(-1) ?? 0) + part.byteLength);
+      return offsets;
+    },
+    [0],
+  );
+
 const copyRangeFromParts = (
   parts: ReadonlyArray<Uint8Array>,
   start: number,
@@ -41,19 +51,14 @@ const copyRangeFromParts = (
   target: Uint8Array,
   targetOffset: number,
 ) => {
-  let cursor = targetOffset;
-  let offset = 0;
-  for (const part of parts) {
-    const partEnd = offset + part.byteLength;
-    if (partEnd > start && offset < end) {
-      const localStart = Math.max(0, start - offset);
-      const localEnd = Math.min(part.byteLength, end - offset);
-      target.set(part.subarray(localStart, localEnd), cursor);
-      cursor += localEnd - localStart;
-    }
-    offset = partEnd;
-    if (offset >= end) break;
-  }
+  const offsets = partOffsets(parts);
+  parts.forEach((part, index) => {
+    const offset = offsets[index] ?? 0;
+    if (offset + part.byteLength <= start || offset >= end) return;
+    const localStart = Math.max(0, start - offset);
+    const localEnd = Math.min(part.byteLength, end - offset);
+    target.set(part.subarray(localStart, localEnd), targetOffset + offset + localStart - start);
+  });
 };
 
 export const sliceParts = (
@@ -62,14 +67,14 @@ export const sliceParts = (
   end: number,
 ): Uint8Array => {
   if (end <= start) return new Uint8Array(0);
-  let offset = 0;
-  for (const part of parts) {
-    const partEnd = offset + part.byteLength;
-    if (start >= offset && end <= partEnd) {
-      return part.subarray(start - offset, end - offset);
-    }
-    offset = partEnd;
-    if (offset >= end) break;
+  const offsets = partOffsets(parts);
+  const index = parts.findIndex(
+    (part, at) => start >= (offsets[at] ?? 0) && end <= (offsets[at] ?? 0) + part.byteLength,
+  );
+  const containing = parts[index];
+  if (containing !== undefined) {
+    const offset = offsets[index] ?? 0;
+    return containing.subarray(start - offset, end - offset);
   }
   const out = new Uint8Array(end - start);
   copyRangeFromParts(parts, start, end, out, 0);
@@ -84,14 +89,12 @@ export const signedBytes = (pdf: Uint8Array, range: PdfCorePreparedSignature["by
   return content;
 };
 
+const latin1 = new TextDecoder("latin1");
+const PDF_WHITESPACE = /[\0\t\n\f\r ]/gu;
+const HEX_DIGITS = /^[\dA-Fa-f]*$/u;
+
 export const isPdfWhitespace = (byte: number): boolean =>
   byte === 0 || byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32;
-
-const hexNibble = (byte: number): number => {
-  if (byte >= 48 && byte <= 57) return byte - 48;
-  const lower = byte | 32;
-  return lower >= 97 && lower <= 102 ? lower - 87 : -1;
-};
 
 export const signaturePartsContents = Effect.fnUntraced(function* (
   parts: ReadonlyArray<Uint8Array>,
@@ -134,26 +137,14 @@ export const signatureContents = (pdf: Uint8Array, dictionary: PdfCoreSignatureD
   signaturePartsContents([pdf], pdf.byteLength, dictionary);
 
 export const decodeSignatureContents = Effect.fnUntraced(function* (contents: Uint8Array) {
-  const padded = new Uint8Array(
-    Math.min(MAX_PDF_CORE_SIGNATURE_CONTENTS, Math.ceil(contents.byteLength / 2)),
-  );
-  let length = 0;
-  let high = -1;
-  for (const byte of contents) {
-    if (isPdfWhitespace(byte)) continue;
-    const nibble = hexNibble(byte);
-    if (nibble < 0 || length === padded.byteLength) {
-      return yield* new LocalError({ code: "pdfReadFailed" });
-    }
-    if (high < 0) {
-      high = nibble;
-    } else {
-      padded[length++] = high * 16 + nibble;
-      high = -1;
-    }
+  const capacity = Math.min(MAX_PDF_CORE_SIGNATURE_CONTENTS, Math.ceil(contents.byteLength / 2));
+  const digits = latin1.decode(contents).replace(PDF_WHITESPACE, "");
+  if (digits.length > capacity * 2 || !HEX_DIGITS.test(digits)) {
+    return yield* new LocalError({ code: "pdfReadFailed" });
   }
-  if (high >= 0) padded[length++] = high * 16;
-  return padded.subarray(0, length);
+  const decoded = Hex.decode(digits.length % 2 === 0 ? digits : `${digits}0`);
+  if (Result.isFailure(decoded)) return yield* new LocalError({ code: "pdfReadFailed" });
+  return decoded.success;
 });
 
 export const embedPreparedSignature = Effect.fnUntraced(function* (

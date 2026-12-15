@@ -106,7 +106,10 @@ const unloadablePdfCoreRuntime = pdfEngineLayer.pipe(
 const withoutExport = (bytes: Uint8Array<ArrayBuffer>, name: string) => {
   const needle = new TextEncoder().encode(name);
   const copy = bytes.slice();
-  for (let start = 1; start + needle.length <= copy.length; start += 1) {
+  for (const start of Array.from(
+    { length: Math.max(0, copy.length - needle.length) },
+    (_, index) => index + 1,
+  )) {
     if (copy[start - 1] === needle.length && needle.every((byte, at) => copy[start + at] === byte))
       copy[start + needle.length - 1] = 0x58;
   }

@@ -43,7 +43,7 @@ const summary = await Effect.runPromise(
     for (const design of LetterheadDesign.literals) {
       const reference = yield* composeView(Sample, { design, brand }, options);
       const timings: number[] = [];
-      for (let trial = 0; trial < trials; trial += 1) {
+      for (const _trial of Array.from({ length: trials }, (_, index) => index)) {
         const started = performance.now();
         const pdf = yield* composeView(Sample, { design, brand }, options);
         timings.push(performance.now() - started);

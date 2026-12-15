@@ -64,12 +64,13 @@ function sharedFile(file: string) {
   const bytes = new Uint8Array(new SharedArrayBuffer(statSync(file).size));
   const fd = openSync(file, "r");
   try {
-    let offset = 0;
-    while (offset < bytes.length) {
+    const fill = (offset: number): void => {
+      if (offset >= bytes.length) return;
       const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
       if (count === 0) throw new Error("PDF ended during shared input read");
-      offset += count;
-    }
+      fill(offset + count);
+    };
+    fill(0);
   } finally {
     closeSync(fd);
   }
@@ -77,10 +78,10 @@ function sharedFile(file: string) {
 }
 
 function quality(text: string, markdown = true) {
-  let alphanumerics = 0;
-  for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-    alphanumerics += Array.from(match[0]).length;
-  }
+  const alphanumerics = Array.from(text.matchAll(/[\p{L}\p{N}]+/gu)).reduce(
+    (total, match) => total + Array.from(match[0]).length,
+    0,
+  );
   const chapterPattern = markdown
     ? /^#{1,6}[ \t]+(?:chapter|cap[ií]tulo)[ \t]+(\d+)\b/gimu
     : /^[ \t]*(?:chapter|cap[ií]tulo)[ \t]+(\d+)\b/gimu;
@@ -234,8 +235,6 @@ async function parallel(
       const worker = new Worker(import.meta.filename, {
         workerData: { module, pdf, index, file, projection: projections[workerIndex] },
       });
-      let wasmBytes = 0;
-      let completed = 0;
       const receive = <A>() =>
         new Promise<A>((accept, reject) => {
           const clear = () => {
@@ -267,19 +266,19 @@ async function parallel(
             : pinned === undefined
               ? []
               : [[workerIndex, pinned] satisfies [number, typeof pinned]];
+        const results: WorkerResult[] = [];
         for (const [ordinal, range] of assigned) {
           const pending = receive<WorkerResult>();
           worker.postMessage(range);
           const result = await pending;
           output[ordinal] = result;
-          wasmBytes = Math.max(wasmBytes, result.wasmBytes);
-          completed++;
+          results.push(result);
         }
         return {
           startupMs,
           finishMs: performance.now() - started,
-          tasks: completed,
-          wasmBytes,
+          tasks: results.length,
+          wasmBytes: Math.max(0, ...results.map((result) => result.wasmBytes)),
           uploadMs,
         };
       } finally {
@@ -397,7 +396,7 @@ async function bench(dir: string) {
     const inputBytes = statSync(file).size;
     const samples = new Map<string, Stats[]>();
     const failed = new Set<string>();
-    for (let trial = 0; trial < repetitions; trial++) {
+    for (const trial of Array.from({ length: repetitions }, (_, index) => index)) {
       const offset = trial % modes.length;
       for (const mode of [...modes.slice(offset), ...modes.slice(0, offset)]) {
         if (failed.has(mode)) continue;
@@ -466,17 +465,18 @@ function compareNativeTrials(file: string, samples: ReadonlyMap<string, Stats[]>
   const candidate = samples.get("native");
   if (baseline === undefined || control === undefined || candidate === undefined) return;
   if (baseline.length !== control.length || baseline.length !== candidate.length) return;
-  const controls: number[] = [];
-  const gains: number[] = [];
-  let matchingDigest = true;
-  for (const [index, first] of baseline.entries()) {
+  const triples = baseline.flatMap((first, index) => {
     const second = control[index];
     const next = candidate[index];
-    if (second === undefined || next === undefined) continue;
-    controls.push(Math.abs(first.cpuMs - second.cpuMs));
-    gains.push((first.cpuMs + second.cpuMs) / 2 - next.cpuMs);
-    matchingDigest &&= first.digest === second.digest && first.digest === next.digest;
-  }
+    return second === undefined || next === undefined ? [] : [{ first, second, next }];
+  });
+  const controls = triples.map(({ first, second }) => Math.abs(first.cpuMs - second.cpuMs));
+  const gains = triples.map(
+    ({ first, second, next }) => (first.cpuMs + second.cpuMs) / 2 - next.cpuMs,
+  );
+  const matchingDigest = triples.every(
+    ({ first, second, next }) => first.digest === second.digest && first.digest === next.digest,
+  );
   const controlSpreadMs = Math.max(...controls);
   const pairedMedianGainMs = median(gains);
   console.log(

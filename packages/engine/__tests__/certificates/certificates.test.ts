@@ -35,14 +35,11 @@ const loadCertificate = (name: string, password: Redacted.Redacted<string>) =>
   });
 
 const concatBytes = (...chunks: Uint8Array[]): Uint8Array => {
-  let length = 0;
-  for (const chunk of chunks) length += chunk.length;
-  const result = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
+  const result = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  chunks.reduce((offset, chunk) => {
     result.set(chunk, offset);
-    offset += chunk.length;
-  }
+    return offset + chunk.length;
+  }, 0);
   return result;
 };
 

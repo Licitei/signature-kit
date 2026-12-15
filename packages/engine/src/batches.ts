@@ -7,6 +7,7 @@ import {
   Exit,
   Layer,
   Match,
+  MutableRef,
   PubSub,
   Queue,
   Ref,
@@ -145,26 +146,19 @@ export const batchRuntimeLayer = (
         const items = new Map<string, BatchItem>(
           input.documents.map(({ itemId }) => [itemId, { itemId, state: "pending" }]),
         );
-        let signedCount = 0;
-        let failedCount = 0;
-        let cancelledCount = 0;
         const setItem = (item: BatchItem) => {
-          const previous = items.get(item.itemId);
-          if (previous !== undefined) {
-            if (previous.state === "signed") signedCount--;
-            else if (previous.state === "failed" || previous.state === "needsAttention")
-              failedCount--;
-            else if (previous.state === "cancelled") cancelledCount--;
-          }
-          if (item.state === "signed") signedCount++;
-          else if (item.state === "failed" || item.state === "needsAttention") failedCount++;
-          else if (item.state === "cancelled") cancelledCount++;
           items.set(item.itemId, item);
         };
+        const countItems = (matches: (state: BatchItem["state"]) => boolean) =>
+          Array.from(items.values()).filter((item) => matches(item.state)).length;
         const owner = Symbol();
         const sources = new Map<string, Source>();
-        let maxWorking = 0;
-        let subscribers = 0;
+        const maxWorking = () =>
+          Array.from(sources.values()).reduce(
+            (largest, entry) => Math.max(largest, entry.working),
+            0,
+          );
+        const subscribers = MutableRef.make(0);
         const outputs = new Map<string, RevisionRef>();
         const stopped = yield* Deferred.make<void>();
         const lifecycle = yield* Ref.make<Lifecycle>({
@@ -190,9 +184,9 @@ export const batchRuntimeLayer = (
           Ref.update(usage, (current) => ({ ...current, inFlight: current.inFlight - working }));
         const progress = Ref.get(usage).pipe(
           Effect.map(({ retained, peak }): BatchSnapshot["progress"] => ({
-            signed: signedCount,
-            failed: failedCount,
-            cancelled: cancelledCount,
+            signed: countItems((state) => state === "signed"),
+            failed: countItems((state) => state === "failed" || state === "needsAttention"),
+            cancelled: countItems((state) => state === "cancelled"),
             total: items.size,
             retainedBytes: retained,
             peakBytes: peak,
@@ -209,10 +203,12 @@ export const batchRuntimeLayer = (
           })),
         );
         const publish = (event: BatchEvent) =>
-          subscribers === 0 ? Effect.void : PubSub.publish(updates, event).pipe(Effect.asVoid);
+          MutableRef.get(subscribers) === 0
+            ? Effect.void
+            : PubSub.publish(updates, event).pipe(Effect.asVoid);
         const publishProgress = Effect.gen(function* () {
           const seq = yield* nextSeq;
-          if (subscribers === 0) return;
+          if (MutableRef.get(subscribers) === 0) return;
           yield* publish({ _tag: "progress", seq, progress: yield* progress });
         });
         const move = Effect.fn(function* (event: BatchTransition, code?: LocalError["code"]) {
@@ -244,7 +240,8 @@ export const batchRuntimeLayer = (
         const change = Effect.fn(function* (item: BatchItem) {
           setItem(item);
           const seq = yield* nextSeq;
-          if (subscribers > 0) yield* publish({ _tag: "itemStateChanged", seq, item });
+          if (MutableRef.get(subscribers) > 0)
+            yield* publish({ _tag: "itemStateChanged", seq, item });
           if (item.state !== "queued" && item.state !== "signing") yield* publishProgress;
         });
         const account = (delta: number) =>
@@ -257,12 +254,6 @@ export const batchRuntimeLayer = (
             };
           }).pipe(Effect.flatMap(({ retained }) => bytes.resize(config.byteBudget - retained)));
 
-        const recomputeMaxWorking = () => {
-          let largest = 0;
-          for (const entry of sources.values()) largest = Math.max(largest, entry.working);
-          maxWorking = largest;
-        };
-
         const dropSource = Effect.fn(function* (itemId: string, outputBytes = 0) {
           const source = sources.get(itemId);
           if (source === undefined) return;
@@ -270,7 +261,6 @@ export const batchRuntimeLayer = (
           yield* documents.release(source.preparation.previewRevision.handle);
           yield* documents.release(source.revision.handle);
           sources.delete(itemId);
-          if (source.working === maxWorking) recomputeMaxWorking();
           yield* account(outputBytes - source.retained);
         });
 
@@ -290,7 +280,7 @@ export const batchRuntimeLayer = (
               if (owned + working > config.byteBudget) {
                 return yield* new LocalError({ code: "itemExceedsBudget" });
               }
-              const largest = Math.max(working, maxWorking);
+              const largest = Math.max(working, maxWorking());
               if ((yield* Ref.get(usage)).retained + much + largest > config.byteBudget) {
                 return yield* new LocalError({ code: "batchBudgetFull" });
               }
@@ -303,9 +293,9 @@ export const batchRuntimeLayer = (
         ) {
           const { itemId, revision, rendered } = item;
           const started = yield* Clock.currentTimeMillis;
-          let owned = 0;
-          let working = 0;
-          let source: RevisionRef | undefined;
+          const owned = yield* Ref.make(0);
+          const reservedWork = yield* Ref.make(0);
+          const retainedSource = yield* Ref.make<RevisionRef | undefined>(undefined);
           const prepare = Effect.gen(function* () {
             yield* Effect.annotateCurrentSpan(
               "queueWaitMs",
@@ -316,8 +306,9 @@ export const batchRuntimeLayer = (
             if (Schema.is(LocalError)(rendered)) return yield* rendered;
             const sourceBytes = revision.byteLength;
             yield* reserveReview(sourceBytes, 0, sourceBytes);
-            owned = sourceBytes;
-            source = yield* documents.retain(revision);
+            yield* Ref.set(owned, sourceBytes);
+            const source = yield* documents.retain(revision);
+            yield* Ref.set(retainedSource, source);
             const resolved =
               rendered === undefined
                 ? yield* resolve(source, options)
@@ -333,25 +324,31 @@ export const batchRuntimeLayer = (
                 preparedPayloadBytes,
               }) => {
                 const additional = preparedPayloadBytes + digestBytes + previewBytes;
+                const working = appendixBytes + contentsCapacity * 2 + previewBytes * 2;
                 return Effect.gen(function* () {
-                  working = appendixBytes + contentsCapacity * 2 + previewBytes * 2;
-                  yield* reserveReview(owned + additional, working, additional);
-                  owned += additional;
+                  yield* Ref.set(reservedWork, working);
+                  yield* reserveReview((yield* Ref.get(owned)) + additional, working, additional);
+                  yield* Ref.update(owned, (current) => current + additional);
                   yield* raisePeak(preparedPayloadBytes - previewBytes - digestBytes);
                 });
               },
             });
-            sources.set(itemId, { revision: source, preparation, retained: owned, working });
-            if (working > maxWorking) maxWorking = working;
+            sources.set(itemId, {
+              revision: source,
+              preparation,
+              retained: yield* Ref.get(owned),
+              working: yield* Ref.get(reservedWork),
+            });
             return preparation;
           }).pipe(Traced.withSpan("local.batch.item.prepare"), Effect.uninterruptible);
           const result = yield* Effect.result(
             prepare.pipe(
               Effect.onError(() =>
                 Effect.gen(function* () {
+                  const source = yield* Ref.get(retainedSource);
                   if (source !== undefined)
                     yield* finalizeRelease(documents.release(source.handle));
-                  yield* account(-owned);
+                  yield* account(-(yield* Ref.get(owned)));
                 }),
               ),
             ),
@@ -399,7 +396,7 @@ export const batchRuntimeLayer = (
           );
           const execute = Effect.gen(function* () {
             if (!(yield* begin)) return;
-            let working = source.working;
+            const working = yield* Ref.make(source.working);
             yield* Effect.gen(function* () {
               yield* Effect.annotateCurrentSpan(
                 "queueWaitMs",
@@ -422,15 +419,14 @@ export const batchRuntimeLayer = (
                     state: "signed",
                     receipt,
                   };
-                  yield* releaseWork(working);
-                  working = 0;
+                  yield* releaseWork(yield* Ref.getAndSet(working, 0));
                   yield* dropSource(itemId, receipt.signedRevision.byteLength);
                   yield* change(signed);
                 }),
               );
             }).pipe(
               Traced.withSpan("local.batch.item.confirm"),
-              Effect.ensuring(lock.withPermit(Effect.suspend(() => releaseWork(working)))),
+              Effect.ensuring(lock.withPermit(Effect.flatMap(Ref.get(working), releaseWork))),
             );
           });
           yield* Effect.scoped(
@@ -588,9 +584,9 @@ export const batchRuntimeLayer = (
                 const subscription = yield* Scope.provide(
                   Effect.acquireRelease(
                     PubSub.subscribe(updates).pipe(
-                      Effect.tap(() => Effect.sync(() => (subscribers += 1))),
+                      Effect.tap(() => Effect.sync(() => MutableRef.increment(subscribers))),
                     ),
-                    () => Effect.sync(() => (subscribers -= 1)),
+                    () => Effect.sync(() => MutableRef.decrement(subscribers)),
                   ),
                   observerScope,
                 );

@@ -1,0 +1,12 @@
+{
+  "$schema": "../../node_modules/oxlint/configuration_schema.json",
+  "plugins": [],
+  "jsPlugins": ["./plugins/no-let.ts"],
+  "categories": {
+    "correctness": "off"
+  },
+  "rules": {
+    "signature-kit/no-let": "error"
+  },
+  "ignorePatterns": ["**/node_modules/**", "**/dist/**", "**/.cache/**", "**/target/**"]
+}

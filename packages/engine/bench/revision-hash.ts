@@ -164,7 +164,7 @@ export const measureRevisionHash = (pfx: Uint8Array, root: Uint8Array) =>
       existing.push(ms);
       trials.set(key, existing);
     };
-    for (let trial = 0; trial < 14; trial += 1) {
+    for (const trial of Array.from({ length: 14 }, (_, index) => index)) {
       const variants = [
         { name: "full", run: full },
         { name: "checkpointed", run: checkpointed },

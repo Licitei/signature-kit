@@ -1,3 +1,4 @@
+import { MutableRef } from "effect";
 import { byteParts } from "../dist/byte-input.js";
 import { bookParts } from "./book-projection.ts";
 import type { BookProjection } from "./book-projection.ts";
@@ -73,7 +74,7 @@ export function openWasm(
     throw new Error("Book input exceeds the WASM address space");
   const input = core.sk_alloc(length) >>> 0;
   if (input === 0) throw new Error("Could not allocate PDF input");
-  let plan = 0;
+  const plan = bookIndex === undefined ? 0 : core.sk_alloc(planLength) >>> 0;
   const close = () => {
     if (plan !== 0) core.sk_free(plan, planLength);
     core.sk_free(input, length);
@@ -82,7 +83,6 @@ export function openWasm(
     if (!write(new Uint8Array(core.memory.buffer, input, length)))
       throw new Error("PDF input size changed");
     if (bookIndex !== undefined) {
-      plan = core.sk_alloc(planLength) >>> 0;
       if (plan === 0) throw new Error("Could not allocate book index");
       if (!bookIndex.write(new Uint8Array(core.memory.buffer, plan, planLength)))
         throw new Error("Book index size changed");
@@ -172,24 +172,26 @@ export function openSlicedWasm(
   index?: Uint8Array,
   projection?: BookProjection,
 ) {
-  let session = openWasm(
-    module,
-    projection === undefined ? pdf : bookParts(pdf, projection.segments),
-    projection?.index ?? index,
+  const session = MutableRef.make(
+    openWasm(
+      module,
+      projection === undefined ? pdf : bookParts(pdf, projection.segments),
+      projection?.index ?? index,
+    ),
   );
-  const uploadMs = session.uploadMs;
+  const uploadMs = MutableRef.get(session).uploadMs;
   return {
     uploadMs,
     read: (start: number, end: number) => {
       try {
-        return { ...session.read("wasm", start, end), fallback: false };
+        return { ...MutableRef.get(session).read("wasm", start, end), fallback: false };
       } catch (error) {
         if (projection === undefined || String(error) !== "Error: book index needs omitted data") {
           throw error;
         }
-        session.close();
-        session = openWasm(module, pdf, index);
-        return { ...session.read("wasm", start, end), fallback: true };
+        MutableRef.get(session).close();
+        const reopened = MutableRef.setAndGet(session, openWasm(module, pdf, index));
+        return { ...reopened.read("wasm", start, end), fallback: true };
       }
     },
   };

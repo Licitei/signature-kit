@@ -62,17 +62,21 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
           Effect.mapError(() => new LocalError({ code: "digestFailed" })),
         );
         const previous = yield* parent?.state(hash) ?? Effect.undefined;
-        let state = previous;
-        for (const part of previous === undefined ? parts : parts.slice(parent?.partCount)) {
-          for (let offset = 0; offset < part.byteLength; offset += checkpointChunkBytes) {
-            yield* Effect.yieldNow;
-            const chunk = part.subarray(offset, offset + checkpointChunkBytes);
-            state = yield* backend
-              .sha2(hash, state, chunk, undefined, false)
-              .pipe(Effect.mapError(() => new LocalError({ code: "digestFailed" })));
-          }
-        }
-        return state;
+        const chunks = (previous === undefined ? parts : parts.slice(parent?.partCount)).flatMap(
+          (part) =>
+            Array.from({ length: Math.ceil(part.byteLength / checkpointChunkBytes) }, (_, index) =>
+              part.subarray(index * checkpointChunkBytes, (index + 1) * checkpointChunkBytes),
+            ),
+        );
+        return yield* Effect.reduce(
+          chunks,
+          (): Uint8Array | undefined => previous,
+          (state, chunk) =>
+            Effect.yieldNow.pipe(
+              Effect.andThen(backend.sha2(hash, state, chunk, undefined, false)),
+              Effect.mapError(() => new LocalError({ code: "digestFailed" })),
+            ),
+        );
       }).pipe(Traced.withSpan("local.crypto.digestPrefix", { attributes: { byteLength, hash } })),
     { capacity: A1Hash.literals.length },
   );

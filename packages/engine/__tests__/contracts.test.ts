@@ -25,6 +25,7 @@ const pure = new Set([
   "composition/images.ts",
   "composition/schemas.ts",
   "crypto/config.ts",
+  "cursor.ts",
   "parser-schemas.ts",
   "signatories.ts",
   "stamp-facts.ts",
@@ -48,12 +49,12 @@ const runtimeImports = (file: string): ReadonlyArray<string> =>
 
 const closure = (entries: ReadonlyArray<string>): ReadonlySet<string> => {
   const seen = new Set<string>();
-  const pending = [...entries];
-  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
-    if (seen.has(file)) continue;
+  const visit = (file: string): void => {
+    if (seen.has(file)) return;
     seen.add(file);
-    pending.push(...runtimeImports(file));
-  }
+    runtimeImports(file).forEach(visit);
+  };
+  entries.forEach(visit);
   return seen;
 };
 

@@ -19,53 +19,58 @@ export type PayloadWriter = {
   readonly finish: () => Uint8Array;
 };
 
-export const payloadWriter = (): PayloadWriter => {
-  let buffer = new Uint8Array(256);
-  let view = inputDataView(buffer);
-  let length = 0;
-  const ensure = (extra: number): void => {
-    const needed = length + extra;
-    let capacity = inputLength(buffer);
+class GrowableWriter implements PayloadWriter {
+  #buffer = new Uint8Array(256);
+  #view = inputDataView(this.#buffer);
+  #length = 0;
+
+  #ensure(extra: number): void {
+    const needed = this.#length + extra;
+    const capacity = inputLength(this.#buffer);
     if (needed <= capacity) return;
-    while (capacity < needed) capacity *= 2;
-    const next = new Uint8Array(capacity);
-    next.set(buffer.subarray(0, length));
-    buffer = next;
-    view = inputDataView(buffer);
+    const next = new Uint8Array(Math.max(needed, capacity * 2));
+    next.set(this.#buffer.subarray(0, this.#length));
+    this.#buffer = next;
+    this.#view = inputDataView(next);
+  }
+
+  readonly u32 = (value: number): void => {
+    this.#ensure(4);
+    this.#view.setUint32(this.#length, value >>> 0, true);
+    this.#length += 4;
   };
-  const u32 = (value: number): void => {
-    ensure(4);
-    view.setUint32(length, value >>> 0, true);
-    length += 4;
+
+  readonly u64 = (value: number): void => {
+    this.#ensure(8);
+    writeU64(this.#view, this.#length, value);
+    this.#length += 8;
   };
-  return {
-    u32,
-    u64: (value) => {
-      ensure(8);
-      writeU64(view, length, value);
-      length += 8;
-    },
-    f64: (value) => {
-      ensure(8);
-      view.setFloat64(length, value, true);
-      length += 8;
-    },
-    bytes: (value) => {
-      const size = inputLength(value);
-      ensure(4 + size);
-      view.setUint32(length, size >>> 0, true);
-      buffer.set(inputView(value), length + 4);
-      length += 4 + size;
-    },
-    text: (value) => {
-      ensure(4 + value.length * 3);
-      const { written } = utf8Encoder.encodeInto(value, buffer.subarray(length + 4));
-      view.setUint32(length, written >>> 0, true);
-      length += 4 + written;
-    },
-    finish: () => buffer.subarray(0, length),
+
+  readonly f64 = (value: number): void => {
+    this.#ensure(8);
+    this.#view.setFloat64(this.#length, value, true);
+    this.#length += 8;
   };
-};
+
+  readonly bytes = (value: Uint8Array): void => {
+    const size = inputLength(value);
+    this.#ensure(4 + size);
+    this.#view.setUint32(this.#length, size >>> 0, true);
+    this.#buffer.set(inputView(value), this.#length + 4);
+    this.#length += 4 + size;
+  };
+
+  readonly text = (value: string): void => {
+    this.#ensure(4 + value.length * 3);
+    const { written } = utf8Encoder.encodeInto(value, this.#buffer.subarray(this.#length + 4));
+    this.#view.setUint32(this.#length, written >>> 0, true);
+    this.#length += 4 + written;
+  };
+
+  readonly finish = (): Uint8Array => this.#buffer.subarray(0, this.#length);
+}
+
+export const payloadWriter = (): PayloadWriter => new GrowableWriter();
 
 const REQUEST_MAGIC = 0x52505350;
 const SIGNATURE_FIELDS_MAGIC = 0x46435350;
@@ -207,7 +212,7 @@ export class PayloadReader {
       return [];
     }
     const items: Array<A> = [];
-    for (let i = 0; i < length && !this.failed; i += 1) items.push(read());
+    while (items.length < length && !this.failed) items.push(read());
     return items;
   }
 

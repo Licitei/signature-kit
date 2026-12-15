@@ -3,6 +3,7 @@ import type { Scope } from "effect";
 import { Base64 } from "effect/encoding";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { checkUrl, NetworkPolicy, NetworkPolicyError } from "../network-policy.js";
+import { joinBytes } from "../bytes.js";
 import { ComposeError } from "./config.js";
 import * as Traced from "../tracing.js";
 
@@ -98,28 +99,15 @@ export const httpResourceLoaderLayer = (options: HttpResourceLoaderOptions) =>
     }),
   );
 
-const hexValue = (code: number | undefined) => {
-  if (code === undefined) return -1;
-  if (code >= 48 && code <= 57) return code - 48;
-  if (code >= 65 && code <= 70) return code - 55;
-  if (code >= 97 && code <= 102) return code - 87;
-  return -1;
-};
-
 const percentDecode = (text: string): Uint8Array => {
-  const encoded = new TextEncoder().encode(text);
-  const decoded = new Uint8Array(encoded.length);
-  let length = 0;
-  for (let index = 0; index < encoded.length; index += 1) {
-    const high = encoded[index] === 37 ? hexValue(encoded[index + 1]) : -1;
-    const low = high < 0 ? -1 : hexValue(encoded[index + 2]);
-    if (low >= 0) {
-      decoded[length] = high * 16 + low;
-      index += 2;
-    } else decoded[length] = encoded[index] ?? 0;
-    length += 1;
-  }
-  return decoded.slice(0, length);
+  const encoder = new TextEncoder();
+  return joinBytes(
+    (text.match(/%[0-9A-Fa-f]{2}|%|[^%]+/g) ?? []).map((token) =>
+      token.length === 3 && token.startsWith("%")
+        ? Uint8Array.of(Number.parseInt(token.slice(1), 16))
+        : encoder.encode(token),
+    ),
+  );
 };
 
 const dataUrlBytes = (url: URL) => {

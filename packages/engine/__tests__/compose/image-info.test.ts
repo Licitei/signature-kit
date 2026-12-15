@@ -75,11 +75,8 @@ const exifJpeg = (width: number, height: number, orientation: number) => {
 };
 
 const stall = () => {
-  let release = () => {};
-  const stalled = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { stalled, release: () => release() };
+  const { promise: stalled, resolve } = Promise.withResolvers<void>();
+  return { stalled, release: () => resolve() };
 };
 
 const abortSlowLoad = async (

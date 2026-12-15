@@ -4,7 +4,18 @@ import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
-import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Path, Redacted } from "effect";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  MutableRef,
+  Path,
+  Redacted,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { describe } from "vitest";
 import { Codecs, makeCodecs } from "../../dist/wasm/codecs.js";
@@ -191,13 +202,13 @@ describe("WebAssembly instance lifecycle", () => {
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const wasm = yield* fileSystem.readFile(builtWasm("codecs.wasm"));
-      let available = false;
+      const available = MutableRef.make(false);
       const server = yield* localHttpServer(async (request) =>
         request.pathname === "/broken.wasm"
           ? { status: 200, headers: { "content-type": "application/wasm" }, body: "not wasm" }
           : request.pathname === "/mixed.wasm"
             ? { status: 200, headers: { "content-type": "Application/Wasm" }, body: wasm }
-            : available
+            : MutableRef.get(available)
               ? { status: 200, headers: { "content-type": "application/wasm" }, body: wasm }
               : { status: 503, body: "unavailable" },
       );
@@ -205,7 +216,7 @@ describe("WebAssembly instance lifecycle", () => {
       const modules = yield* makeWasmModuleCache;
       const load = modules.fetch(url);
       expect(yield* Effect.flip(load)).toBe("fetch");
-      available = true;
+      MutableRef.set(available, true);
       const [first, second, third] = yield* Effect.all([load, load, load], {
         concurrency: "unbounded",
       });
@@ -227,9 +238,9 @@ describe("WebAssembly instance lifecycle", () => {
       const wasm = yield* fileSystem.readFile(builtWasm("codecs.wasm"));
       const started = Promise.withResolvers<void>();
       const closed = Promise.withResolvers<void>();
-      let stalls = true;
+      const stalls = MutableRef.make(true);
       const server = yield* localHttpServer(async () => {
-        if (!stalls)
+        if (!MutableRef.get(stalls))
           return { status: 200, headers: { "content-type": "application/wasm" }, body: wasm };
         started.resolve();
         return {
@@ -246,7 +257,7 @@ describe("WebAssembly instance lifecycle", () => {
       yield* Effect.promise(() => started.promise);
       yield* Fiber.interrupt(pending);
       yield* Effect.promise(() => closed.promise).pipe(Effect.timeout("5 seconds"));
-      stalls = false;
+      MutableRef.set(stalls, false);
       expect(exportNames(yield* load)).toContain("codecs_pkcs12_open");
       expect(server.requests).toHaveLength(2);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
