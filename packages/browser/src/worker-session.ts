@@ -125,17 +125,21 @@ export const supervise = Effect.fn(function* (
         notify("worker.disposed");
       });
   const spawn = Effect.acquireRelease(
-    Effect.try({
-      try: () => {
-        notify("worker.starting");
-        const worker = createWorker();
-        worker.addEventListener("messageerror", () =>
-          worker.dispatchEvent(new ErrorEvent("error", { message: "messageerror" })),
-        );
-        return worker;
-      },
-      catch: () => unavailable("WorkerSpawnError"),
-    }),
+    Effect.yieldNow.pipe(
+      Effect.andThen(
+        Effect.try({
+          try: () => {
+            notify("worker.starting");
+            const worker = createWorker();
+            worker.addEventListener("messageerror", () =>
+              worker.dispatchEvent(new ErrorEvent("error", { message: "messageerror" })),
+            );
+            return worker;
+          },
+          catch: () => unavailable("WorkerSpawnError"),
+        }),
+      ),
+    ),
     (worker) => Effect.sync(() => worker.terminate()),
   );
   const sessions: ScopedCache.ScopedCache<Lane, Session, LocalError> = yield* ScopedCache.makeWith({
