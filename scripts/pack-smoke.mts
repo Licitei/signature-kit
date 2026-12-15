@@ -51,6 +51,19 @@ for (const specifier of ${JSON.stringify(names)}) {
 }
 `;
 
+const browserProbe = `
+import { createSignatureKit, SignatureKit } from "@signature-kit/browser";
+import signatureKit from "@signature-kit/browser/vite";
+await using kit = createSignatureKit();
+assert.equal(typeof SignatureKit.layer, "function");
+assert.equal(typeof kit.signer.signPdf, "function");
+assert.equal(kit.viewer.create({source:new Uint8Array()}).getState().status, "idle");
+const config = signatureKit().config();
+assert.equal(config.worker.format, "es");
+assert.deepEqual(config.optimizeDeps.exclude, ["@signature-kit/browser", "@signature-kit/engine"]);
+console.log("constructed the packed browser kit and Vite plugin");
+`;
+
 const signingProbe = `
 import { Effect, Layer, Redacted } from "effect";
 import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "@signature-kit/engine/engine";
@@ -251,7 +264,7 @@ const program = Effect.gen(function* () {
         `
 import assert from "node:assert/strict";
 ${importProbe(entries)}
-${name === "engine" ? signingProbe : ""}`,
+${name === "engine" ? signingProbe : browserProbe}`,
       ),
     );
     yield* run("node", ["core.mjs"], consumer);

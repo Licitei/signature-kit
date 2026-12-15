@@ -75,8 +75,12 @@ const composeBytes = Effect.fn(function* (
 it("composes, mounts, signs, co-signs and validates on the default worker without exposing the document in events", async () => {
   const events: SignatureKitEvent[] = [];
   const subscribed: SignatureKitEvent[] = [];
+  const lifecycle: string[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(createWorker, { prewarmOnIdle: true }).pipe(
+    localClientLayer(createWorker, {
+      prewarmOnIdle: true,
+      onLifecycle: (event) => lifecycle.push(event.type),
+    }).pipe(
       Layer.provideMerge(
         eventsLayer({ onEvent: (event) => events.push(event), sampleRate: 1, appVersion: "1.2.3" }),
       ),
@@ -194,9 +198,10 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
     ).text,
   ).toContain("Licitação");
   expect(subscribed).toHaveLength(count);
+  expect(lifecycle).toContain("worker.ready");
+  expect(events.map((e) => e.type)).not.toContain("worker.ready");
   expect(events.map((e) => e.type)).toEqual(
     expect.arrayContaining([
-      "worker.ready",
       "a1.failed",
       "a1.opened",
       "pdf.composed",
@@ -548,7 +553,9 @@ it("navigates, searches across pages, validates and disposes a DOM viewer", asyn
   expect(container.querySelectorAll("canvas")).toHaveLength(1);
   expect(container.textContent).toContain("Anexo");
   const validation = await viewer.validate();
-  expect(viewer.getState().validation).toBe(validation);
+  const validationState = viewer.getState().validation;
+  expect(validationState.status).toBe("ready");
+  expect(validationState.status === "ready" && validationState.report).toBe(validation);
   const report = await runtime.runPromise(
     client.openDocument(await viewer.exportValidationReport({ locale: "pt-BR" })),
   );
@@ -1003,14 +1010,19 @@ it("replaces a crashed idle worker before the next request", async () => {
   const first = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
   first.addEventListener("error", (error) => error.preventDefault());
   let starts = 0;
+  const lifecycle: string[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(() => (starts++ === 0 ? first : createWorker())),
+    localClientLayer(() => (starts++ === 0 ? first : createWorker()), {
+      onLifecycle: (event) => lifecycle.push(event.type),
+    }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const id = client.instanceId;
   first.postMessage("crash");
   await expect.poll(() => client.instanceId, { timeout: 8000 }).not.toBe(id);
   expect(starts).toBe(2);
+  expect(lifecycle).toContain("worker.crashed");
+  expect(lifecycle).toContain("worker.respawned");
   const pdf = await runtime.runPromise(client.openDocument(await fixtureBytes(contractUrl)));
   expect((await runtime.runPromise(client.inspectPdf(pdf.handle))).pageCount).toBeGreaterThan(0);
   await runtime.runPromise(client.releaseDocument(pdf.handle));

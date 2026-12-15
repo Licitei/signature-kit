@@ -2,6 +2,42 @@
 
 Local document revisions and A1 signing sessions for SignatureKit 2.0. The browser client takes a factory for a dedicated module worker. The same engine runs on Node 24+ and in the worker.
 
+## Vite and the browser factory
+
+Register the plugin in your Vite configuration.
+
+```ts
+import { defineConfig } from "vite";
+import signatureKit from "@signature-kit/browser/vite";
+
+export default defineConfig({ plugins: [signatureKit()] });
+```
+
+The factory is synchronous. The first operation starts a tools worker and a signing worker. Each kit owns its workers, subscriptions and controllers.
+
+```ts
+import { createSignatureKit } from "@signature-kit/browser";
+
+const kit = createSignatureKit();
+import.meta.hot?.dispose(() => kit.dispose());
+
+async function show(file: File, element: HTMLElement) {
+  const viewer = kit.viewer.create({ source: file });
+  await viewer.open();
+  await viewer.attach(element);
+  return viewer;
+}
+```
+
+Read `viewer.getState()` synchronously and call `viewer.subscribe(listener)` to receive changes. The returned function unsubscribes. When status is `passwordRequired`, call `await viewer.unlock(password)`. A wrong password leaves the viewer available for another attempt. Validation has its own status and exposes `validation.report` when ready. Call `await viewer.detach()` to remove the page and keep the document open for another attachment. Call `await viewer.close()` when finished and `await kit.dispose()` on application shutdown.
+
+Use `kit.layer` to provide `LocalClient` to Effect programs sharing this kit. To give Effect ownership of a new kit, provide `SignatureKit.layer(options)` and access it with `yield* SignatureKit`.
+
+- `kit.thumbnails.create({ source: file, maxBytes })` opens one document per cache. Each `await cache.acquire(pageIndex, scale)` returns an image URL, dimensions and a `release()` method. Release every lease after removing its image. Active leases can temporarily exceed the encoded byte budget. Closing the cache releases the document and evicts unleased URLs.
+- `kit.placement.create({ viewport, initial })` accepts the rendered viewport and a placement such as `{ name: "Owner", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) }`. Attach it to an element covering the visible page. Pass the resulting snapshot to `toSignatureField` to get the engine field.
+- `await kit.documents.registerFonts([{ family: "Brand", weight: 400, style: "normal", bytes }])` transfers the font buffer once. Use `kit.documents.compose({ document, options: { theme: { fontFamily: "Brand" } } })` for subsequent PDFs. Inline faces override matching registrations for that request. Register faces again after a tools worker restart.
+- `kit.lifecycle.subscribe(listener)` receives local worker events regardless of sampling. `kit.telemetry.subscribe(listener)` receives sampled product events. Network delivery requires explicit configuration such as `createSignatureKit({ telemetry: { onEvent: createAnonymousPostHogSink({ apiKey, host }) } })`. The sink uses a new random ID per event and omits cookies, referrers, operation IDs and arbitrary properties.
+
 ## Managed runtime
 
 ```ts

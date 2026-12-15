@@ -86,6 +86,8 @@
       "@signature-kit/engine/wasm/parsers": ["../../packages/engine/src/wasm/parsers.ts"],
       "@signature-kit/engine/wasm/codecs": ["../../packages/engine/src/wasm/codecs.ts"],
       "@signature-kit/engine/wasm/display-list": ["../../packages/engine/src/wasm/display-list.ts"],
+      "@signature-kit/browser": ["../../packages/browser/src/index.ts"],
+      "@signature-kit/browser/vite": ["../../packages/browser/src/vite.ts"],
       "@signature-kit/browser/client": ["../../packages/browser/src/client.ts"],
       "@signature-kit/browser/canvas": ["../../packages/browser/src/canvas.ts"],
       "@signature-kit/browser/viewer": ["../../packages/browser/src/viewer.ts"],

@@ -1,5 +1,8 @@
 import { LocalError, pdfToViewer } from "@signature-kit/engine/rpc";
 import {
+  Cause,
+  Duration,
+  Redacted,
   Effect,
   Exit,
   Fiber,
@@ -17,7 +20,7 @@ import type {
   ValidationReportPdfOptions,
   PdfPageBitmap,
   PdfReadPageResult,
-  PdfRenderInput,
+  ValidationError,
   PdfViewport,
   PlacementViewport,
   ViewerRect,
@@ -25,60 +28,33 @@ import type {
 import { fitScale, workerBitmapLimits } from "./bitmap-limits.js";
 import { LocalClient } from "./client.js";
 
+import {
+  CanvasRect,
+  PdfRect,
+  createPageTransform,
+  transformRectangle,
+} from "./placement-controller.js";
+import { createControllerStore } from "./controller-store.js";
+import { paintPage } from "./page-paint.js";
 type Rectangle = readonly [number, number, number, number];
 
-const transformRectangle = (rectangle: Rectangle, matrix: DOMMatrixReadOnly): Rectangle => {
-  const [x0, y0, x1, y1] = rectangle;
-  const corners = [
-    matrix.transformPoint({ x: x0, y: y0 }),
-    matrix.transformPoint({ x: x0, y: y1 }),
-    matrix.transformPoint({ x: x1, y: y0 }),
-    matrix.transformPoint({ x: x1, y: y1 }),
-  ];
-  const x = corners.map((point) => point.x);
-  const y = corners.map((point) => point.y);
-  return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)];
-};
+export { paintPage };
+export {
+  CanvasRect,
+  PdfRect,
+  VisibleRect,
+  createPageTransform,
+  createPlacementController,
+  toSignatureField,
+  type Placement,
+} from "./placement-controller.js";
+export { createThumbnailCache } from "./thumbnails.js";
 
 export const pdfToCanvasRect = (viewport: PdfViewport, rectangle: Rectangle): Rectangle =>
-  transformRectangle(rectangle, new DOMMatrixReadOnly([...viewport.transform]));
+  createPageTransform(viewport).pdfToCanvas(PdfRect(rectangle));
 
 export const canvasToPdfRect = (viewport: PdfViewport, rectangle: Rectangle): Rectangle =>
-  transformRectangle(rectangle, new DOMMatrixReadOnly([...viewport.transform]).inverse());
-
-export const paintPage = (
-  canvas: HTMLCanvasElement | OffscreenCanvas,
-  input: PdfRenderInput,
-): Effect.Effect<Omit<PdfPageBitmap, "bitmap">, LocalError, LocalClient> =>
-  LocalClient.use((client) =>
-    Effect.suspend(() => {
-      const id = Symbol();
-      paintings.set(canvas, id);
-      return Effect.acquireUseRelease(
-        client.renderPage(input),
-        ({ bitmap, ...viewport }) =>
-          paintings.get(canvas) !== id
-            ? Effect.interrupt
-            : Effect.try({
-                try: () => {
-                  const context = canvas.getContext("2d", { alpha: false });
-                  if (context === null) return null;
-                  canvas.width = viewport.width;
-                  canvas.height = viewport.height;
-                  context.drawImage(bitmap, 0, 0);
-                  return viewport;
-                },
-                catch: () => new LocalError({ code: "canvasUnavailable" }),
-              }).pipe(
-                Effect.filterOrFail(
-                  (viewport) => viewport !== null,
-                  () => new LocalError({ code: "canvasUnavailable" }),
-                ),
-              ),
-        ({ bitmap }) => Effect.sync(() => bitmap.close()),
-      );
-    }),
-  );
+  createPageTransform(viewport).canvasToPdf(CanvasRect(rectangle));
 
 type Page = PdfReadPageResult;
 
@@ -386,8 +362,14 @@ const PageRenderOptionsSchema = Schema.Struct({
   signal: Schema.optional(Schema.instanceOf(AbortSignal)),
 });
 export type PageRenderOptions = typeof PageRenderOptionsSchema.Type;
-type ViewerRuntime = Pick<ManagedRuntime.ManagedRuntime<LocalClient, LocalError>, "runPromise">;
-type PageSource = { readonly runtime: ViewerRuntime; readonly revision: RevisionRef };
+type ViewerRuntime = Pick<
+  ManagedRuntime.ManagedRuntime<LocalClient, LocalError>,
+  "runPromise" | "contextEffect"
+>;
+type PageSource = {
+  readonly runtime: Pick<ViewerRuntime, "runPromise">;
+  readonly revision: RevisionRef;
+};
 export type MountedPage = {
   readonly diagnostics: PdfPageBitmap["diagnostics"];
   readonly viewport: PdfViewport;
@@ -404,28 +386,26 @@ const MountPageOptionsSchema = Schema.Struct({
   ),
 });
 export type MountPageOptions = typeof MountPageOptionsSchema.Type;
-const paintings = new WeakMap<HTMLCanvasElement | OffscreenCanvas, symbol>();
+const pending = new WeakMap<HTMLElement, symbol>();
+const mounts = new WeakMap<HTMLElement, { root: HTMLElement; remove: () => void }>();
+const defaultRatio = () =>
+  typeof window === "undefined" ? 1 : Math.min(window.devicePixelRatio || 1, 2);
 
-const pending = new WeakMap<HTMLElement, AbortController>();
-const mounts = new WeakMap<HTMLElement, { root: HTMLElement; controller: AbortController }>();
-
-export const mountPage = async (
+const mount = Effect.fn(function* (
   container: HTMLElement,
-  { runtime, revision: { handle } }: PageSource,
-  options: MountPageOptions = {},
-): Promise<MountedPage> => {
+  { handle }: RevisionRef,
+  options: MountPageOptions,
+) {
   const {
     pageIndex = 0,
     zoom = options.scale ?? 1,
-    devicePixelRatio = 1,
+    devicePixelRatio = defaultRatio(),
     rotation,
     signal,
     onPage = () => undefined,
   } = options;
-  signal?.throwIfAborted();
-  pending.get(container)?.abort();
-  const controller = new AbortController();
-  pending.set(container, controller);
+  const token = Symbol();
+  pending.set(container, token);
   const root = container.ownerDocument.createElement("div");
   const canvas = container.ownerDocument.createElement("canvas");
   const highlights = container.ownerDocument.createElement("div");
@@ -433,29 +413,18 @@ export const mountPage = async (
   root.style.overflow = "hidden";
   canvas.style.display = "block";
   root.append(canvas, highlights);
-  const abort = () => controller.abort(signal?.reason);
-  const close = () => {
-    controller.abort();
-    return Promise.resolve();
+  const remove = () => {
+    signal?.removeEventListener("abort", remove);
+    if (pending.get(container) === token) pending.delete(container);
+    if (mounts.get(container)?.root === root) mounts.delete(container);
+    root.remove();
+    canvas.width = canvas.height = 0;
   };
-  controller.signal.addEventListener(
-    "abort",
-    () => {
-      signal?.removeEventListener("abort", abort);
-      if (pending.get(container) === controller) pending.delete(container);
-      if (mounts.get(container)?.controller === controller) mounts.delete(container);
-      root.remove();
-      canvas.width = canvas.height = 0;
-    },
-    { once: true },
-  );
-  signal?.addEventListener("abort", abort, { once: true });
-  const paint = async (): Promise<MountedPage> => {
-    const page = await runtime.runPromise(
-      LocalClient.use((client) => client.readPage({ handle, pageIndex })),
-      { signal: controller.signal },
-    );
-    controller.signal.throwIfAborted();
+  const close = async () => {
+    remove();
+  };
+  const paint = Effect.gen(function* () {
+    const page = yield* LocalClient.use((client) => client.readPage({ handle, pageIndex }));
     const geometry = pageGeometry(page, { zoom });
     const cssScale = zoom * (geometry.userUnit ?? 1);
     const scale = fitScale(
@@ -466,11 +435,15 @@ export const mountPage = async (
       },
       workerBitmapLimits,
     );
-    const viewport = await runtime.runPromise(
-      paintPage(canvas, { handle, pageIndex, scale, rotation, priority: "thumbnail" }),
-      { signal: controller.signal },
-    );
-    controller.signal.throwIfAborted();
+    const viewport = yield* paintPage(canvas, {
+      handle,
+      pageIndex,
+      scale,
+      rotation,
+      priority: "visible",
+    });
+    if (pending.get(container) !== token || signal?.aborted === true)
+      return yield* Effect.interrupt;
     const bounds = pdfToViewer(
       { ...geometry, rotate: viewport.rotation ?? geometry.rotate },
       { zoom },
@@ -479,9 +452,7 @@ export const mountPage = async (
     const placement = {
       zoom,
       rotation: viewport.rotation,
-      matrix: new DOMMatrixReadOnly()
-        .scale(bounds.width / viewport.width, bounds.height / viewport.height)
-        .multiply(new DOMMatrixReadOnly([...viewport.transform])),
+      matrix: createPageTransform(viewport, bounds).matrix,
     };
     canvas.style.width = root.style.width = bounds.width + "px";
     canvas.style.height = root.style.height = bounds.height + "px";
@@ -490,26 +461,31 @@ export const mountPage = async (
     if (previous?.root.parentNode === container) previous.root.replaceWith(root);
     else container.append(root);
     pending.delete(container);
-    mounts.set(container, { root, controller });
-    previous?.controller.abort();
+    mounts.set(container, { root, remove });
+    previous?.remove();
+    signal?.addEventListener("abort", remove, { once: true });
     return {
       viewport,
       diagnostics: viewport.diagnostics,
       search: (query, searchOptions) => {
-        controller.signal.throwIfAborted();
+        if (mounts.get(container)?.root !== root) return [];
         const matches = findPageMatches(page, placement, query, searchOptions);
         highlights.replaceChildren(highlightLayer(matches, searchOptions?.activeIndex));
         return matches;
       },
       close,
       [Symbol.asyncDispose]: close,
-    };
-  };
-  return paint().catch((error: unknown) => {
-    controller.abort();
-    return Promise.reject(error);
+    } satisfies MountedPage;
   });
-};
+  return yield* paint.pipe(Effect.onError(() => Effect.sync(remove)));
+});
+
+export const mountPage = (
+  container: HTMLElement,
+  { runtime, revision }: PageSource,
+  options: MountPageOptions = {},
+): Promise<MountedPage> =>
+  runtime.runPromise(mount(container, revision, options), { signal: options.signal });
 
 type Rotation = NonNullable<PageRenderOptions["rotation"]>;
 
@@ -526,26 +502,35 @@ export type ViewerState = {
   readonly query: string;
   readonly matches: ReadonlyArray<ViewerMatch>;
   readonly activeMatchIndex: number;
-  readonly validation?: ValidationReport;
+  readonly status: "idle" | "loading" | "ready" | "passwordRequired" | "error";
+  readonly error: LocalError | null;
+  readonly viewport: PdfViewport | null;
+  readonly validation:
+    | { readonly status: "idle" | "loading" }
+    | { readonly status: "ready"; readonly report: ValidationReport }
+    | { readonly status: "error"; readonly error: LocalError | ValidationError };
 };
 
-export const createViewerController = ({
-  container,
-  revision,
-  runtime,
-  initialPage = 0,
-  zoom = 1,
-  devicePixelRatio = 1,
-  rotation = 0,
-}: PageSource & {
-  readonly container: HTMLElement;
+export type ViewerSettings = {
+  readonly container?: HTMLElement;
   readonly initialPage?: number;
   readonly zoom?: number;
   readonly devicePixelRatio?: number;
   readonly rotation?: Rotation;
-}) => {
-  const listeners = new Set<(state: ViewerState) => void>();
-  let state: ViewerState = {
+} & ({ readonly revision: RevisionRef } | { readonly source: Uint8Array | Blob });
+
+export const createViewerController = (
+  settings: ViewerSettings & { readonly runtime: ViewerRuntime },
+) => {
+  const {
+    runtime,
+    initialPage = 0,
+    zoom = 1,
+    devicePixelRatio = defaultRatio(),
+    rotation = 0,
+  } = settings;
+  let container = settings.container;
+  const store = createControllerStore<ViewerState>({
     mounted: false,
     rendering: false,
     diagnostics: null,
@@ -557,117 +542,149 @@ export const createViewerController = ({
     query: "",
     matches: [],
     activeMatchIndex: -1,
-  };
+    status: "idle",
+    error: null,
+    viewport: null,
+    validation: { status: "idle" },
+  });
+  const tasks = store.runtime;
+  const handle = () => tasks.runSync(FiberHandle.make().pipe(Scope.provide(tasks.scope)));
+  const paints = handle();
+  const searches = handle();
+  const validations = handle();
+  const withClient = <A, E>(work: Effect.Effect<A, E, LocalClient>) =>
+    Effect.flatMap(runtime.contextEffect, (context) => Effect.provideContext(work, context));
+  const latest = <A, E>(handle: FiberHandle.FiberHandle, work: Effect.Effect<A, E>) =>
+    tasks.runPromise(
+      FiberHandle.run(handle, work).pipe(
+        Effect.flatMap(Fiber.await),
+        Effect.flatMap((exit) =>
+          Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+            ? Effect.succeed(undefined)
+            : exit,
+        ),
+      ),
+    );
+  const owned = (work: Effect.Effect<RevisionRef, LocalError>) =>
+    Effect.acquireRelease(work, ({ handle }) =>
+      LocalClient.use((client) => client.releaseDocument(handle)).pipe(Effect.orDie),
+    ).pipe(Scope.provide(tasks.scope));
+  const original = tasks.runSync(
+    Effect.cachedWithTTL(
+      "revision" in settings
+        ? Effect.succeed(settings.revision)
+        : LocalClient.use((client) =>
+            owned(client.openDocument(settings.source, { transfer: false })),
+          ),
+      (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    ),
+  );
+  let unlocked: RevisionRef | undefined;
+  const current = Effect.suspend(() =>
+    unlocked === undefined ? original : Effect.succeed(unlocked),
+  );
+  const { getState } = store;
+  const update = (change: Partial<ViewerState>) => store.set({ ...getState(), ...change });
   let page: MountedPage | undefined;
   type View = Pick<ViewerState, "pageIndex" | "zoom" | "rotation">;
-  let painting: { controller: AbortController; target: View } | undefined;
-  const searchScope = Scope.makeUnsafe();
-  let searches: Promise<FiberHandle.FiberHandle<void, LocalError>> | undefined;
-  let searchGeneration = 0;
-  const cancelSearch = () => {
-    searchGeneration++;
-    if (searches !== undefined)
-      void searches.then((handle) => runtime.runPromise(FiberHandle.clear(handle)));
-  };
-  let validating: AbortController | undefined;
+  let painting: View | undefined;
   let searchOptions: SearchOptions = {};
-  const update = (change: Partial<ViewerState>) => {
-    state = { ...state, ...change };
-    for (const listener of listeners) listener(state);
-  };
-  const highlight = (pageIndex = state.pageIndex) => {
-    const active = state.matches[state.activeMatchIndex];
-    page?.search(state.query, {
+  const highlight = (pageIndex = getState().pageIndex) => {
+    const active = getState().matches[getState().activeMatchIndex];
+    page?.search(getState().query, {
       ...searchOptions,
       activeIndex: active?.pageIndex === pageIndex ? active.index : undefined,
     });
   };
-  const render = async (change: Partial<View>) => {
-    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
-    const { pageIndex, zoom, rotation } = painting?.target ?? state;
+  const render = async (change: Partial<View>, password?: Redacted.Redacted<string>) => {
+    if (getState().closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    const { pageIndex, zoom, rotation } = painting ?? getState();
     const target = { pageIndex, zoom, rotation, ...change };
     if (
       !Number.isInteger(target.pageIndex) ||
       target.pageIndex < 0 ||
-      (state.pageCount > 0 && target.pageIndex >= state.pageCount)
+      (getState().pageCount > 0 && target.pageIndex >= getState().pageCount)
     )
       return Promise.reject(new LocalError({ code: "invalidPageIndex" }));
-    if (
-      !(
-        Number.isFinite(target.zoom) &&
-        target.zoom > 0 &&
-        Number.isFinite(devicePixelRatio) &&
-        devicePixelRatio > 0
-      )
-    )
+    if (![target.zoom, devicePixelRatio].every((n) => Number.isFinite(n) && n > 0))
       return Promise.reject(
         new RangeError("Zoom and device pixel ratio must be finite and positive"),
       );
-    painting?.controller.abort();
-    const controller = new AbortController();
-    painting = { controller, target };
-    const { signal } = controller;
-    update({ rendering: true });
-    const paint = async () => {
+    painting = target;
+    const host = container;
+    update({
+      rendering: true,
+      status: "loading",
+      error: null,
+      ...(page === undefined ? { mounted: false, diagnostics: null, viewport: null } : {}),
+    });
+    const paint = Effect.gen(function* () {
+      const client = yield* LocalClient;
+      if (password !== undefined && unlocked === undefined) {
+        unlocked = yield* owned(client.decryptPdf(yield* original, password));
+      }
+      const revision = yield* current;
       const count =
-        state.pageCount > 0
-          ? state.pageCount
-          : (
-              await runtime.runPromise(
-                LocalClient.use((client) => client.inspectPdf(revision.handle)),
-                { signal },
-              )
-            ).pageCount;
-      signal.throwIfAborted();
-      if (target.pageIndex >= count)
-        return Promise.reject(new LocalError({ code: "invalidPageIndex" }));
-      const mounted = await mountPage(
-        container,
-        { revision, runtime },
-        {
-          pageIndex: target.pageIndex,
-          zoom: target.zoom,
-          rotation: target.rotation,
-          devicePixelRatio,
-          signal,
-          onPage: (pageIndex) => {
-            if (pageIndex < count) void goToPage(pageIndex);
-          },
-        },
-      );
-      signal.throwIfAborted();
+        getState().pageCount > 0
+          ? getState().pageCount
+          : (yield* client.inspectPdf(revision.handle)).pageCount;
+      if (target.pageIndex >= count) return yield* new LocalError({ code: "invalidPageIndex" });
+      const mounted =
+        host === undefined
+          ? undefined
+          : yield* mount(host, revision, {
+              ...target,
+              devicePixelRatio,
+              onPage: (pageIndex) => {
+                if (pageIndex < count) void goToPage(pageIndex);
+              },
+            });
       page = mounted;
       painting = undefined;
       highlight(target.pageIndex);
       update({
         ...target,
         pageCount: count,
-        mounted: true,
+        mounted: mounted !== undefined,
         rendering: false,
-        diagnostics: mounted.diagnostics,
+        status: "ready",
+        error: null,
+        diagnostics: mounted?.diagnostics ?? null,
+        viewport: mounted?.viewport ?? null,
       });
-    };
-    await paint().catch((error: unknown) => {
-      if (signal.aborted) return;
-      painting = undefined;
-      update({ rendering: false });
-      return Promise.reject(error);
     });
+    await latest(
+      paints,
+      withClient(paint).pipe(
+        Effect.catch((error) => {
+          painting = undefined;
+          const locked =
+            error.pdfCode === "pdfCore.ENCRYPTED_PDF" ||
+            error.code === "pdfPasswordRequired" ||
+            error.code === "pdfWrongPassword";
+          update({ status: locked ? "passwordRequired" : "error", rendering: false, error });
+          return locked && password === undefined ? Effect.void : Effect.fail(error);
+        }),
+      ),
+    );
   };
   const goToPage = (pageIndex: number) => render({ pageIndex });
   const select = async (index: number) => {
-    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
-    if (state.matches.length === 0) return;
-    const activeMatchIndex = (index + state.matches.length) % state.matches.length;
-    const match = state.matches[activeMatchIndex];
+    if (getState().closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    if (getState().matches.length === 0) return;
+    const activeMatchIndex = (index + getState().matches.length) % getState().matches.length;
+    const match = getState().matches[activeMatchIndex];
     if (match === undefined) return;
     update({ activeMatchIndex });
-    if (match.pageIndex !== state.pageIndex || page === undefined || state.rendering)
+    if (match.pageIndex !== getState().pageIndex || page === undefined || getState().rendering)
       await goToPage(match.pageIndex);
     else highlight();
-    if (state.matches[state.activeMatchIndex] !== match || state.pageIndex !== match.pageIndex)
+    if (
+      getState().matches[getState().activeMatchIndex] !== match ||
+      getState().pageIndex !== match.pageIndex
+    )
       return;
-    const active = container.querySelector(".sk-search-highlight-active");
+    const active = container?.querySelector(".sk-search-highlight-active");
     active?.scrollIntoView({
       block: "center",
       inline: "nearest",
@@ -675,8 +692,8 @@ export const createViewerController = ({
     });
   };
   const clearSearch = () => {
-    cancelSearch();
-    if (state.closed) return;
+    if (getState().closed) return;
+    void tasks.runPromise(FiberHandle.clear(searches));
     update({ query: "", matches: [], activeMatchIndex: -1 });
     highlight();
   };
@@ -684,84 +701,133 @@ export const createViewerController = ({
     input: string,
     options: SearchOptions = {},
   ): Promise<ReadonlyArray<ViewerMatch>> => {
-    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    if (getState().closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
     clearSearch();
     const query = input.trim();
     if (query.length === 0) return [];
-    const generation = searchGeneration;
-    const handle = await (searches ??= runtime.runPromise(
-      FiberHandle.make<void, LocalError>().pipe(Scope.provide(searchScope)),
-    ));
-    if (generation !== searchGeneration) return [];
     const matches: ViewerMatch[] = [];
-    let pageCount = state.pageCount;
-    const scan = LocalClient.use((client) =>
-      client
-        .findText({
-          handle: revision.handle,
-          query,
-          caseInsensitive: options.caseInsensitive ?? true,
-          accentInsensitive: options.accentInsensitive ?? true,
-        })
-        .pipe(
-          Stream.runForEach((page) =>
-            Effect.sync(() => {
-              pageCount = page.pageCount;
-              for (const [index, text] of page.matches.entries())
-                matches.push({ pageIndex: page.pageIndex, index, text });
-            }),
+    let pageCount = getState().pageCount;
+    const scan = Effect.flatMap(current, (revision) =>
+      LocalClient.use((client) =>
+        client
+          .findText({
+            handle: revision.handle,
+            query,
+            caseInsensitive: options.caseInsensitive ?? true,
+            accentInsensitive: options.accentInsensitive ?? true,
+          })
+          .pipe(
+            Stream.runForEach((page) =>
+              Effect.sync(() => {
+                pageCount = page.pageCount;
+                for (const [index, text] of page.matches.entries())
+                  matches.push({ pageIndex: page.pageIndex, index, text });
+              }),
+            ),
           ),
-        ),
+      ),
     );
-    const result = await runtime.runPromise(
-      FiberHandle.run(handle, scan).pipe(Effect.flatMap(Fiber.await)),
+    const found = await latest(
+      searches,
+      withClient(scan).pipe(
+        Effect.map(() => {
+          searchOptions = options;
+          update({ query, matches, pageCount });
+          return matches;
+        }),
+      ),
     );
-    if (generation !== searchGeneration) return [];
-    if (Exit.isFailure(result)) return runtime.runPromise(Effect.failCause(result.cause));
-    searchOptions = options;
-    update({ query, matches, pageCount });
+    if (found === undefined || getState().matches !== found) return [];
     await select(options.activeIndex ?? 0);
     return matches;
   };
-  const validate = async (options: ValidationOptions = { mode: "offline" }) => {
-    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
-    validating?.abort();
-    const controller = new AbortController();
-    validating = controller;
-    const validation = await runtime.runPromise(
-      LocalClient.use((client) => client.validatePdf(revision, options)),
-      { signal: controller.signal },
+  const validate = async (
+    options: ValidationOptions = { mode: "offline" },
+  ): Promise<ValidationReport> => {
+    if (getState().closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    update({ validation: { status: "loading" } });
+    const validation = await latest(
+      validations,
+      withClient(
+        Effect.flatMap(current, (revision) =>
+          LocalClient.use((client) => client.validatePdf(revision, options)),
+        ),
+      ).pipe(
+        Effect.tap((report) =>
+          Effect.sync(() => update({ validation: { status: "ready", report } })),
+        ),
+        Effect.tapError((error) =>
+          Effect.sync(() => update({ validation: { status: "error", error } })),
+        ),
+      ),
     );
-    controller.signal.throwIfAborted();
-    update({ validation });
+    if (validation === undefined)
+      return Promise.reject(new DOMException("Validation interrupted", "AbortError"));
     return validation;
   };
   const exportValidationReport = async (
     options: ValidationReportPdfOptions = { locale: "pt-BR" },
   ) => {
-    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
-    const report = state.validation ?? (await validate());
+    if (getState().closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    const validation = getState().validation;
+    const report = validation.status === "ready" ? validation.report : await validate();
     return runtime.runPromise(
       LocalClient.use((client) => client.validationReportPdf(report, options)),
     );
   };
   const release = async (closed: boolean) => {
-    if (state.closed) return;
-    painting?.controller.abort();
-    cancelSearch();
-    validating?.abort();
+    if (getState().closed) return;
     painting = undefined;
-    const closing = page?.close();
+    const clearing = tasks.runPromise(
+      Effect.forEach([paints, searches, validations], FiberHandle.clear, {
+        concurrency: "unbounded",
+        discard: true,
+      }),
+    );
+    const removing = page?.close();
     page = undefined;
-    update({ mounted: false, rendering: false, diagnostics: null, closed });
-    await closing;
-    if (closed) {
-      listeners.clear();
-      if (searches !== undefined) await runtime.runPromise(Scope.close(searchScope, Exit.void));
-    }
+    const { validation, status, pageCount } = getState();
+    update({
+      mounted: false,
+      rendering: false,
+      diagnostics: null,
+      viewport: null,
+      closed,
+      status: closed
+        ? "idle"
+        : status === "loading"
+          ? pageCount === 0
+            ? "idle"
+            : "ready"
+          : status,
+      validation: validation.status === "loading" ? { status: "idle" } : validation,
+    });
+    await Promise.all([removing, clearing]);
+    if (closed) await store.close();
   };
-  const close = () => release(true);
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    container = undefined;
+    return (closing ??= release(true));
+  };
+  const detach = () => {
+    container = undefined;
+    return release(false);
+  };
   return {
+    open: () => render({}),
+    unlock: (password: string | Redacted.Redacted<string>) =>
+      render({}, typeof password === "string" ? Redacted.make(password) : password),
+    attach: (element: HTMLElement) => {
+      if (getState().closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+      if (container !== element) {
+        void page?.close();
+        page = undefined;
+        container = element;
+      }
+      return render({});
+    },
+    detach,
     mount: () => render({}),
     unmount: () => release(false),
     close,
@@ -770,26 +836,23 @@ export const createViewerController = ({
     nextPage: () =>
       goToPage(
         Math.min(
-          (painting?.target.pageIndex ?? state.pageIndex) + 1,
-          Math.max(0, state.pageCount - 1),
+          (painting?.pageIndex ?? getState().pageIndex) + 1,
+          Math.max(0, getState().pageCount - 1),
         ),
       ),
-    prevPage: () => goToPage(Math.max(0, (painting?.target.pageIndex ?? state.pageIndex) - 1)),
+    prevPage: () => goToPage(Math.max(0, (painting?.pageIndex ?? getState().pageIndex) - 1)),
     setZoom: (zoom: number) => render({ zoom }),
     setRotation: (rotation: Rotation) => render({ rotation }),
     search,
     clearSearch,
-    nextMatch: () => select(state.activeMatchIndex + 1),
-    prevMatch: () => select(state.activeMatchIndex - 1),
+    nextMatch: () => select(getState().activeMatchIndex + 1),
+    prevMatch: () => select(getState().activeMatchIndex - 1),
     validate,
     exportValidationReport,
-    getState: () => state,
-    subscribe: (listener: (snapshot: ViewerState) => void) => {
-      if (!state.closed) listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    getState,
+    changes: store.changes,
+    subscribe: (listener: (state: ViewerState) => void) =>
+      getState().closed ? () => {} : store.subscribe(listener),
   };
 };
 
@@ -811,45 +874,29 @@ export const paintThumbnail = Effect.fn(function* (
 }, Effect.scoped);
 
 export const openViewer = async ({
-  runtime,
-  source,
   signal,
   onStateChange,
   ...options
-}: Omit<Parameters<typeof createViewerController>[0], "revision"> & {
-  readonly source: Uint8Array | Blob;
+}: Parameters<typeof createViewerController>[0] & {
   readonly signal?: AbortSignal;
   readonly onStateChange?: (state: ViewerState) => void;
 }) => {
-  signal?.throwIfAborted();
-  const revision = await runtime.runPromise(
-    LocalClient.use((client) => client.openDocument(source, { transfer: false })),
-  );
-  const viewer = createViewerController({ ...options, runtime, revision });
-  let closing: Promise<void> | undefined;
-  const release = async () => {
+  const viewer = createViewerController(options);
+  if (onStateChange !== undefined) viewer.subscribe(onStateChange);
+  const close = () => {
     signal?.removeEventListener("abort", abort);
-    await runtime.runPromise(
-      Effect.promise(viewer.close).pipe(
-        Effect.ensuring(
-          LocalClient.use((client) => client.releaseDocument(revision.handle)).pipe(Effect.orDie),
-        ),
-      ),
-    );
+    return viewer.close();
   };
-  const close = () => (closing ??= release());
   const abort = () => {
     void close();
   };
   signal?.addEventListener("abort", abort, { once: true });
-  const mount = async () => {
-    signal?.throwIfAborted();
-    if (onStateChange !== undefined) viewer.subscribe(onStateChange);
-    await viewer.mount();
-    signal?.throwIfAborted();
+  const open = async () => {
+    if (signal?.aborted !== true) await viewer.open();
+    if (signal?.aborted === true) return Promise.reject(signal.reason);
     return { ...viewer, close, [Symbol.asyncDispose]: close };
   };
-  return mount().catch(async (error: unknown) => {
+  return open().catch(async (error: unknown) => {
     await close();
     return Promise.reject(error);
   });
