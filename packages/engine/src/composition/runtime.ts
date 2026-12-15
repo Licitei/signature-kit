@@ -3,7 +3,7 @@ import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { ComposeError, composeLimits } from "./config.js";
 import type { ComposeErrorCode } from "./config.js";
-import { inputDataView, inputLength, inputView } from "../wasm/input.js";
+import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { wasmInstanceRef, withWasmInstance } from "../wasm/instance.js";
 import { encodeComposition } from "./encode.js";
 import type { ComposeDocument, ComposeFont, ComposeOptions } from "./schemas.js";

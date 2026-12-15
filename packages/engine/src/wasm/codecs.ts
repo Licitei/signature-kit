@@ -20,7 +20,7 @@ import type { HashAlgorithm, Pkcs12Result } from "../crypto/config.js";
 import { RevocationError, RevocationReason } from "../validation/config.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 import { isBrowserMainThread } from "../main-thread.js";
-import { inputDataView, inputLength, inputView } from "./input.js";
+import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { wasmInstanceRef, withWasmInstance } from "./instance.js";
 
 const HEADER_LEN = 8;

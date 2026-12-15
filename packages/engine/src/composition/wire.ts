@@ -1,4 +1,4 @@
-import { inputLength, inputView } from "../wasm/input.js";
+import { inputLength, inputView } from "../byte-input.js";
 import { composeLimits } from "./config.js";
 
 const utf8 = new TextEncoder();

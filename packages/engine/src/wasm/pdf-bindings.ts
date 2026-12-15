@@ -1,4 +1,4 @@
-import { byteParts, inputLength, inputView } from "./input.js";
+import { byteParts, inputLength, inputView } from "../byte-input.js";
 import type { zipCreateRequest, ZipCreateInputEntry } from "./zip.js";
 import { Effect, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";

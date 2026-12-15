@@ -1,4 +1,4 @@
-import { byteParts, inputLength } from "./input.js";
+import { byteParts, inputLength } from "../byte-input.js";
 import { decodeZipCreate, decodeZipExtract, zipCreateRequest, zipExtractRequest } from "./zip.js";
 import type { ZipCreateInputEntry } from "./zip.js";
 import {

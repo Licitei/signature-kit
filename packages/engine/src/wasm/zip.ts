@@ -8,7 +8,7 @@ import {
 import type { ZipLimits, ZipCreateOptions, ZipCompressionMode } from "./config.js";
 import { ZipCreateDataEntry } from "../contracts/zip.js";
 import type { ZipCreateEntry, ZipCreateInputEntry } from "../contracts/zip.js";
-import { byteParts, inputDataView, inputLength, inputView } from "./input.js";
+import { byteParts, inputDataView, inputLength, inputView } from "../byte-input.js";
 import { writeU64 } from "./integers.js";
 import { PayloadReader } from "./signing-payload.js";
 

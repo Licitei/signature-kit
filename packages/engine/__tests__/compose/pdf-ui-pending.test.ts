@@ -2,7 +2,7 @@
 import { expect, it } from "@effect/vitest";
 import { Context, Effect, Fiber, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { Component, Query } from "effect/ui";
+import { Component, Query, Renderer } from "effect/ui";
 import { component, renderDocument } from "../../dist/pdf-ui.js";
 
 class Letterhead extends Context.Service<Letterhead, { readonly name: string }>()(
@@ -21,6 +21,17 @@ const signers = (names: Readonly<Record<string, string>>) =>
     const name = names[id];
     return name === undefined ? Effect.never : Effect.succeed({ name });
   });
+
+class Lookup extends Query.Service<Lookup>()("test/Lookup", {
+  args: { id: Schema.String },
+  success: Schema.Struct({ name: Schema.String }),
+  error: Schema.String,
+  staleTime: "30 seconds",
+}) {}
+
+const lookups = Lookup.toLayer(({ id }) =>
+  id === "1" ? Effect.succeed({ name: "Maria Souza" }) : Effect.fail("no data"),
+);
 
 const Empty = Schema.Struct({});
 const Line = component({ name: "Line", props: Empty, model: Empty, message: Schema.Never }).make({
@@ -95,6 +106,48 @@ const SignerList = (ids: ReadonlyArray<string>) =>
         ),
   });
 
+const SingleLookup = component({
+  name: "Lookup",
+  props: Empty,
+  model: Empty,
+  message: Schema.Never,
+  queries: { signer: { query: Lookup, args: () => ({ id: "missing" }) } },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    h
+      .page()
+      .children(
+        h
+          .text()
+          .children(h.queries.signer._tag === "Success" ? h.queries.signer.value.name : "LOADING"),
+      ),
+});
+
+const LookupList = component({
+  name: "LookupList",
+  props: Empty,
+  model: Empty,
+  message: Schema.Never,
+  queries: { signers: { queryMany: Lookup, args: () => [{ id: "1" }, { id: "2" }] } },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    h
+      .page()
+      .children(
+        h
+          .text()
+          .children(
+            `List: ${h.queries.signers
+              .map(({ result }) => (result._tag === "Success" ? result.value.name : "LOADING"))
+              .join(", ")}`,
+          ),
+      ),
+});
+
 const afterBudget = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const fiber = yield* Effect.forkChild(Effect.flip(effect));
@@ -153,5 +206,42 @@ it.effect("rejects partially settled queries, including under redacted state", (
     expect(
       yield* afterBudget(renderDocument(SecretSigner, {}).pipe(Effect.provide(signers({})))),
     ).toMatchObject({ code: "invalidDocument" });
+  }),
+);
+
+it.effect("pins the effect/ui query state shape read for failed queries", () =>
+  Effect.gen(function* () {
+    const rendered = yield* Renderer.prerender(LookupList, {}, { elements: ["pdf"] }).pipe(
+      Effect.provide(lookups),
+    );
+    expect(rendered.failures).toEqual([]);
+    expect(rendered.state["~query"]).toEqual({
+      "test/Lookup": [
+        [expect.any(String), 0, { name: "Maria Souza" }, expect.any(Number)],
+        [expect.any(String), 1, ["no data"], expect.any(Number)],
+      ],
+    });
+  }),
+);
+
+it.effect("rejects a query that failed with a typed error", () =>
+  Effect.gen(function* () {
+    expect(
+      yield* Effect.flip(renderDocument(SingleLookup, {}).pipe(Effect.provide(lookups))),
+    ).toMatchObject({
+      code: "invalidDocument",
+      reason: expect.stringContaining("query failed at test/Lookup"),
+    });
+  }),
+);
+
+it.effect("rejects a query list with a failed entry", () =>
+  Effect.gen(function* () {
+    expect(
+      yield* Effect.flip(renderDocument(LookupList, {}).pipe(Effect.provide(lookups))),
+    ).toMatchObject({
+      code: "invalidDocument",
+      reason: expect.stringContaining("query failed at test/Lookup"),
+    });
   }),
 );

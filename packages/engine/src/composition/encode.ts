@@ -30,7 +30,7 @@ import { textOn } from "./colors.js";
 import { readImageDimensions } from "./images.js";
 import { drawing, segments } from "./vector.js";
 import { color, noColor, Wire } from "./wire.js";
-import { inputLength } from "../wasm/input.js";
+import { inputLength } from "../byte-input.js";
 
 type Scales = {
   readonly space: ReturnType<typeof resolveSpaceScale>;

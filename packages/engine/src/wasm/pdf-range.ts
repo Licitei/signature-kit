@@ -1,4 +1,4 @@
-import { inputLength, inputView } from "./input.js";
+import { inputLength, inputView } from "../byte-input.js";
 import { Effect } from "effect";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 export type PdfCoreRangeSource = {

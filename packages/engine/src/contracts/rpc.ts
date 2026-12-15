@@ -409,7 +409,7 @@ export const ComposeRpcs = RpcGroup.make(
       options: workerPayload(WorkerPrepareOptionsSchema),
       facts: StampFactsSchema,
     },
-    success: PdfPrepareOptionsSchema,
+    success: workerPayload(PdfPrepareOptionsSchema),
     error: LocalError,
   }),
 );

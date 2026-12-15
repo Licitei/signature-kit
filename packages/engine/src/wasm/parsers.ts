@@ -57,7 +57,7 @@ import {
   wasmInstanceRef,
   withWasmInstance,
 } from "./instance.js";
-import { inputDataView, inputLength, inputView } from "./input.js";
+import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { maxUint32 } from "./integers.js";
 import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
