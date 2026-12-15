@@ -204,6 +204,22 @@ export const batchRuntimeLayer = (
         const items = new Map<string, BatchItem>(
           input.documents.map(({ itemId }) => [itemId, { itemId, state: "pending" }]),
         );
+        let signedCount = 0;
+        let failedCount = 0;
+        let cancelledCount = 0;
+        const setItem = (item: BatchItem) => {
+          const previous = items.get(item.itemId);
+          if (previous !== undefined) {
+            if (previous.state === "signed") signedCount--;
+            else if (previous.state === "failed" || previous.state === "needsAttention")
+              failedCount--;
+            else if (previous.state === "cancelled") cancelledCount--;
+          }
+          if (item.state === "signed") signedCount++;
+          else if (item.state === "failed" || item.state === "needsAttention") failedCount++;
+          else if (item.state === "cancelled") cancelledCount++;
+          items.set(item.itemId, item);
+        };
         const owner = Symbol();
         const sources = new Map<string, Source>();
         const outputs = new Map<string, RevisionRef>();
@@ -230,24 +246,14 @@ export const batchRuntimeLayer = (
         const releaseWork = (working: number) =>
           Ref.update(usage, (current) => ({ ...current, inFlight: current.inFlight - working }));
         const progress = Ref.get(usage).pipe(
-          Effect.map(({ retained, peak }): BatchSnapshot["progress"] => {
-            let signed = 0;
-            let failed = 0;
-            let cancelled = 0;
-            for (const item of items.values()) {
-              if (item.state === "signed") signed++;
-              if (item.state === "failed" || item.state === "needsAttention") failed++;
-              if (item.state === "cancelled") cancelled++;
-            }
-            return {
-              signed,
-              failed,
-              cancelled,
-              total: items.size,
-              retainedBytes: retained,
-              peakBytes: peak,
-            };
-          }),
+          Effect.map(({ retained, peak }): BatchSnapshot["progress"] => ({
+            signed: signedCount,
+            failed: failedCount,
+            cancelled: cancelledCount,
+            total: items.size,
+            retainedBytes: retained,
+            peakBytes: peak,
+          })),
         );
         const snapshot = Effect.all([Ref.get(lifecycle), progress]).pipe(
           Effect.map(([{ seq, state, reason }, current]): BatchSnapshot => ({
@@ -290,7 +296,7 @@ export const batchRuntimeLayer = (
           });
         });
         const change = Effect.fn(function* (item: BatchItem) {
-          items.set(item.itemId, item);
+          setItem(item);
           yield* PubSub.publish(updates, { _tag: "itemStateChanged", seq: yield* nextSeq, item });
           yield* publishProgress;
         });
@@ -397,9 +403,10 @@ export const batchRuntimeLayer = (
             ),
           );
           if (Result.isSuccess(result)) {
-            return yield* change({ itemId, preparation: result.success, state: "ready" });
+            setItem({ itemId, preparation: result.success, state: "ready" });
+            return;
           }
-          yield* change({ itemId, state: "needsAttention", reason: result.failure.code });
+          setItem({ itemId, state: "needsAttention", reason: result.failure.code });
         });
 
         const prepare = Effect.gen(function* () {
