@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Smaller WebAssembly engines

@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Use Effect 4 services with a consumer-owned ManagedRuntime

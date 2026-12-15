@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Disposable PKCS#12 instances, reclaimed WebAssembly memory, opt-in asset loading and sparse spreadsheets

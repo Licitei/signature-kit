@@ -1,1 +1,1 @@
-export const ENGINE_VERSION = "2.0.0-rc.6";
+export const ENGINE_VERSION = "2.0.0-rc.7";
