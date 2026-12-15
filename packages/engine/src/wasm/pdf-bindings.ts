@@ -1,4 +1,4 @@
-import { byteParts, inputLength } from "./input.js";
+import { byteParts, inputLength, inputView } from "./input.js";
 import type { zipCreateRequest, ZipCreateInputEntry } from "./zip.js";
 import { Effect, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";
@@ -431,7 +431,9 @@ export const makeSigningBindings = <
         Effect.tap((allocation) =>
           writeInput(operation, () => {
             if (inputLength(bytes) !== allocation.length) return false;
-            new Uint8Array(core.memory.buffer, allocation.pointer, allocation.length).set(bytes);
+            new Uint8Array(core.memory.buffer, allocation.pointer, allocation.length).set(
+              inputView(bytes),
+            );
             return true;
           }),
         ),

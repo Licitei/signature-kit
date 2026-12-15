@@ -1,3 +1,4 @@
+import { byteParts } from "../dist/wasm/input.js";
 import { bookParts } from "./book-projection.ts";
 import type { BookProjection } from "./book-projection.ts";
 
@@ -61,33 +62,39 @@ export function openWasm(
 ) {
   const core = coreExports(new WebAssembly.Instance(module));
   const uploadStart = performance.now();
-  const parts = pdf instanceof Uint8Array ? [pdf] : pdf;
-  const length = parts.reduce((sum, part) => sum + part.byteLength, 0);
+  const { totalLength: length, write } = byteParts(pdf instanceof Uint8Array ? [pdf] : pdf);
+  const bookIndex = index === undefined ? undefined : byteParts([index]);
+  const planLength = bookIndex?.totalLength ?? 0;
+  if (Math.max(length, planLength) > 0xffff_ffff)
+    throw new Error("Book input exceeds the WASM address space");
   const input = core.sk_alloc(length) >>> 0;
   if (input === 0) throw new Error("Could not allocate PDF input");
-  const target = new Uint8Array(core.memory.buffer, input, length);
-  let offset = 0;
-  for (const part of parts) {
-    target.set(part, offset);
-    offset += part.byteLength;
-  }
-  const plan = index === undefined ? 0 : core.sk_alloc(index.length) >>> 0;
-  if (index !== undefined) {
-    if (plan === 0) {
-      core.sk_free(input, length);
-      throw new Error("Could not allocate book index");
+  let plan = 0;
+  const close = () => {
+    if (plan !== 0) core.sk_free(plan, planLength);
+    core.sk_free(input, length);
+  };
+  try {
+    if (!write(new Uint8Array(core.memory.buffer, input, length)))
+      throw new Error("PDF input size changed");
+    if (bookIndex !== undefined) {
+      plan = core.sk_alloc(planLength) >>> 0;
+      if (plan === 0) throw new Error("Could not allocate book index");
+      if (!bookIndex.write(new Uint8Array(core.memory.buffer, plan, planLength)))
+        throw new Error("Book index size changed");
     }
-    new Uint8Array(core.memory.buffer, plan, index.length).set(index);
+  } catch (error) {
+    close();
+    throw error;
   }
   const uploadMs = performance.now() - uploadStart;
   const read = (mode: string, start: number, end: number) => {
     const output =
       (mode === "baseline"
         ? core.pdf_core_text(input, length, 8 | 16, 0, 0)
-        : index === undefined
+        : plan === 0
           ? (core.pdf_core_book?.(input, length, start, end) ?? 0)
-          : (core.pdf_core_book_planned?.(input, length, plan, index.length, start, end) ?? 0)) >>>
-      0;
+          : (core.pdf_core_book_planned?.(input, length, plan, planLength, start, end) ?? 0)) >>> 0;
     if (output === 0) throw new Error("Could not allocate book output or missing book ABI export");
     const downloadStart = performance.now();
     const view = new DataView(core.memory.buffer, output);
@@ -151,10 +158,7 @@ export function openWasm(
       }
     },
     uploadMs,
-    close: () => {
-      core.sk_free(plan, index?.length ?? 0);
-      core.sk_free(input, length);
-    },
+    close,
   };
 }
 

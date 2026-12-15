@@ -1972,11 +1972,10 @@ export const makePdfCore = (
       yield* Effect.annotateCurrentSpan("signature_kit.pdf.page_count", options.pages.length);
       return yield* Effect.scoped(
         Effect.gen(function* () {
-          const input = yield* allocate(operation, sizes.byteLength);
-          new Float64Array(core.memory.buffer, input.pointer, sizes.length).set(sizes);
-          const block = yield* resultBlock(operation, () =>
-            createEntry(input.pointer, sizes.length),
-          );
+          const input = yield* allocate(operation, inputLength(sizes));
+          const count = input.length / Float64Array.BYTES_PER_ELEMENT;
+          new Float64Array(core.memory.buffer, input.pointer, count).set(sizes);
+          const block = yield* resultBlock(operation, () => createEntry(input.pointer, count));
           return yield* payloadBytes(operation, block);
         }),
       );

@@ -20,7 +20,7 @@ import type { HashAlgorithm, Pkcs12Result } from "../crypto/config.js";
 import { RevocationError, RevocationReason } from "../validation/config.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 import { isBrowserMainThread } from "../main-thread.js";
-import { inputLength, inputView } from "./input.js";
+import { inputDataView, inputLength, inputView } from "./input.js";
 import { wasmInstanceRef, withWasmInstance } from "./instance.js";
 
 const HEADER_LEN = 8;
@@ -85,12 +85,12 @@ const fieldLength = (field: Field): number =>
   );
 
 const writeRequest = (fields: ReadonlyArray<Field>, request: Uint8Array) => {
-  const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
+  const view = inputDataView(request);
   let offset = 0;
   const put = (value: Uint8Array) => {
     const length = inputLength(value);
     view.setUint32(offset, length, true);
-    request.set(value, offset + 4);
+    request.set(inputView(value), offset + 4);
     offset += 4 + length;
   };
   for (const field of fields) {
@@ -107,7 +107,7 @@ const writeRequest = (fields: ReadonlyArray<Field>, request: Uint8Array) => {
       for (const entry of field.value) put(entry);
     }
   }
-  return offset === request.byteLength;
+  return offset === inputLength(request);
 };
 
 const reader = (payload: Uint8Array) => {

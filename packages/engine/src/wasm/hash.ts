@@ -1,4 +1,4 @@
-import { byteParts, inputLength, inputView } from "./input.js";
+import { byteParts, inputDataView, inputLength, inputView } from "./input.js";
 import { Effect } from "effect";
 import type { A1Hash } from "../a1-certificate.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
@@ -71,8 +71,7 @@ export const sha2Plan = Effect.fnUntraced(function* (
         reason: "The SHA-2 checkpoint format does not match the algorithm.",
       });
     }
-    const view = inputView(checkpoint);
-    prefix = Number(new DataView(view.buffer, view.byteOffset, view.byteLength).getBigUint64(1));
+    prefix = Number(inputDataView(checkpoint).getBigUint64(1));
     if (
       !Number.isSafeInteger(prefix) ||
       prefix % block !== inputLength(checkpoint) - checkpointHeader
@@ -107,7 +106,7 @@ export const sha2Plan = Effect.fnUntraced(function* (
     write: (buffer: Uint8Array) => {
       if (inputLength(buffer) !== allocationBytes) return false;
       if (checkpoint === undefined) {
-        const state = new DataView(buffer.buffer, buffer.byteOffset, stateBytes);
+        const state = inputDataView(buffer);
         for (const [index, value] of initial.entries()) state.setUint32(index * 4, value);
       } else {
         if (inputLength(checkpoint) !== checkpointHeader + tail) return false;
@@ -118,17 +117,14 @@ export const sha2Plan = Effect.fnUntraced(function* (
         const end = stateBytes + contents;
         buffer.fill(0, end);
         buffer[end] = 0x80;
-        new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength).setBigUint64(
-          buffer.byteLength - 8,
-          BigInt(total) * 8n,
-        );
+        inputDataView(buffer).setBigUint64(allocationBytes - 8, BigInt(total) * 8n);
       }
       return true;
     },
     read: (buffer: Uint8Array) => {
       if (finalize) return buffer.slice(0, digest);
       const result = new Uint8Array(checkpointHeader + (total % block));
-      const view = new DataView(result.buffer);
+      const view = inputDataView(result);
       view.setUint8(0, tag);
       view.setBigUint64(1, BigInt(total));
       result.set(buffer.subarray(0, stateBytes), headerBytes);

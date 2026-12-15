@@ -57,7 +57,7 @@ import {
   wasmInstanceRef,
   withWasmInstance,
 } from "./instance.js";
-import { inputLength } from "./input.js";
+import { inputDataView, inputLength, inputView } from "./input.js";
 import { maxUint32 } from "./integers.js";
 import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
@@ -398,7 +398,7 @@ const encodeWorkbook = (input: typeof XlsxWriteWorkbook.Type) => {
 const binaryRequest = (payload: Uint8Array) => ({
   totalLength: inputLength(payload),
   write: (target: Uint8Array) => {
-    if (inputLength(payload) !== target.byteLength) return false;
+    if (inputLength(payload) !== inputLength(target)) return false;
     target.set(payload);
     return true;
   },
@@ -433,17 +433,13 @@ const documentRequest = (
   return {
     totalLength: offset + 4 + inputLength(bytes),
     write: (target: Uint8Array) => {
-      const view = new DataView(target.buffer, target.byteOffset, target.byteLength);
-      if (zip !== undefined)
-        writeZipLimits(
-          new DataView(target.buffer, target.byteOffset + 4 * options.length, 44),
-          zip,
-        );
+      const view = inputDataView(target);
+      if (zip !== undefined) writeZipLimits(inputDataView(target, 4 * options.length), zip);
       options.forEach((value, index) => view.setUint32(4 * index, value ?? maxUint32, true));
       const length = inputLength(bytes);
-      if (offset + 4 + length !== target.byteLength) return false;
+      if (offset + 4 + length !== inputLength(target)) return false;
       view.setUint32(offset, length, true);
-      target.set(bytes, offset + 4);
+      target.set(inputView(bytes), offset + 4);
       return true;
     },
   };
@@ -626,14 +622,15 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
         const writer = payloadWriter();
         writer.text(name);
         const prefix = writer.finish();
+        const prefixLength = inputLength(prefix);
         const archive = documentRequest(bytes, [], validated);
         return yield* run(
           ZIP_READ_ENTRY,
           {
-            totalLength: prefix.byteLength + archive.totalLength,
+            totalLength: prefixLength + archive.totalLength,
             write: (target) => {
               target.set(prefix);
-              return archive.write(target.subarray(prefix.byteLength));
+              return archive.write(target.subarray(prefixLength));
             },
           },
           copyOutput,

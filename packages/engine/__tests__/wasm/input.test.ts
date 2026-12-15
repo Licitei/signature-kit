@@ -1,9 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { Effect, Layer, Option } from "effect";
+import { Effect, FileSystem, Layer, Option } from "effect";
 import { Digest } from "effect/crypto";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { inflateSync } from "node:zlib";
+import { openWasm } from "../../bench/book-wasm.ts";
+import { PDF_CORE_FIXTURES_DIR } from "../pdf/corpus.ts";
 import { Document, Page, Text } from "../../dist/compose.js";
 import { encodeComposition } from "../../dist/composition/encode.js";
 import { Wire } from "../../dist/composition/wire.js";
@@ -21,6 +24,8 @@ class CachedLength extends Uint8Array<ArrayBuffer> {
     super(buffer, offset);
     Object.defineProperties(this, {
       byteLength: { value: this.byteLength },
+      byteOffset: { value: 0 },
+      buffer: { value: new ArrayBuffer(0) },
       length: { value: this.length },
     });
   }
@@ -121,3 +126,33 @@ it("uses the copied byte count in signing and composition length prefixes", () =
   expect.soft(writer.finish()).toEqual(expected);
   expect(wire.finish()).toEqual(expected);
 });
+
+it.effect("keeps the uploaded PDF and book index lengths until the benchmark closes", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const wasm = yield* fs.readFile(
+      new URL("../../dist/wasm/signature-kit.wasm", import.meta.url).pathname,
+    );
+    const module = yield* Effect.promise(() => WebAssembly.compile(wasm));
+    const core = yield* PdfCore;
+    const pdf = yield* fs.readFile(join(PDF_CORE_FIXTURES_DIR, "links.pdf"));
+    const { index } = yield* core.bookPlan(pdf);
+    const expected = yield* core.book(pdf, { start: 0, end: 1 });
+    const buffer = new ArrayBuffer(index.byteLength, { maxByteLength: index.byteLength });
+    const plan = new Uint8Array(buffer);
+    plan.set(index);
+    const parts = [stale(pdf.subarray(0, 4)), stale(pdf.subarray(4))];
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => openWasm(module, parts, plan)),
+      (session) =>
+        Effect.sync(() => {
+          buffer.resize(0);
+          expect(session.read("wasm", 0, 1)).toMatchObject({
+            markdown: expected.markdown,
+            pages: expected.pages,
+          });
+        }),
+      (session) => Effect.sync(session.close),
+    );
+  }).pipe(Effect.provide(pdfCoreFileLayer), Effect.provide(NodeServices.layer)),
+);

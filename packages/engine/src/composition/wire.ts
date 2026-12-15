@@ -1,4 +1,4 @@
-import { inputLength } from "../wasm/input.js";
+import { inputDataView, inputLength, inputView } from "../wasm/input.js";
 
 const utf8 = new TextEncoder();
 export const noColor = 0xffffffff;
@@ -8,17 +8,18 @@ export const color = (colors: ReadonlyMap<string, number>, value: string): numbe
 
 export class Wire {
   private buffer = new Uint8Array(4096);
-  private view = new DataView(this.buffer.buffer);
+  private view = inputDataView(this.buffer);
   private offset = 0;
 
   private take(length: number): number {
     const start = this.offset;
     this.offset += length;
-    if (this.offset > this.buffer.length) {
-      const next = new Uint8Array(Math.max(this.offset, this.buffer.length * 2));
+    const capacity = inputLength(this.buffer);
+    if (this.offset > capacity) {
+      const next = new Uint8Array(Math.max(this.offset, capacity * 2));
       next.set(this.buffer);
       this.buffer = next;
-      this.view = new DataView(next.buffer);
+      this.view = inputDataView(next);
     }
     return start;
   }
@@ -40,7 +41,7 @@ export class Wire {
 
   bytes(value: Uint8Array): void {
     const start = this.take(inputLength(value));
-    this.buffer.set(value, start);
+    this.buffer.set(inputView(value), start);
   }
 
   blob(value: Uint8Array): void {

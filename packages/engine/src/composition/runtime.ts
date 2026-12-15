@@ -3,7 +3,7 @@ import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { ComposeError } from "./config.js";
 import type { ComposeErrorCode } from "./config.js";
-import { inputLength, inputView } from "../wasm/input.js";
+import { inputDataView, inputLength, inputView } from "../wasm/input.js";
 import { wasmInstanceRef, withWasmInstance } from "../wasm/instance.js";
 import { encodeComposition } from "./encode.js";
 import type { ComposeDocument, ComposeFont, ComposeOptions } from "./schemas.js";
@@ -135,16 +135,17 @@ type AssetHashEntry = {
 };
 
 const assetFingerprint = (bytes: Uint8Array): readonly [number, number] => {
-  let lo = 0x811c9dc5 ^ bytes.byteLength;
-  let hi = 0x9e3779b9 ^ bytes.byteLength;
-  const alignedEnd = bytes.byteLength & ~3;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const length = inputLength(bytes);
+  let lo = 0x811c9dc5 ^ length;
+  let hi = 0x9e3779b9 ^ length;
+  const alignedEnd = length & ~3;
+  const view = inputDataView(bytes);
   for (let offset = 0; offset < alignedEnd; offset += 4) {
     const word = view.getUint32(offset, true);
     lo = Math.imul(lo ^ word, 0x01000193);
     hi = Math.imul(hi ^ (word + offset), 0x85ebca6b);
   }
-  for (let offset = alignedEnd; offset < bytes.byteLength; offset += 1) {
+  for (let offset = alignedEnd; offset < length; offset += 1) {
     const byte = bytes[offset] ?? 0;
     lo = Math.imul(lo ^ byte, 0x01000193);
     hi = Math.imul(hi ^ (byte + offset), 0x85ebca6b);
@@ -260,7 +261,7 @@ const run = Effect.fnUntraced(function* (
         Effect.try({
           try: () => {
             if (inputLength(bytes) !== size) return 0;
-            new Uint8Array(memory.buffer, pointer, size).set(bytes);
+            new Uint8Array(memory.buffer, pointer, size).set(inputView(bytes));
             const registered = pdf_compose_register_asset(pointer, size) >>> 0;
             if (registered !== 0) {
               engine.registry.set(key, { id: registered, size });
@@ -293,7 +294,7 @@ const run = Effect.fnUntraced(function* (
       code: "invalidDocument",
       reason: "Compose request size changed",
     });
-  new Uint8Array(memory.buffer, input, requestLength).set(request);
+  new Uint8Array(memory.buffer, input, requestLength).set(inputView(request));
   const view = new DataView(memory.buffer, input, requestLength);
   for (const [index, id] of ids.entries()) view.setUint32(assetIdOffset + index * 4, id, true);
   const result = yield* Effect.try({
