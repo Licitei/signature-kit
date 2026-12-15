@@ -51,8 +51,6 @@ The Node layers now provide what the browser workers provide. `nodePdfEngineLaye
 
 ### Explicit validation dependencies and technical-fault classification
 
-
-
 ### Breaking changes
 
 - `documentValidationLayer` requires an `EvidenceFetcher` in its environment and no longer falls back to offline validation when it is missing. Use `offlineDocumentValidationLayer` for offline-only validation.
