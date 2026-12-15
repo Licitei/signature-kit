@@ -1,5 +1,4 @@
 import { Schema } from "effect";
-import { inputLength } from "../wasm/input.js";
 import {
   BlendMode,
   DedicatedBytes,
@@ -810,7 +809,7 @@ export const ComposeOptionsSchema = Schema.Struct({
       Schema.isMaxLength(64),
       Schema.makeFilter(
         (attachments) =>
-          attachments.reduce((size, attachment) => size + inputLength(attachment.bytes), 0) <=
+          attachments.reduce((size, attachment) => size + attachment.bytes.byteLength, 0) <=
             composeLimits.requestBytes || "Compose attachments must not exceed 128 MiB in total",
       ),
     ),
