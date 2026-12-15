@@ -81,6 +81,42 @@ const attribute = (
   name: string,
 ) => node.attrs?.[name];
 
+const spanOf = (cell: RichTextNode, name: "colspan" | "rowspan") => {
+  const value = attribute(cell, name);
+  return typeof value === "number" && Number.isInteger(value) && value > 1 ? value : 1;
+};
+
+type TableSlot = { readonly cell?: RichTextNode; readonly span: number };
+
+const tableGrid = (rows: ReadonlyArray<RichTextNode>): ReadonlyArray<ReadonlyArray<TableSlot>> => {
+  const covering = new Map<number, { readonly rows: number; readonly span: number }>();
+  return rows.map((row) => {
+    const slots: Array<TableSlot> = [];
+    let column = 0;
+    const reserve = (at: number) => {
+      const cover = covering.get(at);
+      if (cover === undefined) return false;
+      if (at > column) slots.push({ span: at - column });
+      slots.push({ span: cover.span });
+      if (cover.rows <= 1) covering.delete(at);
+      else covering.set(at, { rows: cover.rows - 1, span: cover.span });
+      column = at + cover.span;
+      return true;
+    };
+    for (const cell of row.content ?? []) {
+      while (reserve(column));
+      const span = spanOf(cell, "colspan");
+      const rowspan = spanOf(cell, "rowspan");
+      slots.push({ cell, span });
+      if (rowspan > 1) covering.set(column, { rows: rowspan - 1, span });
+      column += span;
+    }
+    const pending = [...covering.keys()].filter((at) => at >= column).sort((a, b) => a - b);
+    for (const at of pending) reserve(at);
+    return slots;
+  });
+};
+
 const textAlignOf = (node: RichTextNode): Style["textAlign"] => {
   const value = attribute(node, "textAlign");
   return alignments.find((alignment) => alignment === value);
@@ -405,34 +441,34 @@ const block = (node: RichTextNode, context: Context): ComposeNode[] => {
           (row.content ?? []).length > 0 &&
           (row.content ?? []).every((cell) => cell.type === "tableHeader"),
       );
-      const body = rows.slice(header.length);
+      const grid = tableGrid(rows);
       const cellSize = Math.max(6, size * 0.9);
-      const row = (source: RichTextNode, heading: boolean) =>
+      const row = (slots: ReadonlyArray<TableSlot>, heading: boolean) =>
         Row(
-          (source.content ?? []).map((cell) => {
-            const span = attribute(cell, "colspan");
-            const weight = typeof span === "number" && span > 1 ? span : 1;
-            return Stack(
-              blocks(cell.content ?? [], {
-                ...context,
-                size: cellSize,
-                indent: false,
-                options: { ...options, paragraphSpacing: 2 },
-              }),
+          slots.map(({ cell, span }) =>
+            Stack(
+              cell === undefined
+                ? []
+                : blocks(cell.content ?? [], {
+                    ...context,
+                    size: cellSize,
+                    indent: false,
+                    options: { ...options, paragraphSpacing: 2 },
+                  }),
               {
-                grow: weight,
+                grow: span,
                 basis: 1,
                 padding: [4, 5, 4, 5],
                 ...(heading ? { background: "paper", fontWeight: 700 } : {}),
               },
-            );
-          }),
+            ),
+          ),
           { borderBottomWidth: 0.6, borderColor: "line", keepTogether: true },
         );
       return [
         Table(
-          header.map((source) => row(source, true)),
-          body.map((source) => row(source, false)),
+          grid.slice(0, header.length).map((slots) => row(slots, true)),
+          grid.slice(header.length).map((slots) => row(slots, false)),
           { margin: [0, 0, spacing, 0] },
         ),
       ];

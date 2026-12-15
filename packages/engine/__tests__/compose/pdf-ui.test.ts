@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CatalogGrid,
+  descriptionFragments,
   DocumentHeader,
   ProposalItems,
   proposalTotals,
@@ -260,6 +261,45 @@ layer(testLayer)((it) => {
     }),
   );
 
+  it("splits long item descriptions on word boundaries", () => {
+    const words = Array.from({ length: 400 }, (_, index) => `termo${index}`).join(" ");
+    const parts = descriptionFragments(words);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(480);
+    expect(parts.join(" ")).toBe(words);
+    expect(descriptionFragments("x".repeat(1000)).map((part) => part.length)).toEqual([
+      480, 480, 40,
+    ]);
+    expect(descriptionFragments("Cadeira")).toEqual(["Cadeira"]);
+    expect(descriptionFragments("")).toEqual([""]);
+  });
+
+  it.effect("breaks a very long item description across pages and totals it once", () =>
+    Effect.gen(function* () {
+      const description = Array.from({ length: 360 }, (_, index) => `especificação${index}`).join(
+        " ",
+      );
+      expect(description.length).toBeGreaterThan(2_366);
+      const item = { code: "77", description, unit: "UN", quantity: 3, unitPrice: 1234.5 };
+      const Quote = view((h) =>
+        h.page
+          .size([520, 320])
+          .margins(20)
+          .children(ProposalItems(h, { items: [item] })),
+      );
+      const pdf = yield* composeView(Quote, {});
+      const pages = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+      expect(pages.length).toBeGreaterThan(1);
+      const all = pages.join(" ");
+      expect(all).toContain("especificação0 ");
+      expect(all).toContain("especificação359");
+      expect(all.match(/3\.703,50/gu)?.length).toBeGreaterThanOrEqual(1);
+      expect(pages.slice(0, -1).join(" ")).not.toContain("Valor global");
+      expect(pages.at(-1)).toContain("Valor global");
+      expect(pages.at(-1)).toContain("especificação359");
+    }),
+  );
+
   it.effect(
     "prints quantities at the precision used for totals and honours currency minor units",
     () =>
@@ -327,6 +367,35 @@ layer(testLayer)((it) => {
         }
         expect(page).toContain("CNPJ 12.ABC.345/01DE-35");
       }
+    }),
+  );
+
+  it.effect("stacks signature cells in one column on pages narrower than two cells", () =>
+    Effect.gen(function* () {
+      const signatories = [
+        { id: "ana", name: "Ana Prado" },
+        { id: "bruno", name: "Bruno Lima" },
+      ];
+      const fieldsAt = Effect.fn(function* (width: number) {
+        const Panel = view((h) =>
+          h.page.size([width, 520]).margins(24).children(SignaturePanel(h, { signatories })),
+        );
+        const { fields } = yield* (yield* PdfCore).signatureFields(yield* composeView(Panel, {}));
+        return fields.flatMap(({ widgets }) =>
+          widgets.flatMap(({ rect }) => (rect === undefined ? [] : [rect])),
+        );
+      });
+      const narrow = yield* fieldsAt(320);
+      expect(narrow).toHaveLength(2);
+      const [top, bottom] = [...narrow].sort((left, right) => right[1] - left[1]);
+      if (top === undefined || bottom === undefined) return yield* Effect.die("Missing fields.");
+      expect(bottom[3]).toBeLessThanOrEqual(top[1]);
+      for (const rect of narrow) {
+        expect(rect[0]).toBeGreaterThanOrEqual(24);
+        expect(rect[2]).toBeLessThanOrEqual(296);
+      }
+      const wide = yield* fieldsAt(560);
+      expect(new Set(wide.map((rect) => Math.round(rect[1]))).size).toBe(1);
     }),
   );
 

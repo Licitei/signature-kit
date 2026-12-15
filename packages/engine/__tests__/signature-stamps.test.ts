@@ -11,8 +11,10 @@ import {
   ArtRubric,
   ArtStamp,
   composeStamp,
+  MIN_STAMP_FONT_SIZE,
   renderStamp,
   RubricMark,
+  RubricStrip,
   rubricSource,
   Stamp,
   stampViews,
@@ -35,6 +37,7 @@ import {
 } from "../dist/stamp.js";
 import {
   maskDocument,
+  previewFacts,
   signatoryMatches,
   signerFacts,
   stampTextIssue,
@@ -42,6 +45,7 @@ import {
   StampTimeZone,
 } from "../dist/stamp-facts.js";
 import type { StampConfig, StampData, StampFade, StampPreset } from "../dist/stamp.js";
+import type { StampFacts } from "../dist/stamp-facts.js";
 import { brands } from "./compose/letterhead-fixtures.js";
 import { Signable, signers } from "./compose/signable-fixtures.js";
 import {
@@ -140,12 +144,13 @@ describe("stamp configuration", () => {
     }),
   );
 
-  it("separates the organization line only when the organization field is requested", () => {
+  it("always prints the organization on its own line, apart from the document", () => {
     const text = (fields: StampConfig["fields"]) =>
       stampLines({ layout: "horizontal", fields }, data).map((line) => [line.field, line.text]);
     expect(text(["name", "document"])).toEqual([
       ["name", data.name],
-      ["document", "***.456.789-** · Axen Engenharia"],
+      ["document", "***.456.789-**"],
+      ["organization", "Axen Engenharia"],
     ]);
     expect(text(["name", "document", "organization"])).toEqual([
       ["name", data.name],
@@ -252,6 +257,48 @@ describe("stamp configuration", () => {
       expect(drawn).toContain('"symbology":"qr"');
       expect(drawn).toContain("https://validar.iti.gov.br");
       expect(JSON.stringify(yield* tree(false))).not.toContain('"symbology":"qr"');
+    }),
+  );
+
+  it("previews an electronic signature unless the ICP-Brasil level is backed or simulated", () => {
+    const signatory = { id: "ana", name: "Ana Prado", document: "12345678901" };
+    const signedAt = new Date("2026-12-08T13:15:00.000Z");
+    const icp = (level?: StampFacts["level"]) =>
+      stampLines(
+        { layout: "horizontal", fields: ["name", "icpBrasil"] },
+        previewFacts(signatory, signedAt, level),
+      ).find((line) => line.field === "icpBrasil")?.text;
+    expect(previewFacts(signatory, signedAt).level).toBe("electronic");
+    expect(icp()).toBe("Assinatura eletrônica");
+    expect(icp("icpBrasil")).toContain("ICP-Brasil");
+  });
+
+  it.effect("leaves rubric previews empty on single-page documents", () =>
+    Effect.gen(function* () {
+      const signatories = [{ id: "ana", name: "Ana Prado" }];
+      const strip = (pages: number | undefined) =>
+        renderView((h) =>
+          h.document(
+            h.page.size([300, 120]).children(
+              RubricStrip(
+                h,
+                signatories,
+                {},
+                {
+                  stamp: stampViews.classic,
+                  signedAt: new Date("2026-12-08T13:15:00.000Z"),
+                  pages,
+                },
+              ),
+            ),
+          ),
+        ).pipe(Effect.map((tree) => JSON.stringify(tree)));
+      const single = yield* strip(1);
+      const several = yield* strip(3);
+      expect(yield* strip(undefined)).toBe(several);
+      expect(single.length).toBeLessThan(several.length);
+      expect(several).toMatch(/"text"|"path"/u);
+      expect(single).not.toMatch(/"text"|"path"/u);
     }),
   );
 
@@ -403,6 +450,28 @@ layer(signableLayer)((it) => {
           }
         }),
       120_000,
+    );
+
+    it.effect("keeps stamp text at a readable size or fails a strict fit", () =>
+      Effect.gen(function* () {
+        const config = {
+          layout: "horizontal",
+          fields: ["name", "document", "role", "time", "reason", "location", "verification"],
+        } satisfies StampConfig;
+        const size = stampSize(config);
+        const bytes = yield* composeStamp(Stamp(config), { data, size });
+        for (const word of yield* fitsPage(bytes, size)) {
+          expect(word.box[3] - word.box[1], word.text).toBeGreaterThanOrEqual(MIN_STAMP_FONT_SIZE);
+        }
+        const tiny = { width: 60, height: 16 };
+        const strict = yield* Effect.flip(composeStamp(Stamp(config), { data, size: tiny }));
+        expect(strict).toMatchObject({
+          _tag: "ComposeError",
+          reason: "The stamp does not fit its rectangle",
+        });
+        const shrunk = yield* composeStamp(Stamp(config), { data, size: tiny }, "shrink");
+        expect((yield* words(shrunk)).map(({ text }) => text)).toContain("Maria");
+      }),
     );
 
     it.effect(

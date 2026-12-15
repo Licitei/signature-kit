@@ -1,4 +1,4 @@
-import { Match, Schema } from "effect";
+import { Array as Arr, Match, Schema } from "effect";
 import { LineGrid, RadialGradient, RectShape, RegistrationMarks } from "./compose.js";
 import type { ComposeNode, PrintSafe, Style } from "./compose.js";
 import {
@@ -10,6 +10,7 @@ import {
   brandTheme,
   contactLinks,
   initials,
+  legalLine,
   mixColor,
   textOn,
 } from "./letterheads.js";
@@ -40,6 +41,7 @@ import {
   Running,
   Footer,
   inks,
+  noteStyle,
 } from "./pdf-letterhead-parts.js";
 import {
   ArtDesign,
@@ -82,7 +84,7 @@ export type LetterheadLayout = (
 
 export type LetterheadProps = LetterheadLayout & {
   readonly signatories?: ReadonlyArray<Signatory> | undefined;
-  readonly footer?: ReadonlyArray<ComposeNode> | undefined;
+  readonly footer?: ComposeNode | ReadonlyArray<ComposeNode> | false | undefined;
 };
 
 export type LetterheadContentProps = LetterheadProps & {
@@ -110,14 +112,28 @@ const classicMargins: {
   photo: { margins: [0, 56, 54, 56] },
 };
 
-const footer = <M>(h: H<M>, strip: View.Input<M, never>, lead: View.Input<M, never>) => ({
-  style: (style: Style) => ({
-    children: (...content: ReadonlyArray<View.Input<M, never>>) =>
-      h.footer.children(lead, h.view.style(style).children(...content), strip),
-  }),
-  children: (...content: ReadonlyArray<View.Input<M, never>>) =>
-    h.footer.children(lead, ...content, strip),
-});
+const footer = <M>(
+  h: H<M>,
+  strip: View.Input<M, never>,
+  replacement: View.Input<M, never> | false | undefined,
+) =>
+  replacement === undefined
+    ? {
+        style: (style: Style) => ({
+          children: (...content: ReadonlyArray<View.Input<M, never>>) =>
+            h.footer.children(h.view.style(style).children(...content), strip),
+        }),
+        children: (...content: ReadonlyArray<View.Input<M, never>>) =>
+          h.footer.children(...content, strip),
+      }
+    : {
+        style: (_style: Style) => ({
+          children: (..._content: ReadonlyArray<View.Input<M, never>>) =>
+            h.footer.children(replacement === false ? undefined : replacement, strip),
+        }),
+        children: (..._content: ReadonlyArray<View.Input<M, never>>) =>
+          h.footer.children(replacement === false ? undefined : replacement, strip),
+      };
 type Foot<M> = ReturnType<typeof footer<M>>;
 
 const mono = { family: "Plex Mono", fontSize: 7.5 } satisfies Style;
@@ -758,8 +774,10 @@ const CLASSIC_RUBRIC_GAP = 6;
 const ART_PRINT_SAFE = { coverage: 0.08 } satisfies PrintSafe;
 
 export const Letterhead = <M>(h: H<M>, props: LetterheadProps) => {
-  const { design, printSafe, preview, signatories = [], footer: extra = [] } = props;
-  const lead = extra.length === 0 ? undefined : h.fragment.nodes(extra);
+  const { design, printSafe, preview, signatories = [], footer: custom } = props;
+  const nodes = custom === undefined || custom === false ? [] : Arr.ensure(custom);
+  const lead = nodes.length === 0 ? undefined : h.fragment.nodes(nodes);
+  const replacement = custom === false ? false : lead;
   const strip =
     signatories.length === 0
       ? undefined
@@ -771,14 +789,14 @@ export const Letterhead = <M>(h: H<M>, props: LetterheadProps) => {
         );
   const frame =
     design === "customImage"
-      ? customImageFrame(h, props, strip, lead)
+      ? customImageFrame(h, props, strip, replacement)
       : isArt(design)
         ? artFrame(h, design, props.brand, {
             photo: props.artwork,
             highlights: props.highlights,
             inset: printSafe?.edge === undefined ? 0 : printSafe.edge + 0.5,
           })
-        : classicFrame(h, design, props.brand, footer(h, strip, lead));
+        : classicFrame(h, design, props.brand, footer(h, strip, replacement));
   const { margins, firstMargins } = frame;
   const bands =
     isArt(design) && (strip !== undefined || lead !== undefined)
@@ -816,6 +834,29 @@ const classicBands: {
   corner: { first: 176, rest: 104, foot: 105 },
   institutional: { first: 162, rest: 94, foot: 154 },
   photo: { first: 320, rest: 80, foot: 104 },
+};
+
+const FOOT_LINE = noteStyle.fontSize * noteStyle.lineHeight;
+const FOOT_ADVANCE = noteStyle.fontSize * 0.52;
+
+export const footerGrowth = (design: typeof ClassicDesign.Type, brand: Brand) => {
+  const [, right, , left] = classicMargins[design].margins;
+  const column = (WIDE - left - right - 106) * (design === "institutional" ? 0.55 : 1);
+  const contacts = contactLinks(brand)
+    .map(({ label }) => label)
+    .join("   ·   ");
+  const parts = [
+    ...(brand.cnpj !== undefined && brand.name.length > 60
+      ? [brand.name, `CNPJ ${brand.cnpj}`]
+      : [legalLine(brand)]),
+    ...(brand.address === undefined ? [] : [brand.address]),
+    ...(contacts === "" ? [] : [contacts]),
+  ];
+  const rows = parts.reduce(
+    (sum, text) => sum + Math.max(1, Math.ceil((text.length * FOOT_ADVANCE) / column)),
+    0,
+  );
+  return Math.max(0, rows - parts.length) * FOOT_LINE;
 };
 
 const Box = Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]);
@@ -856,7 +897,8 @@ export const letterheadZones = ({
   const rubricBottom = bottom;
   const rubricBand =
     signatories > 0 ? RUBRIC_SIZE.height + (art ? ART_RUBRIC_GAP : CLASSIC_RUBRIC_GAP) : 0;
-  const safeBottom = (bands?.foot ?? bottom) + rubricBand;
+  const growth = art ? 0 : footerGrowth(design, brand);
+  const safeBottom = (bands?.foot ?? bottom) + rubricBand + growth;
   const safeTop = TALL - (bands === undefined ? top : page === "first" ? bands.first : bands.rest);
   const edge = WIDE - right;
   return {

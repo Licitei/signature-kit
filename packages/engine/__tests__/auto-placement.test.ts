@@ -220,6 +220,42 @@ describe("autoPlace", () => {
     expect(plan.placements[0]?.field).toBe("Assinatura1");
   });
 
+  it("never hands two signers overlapping boxes or a box over a signed field", () => {
+    const overlapping = (left: PlacementBox, right: PlacementBox) =>
+      Math.min(left[2], right[2]) - Math.max(left[0], right[0]) > 0.5 &&
+      Math.min(left[3], right[3]) - Math.max(left[1], right[1]) > 0.5;
+    const twins: PlacementContext = {
+      ...empty(1),
+      fields: [
+        { name: "Assinatura1", signed: false, page: 0, rect: [300, 100, 500, 160] },
+        { name: "Assinatura2", signed: false, page: 0, rect: [320, 110, 520, 170] },
+      ],
+      zones: [
+        { kind: "signature", name: "Assinatura1", page: 0, rect: [300, 100, 500, 160] },
+        { kind: "signature", name: "Assinatura2", page: 0, rect: [320, 110, 520, 170] },
+      ],
+    };
+    const plan = autoPlace(twins, [{}, {}]);
+    expect(plan.placements).toHaveLength(2);
+    const [first, second] = plan.placements;
+    expect(first?.field).toBe("Assinatura1");
+    expect(second?.field).toBeUndefined();
+    expect(
+      overlapping(first?.placement.rect ?? [0, 0, 0, 0], second?.placement.rect ?? [0, 0, 0, 0]),
+    ).toBe(false);
+    const signedTwin: PlacementContext = {
+      ...twins,
+      fields: [
+        { name: "Assinada", signed: true, page: 0, rect: [300, 100, 500, 160] },
+        { name: "Assinatura2", signed: false, page: 0, rect: [320, 110, 520, 170] },
+      ],
+      zones: [{ kind: "signature", name: "Assinatura2", page: 0, rect: [320, 110, 520, 170] }],
+    };
+    const [placed] = autoPlace(signedTwin, [{}]).placements;
+    expect(placed?.field).toBeUndefined();
+    expect(overlapping(placed?.placement.rect ?? [0, 0, 0, 0], [300, 100, 500, 160])).toBe(false);
+  });
+
   it("finds the free space below a partial scan and warns about the scanned page", () => {
     const context: PlacementContext = {
       ...empty(1),

@@ -8,6 +8,7 @@ import { formatSignatureKitError, isSignatureKitError } from "../dist/errors.js"
 import type { SignatureKitEvent } from "../dist/events.js";
 import { DocumentHeader } from "../dist/pdf-blocks.js";
 import type { H } from "../dist/pdf-ui.js";
+import type { StampConfig } from "../dist/stamp.js";
 import {
   createComposeClient,
   createParsersClient,
@@ -148,6 +149,35 @@ describe("Promise entry points without Effect", () => {
     expect(rejected).toMatchObject({ _tag: "LocalError", code: "wrongPassword" });
     expect(formatSignatureKitError(rejected)).toBe("Senha do certificado incorreta.");
     expect(formatSignatureKitError(rejected, "en-US")).toBe("The PKCS#12 password is incorrect.");
+  });
+
+  it("refuses a main stamp without the holder name before signing", async () => {
+    const pfx = await fixture("tooling/testing/fixtures/validation/signer.p12");
+    const pdf = await composePdfNode(
+      Document(Page([SignatureField("signature-ana", { width: 208, height: 74 })])),
+    );
+    const input = { pdf, pfx, password: "changeit", signatoryId: "ana" };
+    for (const config of [
+      { layout: "horizontal", fields: ["document", "time"] },
+      { layout: "rubric", fields: ["name", "time"] },
+    ] satisfies ReadonlyArray<StampConfig>) {
+      const rejected = await signPdfNode({
+        ...input,
+        appearance: { kind: "stampConfig", config },
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(rejected).toMatchObject({ _tag: "LocalError", code: "stampNameMissing" });
+      expect(formatSignatureKitError(rejected)).toBe(
+        "Inclua o nome do titular no selo da assinatura.",
+      );
+    }
+    const signed = await signPdfNode({
+      ...input,
+      appearance: { kind: "stampConfig", config: { layout: "horizontal", fields: ["name"] } },
+    });
+    expect(signed.receipt.fieldName).toBe("signature-ana");
   });
 
   it("signs with configured rubrics independently of the signature appearance", async () => {

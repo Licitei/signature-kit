@@ -346,12 +346,12 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
   yield* Effect.annotateCurrentSpan("byteLength", byteLength);
   const report = yield* signing
     .signatures("verification")
-    .pipe(Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })));
+    .pipe(Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })));
   if (report.failure !== undefined && report.failure !== "invalidByteRange") {
     return yield* new LocalError({ code: "pdfReadFailed" });
   }
   const fields = yield* signing.fields.pipe(
-    Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
+    Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
   );
   const dss = yield* signing.validationData.pipe(Effect.option);
   const embeddedData = Option.getOrUndefined(dss);

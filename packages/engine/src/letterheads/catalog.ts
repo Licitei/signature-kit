@@ -45,11 +45,20 @@ export const customImageFrame = <M>(
   h: H<M>,
   { image, safeMargins, brand }: CustomImageLetterhead,
   strip: ReturnType<typeof RubricStrip<M>> | undefined,
-  lead?: View.Input<M, never>,
+  replacement: View.Input<M, never> | false | undefined,
 ): Frame<M> => ({
   margins: safeMargins ?? [52, 52, 52, 52],
   bands: [
     h.background.children(h.image.src(image).fit("cover").style({ width: WIDE, height: TALL })),
-    h.footer.children(lead, brand === undefined ? undefined : Footer(h, brand), strip),
+    h.footer.children(
+      replacement === undefined
+        ? brand === undefined
+          ? undefined
+          : Footer(h, brand)
+        : replacement === false
+          ? undefined
+          : replacement,
+      strip,
+    ),
   ],
 });

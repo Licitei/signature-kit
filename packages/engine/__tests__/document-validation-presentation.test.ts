@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 import { Digest } from "effect/crypto";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -12,7 +12,14 @@ import { promisify } from "node:util";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { composeFileLayer } from "../dist/wasm/compose.js";
 import { fontLibraryFileLayer } from "../dist/wasm/fonts.js";
-import { Documents, localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../src/engine.js";
+import {
+  Documents,
+  PdfEngine,
+  localRuntimeLayer,
+  pdfEngineLayer,
+  webCryptoLayer,
+} from "../src/engine.js";
+import { formatSignatureKitError } from "../src/errors.js";
 import {
   DocumentValidation,
   ValidationCode,
@@ -36,6 +43,7 @@ import {
 } from "../src/verification-link.js";
 import { trustAt } from "../../../tooling/testing/cosign.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
+import { fixture as encryptedFixture, vectors } from "./fixtures/encrypted-pdf.js";
 
 const run = promisify(execFile);
 const root = new Uint8Array(
@@ -339,6 +347,65 @@ describe("validation presentation", () => {
       expect(stale).toMatchObject({ _tag: "LocalError", code: "preparationStale" });
       const fresh = yield* validation.validate(revision, { mode: "offline", at: trustAt });
       expect(fresh.signatures).toHaveLength(2);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("asks for the password of an encrypted PDF and names a wrong password", () =>
+    Effect.gen(function* () {
+      const locked = encryptedFixture(vectors.locked);
+      const validation = yield* DocumentValidation;
+      const value = yield* validation.validateBytes(locked, { mode: "offline", at: trustAt });
+      expect(value.issues.map(({ code }) => code)).toContain("encryptedDocument");
+      expect(value.issues.map(({ code }) => code)).not.toContain("unreadableDocument");
+      expect(summarizeReport(value, { locale: "pt-BR" }).detail).toBe(
+        "Desbloqueie o PDF com a senha para conferir as assinaturas.",
+      );
+      expect(validationMessages["pt-BR"].encryptedDocument).toContain("protegido por senha");
+      const documents = yield* Documents;
+      const engine = yield* PdfEngine;
+      const revision = yield* documents.open(locked);
+      const wrong = yield* Effect.flip(
+        engine.decrypt({ revision, password: Redacted.make("errada") }),
+      );
+      expect(wrong).toMatchObject({ _tag: "LocalError", code: "pdfWrongPassword" });
+      expect(formatSignatureKitError(wrong)).toBe("A senha do PDF está incorreta.");
+      expect(formatSignatureKitError(wrong, "en-US")).toBe("The PDF password is incorrect.");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("names algorithms for people and admits when they cannot be identified", () =>
+    Effect.gen(function* () {
+      const value = yield* report;
+      const first = value.signatures[0];
+      if (first === undefined) return yield* Effect.die("Missing signature.");
+      const algorithms = (signature: typeof first) =>
+        summarizeSignature(signature, { locale: "pt-BR" }).fields.find(
+          ({ label }) => label === "Algoritmos",
+        )?.value;
+      expect(algorithms(first)).toMatch(/^SHA-256 · (RSA PKCS#1 v1\.5|RSA-PSS|ECDSA P-\d+)/u);
+      expect(algorithms(first)).not.toMatch(/sha256|rsaPkcs1|ecdsa\b/u);
+      expect(algorithms({ ...first, algorithms: { weak: false } })).toBe(
+        "Não foi possível identificar os algoritmos",
+      );
+      const fields = (signature: typeof first) =>
+        summarizeSignature(signature, { locale: "pt-BR" }).fields.filter(
+          ({ label }) => label === "Campo",
+        );
+      expect(fields({ ...first, fieldName: "signature-ana" })).toEqual([]);
+      expect(fields({ ...first, fieldName: "Aprovação" })).toEqual([
+        { label: "Campo", value: "Aprovação" },
+      ]);
+      const text = Buffer.from(cosigned).toString("latin1");
+      const start = text.indexOf("/Contents <") + "/Contents <".length;
+      const corrupt = Buffer.from(cosigned);
+      corrupt.fill("0", start, start + 64);
+      const malformed = yield* validateDocument(new Uint8Array(corrupt), {
+        mode: "offline",
+        at: trustAt,
+      });
+      const broken = malformed.signatures[0];
+      if (broken === undefined) return yield* Effect.die("Missing signature.");
+      expect(algorithms(broken)).toBe("Não foi possível identificar os algoritmos");
     }).pipe(Effect.provide(layer)),
   );
 });

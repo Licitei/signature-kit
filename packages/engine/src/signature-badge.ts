@@ -54,6 +54,10 @@ const Link = (uri: string, children: readonly ComposeNode[], style: Style = {}):
   children,
 });
 
+export const BADGE_MIN_FONT_SIZE = 4;
+
+const legible = (fontSize: number) => Math.max(BADGE_MIN_FONT_SIZE, fontSize);
+
 const badgeLine = (
   value: string,
   fontSize: number,
@@ -65,7 +69,7 @@ const badgeLine = (
     fontSize,
     lineHeight: 1.12,
     ...(value === legalBasis ? { letterSpacing: -0.13 } : {}),
-    fitMinScale: Math.min(1, 6 / fontSize),
+    fitMinScale: Math.max(0.05, Math.min(1, BADGE_MIN_FONT_SIZE / fontSize)),
     fitSingleLine: true,
     ...(link ? { textDecoration: "underline" } : {}),
   });
@@ -141,20 +145,21 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
       binding = session;
     }
     const render = Effect.suspend(() => {
-      const detail = full ? Math.max(6, stampType.detail * scale) : 5.4 * scale;
+      const detail = legible(full ? Math.max(6, stampType.detail * scale) : 5.4 * scale);
       const tight = full && (width < 215 || height < 68);
       const legal =
         tight && basis === legalBasis
           ? ["Assinatura digital qualificada ICP-Brasil", "MP 2.200-2/2001 · Lei 14.063/2020"]
           : [basis];
       const lines = [
-        badgeLine(`Signatário · ${name}`, (full ? stampType.name : 7.0) * scale, "accent"),
-        ...(id === undefined && organization === ""
+        badgeLine(`Signatário · ${name}`, legible((full ? stampType.name : 7.0) * scale), "accent"),
+        ...(id === undefined ? [] : [badgeLine(id, detail, "ink")]),
+        ...(organization === ""
           ? []
-          : [badgeLine([id, organization].filter(Boolean).join(" · "), detail, "ink")]),
+          : [Text(organization, { color: "ink", fontSize: detail, lineHeight: 1.12 })]),
         badgeLine(`Assinado em ${time}`, detail),
         badgeLine(`Certificado emitido por ${issuer}`, detail, "muted"),
-        ...legal.map((line) => badgeLine(line, full ? 6 : 4.5 * scale, "muted")),
+        ...legal.map((line) => badgeLine(line, legible(full ? 6 : 4.5 * scale), "muted")),
         ...(showLink ? [Link(url, [badgeLine(label, detail, "accent", true)])] : []),
       ];
       const details = Stack(lines, { gap: (full && !tight ? 1.6 : 0.35) * scale, grow: 1 });

@@ -1792,6 +1792,11 @@ export const autoPlace = (
   ): boolean => {
     const rect = slotPlacement(slot, size);
     if (Option.isNone(rect)) return false;
+    const occupied = [
+      ...avoid.filter((other) => other.page === slot.page.pageIndex),
+      ...context.fields.filter((field) => field.signed && field.page === slot.page.pageIndex),
+    ].some((other) => blocks(rect.value, toVisible(slot.page, other.rect)));
+    if (occupied) return false;
     const placement = { page: slot.page.pageIndex, rect: fromVisible(slot.page, rect.value) };
     placed.push({
       signer,
@@ -1827,28 +1832,26 @@ export const autoPlace = (
   const anyMatched = bySigner.size > 0;
   signers.forEach((signer, index) => {
     if (bySigner.has(index)) return;
-    const next = fallbackOrder.find((slotIndex) => {
-      const slot = slots[slotIndex];
-      if (slot === undefined || takenSlots.has(slotIndex)) return false;
-      if (
-        signers.some(
+    const candidates = fallbackOrder.filter(
+      (slotIndex) =>
+        !signers.some(
           (other, otherIndex) =>
             otherIndex !== index &&
             !bySigner.has(otherIndex) &&
             (matches[otherIndex]?.[slotIndex]?.score ?? 0) >= 0.5,
-        )
-      )
-        return false;
-      return true;
-    });
-    const slot = next === undefined ? undefined : slots[next];
+        ),
+    );
     if (described(signer)) warnings.push({ _tag: "signerUnmatched", signer: index });
-    if (next !== undefined && slot !== undefined) {
-      takenSlots.add(next);
+    for (const slotIndex of candidates) {
+      const slot = slots[slotIndex];
+      if (slot === undefined || takenSlots.has(slotIndex)) continue;
       const confidence =
         baseConfidence(slot) * (described(signer) ? 0.7 : 1) * (anyMatched ? 0.9 : 1) -
         (slots.length > signers.length && slot.source !== "field" ? 0.08 : 0);
-      if (place(index, slot, "documentOrder", confidence)) return;
+      if (place(index, slot, "documentOrder", confidence)) {
+        takenSlots.add(slotIndex);
+        return;
+      }
     }
     const last = context.pages.at(-1);
     const fallback =

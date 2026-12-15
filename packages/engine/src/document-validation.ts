@@ -44,6 +44,7 @@ import {
 } from "./validation/icp-brasil-oids.js";
 import { icpBrasilTrustStoreSource } from "./validation/icp-brasil-roots.js";
 import {
+  ValidationCurve,
   ValidationError,
   ValidationOptionsSchema,
   validationSeverities,
@@ -70,6 +71,7 @@ import type { TrustAnchor } from "./validation/trust-store.js";
 import { matchVerificationLink, parseVerificationLink } from "./verification-link.js";
 import { Codecs } from "./wasm/codecs.js";
 import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
+import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type { PdfCoreRevisionChanges, PdfCoreSignatureFields } from "./wasm/config.js";
 
 export * from "./validation/report.js";
@@ -491,6 +493,10 @@ const signatureReport = Effect.fn("validation.signature")(function* (
 
   const signerReport = evidence?.signerReport;
   const isSignature = verification.kind === "signature";
+  const curve =
+    signerReport?.check?.scheme === "ecdsa"
+      ? ValidationCurve.literals[signerReport.check.parameter - 1]
+      : undefined;
 
   const integrity: SignatureValidation["integrity"] = {
     status:
@@ -914,6 +920,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
     algorithms: {
       ...(signerReport?.digest === undefined ? {} : { digest: signerReport.digest }),
       ...(signerReport?.check === undefined ? {} : { signature: signerReport.check.scheme }),
+      ...(curve === undefined ? {} : { curve }),
       ...(keyBits === undefined ? {} : { keyBits }),
       weak: weakDigest || weakKey,
     },
@@ -980,8 +987,15 @@ const unreadableReport = (
   validatedAt: Date,
   mode: ValidationMode,
   store: TrustStore["Service"],
+  cause: LocalError,
 ): ValidationReport => {
-  const issues = [issue("unreadableDocument")];
+  const issues = [
+    issue(
+      cause.pdfCode === PdfCoreErrorCodeValue.encryptedPdf
+        ? "encryptedDocument"
+        : "unreadableDocument",
+    ),
+  ];
   return {
     format: "signature-kit/validation-report",
     version: VALIDATION_REPORT_VERSION,
@@ -998,7 +1012,7 @@ const unreadableReport = (
 
 const validatePdf = Effect.fn("validation.validate")(function* (
   document: Uint8Array | RevisionBytes,
-  source: Effect.Effect<Option.Option<Parameters<typeof readVerification>[0]>>,
+  source: Effect.Effect<Parameters<typeof readVerification>[0], LocalError>,
   input: unknown,
   services: VerificationServices,
   trustIndex: Effect.Effect<TrustIndex>,
@@ -1026,21 +1040,21 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     hash: { digest, checkpoint },
   } = revision;
   const sha256 = yield* digest;
-  const signing = yield* source;
-  if (Option.isNone(signing)) {
-    return unreadableReport(sha256, byteLength, validatedAt, options.mode, store);
+  const signing = yield* Effect.result(source);
+  if (Result.isFailure(signing)) {
+    return unreadableReport(sha256, byteLength, validatedAt, options.mode, store, signing.failure);
   }
   const { roots, anchorDigests, anchorSubjects } = yield* trustIndex;
   const verifyOptions = { trust: roots, tsaTrust: roots, at: validatedAt };
   const first = yield* readVerification(
-    signing.value,
+    signing.success,
     services,
     parts,
     verifyOptions,
     checkpoint,
   ).pipe(Effect.result);
   if (Result.isFailure(first)) {
-    return unreadableReport(sha256, byteLength, validatedAt, options.mode, store);
+    return unreadableReport(sha256, byteLength, validatedAt, options.mode, store, first.failure);
   }
   let pass = first.success;
   let fetched: FetchedEvidence | undefined;
@@ -1060,7 +1074,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     );
     if (fetched.certificates.length > 0) {
       const second = yield* readVerification(
-        signing.value,
+        signing.success,
         services,
         parts,
         verifyOptions,
@@ -1096,7 +1110,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   const allChanges =
     firstEnd === undefined
       ? undefined
-      : Option.getOrUndefined(yield* signing.value.changes(firstEnd).pipe(Effect.option));
+      : Option.getOrUndefined(yield* signing.success.changes(firstEnd).pipe(Effect.option));
   const fieldNames = pass.fields.fields.map(({ name }) => name);
   const signatures = yield* Effect.forEach(pass.signatures, (verification, index) =>
     signatureReport(
@@ -1220,11 +1234,12 @@ export const documentValidationLayer = Layer.effect(
       const inspect = (source: Parameters<typeof validatePdf>[1]) =>
         validatePdf(bytes, source, options, services, trustIndex, store, network);
       return yield* engine
-        .withRevision(revision, (source) => inspect(source.signing.pipe(Effect.option)))
+        .withRevision(revision, (source) => inspect(source.signing))
         .pipe(
           Effect.catchIf(
-            (error) => error._tag === "LocalError" && unreadableCodes.has(error.code),
-            () => inspect(Effect.succeedNone),
+            (error): error is LocalError =>
+              error._tag === "LocalError" && unreadableCodes.has(error.code),
+            (error) => inspect(Effect.fail(error)),
           ),
         );
     });
@@ -1232,14 +1247,22 @@ export const documentValidationLayer = Layer.effect(
       validate,
       validateBytes: (pdf, options) =>
         Effect.acquireUseRelease(
-          documents.open(pdf).pipe(Effect.option),
+          documents.open(pdf).pipe(Effect.result),
           (revision) =>
-            Option.isSome(revision)
-              ? validate(revision.value, options)
-              : validatePdf(pdf, Effect.succeedNone, options, services, trustIndex, store, network),
+            Result.isSuccess(revision)
+              ? validate(revision.success, options)
+              : validatePdf(
+                  pdf,
+                  Effect.fail(revision.failure),
+                  options,
+                  services,
+                  trustIndex,
+                  store,
+                  network,
+                ),
           (revision) =>
-            Option.isSome(revision)
-              ? documents.release(revision.value.handle).pipe(Effect.ignore)
+            Result.isSuccess(revision)
+              ? documents.release(revision.success.handle).pipe(Effect.ignore)
               : Effect.void,
         ),
     });

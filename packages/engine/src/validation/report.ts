@@ -43,6 +43,7 @@ export type EtsiSubIndication = (typeof EtsiSubIndication)["Type"];
 export const ValidationCode = Schema.Literals([
   "noSignatures",
   "unreadableDocument",
+  "encryptedDocument",
   "modifiedAfterSigning",
   "trailingBytes",
   "unknownChangesAfterSigning",
@@ -97,6 +98,7 @@ export type ValidationSeverity = (typeof ValidationSeverity)["Type"];
 export const validationSeverities = {
   noSignatures: "indeterminate",
   unreadableDocument: "error",
+  encryptedDocument: "indeterminate",
   modifiedAfterSigning: "error",
   trailingBytes: "error",
   unknownChangesAfterSigning: "error",
@@ -148,6 +150,8 @@ export const validationMessages = {
   "pt-BR": {
     noSignatures: "O documento não contém assinaturas digitais.",
     unreadableDocument: "O arquivo não pôde ser lido como um PDF íntegro.",
+    encryptedDocument:
+      "O PDF está protegido por senha. Desbloqueie o documento com a senha para validar as assinaturas.",
     modifiedAfterSigning: "O documento foi alterado depois de assinado.",
     trailingBytes: "Há dados após a última revisão do PDF que nenhuma assinatura cobre.",
     unknownChangesAfterSigning:
@@ -211,6 +215,8 @@ export const validationMessages = {
   "en-US": {
     noSignatures: "The document has no digital signatures.",
     unreadableDocument: "The file could not be read as a well-formed PDF.",
+    encryptedDocument:
+      "The PDF is password protected. Unlock it with its password to validate the signatures.",
     modifiedAfterSigning: "The document was changed after it was signed.",
     trailingBytes: "There is data after the last PDF revision that no signature covers.",
     unknownChangesAfterSigning: "Some changes after signing could not be classified.",
@@ -481,9 +487,13 @@ export const ValidationLtv = Schema.Struct({
 });
 export type ValidationLtv = (typeof ValidationLtv)["Type"];
 
+export const ValidationCurve = Schema.Literals(["P-256", "P-384", "P-521"]);
+export type ValidationCurve = (typeof ValidationCurve)["Type"];
+
 export const ValidationAlgorithms = Schema.Struct({
   digest: Schema.optional(Schema.String),
   signature: Schema.optional(Schema.String),
+  curve: Schema.optional(ValidationCurve),
   keyBits: Schema.optional(Count),
   weak: Schema.Boolean,
 });

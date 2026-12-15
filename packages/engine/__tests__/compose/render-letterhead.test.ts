@@ -4,8 +4,7 @@ import { describe } from "vitest";
 import { PageFooter, SignatureBlock, Text } from "../../dist/compose.js";
 import type { ComposeNode } from "../../dist/compose.js";
 import { Brand, BrandLogo, fitLogo } from "../../dist/letterheads.js";
-import type { LetterheadDesign } from "../../dist/letterheads.js";
-import { renderLetterhead } from "../../dist/pdf-letterheads.js";
+import { footerGrowth, letterheadZones, renderLetterhead } from "../../dist/pdf-letterheads.js";
 import type { LetterheadContentProps } from "../../dist/pdf-letterheads.js";
 import { renderLetterheadPromise } from "../../dist/promise.js";
 import { composePdfNode, loadPdfCoreNode } from "../../dist/wasm/node.js";
@@ -20,11 +19,11 @@ const closing = [SignatureBlock({ anchor: "contratante", name: "Ana Souza", role
 const firstChild = (node: ComposeNode | undefined) =>
   node?.kind === "view" ? node.children[0] : undefined;
 
-const pagesOf = async (input: LetterheadContentProps) => {
+const pagesOf = async (input: LetterheadContentProps, dropRunningHeaders = true) => {
   const document = await renderLetterheadPromise(input);
   const pdf = await composePdfNode(document);
   const core = await loadPdfCoreNode();
-  return { document, pages: await core.text(pdf) };
+  return { document, pages: await core.text(pdf, { dropRunningHeaders }) };
 };
 
 describe("renderLetterhead", () => {
@@ -49,21 +48,64 @@ describe("renderLetterhead", () => {
     expect(pages.at(-1)).toContain("Diretora");
   });
 
-  it("stacks the caller footer above classic and art design footers", async () => {
-    const designs: ReadonlyArray<LetterheadDesign> = ["classic", "chapada"];
-    for (const design of designs) {
-      const { document, pages } = await pagesOf({
-        design,
-        brand: brands.logo,
-        body,
-        footer: [PageFooter(footer, { pageCount: false })],
-      });
-      expect(firstChild(document.pages[0]?.footer)).toEqual(
-        PageFooter(footer, { pageCount: false }),
+  it("replaces classic footers, removes them with false and keeps art imprints and rubrics", async () => {
+    const caller = PageFooter(footer, { pageCount: false });
+    const footerOf = (document: { readonly pages: ReadonlyArray<{ readonly footer?: unknown }> }) =>
+      JSON.stringify(document.pages[0]?.footer);
+    const standard = await renderLetterheadPromise({ design: "classic", brand: brands.logo, body });
+    expect(footerOf(standard)).toContain("licitacoes@axen.com.br");
+    for (const custom of [[caller], caller]) {
+      const { document, pages } = await pagesOf(
+        { design: "classic", brand: brands.logo, body, footer: custom },
+        false,
       );
+      expect(firstChild(document.pages[0]?.footer)).toEqual(caller);
+      expect(footerOf(document)).not.toContain("licitacoes@axen.com.br");
       for (const page of pages) expect(page).toContain("Rodapé do cliente 2026");
-      expect(pages.join("\n")).toContain("Axen");
     }
+    const removed = await renderLetterheadPromise({
+      design: "classic",
+      brand: brands.logo,
+      body,
+      footer: false,
+      signatories: [{ id: "ana", name: "Ana Souza" }],
+    });
+    expect(footerOf(removed)).not.toContain("licitacoes@axen.com.br");
+    expect(footerOf(removed)).toContain("rubric-ana");
+    const art = await pagesOf(
+      { design: "chapada", brand: brands.logo, body, footer: [caller] },
+      false,
+    );
+    for (const page of art.pages) expect(page).toContain("Rodapé do cliente 2026");
+    expect(art.pages.join("\n")).toContain("Axen");
+  });
+
+  it("grows the classic footer safe zone when long legal names wrap", async () => {
+    const short = { ...brands.longName, name: "Consórcio Vale" };
+    expect(footerGrowth("institutional", brands.longName)).toBeGreaterThan(
+      footerGrowth("institutional", short),
+    );
+    expect(footerGrowth("classic", { name: "Curto" })).toBe(0);
+    const bottom = (brand: Brand) => letterheadZones({ design: "institutional", brand }).safe[1];
+    expect(bottom(brands.longName)).toBeGreaterThan(bottom(short));
+    const zone = letterheadZones({ design: "institutional", brand: brands.longName });
+    const document = await renderLetterheadPromise({
+      design: "institutional",
+      brand: brands.longName,
+      body: [Text("Corpo")],
+    });
+    const core = await loadPdfCoreNode();
+    const inspection = await core.inspect(await composePdfNode(document), {
+      text: true,
+      links: false,
+    });
+    const [page] = inspection.text;
+    if (page === undefined) return expect.fail("Missing page text");
+    const footerTops = Array.from({ length: page.rects.length / 5 }, (_, item) => item * 5)
+      .filter((at) => (page.rects[at + 3] ?? 0) < zone.safe[1] + 40)
+      .map((at) => page.rects[at + 3] ?? 0);
+    expect(footerTops.length).toBeGreaterThan(0);
+    for (const top of footerTops) expect(top).toBeLessThanOrEqual(zone.safe[1] + 0.5);
   });
 
   it.effect("returns the same document through the Effect API", () =>
@@ -95,6 +137,14 @@ describe("BrandLogo", () => {
       expect(capped.height).toBeCloseTo(20);
       const short = fitLogo({ bytes: squareLogo.bytes, maxHeight: 24 }, 132, 40);
       expect(short).toEqual({ width: 24, height: 24 });
+      const scaled = fitLogo({ bytes: wideLogo.bytes, scale: 0.5 }, 132, 40);
+      expect(scaled.width).toBeCloseTo(66);
+      expect(scaled.height).toBeCloseTo(66 / 3.6);
+      const both = fitLogo({ bytes: wideLogo.bytes, scale: 0.5, maxWidth: 40 }, 132, 40);
+      expect(both.width).toBeCloseTo(40);
+      expect(
+        Schema.decodeUnknownResult(BrandLogo)({ bytes: wideLogo.bytes, scale: 0.05 })._tag,
+      ).toBe("Failure");
       const declared = fitLogo({ bytes: squareLogo.bytes, width: 400, height: 100 }, 132, 40);
       expect(declared.width / declared.height).toBeCloseTo(4);
       const brand = yield* Schema.decodeUnknownEffect(Brand)({

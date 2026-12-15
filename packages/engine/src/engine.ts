@@ -943,7 +943,15 @@ export const pdfEngineLayer = Layer.effectContext(
         decrypt: ({ revision, password }) =>
           tool("pdfTransformFailed", (backend) =>
             Effect.gen(function* () {
-              const bytes = yield* backend.decryptPdf(yield* revisionBytes(revision), password);
+              const bytes = yield* backend
+                .decryptPdf(yield* revisionBytes(revision), password)
+                .pipe(
+                  Effect.catchIf(
+                    ({ code }) => code === PdfCoreErrorCodeValue.encryptedPdf,
+                    ({ code }) =>
+                      Effect.fail(new LocalError({ code: "pdfWrongPassword", pdfCode: code })),
+                  ),
+                );
               return yield* documents.open(bytes, { transfer: true });
             }),
           ),

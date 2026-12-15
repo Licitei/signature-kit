@@ -6,6 +6,7 @@ import {
   ParsersErrorCode,
   parsersErrorMessages,
   PdfCoreErrorCodeSchema,
+  PdfCoreErrorCodeValue,
   pdfCoreErrorMessages,
 } from "./wasm/config.js";
 
@@ -13,7 +14,11 @@ export const SignatureKitErrorLocale = Schema.Literals(["pt-BR", "en-US"]);
 export type SignatureKitErrorLocale = typeof SignatureKitErrorLocale.Type;
 
 export const SignatureKitErrorSchema = Schema.Union([
-  Schema.Struct({ _tag: Schema.Literal("LocalError"), code: LocalErrorCode }),
+  Schema.Struct({
+    _tag: Schema.Literal("LocalError"),
+    code: LocalErrorCode,
+    pdfCode: Schema.optional(PdfCoreErrorCodeSchema),
+  }),
   Schema.Struct({ _tag: Schema.Literal("PdfCoreError"), code: PdfCoreErrorCodeSchema }),
   Schema.Struct({ _tag: Schema.Literal("ComposeError"), code: ComposeErrorCode }),
   Schema.Struct({ _tag: Schema.Literal("ParsersError"), code: ParsersErrorCode }),
@@ -36,7 +41,11 @@ export const formatSignatureKitError = (
   if (!isSignatureKitError(error)) return unexpected[locale];
   switch (error._tag) {
     case "LocalError":
-      return localErrorMessages[locale][error.code];
+      return localErrorMessages[locale][
+        error.pdfCode === PdfCoreErrorCodeValue.encryptedPdf && error.code !== "pdfWrongPassword"
+          ? "pdfPasswordRequired"
+          : error.code
+      ];
     case "PdfCoreError":
       return pdfCoreErrorMessages[locale][error.code];
     case "ComposeError":
