@@ -4,7 +4,7 @@ import type { Html } from "effect/ui/html";
 import type { Scope } from "effect";
 import type { ContentNode } from "./content";
 import { codeBlock, codeKey } from "./highlight";
-import { mermaidView } from "./mermaid";
+import { type MermaidIds, mermaidView } from "./mermaid";
 import { prose } from "./styles/prose";
 import { cx } from "./styles";
 
@@ -90,7 +90,7 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
     }
   };
   validate(nodes, "root", false);
-  const render = (nodes: ContentNode[]): View.Input<Msg, Scope.Scope>[] =>
+  const render = (nodes: ContentNode[]): View.Input<Msg, Scope.Scope | MermaidIds>[] =>
     nodes.flatMap((node) => {
       if (node.type === "paragraph") {
         const split = (
@@ -121,17 +121,18 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
           }
           return parts;
         };
-        return split(node.children ?? []).flatMap((part): View.Input<Msg, Scope.Scope>[] =>
-          part.flow
-            ? render(part.nodes)
-            : part.nodes.length > 0
-              ? [h.p.attr("class", cx(prose.p)).children(...render(part.nodes))]
-              : [],
+        return split(node.children ?? []).flatMap(
+          (part): View.Input<Msg, Scope.Scope | MermaidIds>[] =>
+            part.flow
+              ? render(part.nodes)
+              : part.nodes.length > 0
+                ? [h.p.attr("class", cx(prose.p)).children(...render(part.nodes))]
+                : [],
         );
       }
       return [renderNode(node)];
     });
-  const renderNode = (node: ContentNode): View.Input<Msg, Scope.Scope> => {
+  const renderNode = (node: ContentNode): View.Input<Msg, Scope.Scope | MermaidIds> => {
     const children =
       node.type === "table" ||
       node.type === "heading" ||
@@ -273,7 +274,7 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
             const title = h.strong.children(attr("title") ?? "");
             const description = attr("description");
             const inline = node.type === "mdxJsxTextElement" && !isFlow(node);
-            const body: View.Input<Msg, Scope.Scope>[] = inline
+            const body: View.Input<Msg, Scope.Scope | MermaidIds>[] = inline
               ? [
                   title,
                   ...(description !== undefined && description.length > 0

@@ -22,20 +22,25 @@ source.decode().then(() => {
     (0.2126 * pixels[index * 4] + 0.7152 * pixels[index * 4 + 1] + 0.0722 * pixels[index * 4 + 2]) / 255);
   const frame = context.createImageData(width, height);
   const palette = [[7, 28, 38], [11, 82, 117], [246, 96, 19], [250, 250, 247]];
+  const columns = Uint16Array.from({ length: width * height }, (_, index) => index % width);
+  const rows = Uint16Array.from({ length: width * height }, (_, index) => Math.floor(index / width));
+  const animation = { wave: 0, drift: 0 };
+  const paintPixel = (value, index) => {
+    const x = columns[index];
+    const y = rows[index];
+    const shimmer = 0.07 * Math.sin(x / 30 + animation.wave) * Math.cos(y / 36 - animation.drift);
+    const level = Math.min(0.999, Math.max(0, value + shimmer)) * 3;
+    const base = Math.floor(level);
+    const color = palette[Math.min(3, base + (level - base > bayer[(y % 4) * 4 + (x % 4)] ? 1 : 0))];
+    frame.data[index * 4] = color[0];
+    frame.data[index * 4 + 1] = color[1];
+    frame.data[index * 4 + 2] = color[2];
+    frame.data[index * 4 + 3] = 255;
+  };
   const draw = (time) => {
-    const wave = time / 1400;
-    light.forEach((value, index) => {
-        const x = index % width;
-        const y = (index - x) / width;
-        const shimmer = 0.07 * Math.sin(x / 30 + wave) * Math.cos(y / 36 - wave * 0.7);
-        const level = Math.min(0.999, Math.max(0, value + shimmer)) * 3;
-        const base = Math.floor(level);
-        const color = palette[Math.min(3, base + (level - base > bayer[(y % 4) * 4 + (x % 4)] ? 1 : 0))];
-        frame.data[index * 4] = color[0];
-        frame.data[index * 4 + 1] = color[1];
-        frame.data[index * 4 + 2] = color[2];
-        frame.data[index * 4 + 3] = 255;
-      });
+    animation.wave = time / 1400;
+    animation.drift = animation.wave * 0.7;
+    light.forEach(paintPixel);
     context.putImageData(frame, 0, 0);
     if (!still) setTimeout(() => requestAnimationFrame(draw), 66);
   };

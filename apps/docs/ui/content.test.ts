@@ -6,6 +6,7 @@ import { contentPaths, docsNavigation, resolveContent } from "./content";
 import { parseContent } from "./content-compile";
 import { renderContent } from "./render-content";
 import { handleServerRequest, renderPage } from "./entry.server";
+import { MermaidIds } from "./mermaid";
 
 const assets = { scripts: [], styles: [], modulePreloads: [] };
 
@@ -26,9 +27,11 @@ const fixture = (source: string) => {
 };
 
 const render = (source: string) =>
-  Effect.runPromise(HtmlServer.renderToHtml(fixture(source), {}, { static: true })).then(
-    (rendered) => rendered.html,
-  );
+  Effect.runPromise(
+    HtmlServer.renderToHtml(fixture(source), {}, { static: true }).pipe(
+      Effect.provide(MermaidIds.layer),
+    ),
+  ).then((rendered) => rendered.html);
 
 const captureBuilder = () => {
   const captured = Deferred.makeUnsafe<Html.H<typeof Message.Type>>();
@@ -161,7 +164,9 @@ describe("Effect UI content", () => {
       update: ($) => $.model,
       view: (h) => h.main.children(...renderContent(page.nodes, h)),
     });
-    const result = await Effect.runPromise(HtmlServer.renderToHtml(unsafe, {}, { static: true }));
+    const result = await Effect.runPromise(
+      HtmlServer.renderToHtml(unsafe, {}, { static: true }).pipe(Effect.provide(MermaidIds.layer)),
+    );
     expect(result.html).toMatch(/<a href[\s>]/);
     expect(result.html).toContain(">link</a>");
     expect(result.html).toMatch(/<img src[\s>]/);

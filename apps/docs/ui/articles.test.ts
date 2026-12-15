@@ -5,6 +5,7 @@ import { UiSchema } from "effect/ui";
 import { Html, HtmlServer } from "effect/ui/html";
 import { parseContent } from "./content-compile";
 import { renderContent } from "./render-content";
+import { MermaidIds } from "./mermaid";
 import {
   ArticleDate,
   articles,
@@ -190,7 +191,9 @@ describe("Effect UI articles", () => {
       view: (h) => h.main.children(...renderContent(page.nodes, h)),
     });
     const rendered = await Effect.runPromise(
-      HtmlServer.renderToHtml(component, {}, { static: true }),
+      HtmlServer.renderToHtml(component, {}, { static: true }).pipe(
+        Effect.provide(MermaidIds.layer),
+      ),
     );
     expect(rendered.html).toContain('href="next-page"');
     expect(rendered.html).not.toContain('href="javascript:');

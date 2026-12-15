@@ -26,44 +26,47 @@ export interface PickNearestInput {
 }
 
 /**
- * The rule, as one pure function: an item the pointer is inside wins;
+ * The rule: an item the pointer is inside wins;
  * otherwise the item whose center is nearest does, so a pointer in a gap, in
  * the padding, or past the last row still lands. `y` and `x` measure one
  * coordinate; `xy` measures the straight line to each center. Ties keep the
- * first item. The hook calls this once per animation frame; the docs page
- * times it.
+ * first item. Each hover mount owns one picker and calls it once per
+ * animation frame; the docs page times it.
  */
-export function pickNearest({
-  axis,
-  point,
-  rects,
-  containerRect,
-  scroll,
-  border,
-  layoutSize,
-  isDisabled,
-}: PickNearestInput): number | null {
-  const scaleX = layoutSize.width > 0 ? containerRect.width / layoutSize.width : 1;
-  const scaleY = layoutSize.height > 0 ? containerRect.height / layoutSize.height : 1;
-  const pick: { closestIndex: number | null; closestDistance: number; containingIndex: number | null } =
-    { closestIndex: null, closestDistance: Infinity, containingIndex: null };
+export function createNearestPicker(): (input: PickNearestInput) => number | null {
+  const scan: {
+    input: PickNearestInput | undefined;
+    scaleX: number;
+    scaleY: number;
+    closestIndex: number | null;
+    closestDistance: number;
+    containingIndex: number | null;
+  } = {
+    input: undefined,
+    scaleX: 1,
+    scaleY: 1,
+    closestIndex: null,
+    closestDistance: Infinity,
+    containingIndex: null,
+  };
   const consider = (index: number, inside: boolean, distance: number) => {
-    if (inside) pick.containingIndex = index;
-    if (distance < pick.closestDistance) {
-      pick.closestDistance = distance;
-      pick.closestIndex = index;
+    if (inside) scan.containingIndex = index;
+    if (distance < scan.closestDistance) {
+      scan.closestDistance = distance;
+      scan.closestIndex = index;
     }
   };
-
-  rects.forEach((r, index) => {
-    if (!r) return;
-    if (isDisabled?.(index)) return;
+  const visit = (r: ItemRect | undefined, index: number) => {
+    const input = scan.input;
+    if (!r || !input) return;
+    if (input.isDisabled?.(index)) return;
+    const { axis, point, containerRect, scroll, border } = input;
 
     if (axis === 'xy') {
-      const left = containerRect.left + (border.x + r.left - scroll.x) * scaleX;
-      const top = containerRect.top + (border.y + r.top - scroll.y) * scaleY;
-      const width = r.width * scaleX;
-      const height = r.height * scaleY;
+      const left = containerRect.left + (border.x + r.left - scroll.x) * scan.scaleX;
+      const top = containerRect.top + (border.y + r.top - scroll.y) * scan.scaleY;
+      const width = r.width * scan.scaleX;
+      const height = r.height * scan.scaleY;
       consider(
         index,
         point.x >= left && point.x <= left + width && point.y >= top && point.y <= top + height,
@@ -74,7 +77,7 @@ export function pickNearest({
 
     const horizontal = axis === 'x';
     const mousePos = horizontal ? point.x : point.y;
-    const scale = horizontal ? scaleX : scaleY;
+    const scale = horizontal ? scan.scaleX : scan.scaleY;
     const itemStart =
       (horizontal ? containerRect.left : containerRect.top) +
       ((horizontal ? border.x : border.y) +
@@ -87,7 +90,18 @@ export function pickNearest({
       mousePos >= itemStart && mousePos <= itemStart + itemSize,
       Math.abs(mousePos - (itemStart + itemSize / 2)),
     );
-  });
+  };
 
-  return pick.containingIndex ?? pick.closestIndex;
+  return (input) => {
+    const { containerRect, layoutSize } = input;
+    scan.input = input;
+    scan.scaleX = layoutSize.width > 0 ? containerRect.width / layoutSize.width : 1;
+    scan.scaleY = layoutSize.height > 0 ? containerRect.height / layoutSize.height : 1;
+    scan.closestIndex = null;
+    scan.closestDistance = Infinity;
+    scan.containingIndex = null;
+    input.rects.forEach(visit);
+    scan.input = undefined;
+    return scan.containingIndex ?? scan.closestIndex;
+  };
 }

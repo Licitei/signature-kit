@@ -1,9 +1,11 @@
 import { Component, Mount, type View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import { Effect, Ref } from "effect";
+import { Context, Effect, Layer, Ref } from "effect";
 import type { Scope } from "effect";
 
-const mermaidIds = Ref.makeUnsafe(0);
+export class MermaidIds extends Context.Service<MermaidIds, Ref.Ref<number>>()("docs/MermaidIds") {
+  static readonly layer = Layer.effect(MermaidIds, Ref.make(0));
+}
 
 const renderFailed = (node: HTMLElement) =>
   Effect.sync(() => {
@@ -26,7 +28,8 @@ export const MermaidMount = Mount.make("MermaidMount", { args: {} }, (node: HTML
       }),
       (element) => Effect.sync(() => element.remove()),
     );
-    const id = `mermaid-${yield* Ref.updateAndGet(mermaidIds, (current) => current + 1)}`;
+    const ids = yield* MermaidIds;
+    const id = `mermaid-${yield* Ref.updateAndGet(ids, (current) => current + 1)}`;
     const { default: mermaid } = yield* Effect.promise(() => import("mermaid"));
     yield* Effect.sync(() => {
       node.setAttribute("data-mermaid-state", "rendering");
@@ -54,7 +57,7 @@ export const mermaidView = <Msg>(
   h: Html.H<Msg>,
   source: string,
   meta?: string | null,
-): View.Input<Msg, Scope.Scope> =>
+): View.Input<Msg, Scope.Scope | MermaidIds> =>
   h.div
     .onMount(MermaidMount({}))
     .attr("data-mermaid-state", "rendering")
