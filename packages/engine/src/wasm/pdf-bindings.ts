@@ -1,4 +1,4 @@
-import { byteParts } from "./input.js";
+import { byteParts, inputLength } from "./input.js";
 import type { zipCreateRequest, ZipCreateInputEntry } from "./zip.js";
 import { Effect, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";
@@ -373,7 +373,12 @@ export const makeSigningBindings = <
       const count = indexes.length;
       const pages = yield* allocate(operation, count * Uint32Array.BYTES_PER_ELEMENT);
       if (indexes.length !== count) return yield* inputChanged(operation);
-      new Uint32Array(core.memory.buffer, pages.pointer, count).set(indexes);
+      const target = new Uint32Array(core.memory.buffer, pages.pointer, count);
+      for (let index = 0; index < count; index++) {
+        const page = indexes[index];
+        if (page === undefined) return yield* inputChanged(operation);
+        target[index] = page;
+      }
       return { ...pages, count };
     });
 
@@ -388,7 +393,7 @@ export const makeSigningBindings = <
       Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.annotateCurrentSpan({
-            "signature_kit.pdf.bytes": pdf.byteLength,
+            "signature_kit.pdf.bytes": inputLength(pdf),
             "signature_kit.pdf.requested_pages": pageIndexes.length,
             ...(collectCopySizes
               ? {
@@ -422,10 +427,10 @@ export const makeSigningBindings = <
       operation: PdfCoreOperation,
       bytes: Uint8Array,
     ): Effect.Effect<Allocation, PdfCoreError, Scope.Scope> =>
-      allocate(operation, bytes.byteLength).pipe(
+      allocate(operation, inputLength(bytes)).pipe(
         Effect.tap((allocation) =>
           writeInput(operation, () => {
-            if (bytes.byteLength !== allocation.length) return false;
+            if (inputLength(bytes) !== allocation.length) return false;
             new Uint8Array(core.memory.buffer, allocation.pointer, allocation.length).set(bytes);
             return true;
           }),
@@ -434,7 +439,7 @@ export const makeSigningBindings = <
           "pdfCore.wasm.copyIn",
           {
             attributes: {
-              "signature_kit.wasm.input_bytes": bytes.byteLength,
+              "signature_kit.wasm.input_bytes": inputLength(bytes),
               "signature_kit.pdf_core.operation": operation,
             },
           },
@@ -1401,7 +1406,7 @@ export const makeSigningBindings = <
         Effect.mapError(invalidOptions(operation)),
       );
       const size = [evidence.certificates, evidence.ocsp, evidence.crls].reduce(
-        (total, entries) => total + entries.reduce((sum, entry) => sum + entry.byteLength + 4, 4),
+        (total, entries) => total + entries.reduce((sum, entry) => sum + inputLength(entry) + 4, 4),
         0,
       );
       if (size > 16 * 1024 * 1024)
@@ -1580,7 +1585,7 @@ export const makeSigningBindings = <
       pdf: Uint8Array,
       end: number,
     ) {
-      if (!Number.isSafeInteger(end) || end <= 0 || end > pdf.byteLength || end > maxUint32) {
+      if (!Number.isSafeInteger(end) || end <= 0 || end > inputLength(pdf) || end > maxUint32) {
         return false;
       }
       return yield* Effect.scoped(

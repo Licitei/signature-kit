@@ -1,3 +1,5 @@
+import { inputLength } from "../wasm/input.js";
+
 const utf8 = new TextEncoder();
 export const noColor = 0xffffffff;
 
@@ -37,12 +39,12 @@ export class Wire {
   }
 
   bytes(value: Uint8Array): void {
-    const start = this.take(value.length);
+    const start = this.take(inputLength(value));
     this.buffer.set(value, start);
   }
 
   blob(value: Uint8Array): void {
-    this.word(value.length);
+    this.word(inputLength(value));
     this.bytes(value);
   }
 

@@ -1,4 +1,4 @@
-import { byteParts } from "./input.js";
+import { byteParts, inputLength } from "./input.js";
 import { decodeZipCreate, decodeZipExtract, zipCreateRequest, zipExtractRequest } from "./zip.js";
 import type { ZipCreateInputEntry } from "./zip.js";
 import {
@@ -1180,7 +1180,7 @@ export const makePdfCore = (
       ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.documentOptions)));
       const pageIndexes = options.annotationPages ?? [];
       const prefix = utf8Encoder.encode(options.fieldNamePrefix ?? "");
-      yield* Effect.annotateCurrentSpan("signature_kit.pdf.bytes", pdf.byteLength);
+      yield* Effect.annotateCurrentSpan("signature_kit.pdf.bytes", inputLength(pdf));
       const description = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, pdf);
@@ -1233,7 +1233,7 @@ export const makePdfCore = (
       for (const value of operations) writeOperation(writer, value);
       const payload = writer.finish();
       yield* Effect.annotateCurrentSpan({
-        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.bytes": inputLength(pdf),
         "signature_kit.pdf.edit_operations": operations.length,
         "signature_kit.pdf.edit_mode": options.mode ?? "auto",
       });
@@ -1300,7 +1300,7 @@ export const makePdfCore = (
       ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.optimizeOptions)));
       const { request, flags } = optimizeRequest(options);
       yield* Effect.annotateCurrentSpan({
-        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.bytes": inputLength(pdf),
         "signature_kit.pdf.optimize_flags": flags,
       });
       const optimizeEntry = yield* requireExport(
@@ -1806,7 +1806,7 @@ export const makePdfCore = (
       const writer = payloadWriter();
       writer.u32(sources.length);
       for (const source of sources) {
-        writer.u32(source.pdf.byteLength);
+        writer.u32(inputLength(source.pdf));
         const pages = source.pageIndexes;
         writer.u32(pages === undefined ? ALL_PAGES : pages.length);
         for (const page of pages ?? []) writer.u32(page);
@@ -1863,7 +1863,7 @@ export const makePdfCore = (
       for (const step of steps) writeStep(writer, step);
       const payload = writer.finish();
       yield* Effect.annotateCurrentSpan({
-        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.bytes": inputLength(pdf),
         "signature_kit.pdf.transform_steps": steps.length,
       });
       const transformEntry = yield* requireExport(
@@ -1902,7 +1902,7 @@ export const makePdfCore = (
       writeSplitPlan(writer, plan);
       const payload = writer.finish();
       yield* Effect.annotateCurrentSpan({
-        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.bytes": inputLength(pdf),
         "signature_kit.pdf.split_kind": plan.kind,
       });
       const splitEntry = yield* requireExport(
@@ -2348,14 +2348,14 @@ export const makePdfCore = (
         const bytes = yield* source.read(offset, length);
         yield* Ref.update(state, (current) => ({
           ...current,
-          bytesRead: current.bytesRead + bytes.byteLength,
+          bytesRead: current.bytesRead + inputLength(bytes),
         }));
         yield* ensureOpen;
-        if (bytes.byteLength !== length) {
+        if (inputLength(bytes) !== length) {
           return yield* new PdfCoreError({
             code: PdfCoreErrorCodeValue.rangeReadFailed,
             operation: PdfCoreOperationValue.readRange,
-            reason: `Expected ${length} bytes at offset ${offset}, received ${bytes.byteLength}.`,
+            reason: `Expected ${length} bytes at offset ${offset}, received ${inputLength(bytes)}.`,
           });
         }
         return bytes;

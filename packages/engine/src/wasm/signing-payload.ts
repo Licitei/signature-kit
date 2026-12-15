@@ -1,3 +1,4 @@
+import { inputLength } from "./input.js";
 import { readU64, writeU64 } from "./integers.js";
 import { PdfCoreRevisionChangeKindSchema } from "./config.js";
 import type {
@@ -50,10 +51,11 @@ export const payloadWriter = (): PayloadWriter => {
       length += 8;
     },
     bytes: (value) => {
-      ensure(4 + value.byteLength);
-      view.setUint32(length, value.byteLength >>> 0, true);
+      const size = inputLength(value);
+      ensure(4 + size);
+      view.setUint32(length, size >>> 0, true);
       buffer.set(value, length + 4);
-      length += 4 + value.byteLength;
+      length += 4 + size;
     },
     text: (value) => {
       ensure(4 + value.length * 3);

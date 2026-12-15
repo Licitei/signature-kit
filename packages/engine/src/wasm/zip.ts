@@ -8,7 +8,7 @@ import {
 import type { ZipLimits, ZipCreateOptions, ZipCompressionMode } from "./config.js";
 import { ZipCreateDataEntry } from "../contracts/zip.js";
 import type { ZipCreateEntry, ZipCreateInputEntry } from "../contracts/zip.js";
-import { byteParts } from "./input.js";
+import { byteParts, inputLength } from "./input.js";
 import { writeU64 } from "./integers.js";
 import { PayloadReader } from "./signing-payload.js";
 
@@ -122,15 +122,16 @@ export const writeZipLimits = (view: DataView, limits: ZipLimits) => {
 };
 
 export const zipExtractRequest = (zip: Uint8Array, limits: ZipLimits) => ({
-  totalLength: ZIP_EXTRACT_HEADER_BYTES + zip.byteLength,
+  totalLength: ZIP_EXTRACT_HEADER_BYTES + inputLength(zip),
   write: (memoryBytes: Uint8Array) => {
     const view = new DataView(memoryBytes.buffer, memoryBytes.byteOffset, memoryBytes.byteLength);
     view.setUint32(0, ZIP_EXTRACT_MAGIC, true);
     view.setUint32(4, ZIP_EXTRACT_VERSION, true);
     writeZipLimits(new DataView(memoryBytes.buffer, memoryBytes.byteOffset + 8, 44), limits);
-    const end = ZIP_EXTRACT_HEADER_BYTES + zip.byteLength;
+    const length = inputLength(zip);
+    const end = ZIP_EXTRACT_HEADER_BYTES + length;
     if (end !== memoryBytes.byteLength) return false;
-    view.setUint32(52, zip.byteLength, true);
+    view.setUint32(52, length, true);
     memoryBytes.set(zip, ZIP_EXTRACT_HEADER_BYTES);
     return true;
   },

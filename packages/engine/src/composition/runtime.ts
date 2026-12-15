@@ -3,6 +3,7 @@ import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { ComposeError } from "./config.js";
 import type { ComposeErrorCode } from "./config.js";
+import { inputLength, inputView } from "../wasm/input.js";
 import { wasmInstanceRef, withWasmInstance } from "../wasm/instance.js";
 import { encodeComposition } from "./encode.js";
 import type { ComposeDocument, ComposeFont, ComposeOptions } from "./schemas.js";
@@ -159,8 +160,8 @@ const run = Effect.fnUntraced(function* (
   assetHashes: WeakMap<Uint8Array, AssetHashEntry>,
   digest: Digest.Digest["Service"],
 ) {
-  const requestLength = request.byteLength;
-  const inputs = assets.map((bytes) => ({ bytes, size: bytes.byteLength }));
+  const requestLength = inputLength(request);
+  const inputs = assets.map((bytes) => ({ bytes, size: inputLength(bytes) }));
   if (inputs.some(({ size }) => size === 0 || size > assetLimit)) {
     return yield* new ComposeError({
       code: "composeFailed",
@@ -183,22 +184,18 @@ const run = Effect.fnUntraced(function* (
       { key: Uint8Array | string; bytes: Uint8Array; size: number },
       ComposeError
     > => {
-      if (bytes.byteLength !== size)
+      if (inputLength(bytes) !== size)
         return Effect.fail(
           new ComposeError({ code: "invalidDocument", reason: "Compose asset size changed" }),
         );
       if (defaultBytes.has(bytes)) return Effect.succeed({ key: bytes, bytes, size });
-      const [lo, hi] = assetFingerprint(bytes);
+      const view = inputView(bytes);
+      const [lo, hi] = assetFingerprint(view);
       const cached = assetHashes.get(bytes);
-      if (
-        cached !== undefined &&
-        cached.length === bytes.byteLength &&
-        cached.lo === lo &&
-        cached.hi === hi
-      ) {
+      if (cached !== undefined && cached.length === size && cached.lo === lo && cached.hi === hi) {
         return Effect.succeed({ key: cached.key, bytes, size });
       }
-      return digest.digest(Digest.sha256, bytes).pipe(
+      return digest.digest(Digest.sha256, view).pipe(
         Effect.map((hash) => {
           const key = Base64.encode(hash);
           assetHashes.set(bytes, { key, length: size, lo, hi });
@@ -262,7 +259,7 @@ const run = Effect.fnUntraced(function* (
       (pointer) =>
         Effect.try({
           try: () => {
-            if (bytes.byteLength !== size) return 0;
+            if (inputLength(bytes) !== size) return 0;
             new Uint8Array(memory.buffer, pointer, size).set(bytes);
             const registered = pdf_compose_register_asset(pointer, size) >>> 0;
             if (registered !== 0) {
@@ -291,7 +288,7 @@ const run = Effect.fnUntraced(function* (
     allocate(requestLength, "Compose allocation failed"),
     (pointer) => Effect.sync(() => sk_free(pointer, requestLength)),
   );
-  if (request.byteLength !== requestLength)
+  if (inputLength(request) !== requestLength)
     return yield* new ComposeError({
       code: "invalidDocument",
       reason: "Compose request size changed",

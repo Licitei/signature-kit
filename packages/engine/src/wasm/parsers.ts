@@ -57,6 +57,7 @@ import {
   wasmInstanceRef,
   withWasmInstance,
 } from "./instance.js";
+import { inputLength } from "./input.js";
 import { maxUint32 } from "./integers.js";
 import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
@@ -395,9 +396,9 @@ const encodeWorkbook = (input: typeof XlsxWriteWorkbook.Type) => {
   return writer.finish();
 };
 const binaryRequest = (payload: Uint8Array) => ({
-  totalLength: payload.byteLength,
+  totalLength: inputLength(payload),
   write: (target: Uint8Array) => {
-    if (payload.byteLength !== target.byteLength) return false;
+    if (inputLength(payload) !== target.byteLength) return false;
     target.set(payload);
     return true;
   },
@@ -430,7 +431,7 @@ const documentRequest = (
   const start = zip === undefined ? 0 : 44;
   const offset = start + 4 * options.length;
   return {
-    totalLength: offset + 4 + bytes.byteLength,
+    totalLength: offset + 4 + inputLength(bytes),
     write: (target: Uint8Array) => {
       const view = new DataView(target.buffer, target.byteOffset, target.byteLength);
       if (zip !== undefined)
@@ -439,8 +440,9 @@ const documentRequest = (
           zip,
         );
       options.forEach((value, index) => view.setUint32(4 * index, value ?? maxUint32, true));
-      if (offset + 4 + bytes.byteLength !== target.byteLength) return false;
-      view.setUint32(offset, bytes.byteLength, true);
+      const length = inputLength(bytes);
+      if (offset + 4 + length !== target.byteLength) return false;
+      view.setUint32(offset, length, true);
       target.set(bytes, offset + 4);
       return true;
     },

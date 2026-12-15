@@ -20,6 +20,7 @@ import type { HashAlgorithm, Pkcs12Result } from "../crypto/config.js";
 import { RevocationError, RevocationReason } from "../validation/config.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 import { isBrowserMainThread } from "../main-thread.js";
+import { inputLength, inputView } from "./input.js";
 import { wasmInstanceRef, withWasmInstance } from "./instance.js";
 
 const HEADER_LEN = 8;
@@ -74,11 +75,11 @@ const flag = (value: boolean): Field => u32(value ? 1 : 0);
 
 const fieldLength = (field: Field): number =>
   Match.value(field).pipe(
-    Match.when({ kind: "bytes" }, ({ value }) => 4 + value.byteLength),
+    Match.when({ kind: "bytes" }, ({ value }) => 4 + inputLength(value)),
     Match.when({ kind: "u32" }, () => 4),
     Match.when({ kind: "i64" }, () => 8),
     Match.when({ kind: "list" }, ({ value }) =>
-      value.reduce((total, entry) => total + 4 + entry.byteLength, 4),
+      value.reduce((total, entry) => total + 4 + inputLength(entry), 4),
     ),
     Match.exhaustive,
   );
@@ -87,7 +88,7 @@ const writeRequest = (fields: ReadonlyArray<Field>, request: Uint8Array) => {
   const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
   let offset = 0;
   const put = (value: Uint8Array) => {
-    const length = value.byteLength;
+    const length = inputLength(value);
     view.setUint32(offset, length, true);
     request.set(value, offset + 4);
     offset += 4 + length;
@@ -836,7 +837,7 @@ export const makeCodecs = Effect.fnUntraced(function* (
       shared(
         "codecs_unpad",
         [bytes(padded)],
-        (read) => Effect.succeed(padded.subarray(0, read.u32())),
+        (read) => Effect.succeed(inputView(padded).subarray(0, read.u32())),
         cmsFailure(operation),
       ),
     timestampRequest: (hash: HashAlgorithm, imprint: Uint8Array, random: Uint8Array) =>
