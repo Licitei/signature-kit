@@ -9,3 +9,7 @@ channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
   while (performance.now() < until) spins += 1;
   channel.postMessage(spins);
 });
+
+self.addEventListener("message", (event: MessageEvent<unknown>) => {
+  if (event.data === "crash") throw new Error("Worker crash");
+});

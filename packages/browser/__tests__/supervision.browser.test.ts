@@ -263,6 +263,117 @@ it("keeps an idle tools worker alive while documents are open and evicts it once
   expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
 }, 15000);
 
+it("keeps open documents across executor pauses longer than the idle timeout", async () => {
+  const lifecycle: string[] = [];
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(tools, {
+      idleTimeoutMs: 100,
+      onLifecycle: ({ type }) => lifecycle.push(type),
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const pause = () => {
+    const until = performance.now() + 220;
+    while (performance.now() < until);
+  };
+  const revision = await runtime.runPromise(
+    client.openDocument(createPages(1)).pipe(Effect.tap(() => Effect.sync(pause))),
+  );
+  for (let round = 0; round < 12; round++) {
+    await new Promise((resolve) => setTimeout(resolve, round * 10));
+    pause();
+  }
+  expect(
+    (await runtime.runPromise(client.exportDocument(revision.handle))).byteLength,
+  ).toBeGreaterThan(0);
+  expect(lifecycle).not.toContain("worker.disposed");
+  await runtime.runPromise(client.releaseDocument(revision.handle));
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+}, 15000);
+
+it("spawns a fresh worker after a worker that never completes its handshake", async () => {
+  let starts = 0;
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(
+      () =>
+        starts++ === 0
+          ? new Worker(URL.createObjectURL(new Blob([""], { type: "text/javascript" })))
+          : tools(),
+      { timeouts: { control: Duration.millis(1500) } },
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  await expect(runtime.runPromise(client.instanceId)).rejects.toMatchObject({
+    code: "workerTimeout",
+    detail: "control",
+  });
+  expect(await runtime.runPromise(client.instanceId)).toEqual(expect.any(String));
+  expect((await runtime.runPromise(client.capabilities)).length).toBeGreaterThan(0);
+  expect(
+    await runtime.runPromise(client.parseCsv(new TextEncoder().encode("a,b\n1,2\n"))),
+  ).toBeTruthy();
+  expect(starts).toBe(2);
+}, 15000);
+
+it("fails calls queued behind a crash instead of sending them to the replacement worker", async () => {
+  const name = crypto.randomUUID();
+  let first: Worker | undefined;
+  let starts = 0;
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(() => {
+      if (starts++ > 0) return tools();
+      first = new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name });
+      first.addEventListener("error", (error) => error.preventDefault());
+      return first;
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const id = await runtime.runPromise(client.instanceId);
+  await block(name, 800);
+  first?.postMessage("crash");
+  const opens = Array.from({ length: 20 }, () =>
+    runtime.runPromiseExit(client.openDocument(createPages(1))),
+  );
+  const exits = await Promise.all(opens);
+  const replacement = await runtime.runPromise(client.instanceId);
+  expect(replacement).not.toBe(id);
+  const opened = exits.filter(Exit.isSuccess).map(({ value }) => value);
+  for (const revision of opened) expect(revision.handle.startsWith(id + "/")).toBe(true);
+  for (const exit of exits.filter(Exit.isFailure))
+    expect(Cause.squash(exit.cause)).toMatchObject({ code: "workerUnavailable" });
+  expect(exits.filter(Exit.isFailure).length).toBeGreaterThan(0);
+  for (const revision of opened) {
+    await expect(runtime.runPromise(client.exportDocument(revision.handle))).rejects.toMatchObject({
+      code: "staleHandle",
+    });
+    await runtime.runPromise(client.releaseDocument(revision.handle));
+  }
+  expect(starts).toBe(2);
+}, 20000);
+
+it("reports a worker factory that throws after idle eviction as workerUnavailable", async () => {
+  const lifecycle: string[] = [];
+  let starts = 0;
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(
+      () => {
+        if (starts++ === 1) throw new Error("factory failed");
+        return tools();
+      },
+      { idleTimeoutMs: 100, onLifecycle: ({ type }) => lifecycle.push(type) },
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const id = await runtime.runPromise(client.instanceId);
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  await expect(runtime.runPromise(client.instanceId)).rejects.toMatchObject({
+    code: "workerUnavailable",
+    workerReason: "WorkerSpawnError",
+  });
+  expect(await runtime.runPromise(client.instanceId)).not.toBe(id);
+  expect(starts).toBe(3);
+}, 15000);
+
 it("retries thumbnails after a failed open and serves keyed sources with interruption", async () => {
   let failed: Worker | undefined;
   let starts = 0;

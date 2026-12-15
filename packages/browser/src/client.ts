@@ -13,9 +13,9 @@ import {
   Option,
   Redacted,
   Ref,
-  Schedule,
   Schema,
   SchemaIssue,
+  Scope,
   ScopedCache,
   Semaphore,
   Stream,
@@ -332,6 +332,16 @@ const timeout = (kind: OperationClass) =>
 type Lane = "tools" | "signer";
 type Hello = Effect.Success<ReturnType<Rpc["Hello"]>>;
 
+type Usage = { readonly calls: number; readonly handles: ReadonlySet<Handle> };
+type Session = { readonly generation: number; readonly rpc: Rpc; readonly hello: Hello };
+type Binding<A> = {
+  readonly handle?: Handle | undefined;
+  readonly retain?: ((value: A) => Handle) | undefined;
+};
+
+const owned = (session: Session, handle: Handle) =>
+  handle.startsWith(session.hello.instanceId + "/");
+
 const supervise = Effect.fn(function* (
   lane: Lane,
   createWorker: () => Worker,
@@ -348,39 +358,38 @@ const supervise = Effect.fn(function* (
   const notify = (type: LifecycleEvent["type"]) => options.onLifecycle?.({ type, worker: lane });
   const unavailable = (workerReason: LocalError["workerReason"]) =>
     new LocalError({ code: "workerUnavailable", workerReason });
-  const current = yield* Ref.make<{ readonly epoch: number; readonly hello: Option.Option<Hello> }>(
-    { epoch: 0, hello: Option.none() },
-  );
+  const generations = yield* Ref.make(0);
+  const current = yield* Ref.make<Option.Option<Session>>(Option.none());
   const recovering = yield* Ref.make(false);
-  const calls = yield* Ref.make(0);
-  const retained = yield* Ref.make<ReadonlySet<Handle>>(new Set());
-  const keeper = yield* FiberHandle.make<void, never>();
-  const transport = () => {
-    const workers = new Map<number, Worker>();
-    const open = (id: number) => {
+  const usage = yield* Ref.make<Usage>({ calls: 0, handles: new Set() });
+  const idler = yield* FiberHandle.make<void, never>();
+  const expire = (generation: number) =>
+    ScopedCache.invalidateWhen(sessions, lane, (session) => session.generation === generation);
+  const transport = (generation: number) => {
+    let worker: Worker | undefined;
+    let started = false;
+    const open = () => {
       notify("worker.starting");
-      const worker = createWorker();
-      worker.addEventListener("messageerror", () =>
-        worker.dispatchEvent(new ErrorEvent("error", { message: "messageerror" })),
+      const created = createWorker();
+      created.addEventListener("messageerror", () =>
+        created.dispatchEvent(new ErrorEvent("error", { message: "messageerror" })),
       );
-      workers.set(id, worker);
-      return worker;
+      worker = created;
+      return created;
     };
-    const ended = (id: number, exit: Exit.Exit<unknown, unknown>): Effect.Effect<void> =>
+    const ended = (exit: Exit.Exit<unknown, unknown>): Effect.Effect<void> =>
       Effect.gen(function* () {
-        workers.get(id)?.terminate();
-        workers.delete(id);
-        const { hello } = yield* Ref.getAndUpdate(current, ({ epoch }) => ({
-          epoch: epoch + 1,
-          hello: Option.none(),
-        }));
-        yield* Ref.set(retained, new Set());
-        yield* FiberHandle.clear(keeper);
+        worker?.terminate();
+        worker = undefined;
+        yield* Ref.update(
+          current,
+          Option.filter((session) => session.generation !== generation),
+        );
+        yield* Ref.update(usage, ({ calls }): Usage => ({ calls, handles: new Set() }));
         if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
           yield* Ref.set(recovering, true);
           notify("worker.crashed");
-          if (Option.isNone(hello))
-            yield* ScopedCache.invalidate(sessions, lane).pipe(Effect.forkIn(scope));
+          yield* expire(generation).pipe(Effect.forkIn(scope));
         }
         notify("worker.disposed");
       });
@@ -390,7 +399,7 @@ const supervise = Effect.fn(function* (
         EffectWorker.WorkerPlatform.of({
           spawn: <O, I>(id: number) =>
             Effect.try({
-              try: () => open(id),
+              try: open,
               catch: (cause) =>
                 new WorkerError({
                   reason: new WorkerSpawnError({ message: "Worker creation failed", cause }),
@@ -403,7 +412,13 @@ const supervise = Effect.fn(function* (
                   handler: (message: O) => Effect.Effect<A, E, R>,
                   runOptions?: { readonly onSpawn?: Effect.Effect<void> | undefined },
                 ) =>
-                  backing.run(handler, runOptions).pipe(Effect.onExit((exit) => ended(id, exit))),
+                  Effect.suspend(() => {
+                    if (started) return Effect.never;
+                    started = true;
+                    return backing
+                      .run(handler, runOptions)
+                      .pipe(Effect.onExit((exit) => ended(exit)));
+                  }),
               })),
             ),
         }),
@@ -411,88 +426,141 @@ const supervise = Effect.fn(function* (
     ).pipe(Layer.provide(BrowserWorker.layerPlatform));
     return Layer.mergeAll(
       platform,
-      EffectWorker.layerSpawner((id) => workers.get(id) ?? open(id)),
+      EffectWorker.layerSpawner(() => worker ?? open()),
     );
   };
-  const sessions = yield* ScopedCache.makeWith<Lane, Rpc, LocalError>({
+  const sessions: ScopedCache.ScopedCache<Lane, Session, LocalError> = yield* ScopedCache.makeWith<
+    Lane,
+    Session,
+    LocalError
+  >({
     capacity: 1,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
     lookup: () =>
-      Layer.build(
-        RpcClient.layerProtocolWorker({
-          minSize: 0,
-          maxSize: 1,
-          concurrency: 16,
-          timeToLive: idle ?? Duration.infinity,
-        }).pipe(Layer.provide([transport(), initialMessage])),
-      ).pipe(
-        Effect.mapError(({ reason }) => unavailable(reason._tag)),
-        Effect.flatMap((context) => rpcClient.pipe(Effect.provideContext(context))),
-      ),
+      Effect.gen(function* () {
+        const generation = yield* Ref.updateAndGet(generations, (count) => count + 1);
+        const owner = yield* Scope.fork(yield* Effect.scope);
+        const session = yield* Effect.gen(function* () {
+          const context = yield* Layer.buildWithScope(
+            RpcClient.layerProtocolWorker({
+              minSize: 0,
+              maxSize: 1,
+              concurrency: 16,
+              timeToLive: Duration.infinity,
+            }).pipe(Layer.provide([transport(generation), initialMessage])),
+            owner,
+          ).pipe(Effect.mapError(({ reason }) => unavailable(reason._tag)));
+          const rpc = yield* rpcClient.pipe(Effect.provideContext(context), Scope.provide(owner));
+          const hello = yield* rpc.Hello({ version: PROTOCOL_VERSION }).pipe(
+            Effect.mapError(rpcUnavailable),
+            Effect.timeoutOrElse({
+              duration: duration("control"),
+              orElse: () => Effect.fail(timeout("control")),
+            }),
+          );
+          if (hello.version !== PROTOCOL_VERSION)
+            return yield* new LocalError({ code: "protocolMismatch" });
+          return { generation, rpc, hello };
+        }).pipe(Effect.onError((cause) => Scope.close(owner, Exit.failCause(cause))));
+        yield* Ref.set(current, Option.some(session));
+        if (yield* Ref.getAndSet(recovering, false)) notify("worker.respawned");
+        notify("worker.ready");
+        return session;
+      }),
   });
-  const kill = (rpc: Rpc) =>
-    ScopedCache.invalidateWhen(sessions, lane, (live) => live === rpc).pipe(
-      Effect.tap((killed) =>
+  const kill = (session: Session) =>
+    expire(session.generation).pipe(
+      Effect.flatMap((killed) =>
         killed
           ? Ref.set(recovering, true).pipe(
               Effect.andThen(Effect.sync(() => notify("worker.crashed"))),
             )
           : Effect.void,
       ),
-      Effect.asVoid,
     );
-  const ready = (rpc: Rpc) =>
-    Effect.gen(function* () {
-      const { epoch, hello } = yield* Ref.get(current);
-      if (Option.isSome(hello)) return hello.value;
-      const next = yield* rpc.Hello({ version: PROTOCOL_VERSION }).pipe(
-        Effect.mapError(rpcUnavailable),
-        Effect.timeoutOrElse({
-          duration: duration("control"),
-          orElse: () => Effect.fail(timeout("control")),
-        }),
-      );
-      if (next.version !== PROTOCOL_VERSION)
-        return yield* new LocalError({ code: "protocolMismatch" });
-      const fresh = yield* Ref.modify(current, (state) =>
-        state.epoch === epoch && Option.isNone(state.hello)
-          ? [true, { epoch, hello: Option.some(next) }]
-          : [false, state],
-      );
-      if (fresh) {
-        if (yield* Ref.getAndSet(recovering, false)) notify("worker.respawned");
-        notify("worker.ready");
-      }
-      return next;
-    });
-  const connect = Effect.flatMap(ScopedCache.get(sessions, lane), ready);
-  const probe = (rpc: Rpc) =>
-    rpc.Hello({ version: PROTOCOL_VERSION }).pipe(
-      Effect.timeout(duration("control")),
-      Effect.catch(() =>
-        Ref.get(calls).pipe(Effect.flatMap((count) => (count === 0 ? kill(rpc) : Effect.void))),
+  const probe = Ref.get(current).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (session) =>
+          session.rpc.Hello({ version: PROTOCOL_VERSION }).pipe(
+            Effect.timeout(duration("control")),
+            Effect.catch(() =>
+              Ref.get(usage).pipe(
+                Effect.flatMap(({ calls }) => (calls === 0 ? kill(session) : Effect.void)),
+              ),
+            ),
+            Effect.ignore,
+          ),
+      }),
+    ),
+    Effect.forkIn(scope),
+    Effect.asVoid,
+  );
+  const unused = ({ calls, handles }: Usage) => calls === 0 && handles.size === 0;
+  const evict = Ref.get(current).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (session) =>
+          Ref.get(usage).pipe(
+            Effect.flatMap((state) => (unused(state) ? expire(session.generation) : Effect.void)),
+          ),
+      }),
+    ),
+    Effect.asVoid,
+    Effect.uninterruptible,
+  );
+  const settle = (state: Usage) =>
+    idle !== undefined && unused(state)
+      ? FiberHandle.run(idler, Effect.andThen(Effect.sleep(idle), evict), {
+          onlyIfMissing: true,
+        }).pipe(Effect.asVoid)
+      : Effect.void;
+  const enter = Ref.update(usage, ({ calls, handles }) => ({ calls: calls + 1, handles })).pipe(
+    Effect.andThen(FiberHandle.clear(idler)),
+  );
+  const leave = (exit: Exit.Exit<unknown, unknown>) =>
+    Ref.updateAndGet(usage, ({ calls, handles }) => ({ calls: calls - 1, handles })).pipe(
+      Effect.tap((state) =>
+        lane === "tools" && state.calls === 0 && Exit.hasInterrupts(exit) ? probe : Effect.void,
       ),
-      Effect.ignore,
-      Effect.forkIn(scope),
-      Effect.asVoid,
+      Effect.flatMap(settle),
     );
-  const enter = Ref.update(calls, (count) => count + 1);
-  const leave = (rpc: Rpc, exit: Exit.Exit<unknown, unknown>) =>
-    Ref.updateAndGet(calls, (count) => count - 1).pipe(
-      Effect.flatMap((count) =>
-        lane === "tools" && count === 0 && Exit.hasInterrupts(exit) ? probe(rpc) : Effect.void,
+  const live: Effect.Effect<Session, LocalError> = ScopedCache.get(sessions, lane).pipe(
+    Effect.flatMap((session) =>
+      Effect.flatMap(Ref.get(current), (state) =>
+        Option.exists(state, ({ generation }) => generation === session.generation)
+          ? Effect.succeed(session)
+          : Effect.andThen(expire(session.generation), live),
       ),
+    ),
+  );
+  const use = <A, E>(request: (session: Session) => Effect.Effect<A, E>) =>
+    Effect.acquireUseRelease(
+      enter,
+      () => Effect.flatMap(live, request),
+      (_, exit) => leave(exit),
     );
+  const retain = (handle: Handle) =>
+    idle === undefined
+      ? Effect.void
+      : Ref.update(usage, ({ calls, handles }) => ({
+          calls,
+          handles: new Set(handles).add(handle),
+        }));
   const call = <A, E>(
     kind: OperationClass,
     request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
+    binding: Binding<A> = {},
   ) =>
-    Effect.flatMap(ScopedCache.get(sessions, lane), (rpc) =>
-      Effect.acquireUseRelease(
-        enter,
-        () =>
-          ready(rpc).pipe(
-            Effect.andThen(request(rpc)),
+    use((session) =>
+      (binding.handle !== undefined && !owned(session, binding.handle)
+        ? Effect.fail(new LocalError({ code: "staleHandle" }))
+        : request(session.rpc).pipe(
+            Effect.tap((value) =>
+              binding.retain === undefined ? Effect.void : retain(binding.retain(value)),
+            ),
             Effect.mapError(rpcUnavailable),
             Effect.catchCauseIf(Cause.hasInterruptsOnly, () =>
               Effect.fail(unavailable("WorkerReceiveError")),
@@ -501,12 +569,11 @@ const supervise = Effect.fn(function* (
               duration: duration(kind),
               orElse: () => Effect.fail(timeout(kind)),
             }),
-          ),
-        (_, exit) => leave(rpc, exit),
+          )
       ).pipe(
         Effect.tapError((error) =>
           Schema.is(LocalError)(error) && error.code === "workerTimeout" && kind !== "thumbnail"
-            ? kill(rpc)
+            ? kill(session)
             : Effect.void,
         ),
       ),
@@ -514,10 +581,9 @@ const supervise = Effect.fn(function* (
   const stream = <A>(request: (rpc: Rpc) => Stream.Stream<A, LocalError | RpcClientError>) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const rpc = yield* ScopedCache.get(sessions, lane);
-        yield* ready(rpc);
-        yield* Effect.acquireRelease(enter, (_, exit) => leave(rpc, exit));
-        return request(rpc).pipe(
+        yield* Effect.acquireRelease(enter, (_, exit) => leave(exit));
+        const session = yield* live;
+        return request(session.rpc).pipe(
           Stream.mapError(rpcUnavailable),
           Stream.catchCauseIf(Cause.hasInterruptsOnly, () =>
             Stream.fail(unavailable("WorkerReceiveError")),
@@ -526,50 +592,26 @@ const supervise = Effect.fn(function* (
             duration: duration("stream"),
             orElse: () => Stream.fail(timeout("stream")),
           }),
-          Stream.tapError((error) => (error.code === "workerTimeout" ? probe(rpc) : Effect.void)),
+          Stream.tapError((error) => (error.code === "workerTimeout" ? probe : Effect.void)),
         );
       }),
     );
-  const heartbeat = (period: Duration.Duration) =>
-    ScopedCache.getOption(sessions, lane).pipe(
-      Effect.flatMap(
-        Option.match({
-          onNone: () => Effect.void,
-          onSome: (rpc) => rpc.Hello({ version: PROTOCOL_VERSION }).pipe(Effect.asVoid),
-        }),
-      ),
-      Effect.ignore,
-      Effect.repeat(Schedule.spaced(period)),
-      Effect.asVoid,
-    );
-  const retain = (handle: Handle) =>
-    idle === undefined
-      ? Effect.void
-      : Ref.modify(retained, (handles): [boolean, ReadonlySet<Handle>] => [
-          handles.size === 0,
-          new Set(handles).add(handle),
-        ]).pipe(
-          Effect.flatMap((first) =>
-            first
-              ? FiberHandle.run(keeper, heartbeat(Duration.divideUnsafe(idle, 3)), {
-                  onlyIfMissing: true,
-                })
-              : Effect.void,
-          ),
-          Effect.asVoid,
-        );
+  const connect = use((session) => Effect.succeed(session.hello));
   const forget = (handle: Handle) =>
-    Ref.modify(retained, (handles): [boolean, ReadonlySet<Handle>] => {
-      if (!handles.has(handle)) return [false, handles];
-      const next = new Set(handles);
-      next.delete(handle);
-      return [next.size === 0, next];
-    }).pipe(Effect.flatMap((empty) => (empty ? FiberHandle.clear(keeper) : Effect.void)));
-  const owns = (handle: Handle) =>
-    Effect.map(Ref.get(current), ({ hello }) =>
-      Option.exists(hello, ({ instanceId }) => handle.startsWith(instanceId + "/")),
+    Ref.modify(usage, (state): [boolean, Usage] => {
+      if (!state.handles.has(handle)) return [false, state];
+      const handles = new Set(state.handles);
+      handles.delete(handle);
+      return [true, { calls: state.calls, handles }];
+    }).pipe(
+      Effect.flatMap((removed) => (removed ? Effect.flatMap(Ref.get(usage), settle) : Effect.void)),
     );
-  return { call, stream, connect, owns, retain, forget };
+  const owns = (handle: Handle) =>
+    Effect.map(
+      Ref.get(current),
+      Option.exists((session) => owned(session, handle)),
+    );
+  return { call, stream, connect, owns, forget };
 });
 
 export const localClientLayer = (
@@ -626,12 +668,16 @@ export const localClientLayer = (
         lookup: Effect.fn(function* (handle: Handle) {
           const source = yield* owner(handle);
           const destination = source === tools ? signer : tools;
-          const bytes = yield* source.call("heavy", (rpc) => rpc.DocumentsExport({ handle }));
+          const bytes = yield* source.call("heavy", (rpc) => rpc.DocumentsExport({ handle }), {
+            handle,
+          });
           return yield* Effect.acquireRelease(
             destination.call("heavy", (rpc) => rpc.DocumentsOpen({ bytes })),
             (revision) =>
               destination
-                .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }))
+                .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }), {
+                  handle: revision.handle,
+                })
                 .pipe(Effect.ignore),
           );
         }),
@@ -688,12 +734,14 @@ export const localClientLayer = (
         lane: typeof tools,
         kind: OperationClass,
         request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
-      ) => run(() => lane.call(kind, request));
+        binding?: Binding<A>,
+      ) => run(() => lane.call(kind, request, binding));
       const callOwner = <A, E>(
         handle: Handle,
         kind: OperationClass,
         request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
-      ) => Effect.flatMap(owner(handle), (lane) => call(lane, kind, request));
+      ) => Effect.flatMap(owner(handle), (lane) => call(lane, kind, request, { handle }));
+      const keep = { retain: (revision: RevisionRef) => revision.handle };
       const hello = run(() => tools.connect);
       const tool = <A, E>(
         method: ToolMethod,
@@ -701,14 +749,13 @@ export const localClientLayer = (
         kind: OperationClass = method === "PdfReadPage" || method === "PdfRenderPage"
           ? "interactive"
           : "heavy",
+        binding?: Binding<A>,
       ) =>
         Effect.flatMap(hello, ({ capabilities }) =>
           capabilities.includes(method)
-            ? call(tools, kind, request)
+            ? call(tools, kind, request, binding)
             : Effect.fail(new LocalError({ code: "operationUnavailable" })),
         );
-      const retained = (revision: RevisionRef) =>
-        tools.retain(revision.handle).pipe(Effect.as(revision));
       const stream = <A>(source: Stream.Stream<A, LocalError>) =>
         Stream.unwrap(
           Effect.gen(function* () {
@@ -836,9 +883,13 @@ export const localClientLayer = (
                   }),
               ),
               Effect.flatMap((payload) =>
-                tool("PdfComposeDocument", (rpc) => rpc.PdfComposeDocument(payload)),
+                tool(
+                  "PdfComposeDocument",
+                  (rpc) => rpc.PdfComposeDocument(payload),
+                  undefined,
+                  keep,
+                ),
               ),
-              Effect.tap(retained),
             ),
             (revision) => ({
               type: "pdf.composed",
@@ -859,11 +910,13 @@ export const localClientLayer = (
         addPdfRubricFields: (revision, fields) =>
           localRevision(tools, revision).pipe(
             Effect.flatMap((local) =>
-              tool("PdfAddRubricFields", (rpc) =>
-                rpc.PdfAddRubricFields({ revision: local, fields }),
+              tool(
+                "PdfAddRubricFields",
+                (rpc) => rpc.PdfAddRubricFields({ revision: local, fields }),
+                undefined,
+                keep,
               ),
             ),
-            Effect.tap(retained),
           ),
         validationReportPdf: (report, options) =>
           tool("PdfValidationReport", (rpc) => rpc.PdfValidationReport({ report, options })),
@@ -963,21 +1016,25 @@ export const localClientLayer = (
           ),
         prewarm: () => call(signer, "sign", (rpc) => rpc.Prewarm(undefined)),
         openDocument: (bytes, options) =>
-          call(tools, "heavy", (rpc) =>
-            Effect.gen(function* () {
-              if (isBlob(bytes)) return yield* rpc.DocumentsOpenBlob({ blob: bytes });
-              const parsed =
-                options === undefined
-                  ? undefined
-                  : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
-                      Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
-                    );
-              const transfer = parsed?.transfer !== false && isDedicatedBuffer(bytes);
-              return yield* rpc.DocumentsOpen({
-                bytes: transfer ? bytes : new Uint8Array(bytes),
-              });
-            }),
-          ).pipe(Effect.tap(retained)),
+          call(
+            tools,
+            "heavy",
+            (rpc) =>
+              Effect.gen(function* () {
+                if (isBlob(bytes)) return yield* rpc.DocumentsOpenBlob({ blob: bytes });
+                const parsed =
+                  options === undefined
+                    ? undefined
+                    : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
+                        Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
+                      );
+                const transfer = parsed?.transfer !== false && isDedicatedBuffer(bytes);
+                return yield* rpc.DocumentsOpen({
+                  bytes: transfer ? bytes : new Uint8Array(bytes),
+                });
+              }),
+            keep,
+          ),
         documentDigest: (revision) =>
           callOwner(revision.handle, "heavy", (rpc) => rpc.DocumentsDigest({ revision })),
         exportDocument: (handle) =>
@@ -999,9 +1056,11 @@ export const localClientLayer = (
           ),
         releaseDocument: (handle) =>
           Effect.flatMap(owner(handle), (lane) =>
-            Effect.flatMap(lane.owns(handle), (owned) =>
-              owned
-                ? call(lane, "control", (rpc) => rpc.DocumentsRelease({ handle })).pipe(
+            Effect.flatMap(lane.owns(handle), (live) =>
+              live
+                ? call(lane, "control", (rpc) => rpc.DocumentsRelease({ handle }), {
+                    handle,
+                  }).pipe(
                     Effect.catchIf(
                       ({ code }) =>
                         code === "staleHandle" ||
@@ -1074,9 +1133,8 @@ export const localClientLayer = (
             { concurrency: 4 },
           ).pipe(
             Effect.flatMap((local) =>
-              tool("PdfMerge", (rpc) => rpc.PdfMerge({ sources: local, options })),
+              tool("PdfMerge", (rpc) => rpc.PdfMerge({ sources: local, options }), undefined, keep),
             ),
-            Effect.tap(retained),
           ),
         redactPdf: (revision, request) =>
           localRevision(tools, revision).pipe(
@@ -1093,9 +1151,13 @@ export const localClientLayer = (
         decryptPdf: (revision, password) =>
           localRevision(tools, revision).pipe(
             Effect.flatMap((local) =>
-              tool("PdfDecrypt", (rpc) => rpc.PdfDecrypt({ revision: local, password })),
+              tool(
+                "PdfDecrypt",
+                (rpc) => rpc.PdfDecrypt({ revision: local, password }),
+                undefined,
+                keep,
+              ),
             ),
-            Effect.tap(retained),
           ),
         optimizePdfToTarget: (revision, targetMaxBytes, options) =>
           localRevision(tools, revision).pipe(
