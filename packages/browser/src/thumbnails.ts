@@ -1,20 +1,15 @@
 import { LocalError, type RevisionRef } from "@signature-kit/engine/rpc";
-import { Cause, Effect, Exit, Schema, Scope, type ManagedRuntime } from "effect";
+import { Duration, Effect, Option, RcMap, Ref, Schema, Scope } from "effect";
 import { LocalClient } from "./client.js";
-import { paintPage } from "./page-paint.js";
+import { paintWith, releaseQuietly } from "./page-paint.js";
 
-type Thumbnail = {
+export type Thumbnail = {
   readonly url: string;
   readonly width: number;
   readonly height: number;
-  readonly size: number;
 };
-type Entry = {
-  readonly pending: Promise<Thumbnail>;
-  readonly controller: AbortController;
-  refs: number;
-  image?: Thumbnail;
-};
+type Resident = { readonly key: string; readonly token: symbol; readonly size: number };
+type Source = { readonly id: number; readonly bytes: Uint8Array | Blob };
 
 const encode = (canvas: HTMLCanvasElement, type: string) =>
   Effect.callback<Blob, LocalError>((resume) => {
@@ -29,14 +24,15 @@ const encode = (canvas: HTMLCanvasElement, type: string) =>
     );
   });
 
-export const renderThumbnail = (
+const renderWith = (
+  client: LocalClient["Service"],
   canvas: HTMLCanvasElement,
   revision: RevisionRef,
   pageIndex: number,
   scale: number,
 ) =>
   Effect.gen(function* () {
-    const { width, height } = yield* paintPage(canvas, {
+    const { width, height } = yield* paintWith(client, canvas, {
       handle: revision.handle,
       pageIndex,
       scale,
@@ -54,197 +50,185 @@ export const renderThumbnail = (
     ),
   );
 
+export const renderThumbnail = (
+  canvas: HTMLCanvasElement,
+  revision: RevisionRef,
+  pageIndex: number,
+  scale: number,
+) => LocalClient.use((client) => renderWith(client, canvas, revision, pageIndex, scale));
+
+const ThumbnailSettingsSchema = Schema.Struct({
+  maxBytes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
 export type ThumbnailSettings = {
   readonly source?: Uint8Array | Blob;
   readonly maxBytes?: number;
 };
 const ThumbnailOptionsSchema = Schema.Struct({
   scale: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
-  signal: Schema.optional(Schema.instanceOf(AbortSignal)),
 });
 export type ThumbnailOptions = typeof ThumbnailOptionsSchema.Type;
-type ThumbnailRuntime = Pick<
-  ManagedRuntime.ManagedRuntime<LocalClient, LocalError>,
-  "runPromise" | "runPromiseExit"
->;
-type Source = {
-  readonly id: number;
-  readonly bytes: Uint8Array | Blob;
-  readonly scope: Scope.Closeable;
-  revision: Promise<RevisionRef> | undefined;
-  used: boolean;
+export type ThumbnailCache = {
+  readonly acquire: (
+    pageIndex: number,
+    options?: ThumbnailOptions,
+  ) => Effect.Effect<Thumbnail, LocalError, Scope.Scope>;
+  readonly acquireFor: (
+    key: string,
+    source: Uint8Array | Blob,
+    pageIndex: number,
+    options?: ThumbnailOptions,
+  ) => Effect.Effect<Thumbnail, LocalError, Scope.Scope>;
+  readonly releaseSource: (key: string) => Effect.Effect<void>;
 };
 
-const isStale = (error: unknown) => Schema.is(LocalError)(error) && error.code === "staleHandle";
+const isStale = (error: LocalError) => error.code === "staleHandle";
+const thumbnailKey = (id: number, pageIndex: number, scale: number) =>
+  id + ":" + pageIndex + ":" + scale;
 
-export const createThumbnailCache = ({
-  runtime,
-  source,
-  maxBytes = 16 * 1024 * 1024,
-}: ThumbnailSettings & { readonly runtime: ThumbnailRuntime }) => {
-  Schema.asserts(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), maxBytes);
+export const createThumbnailCache = Effect.fnUntraced(function* (settings: ThumbnailSettings = {}) {
+  const client = yield* LocalClient;
+  const { maxBytes = 16 * 1024 * 1024 } = yield* Schema.decodeUnknownEffect(
+    ThumbnailSettingsSchema,
+  )({ maxBytes: settings.maxBytes }).pipe(Effect.orDie);
   const primary = Symbol();
-  const sources = new Map<string | symbol, Source>();
-  const entries = new Map<string, Entry>();
-  let total = 0;
-  let generation = 0;
-  let closing: Promise<void> | undefined;
-  const closeSource = (origin: Source) =>
-    origin.used
-      ? runtime.runPromiseExit(Scope.close(origin.scope, Exit.void)).then(() => undefined)
-      : Promise.resolve();
-  const open = (origin: Source) => {
-    if (origin.revision !== undefined) return origin.revision;
-    origin.used = true;
-    const pending = runtime.runPromise(
-      LocalClient.use((client) =>
-        Effect.acquireRelease(
-          client.openDocument(origin.bytes, { transfer: false }),
-          ({ handle }) => client.releaseDocument(handle).pipe(Effect.ignore),
-        ),
-      ).pipe(Scope.provide(origin.scope)),
+  const sources = yield* Ref.make<ReadonlyMap<string | symbol, Source>>(new Map());
+  const generation = yield* Ref.make(0);
+  const resident = yield* Ref.make<ReadonlyArray<Resident>>([]);
+  const closed = yield* Ref.make(false);
+  const store = yield* Scope.make();
+  const sourceBytes = (id: number) =>
+    Effect.map(Ref.get(sources), (current) =>
+      Option.fromNullishOr(Array.from(current.values()).find((source) => source.id === id)),
     );
-    origin.revision = pending;
-    pending.catch(() => {
-      if (origin.revision === pending) origin.revision = undefined;
+  const documents = yield* RcMap.make({
+    lookup: (id: number) =>
+      Effect.gen(function* () {
+        const source = yield* sourceBytes(id);
+        if (Option.isNone(source)) return yield* new LocalError({ code: "staleHandle" });
+        return yield* Effect.acquireRelease(
+          client.openDocument(source.value.bytes, { transfer: false }),
+          (revision) => releaseQuietly(client, revision),
+        );
+      }),
+    idleTimeToLive: Duration.infinity,
+  }).pipe(Scope.provide(store));
+  const document = (id: number) =>
+    RcMap.get(documents, id).pipe(Effect.tapError(() => RcMap.invalidate(documents, id)));
+  const renderOnce = (id: number, pageIndex: number, scale: number) =>
+    Effect.scoped(
+      Effect.flatMap(document(id), (revision) =>
+        renderWith(client, globalThis.document.createElement("canvas"), revision, pageIndex, scale),
+      ),
+    );
+  const thumbnails = yield* RcMap.make({
+    lookup: (key: string) =>
+      Effect.gen(function* () {
+        const [id = 0, pageIndex = 0, scale = 0] = key.split(":").map(Number);
+        const image = yield* Effect.acquireRelease(
+          renderOnce(id, pageIndex, scale).pipe(
+            Effect.catchIf(isStale, () =>
+              Effect.andThen(RcMap.invalidate(documents, id), renderOnce(id, pageIndex, scale)),
+            ),
+          ),
+          ({ url }) => Effect.sync(() => URL.revokeObjectURL(url)),
+        );
+        const token = Symbol();
+        yield* Effect.acquireRelease(
+          Ref.update(resident, (entries) => [...entries, { key, token, size: image.size }]),
+          () => Ref.update(resident, (entries) => entries.filter((entry) => entry.token !== token)),
+        );
+        yield* Effect.forkIn(evict, store);
+        return { url: image.url, width: image.width, height: image.height } satisfies Thumbnail;
+      }),
+    idleTimeToLive: Duration.infinity,
+  }).pipe(Scope.provide(store));
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      yield* Ref.set(closed, true);
+      yield* Ref.set(sources, new Map());
+      yield* Ref.set(resident, []);
+      yield* Effect.forEach(
+        yield* RcMap.keys(thumbnails),
+        (key) => RcMap.invalidate(thumbnails, key),
+        {
+          discard: true,
+        },
+      );
+      yield* Effect.forEach(yield* RcMap.keys(documents), (id) => RcMap.invalidate(documents, id), {
+        discard: true,
+      });
+    }),
+  );
+  const evict: Effect.Effect<void> = Effect.gen(function* () {
+    const entries = yield* Ref.get(resident);
+    const [oldest] = entries;
+    if (oldest === undefined || entries.reduce((total, { size }) => total + size, 0) <= maxBytes)
+      return;
+    yield* Ref.update(resident, (current) => current.filter(({ token }) => token !== oldest.token));
+    yield* RcMap.invalidate(thumbnails, oldest.key);
+    return yield* evict;
+  });
+  const touch = (key: string) =>
+    Ref.update(resident, (entries) => [
+      ...entries.filter((entry) => entry.key !== key),
+      ...entries.filter((entry) => entry.key === key),
+    ]);
+  const releaseSource = (name: string | symbol) =>
+    Effect.gen(function* () {
+      const source = (yield* Ref.get(sources)).get(name);
+      if (source === undefined) return;
+      yield* Ref.update(sources, (current) => {
+        const next = new Map(current);
+        next.delete(name);
+        return next;
+      });
+      const prefix = source.id + ":";
+      const keys = Array.from(yield* RcMap.keys(thumbnails)).filter((key) =>
+        key.startsWith(prefix),
+      );
+      yield* Ref.update(resident, (entries) =>
+        entries.filter(({ key }) => !key.startsWith(prefix)),
+      );
+      yield* Effect.forEach(keys, (key) => RcMap.invalidate(thumbnails, key), { discard: true });
+      yield* RcMap.invalidate(documents, source.id);
     });
-    return pending;
-  };
-  const render = async (
-    origin: Source,
-    pageIndex: number,
-    scale: number,
-    signal: AbortSignal,
-    retry = true,
-  ): Promise<Thumbnail> => {
-    const opening = open(origin);
-    const revision = await opening;
-    const exit = await runtime.runPromiseExit(
-      renderThumbnail(document.createElement("canvas"), revision, pageIndex, scale),
-      { signal },
-    );
-    if (Exit.isSuccess(exit)) return exit.value;
-    const error = Cause.squash(exit.cause);
-    if (!retry || !isStale(error)) return Promise.reject(error);
-    if (origin.revision === opening) origin.revision = undefined;
-    return render(origin, pageIndex, scale, signal, false);
-  };
-  const evict = () => {
-    for (const [key, entry] of entries) {
-      if (closing === undefined && total <= maxBytes) break;
-      if (entry.refs !== 0 || entry.image === undefined) continue;
-      entries.delete(key);
-      total -= entry.image.size;
-      URL.revokeObjectURL(entry.image.url);
-    }
-  };
-  const lease = async (
+  const lease = (
     name: string | symbol,
     bytes: Uint8Array | Blob,
     pageIndex: number,
-    { scale = 0.25, signal }: ThumbnailOptions,
-  ) => {
-    if (closing !== undefined) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
-    if (signal?.aborted === true) return Promise.reject(signal.reason);
-    let origin = sources.get(name);
-    if (origin?.bytes !== bytes) {
-      if (origin !== undefined) void drop(name);
-      origin = {
-        id: generation++,
-        bytes,
-        scope: Scope.makeUnsafe(),
-        revision: undefined,
-        used: false,
-      };
-      sources.set(name, origin);
-    }
-    const key = origin.id + "/" + pageIndex + "/" + scale;
-    let entry = entries.get(key);
-    if (entry === undefined) {
-      const controller = new AbortController();
-      const created: Entry = {
-        refs: 0,
-        controller,
-        pending: render(origin, pageIndex, scale, controller.signal).then((image) => {
-          created.image = image;
-          total += image.size;
-          evict();
-          return image;
-        }),
-      };
-      created.pending.catch(() => {
-        if (entries.get(key) === created) entries.delete(key);
-      });
-      entry = created;
-    } else entries.delete(key);
-    entries.set(key, entry);
-    const current = entry;
-    current.refs++;
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      current.refs--;
-      if (current.refs === 0 && current.image === undefined) {
-        current.controller.abort();
-        if (entries.get(key) === current) entries.delete(key);
+    options: ThumbnailOptions,
+  ) =>
+    Effect.gen(function* () {
+      if (yield* Ref.get(closed)) return yield* new LocalError({ code: "runtimeClosed" });
+      const { scale = 0.25 } = yield* Schema.decodeUnknownEffect(ThumbnailOptionsSchema)(
+        options,
+      ).pipe(Effect.orDie);
+      const existing = (yield* Ref.get(sources)).get(name);
+      if (existing !== undefined && existing.bytes !== bytes) yield* releaseSource(name);
+      const source =
+        existing?.bytes === bytes
+          ? existing
+          : { id: yield* Ref.getAndUpdate(generation, (id) => id + 1), bytes };
+      yield* Ref.update(sources, (current) => new Map(current).set(name, source));
+      const key = thumbnailKey(source.id, pageIndex, scale);
+      const thumbnail = yield* RcMap.get(thumbnails, key).pipe(
+        Effect.tapError(() => RcMap.invalidate(thumbnails, key)),
+      );
+      if (yield* Ref.get(closed)) {
+        yield* RcMap.invalidate(thumbnails, key);
+        return thumbnail;
       }
-      evict();
-    };
-    const image = await new Promise<Thumbnail>((resolve, reject) => {
-      const abort = () => {
-        release();
-        reject(signal?.reason);
-      };
-      signal?.addEventListener("abort", abort, { once: true });
-      void current.pending
-        .then(resolve, reject)
-        .finally(() => signal?.removeEventListener("abort", abort));
+      yield* touch(key);
+      yield* evict;
+      return thumbnail;
     });
-    if (closing !== undefined) {
-      release();
-      return Promise.reject(new LocalError({ code: "runtimeClosed" }));
-    }
-    const { url, width, height } = image;
-    return { url, width, height, release, [Symbol.dispose]: release };
-  };
-  const drop = async (name: string | symbol) => {
-    const origin = sources.get(name);
-    if (origin === undefined) return;
-    sources.delete(name);
-    const prefix = origin.id + "/";
-    const owned = Array.from(entries).filter(([key]) => key.startsWith(prefix));
-    for (const [key, entry] of owned) {
-      if (entry.refs !== 0 || entry.image === undefined) continue;
-      entries.delete(key);
-      total -= entry.image.size;
-      URL.revokeObjectURL(entry.image.url);
-    }
-    await Promise.allSettled(owned.map(([, entry]) => entry.pending));
-    await closeSource(origin);
-  };
-  const acquire = (pageIndex: number, scale = 0.25) =>
-    source === undefined
-      ? Promise.reject(new LocalError({ code: "operationUnavailable" }))
-      : lease(primary, source, pageIndex, { scale });
-  const acquireFor = (
-    key: string,
-    bytes: Uint8Array | Blob,
-    pageIndex: number,
-    options: ThumbnailOptions = {},
-  ) => lease(key, bytes, pageIndex, options);
-  const close = () =>
-    (closing ??= (async () => {
-      await Promise.allSettled(Array.from(entries.values(), (entry) => entry.pending));
-      evict();
-      await Promise.all(Array.from(sources.values(), closeSource));
-      sources.clear();
-    })());
   return {
-    acquire,
-    acquireFor,
-    releaseSource: (key: string) => drop(key),
-    close,
-    [Symbol.asyncDispose]: close,
-  };
-};
+    acquire: (pageIndex, options = {}) =>
+      settings.source === undefined
+        ? Effect.fail(new LocalError({ code: "operationUnavailable" }))
+        : lease(primary, settings.source, pageIndex, options),
+    acquireFor: (key, bytes, pageIndex, options = {}) => lease(key, bytes, pageIndex, options),
+    releaseSource,
+  } satisfies ThumbnailCache;
+});

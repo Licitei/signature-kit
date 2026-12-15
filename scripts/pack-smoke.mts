@@ -52,12 +52,11 @@ for (const specifier of ${JSON.stringify(names)}) {
 `;
 
 const browserProbe = `
-import { createSignatureKit, SignatureKit } from "@signature-kit/browser";
+import { Effect, Layer } from "effect";
+import { createViewerController, SignatureKit } from "@signature-kit/browser";
 import signatureKit from "@signature-kit/browser/vite";
-await using kit = createSignatureKit();
-assert.equal(typeof SignatureKit.layer, "function");
-assert.equal(typeof kit.signer.signPdf, "function");
-assert.equal(kit.viewer.create({source:new Uint8Array()}).getState().status, "idle");
+assert.equal(Layer.isLayer(SignatureKit.layer()), true);
+assert.equal(Effect.isEffect(createViewerController({ source: new Uint8Array() })), true);
 const config = signatureKit().config();
 assert.equal(config.worker.format, "es");
 assert.deepEqual(config.optimizeDeps.exclude, ["@signature-kit/browser", "@signature-kit/engine"]);

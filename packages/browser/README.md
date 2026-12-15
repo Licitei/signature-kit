@@ -13,33 +13,58 @@ import signatureKit from "@signature-kit/browser/vite";
 export default defineConfig({ plugins: [signatureKit()] });
 ```
 
-The factory is synchronous. The first operation starts a tools worker. The signing worker starts on the first signing, A1 or prewarm request. Each kit owns its workers, subscriptions and controllers.
+`SignatureKit` is an Effect service. `SignatureKit.layer(options)` provides it together with `LocalClient` and `SignatureKitEvents`. The SDK holds no runtime: build one at your application edge, or provide the layer to your Effect UI app. Building the layer is lazy: the first operation starts a tools worker, and the signing worker starts on the first signing, A1 or prewarm request. Closing the layer stops the workers and clears subscriptions.
 
 ```ts
-import { createSignatureKit } from "@signature-kit/browser";
+import { Effect, ManagedRuntime, Scope } from "effect";
+import { createViewerController, SignatureKit } from "@signature-kit/browser";
 
-const kit = createSignatureKit();
-import.meta.hot?.dispose(() => kit.dispose());
+const runtime = ManagedRuntime.make(SignatureKit.layer());
+import.meta.hot?.dispose(() => runtime.dispose());
 
-async function show(file: File, element: HTMLElement) {
-  const viewer = kit.viewer.create({ source: file });
-  await viewer.open();
-  await viewer.attach(element);
-  return viewer;
-}
+const show = (file: File, element: HTMLElement) =>
+  Effect.gen(function* () {
+    const viewer = yield* createViewerController({ source: file });
+    yield* viewer.attach(element);
+    return viewer;
+  });
+
+const viewer = await runtime.runPromise(Scope.provide(show(file, element), runtime.scope));
 ```
 
-Read `viewer.getState()` synchronously and call `viewer.subscribe(listener)` to receive changes. The returned function unsubscribes. When status is `passwordRequired`, call `await viewer.unlock(password)`. A wrong password leaves the viewer available for another attempt. Validation has its own status and exposes `validation.report` when ready. Call `await viewer.detach()` to remove the page and keep the document open for another attachment. Call `await viewer.close()` when finished and `await kit.dispose()` on application shutdown.
+Controllers are scoped resources. `createViewerController`, `createThumbnailCache` and `createPlacementController` return an `Effect` that needs a `Scope`; closing that scope releases their documents, DOM nodes and fibers. Later operations fail with `LocalError` code `runtimeClosed`.
 
-Run Effect programs on the kit's runtime with `kit.runPromise(effect, { signal })`; `kit.runtime` is the same `ManagedRuntime`, and `kit.layer` provides its services to other runtimes. To give Effect ownership of a new kit, provide `SignatureKit.layer(options)` and access it with `yield* SignatureKit`. The service exposes `client`, plus `signer`, `documents`, `lifecycle` and `telemetry` methods that return Effects.
+A viewer exposes `state` (an `Effect` of the current `ViewerState`) and `changes` (a `Stream` that ends when the viewer closes). Its operations are Effects: `open`, `unlock(password)`, `attach(element)`, `detach`, `goToPage`, `nextPage`, `prevPage`, `setZoom`, `setRotation`, `search`, `clearSearch`, `nextMatch`, `prevMatch`, `validate` and `exportValidationReport`. A newer paint, search or validation interrupts the older one, and the interrupted call completes without a value. Interrupting a call also interrupts the work it started. When status is `passwordRequired`, run `viewer.unlock(password)`. A wrong password leaves the viewer available for another attempt. `detach` removes the page and keeps the document open for another attachment. `mountPage(container, revision, options)` mounts a single page for the lifetime of its scope and needs the `PageMounts` service, which `SignatureKit.layer` provides. When several mounts target the same element, the latest call wins and older pending calls are interrupted.
 
-- `kit.thumbnails.create({ source: file, maxBytes })` opens the document once. Each `await cache.acquire(pageIndex, scale)` returns an image URL, dimensions and a `release()` method. Release every lease after removing its image. Active leases can temporarily exceed the encoded byte budget. For several documents, call `cache.acquireFor(key, source, pageIndex, { scale, signal })` and `await cache.releaseSource(key)` when a document leaves the page. Closing the cache releases its documents and evicts unleased URLs.
-- `kit.placement.create({ viewport, page, initial })` accepts the rendered viewport, the page geometry (`{ pageIndex, ...page }` from `client.readPage`, or a page of `pdfPlacementContext`) and a placement such as `{ name: "Owner", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) }`. Attach it to an element covering the visible page. Pass the resulting snapshot to `toSignatureField` to get the engine field, or call `placement.toVisibleRect()` (or `toVisibleRect(snapshot, page)`) to get a `visibleRect` field for `kit.signer.signPdf`.
-  - The placement element is focusable (`role="button"`, `tabIndex` 0). Its `aria-label` is `label` (default `"Signature placement"`). Arrow keys move the focused placement 1 PDF point; `Shift` + arrow moves it 10 points. Moves stay inside the exact CropBox of `page`, so the result always passes the engine's page check even when the rendered bitmap was rounded up. Movement follows the rendered orientation (`viewport.rotation`, the page's `/Rotate` plus the viewer rotation), and `placement.toVisibleRect()` exports against the unrotated `page`. The initial rectangle is fitted inside the page; with `resizable: false`, a rectangle wider or taller than the CropBox fails at construction. They notify `subscribe` and `changes` like a drag.
+Access the service with `yield* SignatureKit`. Every method returns an `Effect`, and byte outputs are `Uint8Array<ArrayBuffer>`:
+
+```ts
+import { Effect } from "effect";
+import { SignatureKit } from "@signature-kit/browser";
+
+const pageCount = (bytes: Uint8Array) =>
+  Effect.gen(function* () {
+    const { documents } = yield* SignatureKit;
+    const revision = yield* documents.open(bytes);
+    const { pageCount } = yield* documents.inspect(revision.handle);
+    yield* documents.release(revision.handle);
+    return pageCount;
+  });
+
+const count = await runtime.runPromise(pageCount(bytes));
+```
+
+- `signer` has `prewarm`, `readA1` and `signPdf(input, document)`.
+- `documents` has `registerFonts`, `compose`, `open`, `inspect`, `fit` and `release`. `documents.registerFonts([{ family: "Brand", weight: 400, style: "normal", bytes }])` transfers the font buffer once. Later `documents.compose({ document, options: { theme: { fontFamily: "Brand" } } })` calls use it. Inline faces override matching registrations for that request. Register faces again after a tools worker restart.
+- `parsers` has `parseCsv`, `writeCsv`, `parseXlsx`, `writeXlsx`, `parseDocx`, `parseRtf`, `scanXml`, `zipList`, `zipReadEntry`, `zipCreate`, `zipExtract` and `extractText`. They run in the tools worker, which loads `parsers.wasm` on the first parser call.
+- `yield* LocalClient` gives the full client for revisions, validation and batches.
+- `lifecycle.subscribe(listener)` receives local worker events regardless of sampling, and `telemetry.subscribe(listener)` receives sampled product events. Both return an `Effect` that needs a `Scope`; the listener stays registered until that scope closes. Network delivery requires explicit configuration such as `SignatureKit.layer({ telemetry: { onEvent: createAnonymousPostHogSink({ apiKey, host }) } })`. The host must use HTTPS; `allowInsecureLocalhost: true` permits `http:` loopback hosts for local development. The sink uses a new random ID per event and omits cookies, referrers, operation IDs and arbitrary properties.
+
+- `createThumbnailCache({ source: file, maxBytes })` opens the document once. `cache.acquire(pageIndex, { scale })` returns an image URL and dimensions that stay valid until the caller's scope closes, even if the cache closes first. Leased images can temporarily exceed the encoded byte budget. For several documents, use `cache.acquireFor(key, source, pageIndex, { scale })` and `cache.releaseSource(key)` when a document leaves the page.
+- `createPlacementController({ viewport, page, initial })` accepts the rendered viewport, the page geometry (`{ pageIndex, ...page }` from `client.readPage`, or a page of `pdfPlacementContext`) and a placement such as `{ name: "Owner", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) }`. `placement.attach(element)` adds the overlay to an element covering the visible page for the lifetime of its scope; a later `attach` or `placement.detach` removes the previous overlay, and `attach` fails with `runtimeClosed` after the controller's scope closes. Pass `yield* placement.state` to `toSignatureField` to get the engine field, or use the `placement.toVisibleRect` Effect (or `toVisibleRect(snapshot, page)`) to get a `visibleRect` field for `signer.signPdf`.
+  - The placement element is focusable (`role="button"`, `tabIndex` 0). Its `aria-label` is `label` (default `"Signature placement"`). Arrow keys move the focused placement 1 PDF point; `Shift` + arrow moves it 10 points. Moves stay inside the exact CropBox of `page`, so the result always passes the engine's page check even when the rendered bitmap was rounded up. Movement follows the rendered orientation (`viewport.rotation`, the page's `/Rotate` plus the viewer rotation), and `placement.toVisibleRect` exports against the unrotated `page`. The initial rectangle is fitted inside the page; with `resizable: false`, a rectangle wider or taller than the CropBox fails at construction. Keyboard and click moves publish to `changes` like a drag.
   - `resizable: false` renders no resize handle, so the stamp keeps its size (for example a fixed ICP-Brasil stamp). The default is `true`.
   - `clickToPlace: true` centers the placement on the point where the user clicks or taps the page, clamped to the page bounds. The move happens on release, only for a primary pointer that never moved more than 8 CSS pixels from where it went down. Cancelled touches (for example a scroll), drags across the page and gestures on the placement or its resize handle do not move it.
-- `await kit.documents.registerFonts([{ family: "Brand", weight: 400, style: "normal", bytes }])` transfers the font buffer once. Use `kit.documents.compose({ document, options: { theme: { fontFamily: "Brand" } } })` for subsequent PDFs. Inline faces override matching registrations for that request. Register faces again after a tools worker restart.
-- `kit.lifecycle.subscribe(listener)` receives local worker events regardless of sampling. `kit.telemetry.subscribe(listener)` receives sampled product events. Network delivery requires explicit configuration such as `createSignatureKit({ telemetry: { onEvent: createAnonymousPostHogSink({ apiKey, host }) } })`. The host must use HTTPS; `allowInsecureLocalhost: true` permits `http:` loopback hosts for local development. The sink uses a new random ID per event and omits cookies, referrers, operation IDs and arbitrary properties.
 
 ## Managed runtime
 
@@ -117,29 +142,27 @@ Pass PFX bytes and passwords to `openA1` as `Redacted` values. A successful open
 
 ## Offline PDF viewer
 
-Use `createViewerController` with a managed runtime and a revision for a single visible page and document-wide search. Page indexes start at zero. Search ignores accents and case by default. The controller remounts the page when the zoom or rotation changes and keeps the active match highlighted.
+Use `createViewerController` with a revision or source for a single visible page and document-wide search. Page indexes start at zero. Search ignores accents and case by default. The controller remounts the page when the zoom or rotation changes and keeps the active match highlighted.
 
 ```ts
-import type { ManagedRuntime } from "effect";
-import type { LocalClient } from "@signature-kit/browser/client";
-import type { RevisionRef, LocalError } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
 import { createViewerController } from "@signature-kit/browser/viewer";
 
-async function review(
-  container: HTMLElement,
-  revision: RevisionRef,
-  runtime: ManagedRuntime.ManagedRuntime<LocalClient, LocalError>,
-) {
-  await using viewer = createViewerController({ container, revision, runtime });
-  await viewer.mount();
-  const matches = await viewer.search("licitacao");
-  if (matches.length > 1) await viewer.nextMatch();
-  await viewer.validate({ mode: "offline" });
-  return await viewer.exportValidationReport({ locale: "pt-BR" });
-}
+const review = (container: HTMLElement, revision: RevisionRef) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const viewer = yield* createViewerController({ container, revision });
+      yield* viewer.open;
+      const matches = yield* viewer.search("licitacao");
+      if (matches.length > 1) yield* viewer.nextMatch;
+      yield* viewer.validate({ mode: "offline" });
+      return yield* viewer.exportValidationReport({ locale: "pt-BR" });
+    }),
+  );
 ```
 
-Use `getState()` for the initial snapshot and `subscribe(listener)` for changes. The returned function removes the listener. `unmount()` removes the page and allows another `mount()`. Closing the controller releases its DOM and subscriptions. The caller owns the revision and runtime. To open and release a revision with the viewer, use `await using viewer = await openViewer({ container, runtime, source: bytes })`.
+The caller owns a `revision` it passes in. With `source`, the viewer opens the document and releases it when its scope closes; `openViewer(settings)` also runs `open` and closes the viewer if opening fails.
 
 The default worker accepts `rubricConfig` on `signer.signPdf`. For example, `{ pdf, signatoryId: "owner", stamp: "classic", rubricConfig: "compact" }` uses the existing `signature-owner` and `rubric-owner` fields. The worker creates vector marks for each distinct widget size. A configured rubric requires a matching field.
 

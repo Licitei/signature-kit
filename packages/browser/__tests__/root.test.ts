@@ -1,13 +1,8 @@
 import { Effect } from "effect";
-import { isSignatureKitError } from "@signature-kit/engine/errors";
 import { it } from "@effect/vitest";
 import { expect } from "vitest";
 import type { Plugin } from "vite";
-import {
-  createAnonymousPostHogSink,
-  createSignatureKit,
-  type SignatureKitEvent,
-} from "@signature-kit/browser";
+import { createAnonymousPostHogSink, type SignatureKitEvent } from "@signature-kit/browser";
 import signatureKit from "@signature-kit/browser/vite";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 
@@ -18,31 +13,6 @@ it("configures Vite workers and WASM without excluding Effect", () => {
     worker: { format: "es" },
     assetsInclude: ["**/*.wasm"],
   });
-});
-
-it("constructs lazy kits and closes owned controllers with runtimeClosed errors", async () => {
-  const lifecycle: string[] = [];
-  await using kit = createSignatureKit({ onLifecycle: ({ type }) => lifecycle.push(type) });
-  const viewer = kit.viewer.create({ source: new Uint8Array() });
-  expect(viewer.getState()).toMatchObject({ status: "idle", validation: { status: "idle" } });
-  await kit.dispose();
-  expect(lifecycle).toEqual([]);
-  expect(viewer.getState().closed).toBe(true);
-  const rejection = (promise: Promise<unknown>) =>
-    promise.then(
-      () => expect.fail("Expected a runtimeClosed rejection"),
-      (error: unknown) => {
-        expect(isSignatureKitError(error)).toBe(true);
-        expect(error).toMatchObject({ _tag: "LocalError", code: "runtimeClosed" });
-      },
-    );
-  await rejection(kit.signer.prewarm());
-  await rejection(kit.runPromise(Effect.void));
-  await rejection(viewer.open());
-  const late = kit.viewer.create({ source: new Uint8Array() });
-  expect(late.getState().closed).toBe(true);
-  await rejection(late.open());
-  await rejection(kit.thumbnails.create({ source: new Uint8Array() }).acquire(0));
 });
 
 it("rejects telemetry hosts that are not HTTPS unless loopback is explicitly allowed", () => {

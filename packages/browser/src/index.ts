@@ -3,15 +3,14 @@ import {
   type SignatureKitEvent,
   type TelemetryConfig,
 } from "@signature-kit/engine/events";
-import {
+import type {
+  A1OpenInput,
+  A1SignDocument,
   LocalError,
-  type A1Details,
-  type A1OpenInput,
-  type A1SignDocument,
-  type PdfComposeDocumentInput,
-  type PdfReceipt,
+  PdfComposeDocumentInput,
+  PdfReceipt,
 } from "@signature-kit/engine/rpc";
-import { Context, Effect, Layer, ManagedRuntime } from "effect";
+import { Context, Effect, Layer, type Scope } from "effect";
 import {
   LocalClient,
   localClientLayer,
@@ -19,19 +18,16 @@ import {
   type LocalClientOptions,
   type WorkerFactories,
 } from "./client.js";
-import { createViewerController, type ViewerSettings } from "./viewer.js";
-import { createThumbnailCache, type ThumbnailSettings } from "./thumbnails.js";
-import {
-  createPlacementController,
-  createPageTransform,
-  toSignatureField,
-  toVisibleRect,
-} from "./placement-controller.js";
 import type { RegisteredFont } from "./font-rpc.js";
+import { releaseQuietly } from "./page-paint.js";
+import { PageMounts } from "./viewer.js";
 
 export { createAnonymousPostHogSink } from "./telemetry.js";
 export { LocalClient, type LifecycleEvent };
 export type { RegisteredFont, SignatureKitEvent };
+export type { Viewer } from "./viewer.js";
+export type { PlacementController } from "./placement-controller.js";
+export type { Thumbnail, ThumbnailCache } from "./thumbnails.js";
 export {
   createViewerController,
   openViewer,
@@ -49,92 +45,115 @@ export {
 } from "./viewer.js";
 
 export type { VisibleRectField } from "./placement-controller.js";
-export type { ThumbnailOptions } from "./thumbnails.js";
+export type { ThumbnailOptions, ThumbnailSettings } from "./thumbnails.js";
 export type Lifecycle = {
-  readonly subscribe: (listener: (event: LifecycleEvent) => void) => () => void;
+  readonly subscribe: (
+    listener: (event: LifecycleEvent) => void,
+  ) => Effect.Effect<void, never, Scope.Scope>;
 };
 export type Telemetry = {
-  readonly subscribe: (listener: (event: SignatureKitEvent) => void) => () => void;
+  readonly subscribe: (
+    listener: (event: SignatureKitEvent) => void,
+  ) => Effect.Effect<void, never, Scope.Scope>;
 };
 export type SignatureKitSettings = LocalClientOptions & {
   readonly workers?: WorkerFactories | (() => Worker);
   readonly telemetry?: Omit<TelemetryConfig, "onEvent"> & Partial<Pick<TelemetryConfig, "onEvent">>;
 };
 
-const channel = <A>() => {
-  const listeners = new Set<(event: A) => void>();
-  return {
-    subscribe: (listener: (event: A) => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
+const scopedChannel = <A>() =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const listeners = new Set<(event: A) => void>();
+      return {
+        subscribe: (listener: (event: A) => void) =>
+          Effect.acquireRelease(
+            Effect.sync(() => {
+              listeners.add(listener);
+            }),
+            () =>
+              Effect.sync(() => {
+                listeners.delete(listener);
+              }),
+          ),
+        emit: (event: A) => {
+          for (const listener of listeners) listener(event);
+        },
+        clear: () => listeners.clear(),
       };
-    },
-    emit: (event: A) => {
-      for (const listener of listeners) listener(event);
-    },
-    clear: () => listeners.clear(),
-  };
-};
+    }),
+    ({ clear }) => Effect.sync(clear),
+  );
 
-type Channel<A> = ReturnType<typeof channel<A>>;
+type Client = LocalClient["Service"];
+export type Parsers = Pick<
+  Client,
+  | "parseCsv"
+  | "writeCsv"
+  | "parseXlsx"
+  | "writeXlsx"
+  | "parseDocx"
+  | "parseRtf"
+  | "scanXml"
+  | "zipList"
+  | "zipReadEntry"
+  | "zipCreate"
+  | "zipExtract"
+  | "extractText"
+>;
+
+type Signer = {
+  readonly prewarm: Client["prewarm"];
+  readonly readA1: Client["readA1"];
+  readonly signPdf: (
+    input: A1OpenInput,
+    document: A1SignDocument,
+  ) => Effect.Effect<
+    { readonly pdf: Uint8Array<ArrayBuffer>; readonly receipt: PdfReceipt },
+    LocalError
+  >;
+};
+type Documents = {
+  readonly registerFonts: Client["registerFonts"];
+  readonly compose: (
+    input: PdfComposeDocumentInput,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+  readonly open: Client["openDocument"];
+  readonly inspect: Client["inspectPdf"];
+  readonly fit: Client["fitPdf"];
+  readonly release: Client["releaseDocument"];
+};
 
 export class SignatureKit extends Context.Service<
   SignatureKit,
   {
-    readonly client: LocalClient["Service"];
-    readonly signer: {
-      readonly prewarm: () => Effect.Effect<void, LocalError>;
-      readonly readA1: (input: A1OpenInput) => Effect.Effect<A1Details, LocalError>;
-      readonly signPdf: (
-        input: A1OpenInput,
-        document: A1SignDocument,
-      ) => Effect.Effect<
-        { readonly pdf: Uint8Array<ArrayBuffer>; readonly receipt: PdfReceipt },
-        LocalError
-      >;
-    };
-    readonly documents: {
-      readonly registerFonts: (fonts: readonly RegisteredFont[]) => Effect.Effect<void, LocalError>;
-      readonly compose: (
-        input: PdfComposeDocumentInput,
-      ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
-    };
+    readonly signer: Signer;
+    readonly documents: Documents;
+    readonly parsers: Parsers;
     readonly lifecycle: Lifecycle;
     readonly telemetry: Telemetry;
   }
 >()("@signature-kit/browser/SignatureKit") {
   static layer(settings: SignatureKitSettings = {}) {
+    const {
+      workers = {
+        createToolsWorker: () =>
+          new Worker(new URL("./worker.js", import.meta.url), { type: "module" }),
+        createSignerWorker: () =>
+          new Worker(new URL("./signing-worker.js", import.meta.url), { type: "module" }),
+      },
+      onLifecycle,
+      telemetry: config,
+      ...options
+    } = settings;
     return Layer.unwrap(
-      Effect.sync(() =>
-        kitLayer(settings, channel<LifecycleEvent>(), channel<SignatureKitEvent>()),
-      ),
-    );
-  }
-}
-
-const kitLayer = (
-  settings: SignatureKitSettings,
-  lifecycle: Channel<LifecycleEvent>,
-  telemetry: Channel<SignatureKitEvent>,
-) => {
-  const {
-    workers = {
-      createToolsWorker: () =>
-        new Worker(new URL("./worker.js", import.meta.url), { type: "module" }),
-      createSignerWorker: () =>
-        new Worker(new URL("./signing-worker.js", import.meta.url), { type: "module" }),
-    },
-    onLifecycle,
-    telemetry: config,
-    ...options
-  } = settings;
-  if (onLifecycle !== undefined) lifecycle.subscribe(onLifecycle);
-  return Layer.effectContext(
-    Effect.gen(function* () {
-      const context = yield* Layer.build(
-        Layer.merge(
+      Effect.gen(function* () {
+        const lifecycle = yield* scopedChannel<LifecycleEvent>();
+        const telemetry = yield* scopedChannel<SignatureKitEvent>();
+        if (onLifecycle !== undefined) yield* lifecycle.subscribe(onLifecycle);
+        const clientLayer = Layer.mergeAll(
           localClientLayer(workers, { ...options, onLifecycle: lifecycle.emit }),
+          PageMounts.layer,
           eventsLayer({
             ...config,
             onEvent: (event) => {
@@ -143,115 +162,52 @@ const kitLayer = (
               return config?.onEvent?.(event);
             },
           }),
-        ),
-      );
-      const client = Context.get(context, LocalClient);
-      const service = SignatureKit.of({
-        client,
-        signer: {
-          prewarm: client.prewarm,
-          readA1: client.readA1,
-          signPdf: (input, document) => client.withA1(input, (signer) => signer.signPdf(document)),
-        },
-        documents: {
-          registerFonts: client.registerFonts,
-          compose: (input) =>
-            Effect.scoped(
-              Effect.gen(function* () {
-                const revision = yield* Effect.acquireRelease(
-                  client.composeDocument(input),
-                  ({ handle }) => client.releaseDocument(handle).pipe(Effect.ignore),
-                );
-                return yield* client.exportDocument(revision.handle);
-              }),
-            ),
-        },
-        lifecycle: { subscribe: lifecycle.subscribe },
-        telemetry: { subscribe: telemetry.subscribe },
-      });
-      return Context.add(context, SignatureKit, service);
-    }),
-  );
-};
-
-export const createSignatureKit = (settings: SignatureKitSettings = {}) => {
-  const lifecycle = channel<LifecycleEvent>();
-  const telemetry = channel<SignatureKitEvent>();
-  const runtime = ManagedRuntime.make(kitLayer(settings, lifecycle, telemetry));
-  const resources = new Set<() => Promise<void>>();
-  let disposing: Promise<void> | undefined;
-  const own = <A extends AsyncDisposable & { readonly close: () => Promise<void> }>(
-    create: () => A,
-  ): A => {
-    const resource = create();
-    if (disposing !== undefined) {
-      void resource.close();
-      return resource;
-    }
-    let closing: Promise<void> | undefined;
-    const close = () =>
-      (closing ??= resource.close().finally(() => {
-        resources.delete(close);
-      }));
-    resources.add(close);
-    return { ...resource, close, [Symbol.asyncDispose]: close };
-  };
-  const dispose = () =>
-    (disposing ??= Promise.allSettled(Array.from(resources, (close) => close())).then(
-      async (results) => {
-        await runtime.dispose();
-        lifecycle.clear();
-        telemetry.clear();
-        const failure = results.find((result) => result.status === "rejected");
-        if (failure !== undefined) return Promise.reject(failure.reason);
-      },
-    ));
-  const runPromise = <A, E>(
-    effect: Effect.Effect<A, E, ManagedRuntime.ManagedRuntime.Services<typeof runtime>>,
-    options?: { readonly signal?: AbortSignal },
-  ) =>
-    disposing !== undefined
-      ? Promise.reject(new LocalError({ code: "runtimeClosed" }))
-      : runtime.runPromise(effect, options);
-  const kit = <A>(
-    work: (service: SignatureKit["Service"]) => Effect.Effect<A, LocalError>,
-    signal?: AbortSignal,
-  ) => runPromise(SignatureKit.use(work), signal === undefined ? undefined : { signal });
-  return {
-    runtime,
-    runPromise,
-    signer: {
-      prewarm: (signal?: AbortSignal) => kit(({ signer }) => signer.prewarm(), signal),
-      readA1: (input: A1OpenInput, signal?: AbortSignal) =>
-        kit(({ signer }) => signer.readA1(input), signal),
-      signPdf: (input: A1OpenInput, document: A1SignDocument, signal?: AbortSignal) =>
-        kit(({ signer }) => signer.signPdf(input, document), signal),
-    },
-    documents: {
-      registerFonts: (fonts: readonly RegisteredFont[], signal?: AbortSignal) =>
-        kit(({ documents }) => documents.registerFonts(fonts), signal),
-      compose: (input: PdfComposeDocumentInput, signal?: AbortSignal) =>
-        kit(({ documents }) => documents.compose(input), signal),
-    },
-    viewer: {
-      create: (options: ViewerSettings) =>
-        own(() => createViewerController({ ...options, runtime })),
-    },
-    thumbnails: {
-      create: (options: ThumbnailSettings = {}) =>
-        own(() => createThumbnailCache({ ...options, runtime })),
-    },
-    placement: {
-      create: (options: Parameters<typeof createPlacementController>[0]) =>
-        own(() => createPlacementController(options)),
-      createPageTransform,
-      toSignatureField,
-      toVisibleRect,
-    },
-    lifecycle: { subscribe: lifecycle.subscribe } satisfies Lifecycle,
-    telemetry: { subscribe: telemetry.subscribe } satisfies Telemetry,
-    layer: Layer.effectContext(Effect.suspend(() => runtime.contextEffect)),
-    dispose,
-    [Symbol.asyncDispose]: dispose,
-  };
-};
+        );
+        const make = Effect.map(Effect.service(LocalClient), (client) =>
+          SignatureKit.of({
+            signer: {
+              prewarm: client.prewarm,
+              readA1: client.readA1,
+              signPdf: (input, document) =>
+                client.withA1(input, (signer) => signer.signPdf(document)),
+            },
+            documents: {
+              registerFonts: client.registerFonts,
+              compose: (input) =>
+                Effect.scoped(
+                  Effect.gen(function* () {
+                    const revision = yield* Effect.acquireRelease(
+                      client.composeDocument(input),
+                      (composed) => releaseQuietly(client, composed),
+                    );
+                    return yield* client.exportDocument(revision.handle);
+                  }),
+                ),
+              open: client.openDocument,
+              inspect: client.inspectPdf,
+              fit: client.fitPdf,
+              release: client.releaseDocument,
+            },
+            parsers: {
+              parseCsv: client.parseCsv,
+              writeCsv: client.writeCsv,
+              parseXlsx: client.parseXlsx,
+              writeXlsx: client.writeXlsx,
+              parseDocx: client.parseDocx,
+              parseRtf: client.parseRtf,
+              scanXml: client.scanXml,
+              zipList: client.zipList,
+              zipReadEntry: client.zipReadEntry,
+              zipCreate: client.zipCreate,
+              zipExtract: client.zipExtract,
+              extractText: client.extractText,
+            },
+            lifecycle: { subscribe: lifecycle.subscribe },
+            telemetry: { subscribe: telemetry.subscribe },
+          }),
+        );
+        return Layer.effect(SignatureKit, make).pipe(Layer.provideMerge(clientLayer));
+      }),
+    );
+  }
+}

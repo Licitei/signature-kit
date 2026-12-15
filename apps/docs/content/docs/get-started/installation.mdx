@@ -49,6 +49,40 @@ const pdf = await Effect.runPromise(readBack(bytes).pipe(Effect.provide(runtime)
   </Step>
 </Steps>
 
+## Serviço SignatureKit [#signature-kit-service]
+
+`SignatureKit.layer()` monta o cliente, os workers padrão e os eventos em um único serviço Effect. O SDK não cria runtime: a aplicação cria o seu `ManagedRuntime` na borda e o descarta ao encerrar. Todos os métodos retornam `Effect`, agrupados em `signer`, `documents`, `parsers`, `lifecycle` e `telemetry`. A layer também fornece `LocalClient`, o cliente completo para revisões, validação e lotes.
+
+```ts
+import { createViewerController, SignatureKit } from "@signature-kit/browser";
+import { Effect, ManagedRuntime, Scope } from "effect";
+
+declare const bytes: Uint8Array;
+declare const element: HTMLElement;
+
+const runtime = ManagedRuntime.make(SignatureKit.layer());
+
+const pageCount = Effect.gen(function* () {
+  const { documents } = yield* SignatureKit;
+  const { handle } = yield* documents.open(bytes, { transfer: false });
+  const { pageCount } = yield* documents.inspect(handle);
+  yield* documents.release(handle);
+  return pageCount;
+});
+
+console.info(await runtime.runPromise(pageCount));
+
+const show = Effect.gen(function* () {
+  const viewer = yield* createViewerController({ source: bytes });
+  yield* viewer.attach(element);
+  return viewer;
+});
+
+const viewer = await runtime.runPromise(Scope.provide(show, runtime.scope));
+```
+
+Os controladores de visualização, miniaturas e posicionamento são recursos com escopo: eles retornam um `Effect` que precisa de um `Scope`, e fechar esse escopo libera documentos, nós do DOM e fibers. Depois disso, as operações falham com `LocalError` de código `runtimeClosed`. Em um app Effect UI, forneça a layer ao app e crie os controladores no escopo do componente.
+
 ## Ciclo de vida do worker [#lifecycle]
 
 O cliente confere a versão do protocolo quando a layer inicia. Mantenha a layer aberta enquanto você precisar dos handles de documento e da sessão A1: ao fechar o escopo, o cliente espera as chamadas em andamento dentro do prazo de cada uma e encerra o worker. Cada chamada tem prazo padrão de 30 segundos, configurável com um `Duration` do Effect:

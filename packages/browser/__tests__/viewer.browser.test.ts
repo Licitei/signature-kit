@@ -1,11 +1,18 @@
-import { Effect, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime } from "effect";
 import { getDocument, PDFWorker } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import standardFontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
 import { expect, it } from "vitest";
 import { commands } from "vitest/browser";
 import { LocalClient, localClientLayer } from "../src/client.js";
-import { canvasToPdfRect, mountPage, paintPage, pdfToCanvasRect } from "../src/viewer.js";
+import {
+  canvasToPdfRect,
+  mountPage,
+  PageMounts,
+  paintPage,
+  pdfToCanvasRect,
+} from "../src/viewer.js";
+import { scoped } from "./scoped.js";
 import { createPages, marker, pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
 import signedUrl from "../../../tooling/testing/fixtures/local/visible-signature.pdf?url";
 
@@ -225,7 +232,9 @@ const viewerPdf = (content: string, geometry: string, links: string[] = []) =>
 it("aligns text, highlights and links to the bitmap for shifted UserUnit pages at every rotation and DPR", async ({
   onTestFinished,
 }) => {
-  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  await using runtime = ManagedRuntime.make(
+    Layer.merge(localClientLayer(createWorker), PageMounts.layer),
+  );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const pdf = await runtime.runPromise(
     client.openDocument(
@@ -244,14 +253,13 @@ it("aligns text, highlights and links to the bitmap for shifted UserUnit pages a
   const rotations: Array<0 | 90 | 180 | 270> = [0, 90, 180, 270];
   for (const rotation of rotations) {
     for (const devicePixelRatio of [1, 2, 3]) {
-      await using mounted = await mountPage(
-        container,
-        { runtime, revision: pdf },
-        {
+      await using pageScope = scoped(runtime);
+      const mounted = await pageScope.run(
+        mountPage(container, pdf, {
           zoom: 1.25,
           rotation,
           devicePixelRatio,
-        },
+        }),
       );
       const { viewport } = mounted;
       const canvas = container.querySelector("canvas") ?? expect.fail("Missing bitmap");
@@ -283,7 +291,9 @@ it("aligns text, highlights and links to the bitmap for shifted UserUnit pages a
 it("matches bold splits and line-end hyphens and selects proportional glyphs precisely", async ({
   onTestFinished,
 }) => {
-  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  await using runtime = ManagedRuntime.make(
+    Layer.merge(localClientLayer(createWorker), PageMounts.layer),
+  );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const pdf = await runtime.runPromise(
     client.openDocument(
@@ -297,7 +307,8 @@ it("matches bold splits and line-end hyphens and selects proportional glyphs pre
   );
   const container = document.body.appendChild(document.createElement("div"));
   onTestFinished(() => container.remove());
-  await using mounted = await mountPage(container, { runtime, revision: pdf });
+  await using pageScope = scoped(runtime);
+  const mounted = await pageScope.run(mountPage(container, pdf));
   const matches = mounted.search(" licitacao ");
   expect(matches.map(({ text, rects }) => [text, rects.length])).toEqual([
     ["Licitação", 2],
@@ -320,7 +331,9 @@ it("matches bold splits and line-end hyphens and selects proportional glyphs pre
 });
 
 it("clips partial runs and links and allows only usable contact and web destinations", async () => {
-  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  await using runtime = ManagedRuntime.make(
+    Layer.merge(localClientLayer(createWorker), PageMounts.layer),
+  );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const uris = [
     "https://example.org/",
@@ -349,7 +362,8 @@ it("clips partial runs and links and allows only usable contact and web destinat
     ),
   );
   const container = document.createElement("div");
-  await using mounted = await mountPage(container, { runtime, revision: pdf });
+  await using pageScope = scoped(runtime);
+  const mounted = await pageScope.run(mountPage(container, pdf));
   expect(container.querySelector("div")?.style.overflow).toBe("hidden");
   expect(container.textContent).toBe("Clipped");
   const clip = container.querySelector("span")?.parentElement;
@@ -373,17 +387,16 @@ it("clips partial runs and links and allows only usable contact and web destinat
 });
 
 it("fits a 200% A4 view at DPR 3 inside the worker limit without reducing CSS zoom", async () => {
-  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  await using runtime = ManagedRuntime.make(
+    Layer.merge(localClientLayer(createWorker), PageMounts.layer),
+  );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const pdf = await runtime.runPromise(
     client.openDocument(viewerPdf("BT /F 12 Tf 50 700 Td (A4) Tj ET", "/MediaBox [0 0 595 842]")),
   );
   const container = document.createElement("div");
-  await using mounted = await mountPage(
-    container,
-    { runtime, revision: pdf },
-    { zoom: 2, devicePixelRatio: 3 },
-  );
+  await using pageScope = scoped(runtime);
+  const mounted = await pageScope.run(mountPage(container, pdf, { zoom: 2, devicePixelRatio: 3 }));
   const canvas = container.querySelector("canvas") ?? expect.fail("Missing bitmap");
   expect(canvas.width * canvas.height).toBeLessThanOrEqual(16_777_216);
   expect(canvas.width * canvas.height).toBeGreaterThan(16_000_000);
