@@ -20,7 +20,7 @@ means the API may change between minors. It is not a ban.
 | RPC | `effect/rpc` |
 | Workers | `effect/workers` (+ `@effect/platform-browser` for `BrowserWorker`) |
 | Hashes, signatures, random | `effect/crypto` |
-| Hex, Base64, `SchemaBinary` | `effect/encoding` (it also ships `Zip`; Rust owns ZIP by policy) |
+| Hex, Base64, `SchemaBinary` | `effect/encoding` (it also ships `Zip` and `Csv`; Rust owns ZIP by policy, and there is no CSV consumer) |
 | Rate limiting, circuit breaking, key-value stores | `effect/persistence` |
 | Invalidation, atoms | `effect/reactivity` |
 | OTLP export | `effect/observability` |
@@ -48,10 +48,9 @@ invalidation but cannot own the release of cached handles. Use
 
 ## No `let`
 
-There is no `let` in any TypeScript (WGSL source strings excepted). The no-let
-rule enforces it. Use `const`, folds, early returns, small pure helpers, and
-`MutableRef` for service-owned synchronous state. Keep hot loops as fast as
-before.
+No `let` in TypeScript (WGSL source strings excepted); enforced by the no-let
+check. Use `const`, folds, early returns, small pure helpers, and `MutableRef`
+for service-owned synchronous state. Keep hot loops as fast as before.
 
 ## Services
 
@@ -123,11 +122,14 @@ export const isMismatch = (error: LocalError) => Schema.is(Mismatch)(error);
 ## Layers and the edge
 
 Library code `yield*`s services. `Effect.provide`, `ManagedRuntime` and `run*`
-belong to tests, worker entries, the Promise entry points listed in
-`directiveScopes` and `allowedEffectProvideSites`
-(`tooling/static-checks/src/config.ts`), and the consumer's application. Any
-other provide needs `[allow-provide: <reason>]` on the same line or directly
-above.
+belong to tests and the consumer's application. Inside `packages/*` a provide is
+legal only at an assembly site on the explicit allowlist
+(`allowedEffectProvideSites` in `tooling/static-checks/src/config.ts`): worker
+entries, Node assembly layers and a few named layer compositions. Add a site to
+that list in the same change, with review; there is no comment escape for it.
+The `[allow-run]`, `[allow-provide]` and `[allow-string-secret]` directives are
+honored only where `directiveScopes` permits them, which today is `apps/docs/`
+alone.
 
 ```ts
 export const program = Effect.gen(function* () {
@@ -144,8 +146,10 @@ export const held = runtime.runPromise(Inbox.use((inbox) => inbox.hold("a", new 
 export const dispose = () => runtime.dispose();
 ```
 
-Two configurations of the same layer in one graph share one instance by
-identity. Wrap each configured subgraph in `Layer.fresh` when they must differ:
+Layers are memoized by object identity. Separate factory calls return distinct
+layers, but a dependency object reused inside two configured graphs (a shared
+fetcher or HTTP client layer) is built once and shared. Wrap each configured
+subgraph that needs isolation in `Layer.fresh`:
 
 ```ts
 export const strict = Layer.fresh(validationLayer([]));
@@ -170,18 +174,43 @@ export const protocol = RpcClient.layerProtocolWorker({
   minSize: 0,
   maxSize: 1,
   timeToLive: Duration.infinity,
-}).pipe(Layer.provide(BrowserWorker.layer(() => new Worker(url, { type: "module" }))));
+}).pipe(Layer.provide(transport(url)));
 ```
 
+`transport(url)` is built once per generation. It owns two things.
+
 `layerProtocolWorker` retries the pool's `run` with a hard-coded
-`Schedule.spaced(1000)`. A crashed worker would be respawned silently, outside
-supervision. Keep the one-shot run guard, which parks every retry:
+`Schedule.spaced(1000)`, so a crashed worker would be respawned silently,
+outside supervision. Wrap that generation's `backing.run` with a one-shot guard
+whose flag is allocated per generation; retries park, and the next generation
+gets a fresh flag:
 
 ```ts
-const started = MutableRef.make(false);
-export const once = Effect.suspend(() =>
-  MutableRef.compareAndSet(started, false, true) ? run : Effect.never,
-);
+run: <A, E, R>(
+  handler: (message: O) => Effect.Effect<A, E, R>,
+  options?: { readonly onSpawn?: Effect.Effect<void> | undefined },
+) =>
+  Effect.suspend(() =>
+    MutableRef.compareAndSet(started, false, true)
+      ? backing.run(handler, options)
+      : Effect.never,
+  ),
+```
+
+`BrowserWorker.layer` closes the port but does not `terminate()` a dedicated
+worker. Own the worker in the generation's scope:
+
+```ts
+Effect.acquireRelease(
+  Effect.sync(() => new globalThis.Worker(url, { type: "module" })),
+  (worker) => Effect.sync(() => worker.terminate()),
+),
+(worker) => Worker.layerSpawner(() => worker),
+```
+
+```ts
+export const transport = (url: URL) =>
+  Layer.mergeAll(guardedPlatform(MutableRef.make(false)), ownedWorker(url));
 ```
 
 Supervision owns generations: a `ScopedCache` with capacity 1 holds the live
@@ -212,17 +241,28 @@ const instance = yield* RcRef.make({ acquire: instantiate, idleTimeToLive: Durat
 
 A trapped instance is poisoned. Borrow it in a child scope, retire it once, close
 the child scope, and retry. `RcRef.invalidate` is unconditional, so guard it by
-identity (the `retired` flag): only the first borrower of that instance
-invalidates. This is the shape of `livePdfCoreInstance`:
+identity (the instance's own `retired` flag): only the first borrower of that
+instance invalidates, and setting the flag plus invalidating happen in one
+uninterruptible region. This is the shape of `livePdfCoreInstance`
+(`packages/engine/src/wasm/pdf-bindings.ts`):
 
 ```ts
 const scope = yield* Scope.fork(yield* Effect.scope);
-const current = yield* RcRef.get(ref).pipe(Scope.provide(scope));
-if (!MutableRef.get(current.trapped)) return current;
-if (!MutableRef.getAndSet(current.retired, true)) yield* RcRef.invalidate(ref);
+const { core, trapped, retired } = yield* RcRef.get(ref).pipe(Scope.provide(scope));
+if (!MutableRef.get(trapped)) return core;
+yield* Effect.uninterruptible(
+  Effect.suspend(() => {
+    if (MutableRef.get(retired)) return Effect.yieldNow;
+    MutableRef.set(retired, true);
+    return RcRef.invalidate(ref);
+  }),
+);
 yield* Scope.close(scope, Exit.void);
 return yield* live(ref);
 ```
+
+Thumbnails keep a byte-budget LRU in memory. Persisting them is a product
+decision; if it is made, the path is `effect/persistence`.
 
 ## Lookups, batches and streams
 
@@ -232,7 +272,9 @@ that a backend can answer in one call. A bounded batch of known items is
 `Effect.forEach`; paginated or unbounded output is a `Stream`; fan-out to
 current listeners is `PubSub`.
 
-The evidence fetcher is one service with four methods and an explicit timeout:
+The evidence fetcher is one service with four methods and an explicit timeout.
+Any cache in front of it keys on everything that changes the answer: operation,
+URL, request bytes (OCSP and timestamp), network policy and timeout.
 
 ```ts
 export class EvidenceFetcher extends Context.Service<
@@ -246,15 +288,22 @@ export class EvidenceFetcher extends Context.Service<
 >()("@signature-kit/engine/EvidenceFetcher") {}
 ```
 
-Retry is classified: name the transient codes, and convert milliseconds to
-`Duration` before scheduling.
+Retry is classified: name the transient codes and statuses (408, 429, 502, 503,
+504), and convert milliseconds to `Duration` before scheduling. Prefer this over
+`HttpClient.retryTransient`, which also retries 500 and ORs a custom `while`
+predicate with its own rather than narrowing it.
 
 ```ts
-export const retried = transient.pipe(
+const transientStatuses = new Set([408, 429, 502, 503, 504]);
+```
+
+```ts
+export const retried = exchange.pipe(
   Effect.retry({
     times: 2,
     schedule: Schedule.exponential(Duration.millis(100)),
-    while: ({ code }) => code === "transport",
+    while: ({ code, status }) =>
+      code === "transport" || (code === "status" && status !== undefined && transientStatuses.has(status)),
   }),
 );
 ```
@@ -262,33 +311,49 @@ export const retried = transient.pipe(
 ## HTTP
 
 `HttpClient.filterStatusOk` transforms a client. For one response use
-`HttpClientResponse.filterStatusOk` inside one scoped exchange with a
-`Duration` timeout:
+`HttpClientResponse.filterStatusOk`. Request, status check and body read form
+one lifecycle: use `HttpClient.withScope` so the request is attached to the
+scope, close that scope with `Effect.scoped`, and put the `Duration` timeout
+around the whole scoped exchange. A timeout interrupts it, closing the scope
+aborts the request.
 
 ```ts
+const timeout = Effect.timeoutOrElse({
+  duration: Duration.seconds(10),
+  orElse: () => Effect.fail(new FetchError({ code: "timeout" })),
+});
+```
+
+```ts
+const client = HttpClient.withScope(yield* HttpClient.HttpClient);
 return yield* client.get(url).pipe(
   Effect.flatMap(HttpClientResponse.filterStatusOk),
   Effect.flatMap((response) => response.arrayBuffer),
   Effect.scoped,
-  Effect.timeoutOrElse({
-    duration: Duration.seconds(10),
-    orElse: () => Effect.fail(new FetchError({ code: "timeout" })),
-  }),
+  timeout,
 );
 ```
 
 `WebAssembly.compileStreaming` goes through `effect/http` too:
 `HttpClientResponse.toWeb` returns `Option<Response>` for fetch-backed
-responses.
+responses. After `toWeb` the body belongs to the returned `Response`; only
+closing the `withScope` scope cancels the request, so compile inside it:
 
 ```ts
-const web = yield* Effect.fromOption(HttpClientResponse.toWeb(response)).pipe(
+const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+return yield* client.get(url).pipe(
+  Effect.flatMap(HttpClientResponse.filterStatusOk),
+  Effect.flatMap((response) => Effect.fromOption(HttpClientResponse.toWeb(response))),
   Effect.mapError(() => new FetchError({ code: "transport" })),
+  Effect.flatMap((web) =>
+    Effect.tryPromise({
+      try: () => WebAssembly.compileStreaming(web),
+      catch: () => new FetchError({ code: "compile" }),
+    }),
+  ),
+  Effect.scoped,
+  timeout,
 );
-return yield* Effect.tryPromise({
-  try: () => WebAssembly.compileStreaming(web),
-  catch: () => new FetchError({ code: "compile" }),
-});
 ```
 
 Raw `fetch` only where a measured bundle budget forbids `effect/http`; then
@@ -359,11 +424,13 @@ return (size: number) => render(size).pipe(Semaphore.withPermits(bytes, size));
 
 - **`Schema.Result` is positional:** `Schema.Result(success, failure)`, not an
   options object.
-- **`SchemaBinary.uint32` is a binary codec,** not a plain-integer check. For
-  numbers use `Schema.Int.check(Schema.isUint32())`.
-- **`@effect/vitest` `layer(...)` shares one runtime, so its `TestClock` is
-  shared by every case in the block.** Build fresh mutable resources inside each
-  case.
+- **`SchemaBinary.uint32` is for binary layouts.** It is a number schema with a
+  uint32 check plus a fixed-width binary annotation. For plain numbers use
+  `Schema.Int.check(Schema.isUint32())`.
+- **Nested `@effect/vitest` `layer(...)` blocks share one runtime, so its
+  `TestClock` is shared by every case in the block.** A top-level `layer(...)`
+  builds per test by default (`buildPerTest: true`) and gives each case a fresh
+  clock. Either way, build mutable resources inside each case.
 - **`Effect.void` is not `Effect.undefined`.** When an optional-value contract
   needs `undefined`, use `Effect.undefined` (or keep
   `Effect.succeed(undefined)`).
@@ -371,7 +438,8 @@ return (size: number) => render(size).pipe(Semaphore.withPermits(bytes, size));
 ## Tests
 
 `@effect/vitest`, real layers, `TestClock`, scoped local HTTP servers. No module
-mocks or spies. `expect(...)` returns `void`: call it, do not `yield*` it.
+mocks or spies. `expect(value)` returns an assertion object and
+`.toBe(...)` returns `void`: call it, do not `yield*` it.
 
 ```ts
 layer(inboxLayer.pipe(Layer.provide(storeLayer)))("inbox", (it) => {
