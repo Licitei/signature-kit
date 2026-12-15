@@ -212,6 +212,7 @@ it("rejects work on disposed kits with runtimeClosed and ignores attachments aft
   const kit = createSignatureKit({ workers: tools });
   const placement = kit.placement.create({
     viewport: { width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] },
+    page: { pageIndex: 0, mediaBox: [0, 0, 100, 100], cropBox: [0, 0, 100, 100], rotate: 0 },
     initial: { name: "Signer", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
   });
   await kit.dispose();
@@ -229,6 +230,7 @@ it("rejects work on disposed kits with runtimeClosed and ignores attachments aft
   });
   const closed = createPlacementController({
     viewport: { width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] },
+    page: { pageIndex: 0, mediaBox: [0, 0, 100, 100], cropBox: [0, 0, 100, 100], rotate: 0 },
     initial: { name: "Signer", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
   });
   await closed.close();
@@ -264,8 +266,12 @@ it("converts placements to visibleRect fields that sign at the same PDF rectangl
   });
   const keys: ReadonlyArray<"x" | "y" | "width" | "height"> = ["x", "y", "width", "height"];
   for (const key of keys) expect(fromViewport[key]).toBeCloseTo(fromPage[key], 6);
-  const controller = createPlacementController({ viewport, initial: placement });
-  expect(controller.toVisibleRect()).toEqual(fromViewport);
+  const controller = createPlacementController({
+    viewport,
+    page: { pageIndex: read.pageIndex, ...read.page },
+    initial: placement,
+  });
+  expect(controller.toVisibleRect()).toEqual(fromPage);
   await controller.close();
   const signed = await kit.signer.signPdf(await credentials(), { pdf, field: fromPage });
   const output = await kit.runPromise(client.openDocument(signed.pdf));
