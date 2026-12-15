@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## In-memory batches on one worker, no span telemetry, `effect` as a peer

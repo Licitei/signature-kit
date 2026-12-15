@@ -1,3 +1,67 @@
+## @signature-kit/engine@2.0.0-rc.7 (rc)
+
+### Root entrypoint, pure contracts, unified error families and compose scales
+
+`@signature-kit/engine` now has a root entrypoint. It exports the error families, the RPC contracts, `compose` and the `effect/ui` PDF host, letterheads, stamps, document validation and product events.
+
+The RPC schemas live in `contracts/` and import no compose, font, resource or WebAssembly implementation. `ToolsRpcs` is now `ViewerRpcs`, `ComposeRpcs`, `ParsersRpcs` and `PdfToolsRpcs` merged together, and `LocalRpcs` is `SigningRpcs` plus `ToolsRpcs`. The RPC tags are unchanged.
+
+`SignatureKitErrorSchema` is a union of six families: `CertificateError`, `PdfError`, `SigningError`, `ComposeError`, `ParserError` and `RuntimeError`. `PdfError`, `SigningError`, `ParserError` and `RuntimeError` are new tagged errors. Each family also accepts the existing `LocalError`, `PdfCoreError`, `ParsersError` and `ValidationError` codes that belong to it. `isSignatureKitError` and `formatSignatureKitError(error, locale)` use this union, and `signatureKitErrorMessages` has the pt-BR and en-US text for every family code.
+
+`@signature-kit/engine/node` adds `nodePdfEngineLayer`, which loads only the PDF core and codecs and runs `fitPdf`. It also adds `nodeValidationLayer({ trustStore, network })` for offline and online `validateDocument`. Pass `network: false` to turn off evidence fetching. `nodeParsersLayer` still loads only `parsers.wasm`.
+
+`fitPdf` accepts `reserveSignature`, the number of bytes to keep free for a later PAdES signature. When the source already fits `maxBytes - reserveSignature`, `fitPdf` returns the source revision and does not optimize it.
+
+Compose themes accept `type` (font sizes for the `caption` to `display` tokens) and `space` (sizes for the `xs` to `xxl` spacing tokens). `Page.style.hyphens` and container `hyphens` are inherited by text nodes. `Image` accepts WebP bytes and embeds them through the photo pipeline. `Brand.typography` and `StampConfig.fontFamily` accept any font family name you register, such as `"Sora"`. The built-in Plex and Geist defaults have not changed. `renderStamp` and `composeStamp` accept the `fonts` for a custom family. Letterheads accept `theme` and a page `style`, and `letterheadTheme(layout)` returns the brand theme merged with your theme.
+
+### Smaller WebAssembly engines
+
+`compose-full.wasm` is gone. Documents with charts, SVG, codes, typography features, photos or art now render on `compose-art.wasm`. Plain documents still render on `compose.wasm`. The package now ships six WebAssembly files instead of seven.
+
+`signature-kit-signing.wasm` no longer links the ZIP engine, which makes it about 15 KB smaller. A signing-only worker still supports `exportZip`: it loads `parsers.wasm` the first time you create an archive. `zipExtract` is still available only in the tools engine.
+
+`pdf_core_add_rubric_fields` and `pdf_core_zip_create` are now part of the tools export schema only. This matches what the signing engine builds.
+
+### Worker-only private keys, offline validation and DNS-aware host checks
+
+- Private keys no longer open on a browser main thread, meaning any scope with `window` and `document`. There, `Codecs.pkcs12` fails with `CryptoError` `crypto.UNAVAILABLE_CONTEXT`. `openA1RawSigner`, `openA1RawSignerFromBundle`, `readA1Certificate` and `A1Sessions.open` fail with `LocalError` `operationUnavailable`. The signing core from `signingWorkerModuleLoaderLayer` fails with `PdfCoreError` `pdfCore.UNSUPPORTED_FEATURE`. Dedicated workers, Node, Bun and Deno are not affected. To sign from a page, use the `@signature-kit/browser` workers.
+- `A1Sessions.share`, `A1Sessions.adopt` and `SharedA1SessionSchema` are removed. A closed A1 session cannot be reinstalled.
+- `nodeValidationLayer({ network: false })` uses the new `offlineDocumentValidationLayer`. An `EvidenceFetcher` elsewhere in the environment no longer turns on online validation, and `mode: "online"` fails with `networkUnavailable`.
+- `NetworkPolicy` gains `resolveHost`. `nodeNetworkPolicyLayer(options)` from `@signature-kit/engine/node` resolves each host through the system resolver. If any resolved address is loopback, private, link-local, unspecified or unique-local, the request fails with `blockedHost`. `nodeValidationLayer` uses this policy. `networkPolicyLayer` still checks only the hostname. `evidenceFetcherHttpLayer` and `httpResourceLoaderLayer` check the policy before every request. A host that cannot be resolved fails with `transport` or `assetLoadFailed`.
+- `xlsxRows` counts every row as at least one cell, so empty rows no longer get past `maxCells`.
+- The browser signing core is reference counted like the other engines. An idle instance is released after 30 seconds, and an instance that traps is replaced on the next call. The module is compiled only once.
+- In Node, concurrent cold loads of the same `.wasm` file compile it once.
+- `VisionError` and `EvidenceFetchError` are now part of the `RuntimeError` family. `formatSignatureKitError` returns pt-BR and en-US text for their codes.
+- `@signature-kit/engine/contracts/rpc` and `@signature-kit/engine/contracts/signing` are exported.
+- The package build deletes retired `.wasm` files from `dist/wasm`. The published package contains exactly six WebAssembly engines.
+- `releaseBatch` now invalidates the tools-worker copies of every preview and signed revision in the batch. This includes previews whose items were later confirmed.
+- `registerFonts` accepts faces that share one backing buffer. Each shared buffer is copied, not transferred, so your buffer is not detached.
+- A viewer subscriber that throws no longer blocks the other subscribers. `close()` still releases the viewer store and ends `changes`.
+
+### In-memory batches on one worker, no span telemetry, `effect` as a peer
+
+- `effect` is a peer dependency of both packages (`>=4.2.1 <5.0.0`). Install it next to them: `npm install @signature-kit/browser @signature-kit/engine effect`.
+- Batches run in the runtime worker and live in its memory. `prepareBatch`, `confirmBatch`, `retryBatch`, `cancelBatch`, `batchEvents` and `releaseBatch` work as before; reloading the page or closing the worker discards the batch. `resumeId`, `deleteBatch`, the `persistence` capability, the `resumeBatches` worker option and the `batchResumeUnavailable`, `batchLocked`, `batchStorageFailed`, `batchStorageQuota`, `batchStorageCorrupt` and `batchResumeMismatch` codes are removed, and batch snapshots no longer carry `signingWorkers`.
+- The signing helper pool is removed: the `signingWorkers`, `createSigningHelper` and `signingHelperTimeout` worker options and the `@signature-kit/browser/signing-helper`, `@signature-kit/browser/signing-helper-server`, `@signature-kit/engine/signing-helper` and `@signature-kit/engine/signature-compute` entry points.
+- Worker span telemetry and OTLP export are removed: `@signature-kit/engine/telemetry`, `@signature-kit/browser/telemetry-otlp`, `@signature-kit/browser/worker-telemetry`, the `tracing` and `telemetry` worker options, `LocalTelemetry`, `collectTelemetry()` and the optional OpenTelemetry peers. Product events from `@signature-kit/engine/events` (`onEvent`, `telemetry` sampling options) are unchanged.
+- Upgrade the browser client and worker together for RPC protocol 20.
+
+### Use Effect 4 services with a consumer-owned ManagedRuntime
+
+Use `ManagedRuntime.make(layer)` and `runtime.runPromise(program)` in async entry points. The Promise clients, shared Node helpers and signing worker server subpath have been removed. Use `withA1` for scoped signing, `fitPdf` for byte budgets and the optional `eventsLayer` for product events.
+
+Upgrade the browser client and worker together for RPC protocol 20. Use `composeDocument`, `zipExtract` and `paintPage` for composition, ZIP extraction and painting.
+
+### Disposable PKCS#12 instances, reclaimed WebAssembly memory, opt-in asset loading and sparse spreadsheets
+
+PKCS#12 files open in a fresh codecs WebAssembly instance that is zero-filled and dropped after each call, so a trap never leaves a PFX or password in a shared instance. Codecs, parsers, compose and PDF core instances are reference counted: an instance that traps is replaced on the next call, and an idle instance is released after 30 seconds. Node layers compile each WebAssembly file once per process, and browser loaders stream-compile with a fallback when the server sends `application/wasm` with parameters or a generic content type.
+
+Compose assets (`loadImage`, `createFontFamily`, `loadFontFamily`) no longer fetch URLs by default. `data:` URLs, bytes, `Blob` values and async loaders keep working. Provide `httpResourceLoaderLayer({ maxBytes })` with an `HttpClient` to load http(s) URLs, or `nodeResourceLoaderLayer` from `@signature-kit/engine/node` to load `file:` URLs. Redirects are not followed and responses above `maxBytes` fail.
+
+`evidenceFetcherHttpLayer` and the ICP-Brasil host filter reject loopback, private, link-local and `localhost` hosts with the `blockedHost` code. Provide `networkPolicyLayer({ allowPrivateHosts: true })` to allow them, for example for a local test server.
+
+`xlsxRows` returns an `Effect` and fails with `limitExceeded` when the dense view would exceed `maxCells` (default 1,000,000). `xlsxSparseRows` iterates the populated cells only. `@signature-kit/engine/cades` resolves only under the `node` export condition. RSA A1 keys use their real modulus length, and `stampConfig(preset)` keeps the preset name for `pdf.signed` events.
+
 ## @signature-kit/engine@2.0.0-rc.6 (rc)
 
 ### Compose blocks, image loading, rich-text images, font families and spreadsheet matrices

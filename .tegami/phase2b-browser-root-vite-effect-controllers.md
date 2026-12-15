@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/browser":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Browser factory, workers and PDF controllers

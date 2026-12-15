@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Worker-only private keys, offline validation and DNS-aware host checks
