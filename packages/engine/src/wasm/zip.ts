@@ -1,12 +1,13 @@
 import { Effect, Schema } from "effect";
 import {
   ZipCompressionMethodSchema,
-  ZipCompressionModeSchema,
   ZipErrorCodeSchema,
   ZipExtractedEntrySchema,
   ParsersError,
 } from "./config.js";
 import type { ZipLimits, ZipCreateOptions, ZipCompressionMode } from "./config.js";
+import { ZipCreateDataEntry } from "../contracts/zip.js";
+import type { ZipCreateEntry, ZipCreateInputEntry } from "../contracts/zip.js";
 import { writeU64 } from "./integers.js";
 import { PayloadReader } from "./signing-payload.js";
 
@@ -36,21 +37,7 @@ const ZIP_EXTRACT_VERSION = 1;
 
 const ZIP_EXTRACT_HEADER_BYTES = 56;
 
-export const ZipCreateInputEntry = Schema.Struct({
-  name: Schema.String,
-  parts: Schema.Array(Schema.Uint8Array),
-  compression: Schema.optional(ZipCompressionModeSchema),
-});
-export type ZipCreateInputEntry = typeof ZipCreateInputEntry.Type;
-
-export const ZipCreateDataEntry = Schema.Struct({
-  name: Schema.String,
-  data: Schema.Union([Schema.Uint8Array, Schema.String]),
-  compression: ZipCreateInputEntry.fields.compression,
-});
-export type ZipCreateDataEntry = typeof ZipCreateDataEntry.Type;
-export const ZipCreateEntry = Schema.Union([ZipCreateInputEntry, ZipCreateDataEntry]);
-export type ZipCreateEntry = typeof ZipCreateEntry.Type;
+export { ZipCreateDataEntry, ZipCreateEntry, ZipCreateInputEntry } from "../contracts/zip.js";
 
 const isDataEntry = Schema.is(ZipCreateDataEntry);
 export const zipParts = (entry: ZipCreateEntry): ZipCreateInputEntry => {

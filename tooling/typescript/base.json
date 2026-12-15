@@ -24,6 +24,7 @@
     "tsBuildInfoFile": "${configDir}/.cache/tsbuildinfo.json",
     "verbatimModuleSyntax": true,
     "paths": {
+      "@signature-kit/engine": ["../../packages/engine/src/index.ts"],
       "@signature-kit/engine/compose": ["../../packages/engine/src/compose.ts"],
       "@signature-kit/engine/wasm/compose": ["../../packages/engine/src/wasm/compose.ts"],
       "@signature-kit/engine/graphics": ["../../packages/engine/src/graphics.ts"],

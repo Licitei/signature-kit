@@ -3,7 +3,7 @@ import { Effect, Match, Schema } from "effect";
 import { RegistrationMarks } from "./compose.js";
 import { at, Disc, Medallion, WHITE } from "./pdf-letterhead-parts.js";
 import type { FontLibrary } from "./fonts.js";
-import type { ComposeRuntime, DitherArt, Style } from "./compose.js";
+import type { ComposeFont, ComposeRuntime, DitherArt, Style } from "./compose.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
 import { contrastRatio, initials, mixColor } from "./letterheads.js";
 import { component, composeView } from "./pdf-ui.js";
@@ -758,6 +758,7 @@ export const composeStamp = Effect.fn("composeStamp")(function* (
   view: StampSource,
   props: StampProps,
   fit: StampFit = "strict",
+  fonts: ReadonlyArray<ComposeFont> = [],
 ) {
   const core = yield* PdfCore;
   const { width, height } = props.size;
@@ -769,7 +770,7 @@ export const composeStamp = Effect.fn("composeStamp")(function* (
   }
   for (const scale of fit === "shrink" ? SHRINK : [1]) {
     const size = { width: width * scale, height: height * scale };
-    const bytes = yield* composeView(sheet(view, { ...props, size }), {});
+    const bytes = yield* composeView(sheet(view, { ...props, size }), {}, { fonts });
     const { pages, text } = yield* core.inspect(bytes, { text: true, links: false }).pipe(
       Effect.mapError(
         ({ code }) =>
@@ -792,11 +793,13 @@ export const renderStamp = ({
   config: selection,
   data,
   size,
+  fonts,
 }: {
   readonly kind?: "stamp" | "rubric";
   readonly config: StampConfig | StampPreset;
   readonly data: StampData;
   readonly size?: StampSize;
+  readonly fonts?: ReadonlyArray<ComposeFont> | undefined;
 }) => {
   const config = stampConfig(selection);
   const rubric = kind === "rubric";
@@ -807,6 +810,7 @@ export const renderStamp = ({
       size: size ?? (rubric ? RUBRIC_SIZE : stampSize(config)),
     },
     "shrink",
+    fonts,
   );
 };
 
