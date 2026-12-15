@@ -83,8 +83,12 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
   `effect/encoding` (`Hex`, `Base64`), and `Clock` over raw WebCrypto, hand-rolled
   encoders, or `Date.now()`.
 - Use `Ref` only for cross-fiber mutable state owned by a service/layer.
-- Long-lived resources live in `Layer.scoped` with `Effect.acquireRelease`;
+- Long-lived resources are acquired with `Effect.acquireRelease` inside
+  `Layer.effect` (Effect 4 has no `Layer.scoped`; `Layer.effect` owns the scope);
   short critical cleanup uses `Effect.ensuring`/`onExit`.
+- Required dependencies are `yield*`ed so they appear in `R`. Use
+  `Effect.serviceOption` only when absence is a real branch, never followed by
+  `Effect.die`.
 
 ## Keep ownership small
 
