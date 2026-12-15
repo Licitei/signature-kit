@@ -1,3 +1,4 @@
+// @effect-diagnostics experimentalApiUsage:off
 import { expect, it } from "@effect/vitest";
 import { Context, Effect, Layer, Schema } from "effect";
 import { Component, Query } from "effect/ui";
@@ -31,7 +32,7 @@ const Secret = component({
   view: (h) => h.text().children("Selo"),
 });
 
-const page = (child: Component.Bindable) =>
+const page = (child: Component.Mountable<{}, never>) =>
   component({
     name: "Contract",
     props: Empty,
@@ -45,21 +46,21 @@ const page = (child: Component.Bindable) =>
   });
 
 const SignerName = component({
-    name: "SignerName",
-    props: Empty,
-    model: Empty,
-    message: Schema.Never,
-    queries: { signer: { query: Signer, args: () => ({ id: "1" }) } },
-  }).make({
-    init: () => ({}),
-    update: ($) => $.model,
-    view: (h) =>
-      h
-        .page()
-        .children(
-          h.text().children(h.queries.signer._tag === "Success" ? h.queries.signer.value.name : "…"),
-        ),
-  });
+  name: "SignerName",
+  props: Empty,
+  model: Empty,
+  message: Schema.Never,
+  queries: { signer: { query: Signer, args: () => ({ id: "1" }) } },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    h
+      .page()
+      .children(
+        h.text().children(h.queries.signer._tag === "Success" ? h.queries.signer.value.name : "…"),
+      ),
+});
 
 it.effect("renders synchronous providers and intentionally deferred state", () =>
   Effect.gen(function* () {
@@ -69,32 +70,31 @@ it.effect("renders synchronous providers and intentionally deferred state", () =
   }),
 );
 
-it.live("rejects content whose Layer is still building after the print budget", () =>
-  Effect.gen(function* () {
-    const slow = Component.provide(
-      Line,
-      Layer.effect(Letterhead, Effect.never),
-    );
-    const error = yield* Effect.flip(renderDocument(page(slow), {}));
-    expect(error).toMatchObject({ code: "invalidDocument" });
-    expect(error.reason).toContain("still loading at /Contract/Line");
-  }),
+it.live(
+  "rejects content whose Layer is still building after the print budget",
+  () =>
+    Effect.gen(function* () {
+      const slow = Component.provide(Line, Layer.effect(Letterhead, Effect.never));
+      const error = yield* Effect.flip(renderDocument(page(slow), {}));
+      expect(error).toMatchObject({ code: "invalidDocument" });
+      expect(error.reason).toContain("still loading at /Contract/Line");
+    }),
   10_000,
 );
 
-it.live("waits for queries inside the print budget and rejects ones that never settle", () =>
-  Effect.gen(function* () {
-    const settled = yield* renderDocument(SignerName, {}).pipe(
-      Effect.provide(Signer.toLayer(() => Effect.succeed({ name: "Maria Souza" }))),
-    );
-    expect(JSON.stringify(settled)).toContain("Maria Souza");
-    const error = yield* Effect.flip(
-      renderDocument(SignerName, {}).pipe(
-        Effect.provide(Signer.toLayer(() => Effect.never)),
-      ),
-    );
-    expect(error).toMatchObject({ code: "invalidDocument" });
-    expect(error.reason).toContain("still loading at /SignerName");
-  }),
+it.live(
+  "waits for queries inside the print budget and rejects ones that never settle",
+  () =>
+    Effect.gen(function* () {
+      const settled = yield* renderDocument(SignerName, {}).pipe(
+        Effect.provide(Signer.toLayer(() => Effect.succeed({ name: "Maria Souza" }))),
+      );
+      expect(JSON.stringify(settled)).toContain("Maria Souza");
+      const error = yield* Effect.flip(
+        renderDocument(SignerName, {}).pipe(Effect.provide(Signer.toLayer(() => Effect.never))),
+      );
+      expect(error).toMatchObject({ code: "invalidDocument" });
+      expect(error.reason).toContain("still loading at /SignerName");
+    }),
   10_000,
 );

@@ -225,9 +225,7 @@ export const PdfSignatureBadgeSchema = Schema.Struct({
       ({ fontFamily: _fontFamily, type: _type, space: _space, ...colors }) => colors,
     ),
   ),
-  logo: Schema.optional(
-    ClonedBytes.check(Schema.isMinLength(1), Schema.isMaxLength(256 * 1024)),
-  ),
+  logo: Schema.optional(ClonedBytes.check(Schema.isMinLength(1), Schema.isMaxLength(256 * 1024))),
 });
 export type PdfSignatureBadge = (typeof PdfSignatureBadgeSchema)["Type"];
 
@@ -688,7 +686,9 @@ export const ProtocolMismatchError = LocalError.pipe(
   Schema.refine((error): error is ProtocolMismatchError => error.code === "protocolMismatch"),
 );
 export const protocolMismatchError = (): ProtocolMismatchError =>
-  Object.assign(new LocalError({ code: "protocolMismatch" }), { code: "protocolMismatch" as const });
+  Object.assign(new LocalError({ code: "protocolMismatch" }), {
+    code: "protocolMismatch" as const,
+  });
 
 const NonEmptyText = Schema.String.check(Schema.isMinLength(1));
 const PositiveCount = Schema.Int.check(Schema.isGreaterThan(0));

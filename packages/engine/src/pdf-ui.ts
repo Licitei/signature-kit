@@ -944,7 +944,10 @@ export const renderDocument = Effect.fn("renderDocument")(function* <
   view: Component.Members<Name, Props, Model, Msg, Events, R, Elements, unknown>,
   props: Component.PropsInput<Props>,
 ) {
-  const rendered = yield* Renderer.prerender(view, props, { elements: [name], budget: printBudget });
+  const rendered = yield* Renderer.prerender(view, props, {
+    elements: [name],
+    budget: printBudget,
+  });
   const [failure] = rendered.failures;
   if (failure !== undefined) {
     return yield* new ComposeError({

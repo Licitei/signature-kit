@@ -1131,8 +1131,7 @@ export const encodeComposition = Effect.fn(function* (
   const requestLength = headerLength + wire.length;
   if (
     wire.overflowed ||
-    assets.reduce((size, asset) => size + asset.length, requestLength) >
-      composeLimits.requestBytes
+    assets.reduce((size, asset) => size + asset.length, requestLength) > composeLimits.requestBytes
   ) {
     return yield* new ComposeError({
       code: "invalidDocument",

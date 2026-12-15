@@ -23,7 +23,6 @@ import {
 } from "@signature-kit/engine/pdf-signatures";
 import {
   BatchConfigSchema,
-  LocalError,
   protocolMismatchError,
   SigningRpcs,
   PROTOCOL_VERSION,
@@ -55,8 +54,7 @@ const signingHandlersLayer = (
       const batches = yield* Batches;
       return SigningRpcs.of({
         Hello: Effect.fn("local.hello")(function* ({ version }) {
-          if (version !== PROTOCOL_VERSION)
-            return yield* protocolMismatchError();
+          if (version !== PROTOCOL_VERSION) return yield* protocolMismatchError();
           return {
             instanceId,
             capabilities,

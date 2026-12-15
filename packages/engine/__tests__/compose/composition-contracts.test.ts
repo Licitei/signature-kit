@@ -35,7 +35,10 @@ layer(testLayer)("composition contracts", (it) => {
       const error = yield* Effect.flip(
         encodeComposition(document, [], { attachments: oversized(2) }),
       );
-      expect(error).toMatchObject({ code: "invalidDocument", reason: expect.stringContaining("128 MiB") });
+      expect(error).toMatchObject({
+        code: "invalidDocument",
+        reason: expect.stringContaining("128 MiB"),
+      });
     }),
   );
 
@@ -67,17 +70,20 @@ it("bounds wire growth at its byte limit", () => {
   expect(reserved.finish().buffer.byteLength).toBe(40);
 });
 
-it("keeps composition and appearance bytes binary in the worker JSON codec", () => {
-  const bytes = new Uint8Array([49, 50, 51]);
-  const encoded = Schema.encodeUnknownSync(Schema.toCodecJson(PdfComposeDocumentInputSchema))({
-    document: Document(Page([Paragraph("Anexo")])),
-    options: { attachments: [{ name: "planilha.csv", bytes, mediaType: "text/csv" }] },
-  });
-  expect(encoded).toMatchObject({ options: { attachments: [{ bytes }] } });
-  const logo = new Uint8Array([137, 80, 78, 71]);
-  const appearance = Schema.encodeUnknownSync(
-    Schema.toCodecJson(PdfPrepareOptionsSchema.fields.appearance),
-  )({ kind: "badge", logo });
-  expect(appearance).toMatchObject({ logo });
-  expect((appearance as { readonly logo: unknown }).logo).toBeInstanceOf(Uint8Array);
-});
+it.effect("keeps composition and appearance bytes binary in the worker JSON codec", () =>
+  Effect.gen(function* () {
+    const bytes = new Uint8Array([49, 50, 51]);
+    const encoded = yield* Schema.encodeUnknownEffect(
+      Schema.toCodecJson(PdfComposeDocumentInputSchema),
+    )({
+      document: Document(Page([Paragraph("Anexo")])),
+      options: { attachments: [{ name: "planilha.csv", bytes, mediaType: "text/csv" }] },
+    });
+    expect(encoded).toMatchObject({ options: { attachments: [{ bytes }] } });
+    const logo = new Uint8Array([137, 80, 78, 71]);
+    const appearance = yield* Schema.encodeUnknownEffect(
+      Schema.toCodecJson(PdfPrepareOptionsSchema.fields.appearance),
+    )({ kind: "badge", logo });
+    expect(appearance).toMatchObject({ logo });
+  }),
+);

@@ -371,7 +371,6 @@ export const PdfRubricFields = Schema.NonEmptyArray(
 ).check(Schema.isMaxLength(10000));
 export type PdfRubricFields = typeof PdfRubricFields.Type;
 
-
 export const ViewerRpcs = RpcGroup.make(
   Rpc.make("PdfRenderPage", {
     payload: PdfRenderInputSchema,
