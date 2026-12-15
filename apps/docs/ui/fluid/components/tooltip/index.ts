@@ -61,22 +61,24 @@ export const Motion = Mount.makeStream(
     Stream.callback<'appeared' | 'exited'>(
       Effect.fnUntraced(function* (queue) {
         const reduce = matchMedia('(prefers-reduced-motion: reduce)');
-        let animation: AnimationPlaybackControls | undefined;
-        let fallback: ReturnType<typeof setTimeout> | undefined;
-        let previous: boolean | undefined;
+        const motion: {
+          animation: AnimationPlaybackControls | undefined;
+          fallback: ReturnType<typeof setTimeout> | undefined;
+          previous: boolean | undefined;
+        } = { animation: undefined, fallback: undefined, previous: undefined };
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
-            animation?.stop();
-            clearTimeout(fallback);
+            motion.animation?.stop();
+            clearTimeout(motion.fallback);
           }),
         );
         yield* Stream.runForEach(changes, ({ closing, side }) =>
           Effect.sync(() => {
-            if (previous === closing) return;
-            const fresh = previous === undefined;
-            previous = closing;
-            animation?.stop();
-            clearTimeout(fallback);
+            if (motion.previous === closing) return;
+            const fresh = motion.previous === undefined;
+            motion.previous = closing;
+            motion.animation?.stop();
+            clearTimeout(motion.fallback);
             if (fresh && closing) {
               label.style.opacity = '0';
               return;
@@ -91,12 +93,12 @@ export const Motion = Mount.makeStream(
                   : 0;
             const y = reduce.matches ? 0 : side === 'bottom' ? -4 : side !== 'top' ? 0 : 4;
             const exited = () => {
-              clearTimeout(fallback);
-              if (previous === true) Queue.offerUnsafe(queue, 'exited');
+              clearTimeout(motion.fallback);
+              if (motion.previous === true) Queue.offerUnsafe(queue, 'exited');
             };
             // The site's registry/radix/tooltip returns to (0,0) on entrance,
             // then fades in place. Only the unused Base flavor slides back.
-            animation = animate(
+            motion.animation = animate(
               label,
               {
                 opacity: fresh ? [0, 1] : closing ? 0 : 1,
@@ -108,7 +110,7 @@ export const Motion = Mount.makeStream(
                 onComplete: closing ? exited : undefined,
               },
             );
-            if (closing) fallback = setTimeout(exited, exitFallbackMs(spring.fast));
+            if (closing) motion.fallback = setTimeout(exited, exitFallbackMs(spring.fast));
           }),
         ).pipe(Effect.forkScoped);
       }),

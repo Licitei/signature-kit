@@ -52,24 +52,27 @@ export const mdxToMarkdown = (source: string) => {
     .trim();
 };
 
-const dedent = (markdown: string) => {
-  let fence: number | undefined;
-  return markdown
-    .split("\n")
-    .map((line) => {
-      const indent = line.length - line.trimStart().length;
-      if (line.trimStart().startsWith("```")) {
-        if (fence === undefined) fence = indent;
-        else fence = undefined;
-        return line.trimStart();
-      }
-      if (fence !== undefined) return line.slice(Math.min(fence, indent));
-      return /^\s*([-*]|\d+\.)\s/.test(line)
-        ? line.slice(Math.min(indent, indent - (indent % 2)))
-        : line.trimStart();
-    })
-    .join("\n");
+const dedentLine = (line: string, indent: number, fence: number | undefined) => {
+  if (fence !== undefined) return line.slice(Math.min(fence, indent));
+  return /^\s*([-*]|\d+\.)\s/.test(line)
+    ? line.slice(Math.min(indent, indent - (indent % 2)))
+    : line.trimStart();
 };
+
+const dedent = (markdown: string) =>
+  markdown
+    .split("\n")
+    .reduce<{ readonly lines: Array<string>; readonly fence: number | undefined }>(
+      ({ lines, fence }, line) => {
+        const indent = line.length - line.trimStart().length;
+        const opensOrCloses = line.trimStart().startsWith("```");
+        lines.push(opensOrCloses ? line.trimStart() : dedentLine(line, indent, fence));
+        if (!opensOrCloses) return { lines, fence };
+        return { lines, fence: fence === undefined ? indent : undefined };
+      },
+      { lines: [], fence: undefined },
+    )
+    .lines.join("\n");
 
 export const pageMarkdown = (slug: string) => {
   const source: string | undefined = sources[contentSourcePath("docs", slug)];

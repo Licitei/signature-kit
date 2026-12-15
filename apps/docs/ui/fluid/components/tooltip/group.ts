@@ -51,14 +51,13 @@ export const GroupScope = Mount.makeStream('GroupScope', { args: {} }, (root: Ho
   Stream.callback<'moved'>(
     Effect.fnUntraced(function* (queue) {
       const store = storeOf(root);
-      let queued = false;
-      let frame = 0;
+      const pending = { queued: false, frame: 0 };
       const moved = () => {
-        if (queued) return;
-        queued = true;
+        if (pending.queued) return;
+        pending.queued = true;
         Queue.offerUnsafe(queue, 'moved');
-        frame = requestAnimationFrame(() => {
-          queued = false;
+        pending.frame = requestAnimationFrame(() => {
+          pending.queued = false;
         });
       };
       yield* Effect.acquireRelease(
@@ -72,7 +71,7 @@ export const GroupScope = Mount.makeStream('GroupScope', { args: {} }, (root: Ho
           Effect.sync(() => {
             window.removeEventListener('scroll', moved, { capture: true });
             window.removeEventListener('resize', moved);
-            cancelAnimationFrame(frame);
+            cancelAnimationFrame(pending.frame);
             for (const dispose of [...store.dispose]) dispose();
             store.shown = null;
             if (root.ffTooltipGroup === store) delete root.ffTooltipGroup;
@@ -86,6 +85,17 @@ export type BubbleResult =
   | { readonly _tag: 'Placed'; readonly side: GroupSide }
   | { readonly _tag: 'Exited' };
 
+interface BubbleLife {
+  disposed: boolean;
+  released: boolean;
+  run: number;
+  frame: number;
+  closing: boolean | undefined;
+  hold: ReturnType<typeof setTimeout> | undefined;
+  fallback: ReturnType<typeof setTimeout> | undefined;
+  previousLabel: HTMLElement | undefined;
+}
+
 /** Source f801409 handoff: a same-side neighbour inherits the closing
  * bubble's shape and glides from it; a side flip fades independently. */
 function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
@@ -98,15 +108,17 @@ function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
     return { sync: (_closing: boolean) => {}, dispose: () => {} };
   const store = storeOf(host);
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
-  let disposed = false;
-  let released = false;
-  let run = 0;
-  let frame = 0;
-  let closing: boolean | undefined;
-  let hold: ReturnType<typeof setTimeout> | undefined;
-  let fallback: ReturnType<typeof setTimeout> | undefined;
-  let motions: AnimationPlaybackControls[] = [];
-  let previousLabel: HTMLElement | undefined;
+  const life: BubbleLife = {
+    disposed: false,
+    released: false,
+    run: 0,
+    frame: 0,
+    closing: undefined,
+    hold: undefined,
+    fallback: undefined,
+    previousLabel: undefined,
+  };
+  const motions: AnimationPlaybackControls[] = [];
   const value = {
     opacity: 0,
     slide: 0,
@@ -127,19 +139,19 @@ function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
       shape.style[key] = `${value[key]}px`;
     label.style.opacity = String(value.label);
     label.style.transform = `translate(${value.rideX}px, ${value.rideY}px)`;
-    if (previousLabel) {
-      previousLabel.style.opacity = String(value.previous);
-      previousLabel.style.transform = `translate(${value.rideX}px, ${value.rideY}px)`;
+    if (life.previousLabel) {
+      life.previousLabel.style.opacity = String(value.previous);
+      life.previousLabel.style.transform = `translate(${value.rideX}px, ${value.rideY}px)`;
     }
   };
   const settle = () => {
-    run++;
-    clearTimeout(hold);
-    clearTimeout(fallback);
-    hold = fallback = undefined;
-    cancelAnimationFrame(frame);
+    life.run++;
+    clearTimeout(life.hold);
+    clearTimeout(life.fallback);
+    life.hold = life.fallback = undefined;
+    cancelAnimationFrame(life.frame);
     motions.forEach((motion) => motion.stop());
-    motions = [];
+    motions.length = 0;
   };
   const play = (
     key: keyof typeof value,
@@ -147,11 +159,11 @@ function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
     transition: { type?: 'spring'; duration: number; bounce?: number },
     completed?: () => void,
   ) => {
-    const generation = run;
+    const generation = life.run;
     const motion = animate(value[key], to, {
       ...transition,
       onUpdate: (next) => {
-        if (!disposed && generation === run) {
+        if (!life.disposed && generation === life.run) {
           value[key] = next;
           paint();
         }
@@ -160,19 +172,19 @@ function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
     motions.push(motion);
     if (completed)
       motion.finished.then(() => {
-        if (!disposed && generation === run) completed();
+        if (!life.disposed && generation === life.run) completed();
       });
   };
   const finish = () => {
-    if (!disposed && closing === true) send({ _tag: 'Exited' });
+    if (!life.disposed && life.closing === true) send({ _tag: 'Exited' });
   };
   const exit = () => {
     if (store.shown === entry) store.shown = null;
     play('opacity', 0, spring.fast.exit, finish);
   };
   const enter = () => {
-    previousLabel?.remove();
-    previousLabel = undefined;
+    life.previousLabel?.remove();
+    life.previousLabel = undefined;
     const side = sideOf(panel);
     for (const key of ['left', 'right', 'top', 'bottom', 'rideX', 'rideY'] as const) value[key] = 0;
     value.label = 1;
@@ -185,10 +197,10 @@ function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
   const entry: Entry = {
     shape,
     label,
-    isOpen: () => closing === false,
+    isOpen: () => life.closing === false,
     release: () => {
       settle();
-      released = true;
+      life.released = true;
       value.opacity = 0;
       paint();
       finish();
@@ -210,8 +222,8 @@ function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
     from.release();
     const b = box.getBoundingClientRect();
     const scale = b.width / box.offsetWidth || 1;
-    previousLabel?.remove();
-    previousLabel = clone;
+    life.previousLabel?.remove();
+    life.previousLabel = clone;
     box.append(clone);
     const offsets = {
       left: (a.left - b.left) / scale,
@@ -232,23 +244,23 @@ function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
     paint();
     play('label', 1, spring.fast);
     play('previous', 0, spring.fast.exit, () => {
-      previousLabel?.remove();
-      previousLabel = undefined;
+      life.previousLabel?.remove();
+      life.previousLabel = undefined;
     });
   };
   const sync = (next: boolean) => {
-    if (closing === next) return;
-    closing = next;
+    if (life.closing === next) return;
+    life.closing = next;
     settle();
-    if (closing) {
-      if (released) return;
+    if (life.closing) {
+      if (life.released) return;
       // A neighbour may take the shape within the hold; otherwise fade out.
       if (store.shown !== entry) exit();
-      else hold = setTimeout(exit, 150);
-      fallback = setTimeout(finish, 150 + exitFallbackMs(spring.fast));
+      else life.hold = setTimeout(exit, 150);
+      life.fallback = setTimeout(finish, 150 + exitFallbackMs(spring.fast));
       return;
     }
-    released = false;
+    life.released = false;
     if (store.shown === entry) {
       play('slide', 0, spring.fast);
       play('opacity', 1, spring.fast);
@@ -256,12 +268,12 @@ function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
     }
     value.opacity = 0;
     paint();
-    const generation = run;
+    const generation = life.run;
     const whenPlaced = () => {
-      if (disposed || generation !== run) return;
+      if (life.disposed || generation !== life.run) return;
       const side = sideOf(panel);
       if (!side || !placed(panel) || !box.offsetWidth) {
-        frame = requestAnimationFrame(whenPlaced);
+        life.frame = requestAnimationFrame(whenPlaced);
         return;
       }
       const from = store.shown;
@@ -274,13 +286,13 @@ function mountBubble(box: HTMLElement, send: (result: BubbleResult) => void) {
         enter();
       }
     };
-    frame = requestAnimationFrame(whenPlaced);
+    life.frame = requestAnimationFrame(whenPlaced);
   };
   const dispose = () => {
-    if (disposed) return;
-    disposed = true;
+    if (life.disposed) return;
+    life.disposed = true;
     settle();
-    previousLabel?.remove();
+    life.previousLabel?.remove();
     if (store.shown === entry) store.shown = null;
     store.dispose.delete(dispose);
   };

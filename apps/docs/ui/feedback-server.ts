@@ -24,6 +24,29 @@ const feedbackPaths: ReadonlyArray<string> = ["/api/feedback/page", "/api/feedba
 export const isFeedbackPath = (path: string) =>
   feedbackPaths.some((feedbackPath) => feedbackPath === path);
 
+const maxFeedbackBytes = 8192;
+
+const readLimitedText = async (
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  decoder: TextDecoder,
+  text: string,
+  size: number,
+): Promise<string | null> => {
+  const chunk = await reader.read();
+  if (chunk.done) return text + decoder.decode();
+  const nextSize = size + chunk.value.length;
+  if (nextSize > maxFeedbackBytes) {
+    await reader.cancel();
+    return null;
+  }
+  return readLimitedText(
+    reader,
+    decoder,
+    text + decoder.decode(chunk.value, { stream: true }),
+    nextSize,
+  );
+};
+
 const feedbackResponseWithAnalytics = (
   request: Request,
 ): Effect.Effect<Response | undefined, never, ServerAnalytics> =>
@@ -38,24 +61,12 @@ const feedbackResponseWithAnalytics = (
     )
       return new Response(null, { status: 415 });
     const length = Number(request.headers.get("content-length") ?? "0");
-    if (!Number.isFinite(length) || length > 8192) return new Response(null, { status: 413 });
+    if (!Number.isFinite(length) || length > maxFeedbackBytes)
+      return new Response(null, { status: 413 });
     const body = yield* Effect.tryPromise({
       try: async () => {
         if (request.body === null) return "";
-        const reader = request.body.getReader();
-        const decoder = new TextDecoder();
-        let text = "";
-        let size = 0;
-        while (true) {
-          const chunk = await reader.read();
-          if (chunk.done) return text + decoder.decode();
-          size += chunk.value.length;
-          if (size > 8192) {
-            await reader.cancel();
-            return null;
-          }
-          text += decoder.decode(chunk.value, { stream: true });
-        }
+        return readLimitedText(request.body.getReader(), new TextDecoder(), "", 0);
       },
       catch: () => null,
     }).pipe(Effect.option);

@@ -28,15 +28,17 @@ export function mountRadioGroup(
   background.dataset.slot = 'radio-selection';
   background.setAttribute('aria-hidden', 'true');
   root.prepend(background);
-  let motion: AnimationPlaybackControls | undefined,
-    initialized = false;
+  const state: { motion: AnimationPlaybackControls | undefined; initialized: boolean } = {
+    motion: undefined,
+    initialized: false,
+  };
   const dots = new Map<HTMLElement, { checked: boolean; animation?: AnimationPlaybackControls }>();
   const sync = () => {
     const selected = rows().find((row) => row.getAttribute('aria-checked') === 'true');
-    motion?.stop();
+    state.motion?.stop();
     if (!selected) {
       background.hidden = true;
-      initialized = false;
+      state.initialized = false;
     } else {
       const geometry = {
         top: selected.offsetTop,
@@ -47,15 +49,20 @@ export function mountRadioGroup(
       background.hidden = false;
       background.className = selection(root.dataset.radius);
       background.style.borderRadius = `${shapeRadius(root.dataset.radius, 8, 20, 1)}px`;
-      if (!initialized || reduced.matches)
+      if (!state.initialized || reduced.matches)
         Object.assign(background.style, {
           top: `${geometry.top}px`,
           left: `${geometry.left}px`,
           width: `${geometry.width}px`,
           height: `${geometry.height}px`,
         });
-      else motion = animate(background, geometry, { type: 'spring', duration: 0.16, bounce: 0 });
-      initialized = true;
+      else
+        state.motion = animate(background, geometry, {
+          type: 'spring',
+          duration: 0.16,
+          bounce: 0,
+        });
+      state.initialized = true;
     }
     for (const row of rows()) {
       const dot = row.querySelector<HTMLElement>('[data-slot=radio-dot]');
@@ -110,7 +117,7 @@ export function mountRadioGroup(
   return () => {
     hover.dispose();
     focus();
-    motion?.stop();
+    state.motion?.stop();
     dots.forEach((dot) => dot.animation?.stop());
     change.disconnect();
     resize.disconnect();

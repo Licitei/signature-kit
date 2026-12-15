@@ -115,11 +115,8 @@ export const FluidMenuEvents = UiSchema.TaggedEnum({
 });
 
 /** The value of the "Create" row, distinct from every item's. */
-const createValueFor = (items: readonly DropdownItem[]) => {
-  let value = '\u0000ff-create';
-  while (items.some((item) => item.value === value)) value += ':';
-  return value;
-};
+const createValueFor = (items: readonly DropdownItem[], value = '\u0000ff-create'): string =>
+  items.some((item) => item.value === value) ? createValueFor(items, `${value}:`) : value;
 
 /** The rows a menu draws: every item, or with search the matches and a
  * "Create" row for a new query. */

@@ -64,13 +64,15 @@ export function mountPopup(element: HTMLElement): () => void {
     layer.hidden = true;
     viewport.prepend(layer);
   }
-  let selectedMotion: AnimationPlaybackControls | undefined,
-    focusMotion: AnimationPlaybackControls | undefined,
-    keyboard = false;
+  const state: {
+    selectedMotion: AnimationPlaybackControls | undefined;
+    focusMotion: AnimationPlaybackControls | undefined;
+    keyboard: boolean;
+  } = { selectedMotion: undefined, focusMotion: undefined, keyboard: false };
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const geometries = new Map<HTMLElement, string>();
   const place = (layer: HTMLElement, row: HTMLElement | undefined, focused: boolean) => {
-    const previous = focused ? focusMotion : selectedMotion;
+    const previous = focused ? state.focusMotion : state.selectedMotion;
     if (!row) {
       previous?.stop();
       geometries.delete(layer);
@@ -101,8 +103,8 @@ export function mountPopup(element: HTMLElement): () => void {
         duration: focused ? 0.08 : 0.16,
         bounce: 0,
       });
-      if (focused) focusMotion = motion;
-      else selectedMotion = motion;
+      if (focused) state.focusMotion = motion;
+      else state.selectedMotion = motion;
     }
     layer.hidden = false;
   };
@@ -126,7 +128,7 @@ export function mountPopup(element: HTMLElement): () => void {
       focusOwner === activeElement;
     const keyboardNavigation =
       root.dataset.keyboardNavigation === undefined
-        ? keyboard
+        ? state.keyboard
         : root.dataset.keyboardNavigation === 'true';
     const active = ownsFocus && keyboardNavigation ? (highlighted ?? focused) : focused;
     place(
@@ -169,13 +171,13 @@ export function mountPopup(element: HTMLElement): () => void {
         'Tab',
       ].includes(event.key)
     ) {
-      keyboard = true;
+      state.keyboard = true;
       sync();
     }
   };
   const pointer = (event: PointerEvent) => {
     if (isDescendantPopup(event.target)) return;
-    keyboard = false;
+    state.keyboard = false;
     sync();
   };
   const observer = new MutationObserver(sync);
@@ -218,8 +220,8 @@ export function mountPopup(element: HTMLElement): () => void {
     focusOwner?.removeEventListener('keydown', key, true);
     focusOwner?.removeEventListener('focusin', sync);
     focusOwner?.removeEventListener('focusout', sync);
-    selectedMotion?.stop();
-    focusMotion?.stop();
+    state.selectedMotion?.stop();
+    state.focusMotion?.stop();
     hover.dispose();
     selections();
     scroll();

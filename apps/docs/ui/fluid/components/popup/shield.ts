@@ -5,20 +5,13 @@ function canScroll(overflow: string, delta: number, at: number, size: number, vi
     (delta < 0 ? at > 0 : Math.ceil(at + view) < size)
   );
 }
-function scrollerFor(element: Element, dx: number, dy: number): Element | null {
-  for (
-    let node: Element | null = element;
-    node && node !== document.scrollingElement && node !== document.body;
-    node = node.parentElement
-  ) {
-    const style = getComputedStyle(node);
-    if (
-      canScroll(style.overflowY, dy, node.scrollTop, node.scrollHeight, node.clientHeight) ||
-      canScroll(style.overflowX, dx, node.scrollLeft, node.scrollWidth, node.clientWidth)
-    )
-      return node;
-  }
-  return null;
+function scrollerFor(node: Element | null, dx: number, dy: number): Element | null {
+  if (!node || node === document.scrollingElement || node === document.body) return null;
+  const style = getComputedStyle(node);
+  return canScroll(style.overflowY, dy, node.scrollTop, node.scrollHeight, node.clientHeight) ||
+    canScroll(style.overflowX, dx, node.scrollLeft, node.scrollWidth, node.clientWidth)
+    ? node
+    : scrollerFor(node.parentElement, dx, dy);
 }
 
 /** Presentation/input routing for a primitive-owned backdrop. This neither
@@ -49,11 +42,10 @@ export function mountPopupShield(shield: HTMLElement, anchorId: string): () => v
         `${left}px ${top}px, ${left}px ${bottom}px, ${right}px ${bottom}px, ${right}px ${top}px, ${left}px ${top}px)`,
     );
   };
-  let observer: ResizeObserver | undefined;
   const anchor = anchorId ? document.getElementById(anchorId) : null;
-  if (anchor) {
+  const observer = anchor ? new ResizeObserver(cut) : undefined;
+  if (anchor && observer) {
     cut();
-    observer = new ResizeObserver(cut);
     observer.observe(anchor);
     observer.observe(document.body);
     observer.observe(shield);

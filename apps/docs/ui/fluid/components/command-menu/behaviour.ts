@@ -22,11 +22,19 @@ export function mountCommandMenu(
   // The engine settles a pick on the next frame, so a programmatic move
   // could report after a later keypress; only picks that follow a real
   // pointer move are reported.
-  let fromPointer = false,
-    scrollMotion: AnimationPlaybackControls | undefined,
-    heightMotion: AnimationPlaybackControls | undefined,
-    height: number | undefined,
-    shownHeight = 0;
+  const state: {
+    fromPointer: boolean;
+    scrollMotion: AnimationPlaybackControls | undefined;
+    heightMotion: AnimationPlaybackControls | undefined;
+    height: number | undefined;
+    shownHeight: number;
+  } = {
+    fromPointer: false,
+    scrollMotion: undefined,
+    heightMotion: undefined,
+    height: undefined,
+    shownHeight: 0,
+  };
   const hover = mountHover(list, {
     itemSelector: '[role=option]',
     axis: 'y',
@@ -36,8 +44,8 @@ export function mountCommandMenu(
     followLayout: true,
     radius: () => (root.dataset.radius === 'sharp' ? '1px' : '8px'),
     onPick: (index) => {
-      if (!fromPointer || index === null) return;
-      fromPointer = false;
+      if (!state.fromPointer || index === null) return;
+      state.fromPointer = false;
       const row = hover.items[index];
       const value = row?.getAttribute('data-fluid-hover-index');
       if (value !== null && value !== undefined) hovered(Number(value));
@@ -46,19 +54,19 @@ export function mountCommandMenu(
   const activeRow = () => list.querySelector<HTMLElement>('[role=option][data-active]');
   const sync = () => {
     const row = activeRow();
-    fromPointer = false;
+    state.fromPointer = false;
     if (row) {
       const rect = row.getBoundingClientRect();
       hover.move(rect.left + rect.width / 2, rect.top + rect.height / 2, row);
     } else hover.leave();
   };
   const pointer = (event: PointerEvent) => {
-    if (event.pointerType !== 'touch') fromPointer = true;
+    if (event.pointerType !== 'touch') state.fromPointer = true;
   };
   list.addEventListener('pointermove', pointer, true);
   const scrollTo = (mode: 'center' | 'top') => {
-    scrollMotion?.stop();
-    scrollMotion = undefined;
+    state.scrollMotion?.stop();
+    state.scrollMotion = undefined;
     const row = activeRow();
     const index = Number(row?.dataset.fluidHoverIndex ?? 0);
     if (mode === 'top' || !row || index === 0) {
@@ -76,7 +84,7 @@ export function mountCommandMenu(
     );
     if (reduced.matches) viewport.scrollTop = target;
     else
-      scrollMotion = animate(viewport.scrollTop, target, {
+      state.scrollMotion = animate(viewport.scrollTop, target, {
         ...fast,
         onUpdate: (value) => {
           viewport.scrollTop = value;
@@ -87,33 +95,32 @@ export function mountCommandMenu(
   // sits where the rows were and the panel does not jump per keystroke.
   const holdEmptyHeight = () => {
     if (list.hasAttribute('data-empty')) {
-      list.style.minHeight = shownHeight ? `${shownHeight}px` : '';
+      list.style.minHeight = state.shownHeight ? `${state.shownHeight}px` : '';
       return;
     }
     list.style.minHeight = '';
-    shownHeight = Math.min(list.offsetHeight, viewport.clientHeight || Infinity);
+    state.shownHeight = Math.min(list.offsetHeight, viewport.clientHeight || Infinity);
   };
   const resize = () => {
     const next = column.offsetHeight;
-    if (height === undefined || reduced.matches) {
-      heightMotion?.stop();
+    if (state.height === undefined || reduced.matches) {
+      state.heightMotion?.stop();
       frame.style.height = `${next}px`;
-    } else if (next !== height) {
-      heightMotion?.stop();
-      heightMotion = animate(frame, { height: `${next}px` }, moderate);
+    } else if (next !== state.height) {
+      state.heightMotion?.stop();
+      state.heightMotion = animate(frame, { height: `${next}px` }, moderate);
     }
-    height = next;
+    state.height = next;
   };
-  let moves = root.dataset.moves,
-    rowsKey = root.dataset.rowsKey;
+  const seen = { moves: root.dataset.moves, rowsKey: root.dataset.rowsKey };
   const observer = new MutationObserver(() => {
     holdEmptyHeight();
-    if (root.dataset.rowsKey !== rowsKey) {
-      rowsKey = root.dataset.rowsKey;
+    if (root.dataset.rowsKey !== seen.rowsKey) {
+      seen.rowsKey = root.dataset.rowsKey;
       scrollTo('top');
-    } else if (root.dataset.moves !== moves && root.dataset.activeSource === 'keyboard')
+    } else if (root.dataset.moves !== seen.moves && root.dataset.activeSource === 'keyboard')
       scrollTo('center');
-    moves = root.dataset.moves;
+    seen.moves = root.dataset.moves;
     sync();
   });
   observer.observe(root, {
@@ -156,8 +163,8 @@ export function mountCommandMenu(
     list.removeEventListener('pointermove', pointer, true);
     root.removeEventListener('mousedown', keepFocus);
     root.removeEventListener('keydown', compose, true);
-    scrollMotion?.stop();
-    heightMotion?.stop();
+    state.scrollMotion?.stop();
+    state.heightMotion?.stop();
     hover.dispose();
     frame.style.removeProperty('height');
   };

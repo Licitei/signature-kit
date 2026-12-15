@@ -198,15 +198,15 @@ const ExpireToast = Command.make("ExpireToast", { args: { request: Schema.Int } 
   Effect.sleep("1800 millis").pipe(Effect.as(AppMessage.ExpiredToast({ request }))),
 );
 
-const activeTocId = () => {
-  let current = "";
-  for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-toc] a")) {
-    const id = decodeURIComponent(link.hash.slice(1));
-    const heading = document.getElementById(id);
-    if (heading !== null && heading.getBoundingClientRect().top <= 128) current = id;
-  }
-  return current;
-};
+const activeTocId = () =>
+  Array.from(document.querySelectorAll<HTMLAnchorElement>("[data-toc] a")).reduce(
+    (current, link) => {
+      const id = decodeURIComponent(link.hash.slice(1));
+      const heading = document.getElementById(id);
+      return heading !== null && heading.getBoundingClientRect().top <= 128 ? id : current;
+    },
+    "",
+  );
 
 const TocSpyMount = Mount.makeStream("TocSpyMount", { args: {} }, (node: HTMLElement) =>
   Stream.fromEventListener<Event>(node.ownerDocument, "scroll", {
@@ -287,32 +287,42 @@ const normalizeText = (value: string) =>
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase();
 
-const markSegments = (text: string, query: string) => {
+type MarkSegment = { text: string; hit: boolean };
+
+const nextTermMatch = (folded: string, terms: ReadonlyArray<string>, cursor: number) =>
+  terms.reduce<{ index: number; length: number } | undefined>((best, term) => {
+    const index = folded.indexOf(term, cursor);
+    return index >= 0 && (best === undefined || index < best.index)
+      ? { index, length: term.length }
+      : best;
+  }, undefined);
+
+const segmentsFrom = (
+  text: string,
+  folded: string,
+  terms: ReadonlyArray<string>,
+  cursor: number,
+): Array<MarkSegment> => {
+  const match = nextTermMatch(folded, terms, cursor);
+  if (match === undefined) {
+    return cursor < text.length ? [{ text: text.slice(cursor), hit: false }] : [];
+  }
+  const end = match.index + match.length;
+  return [
+    ...(match.index > cursor ? [{ text: text.slice(cursor, match.index), hit: false }] : []),
+    { text: text.slice(match.index, end), hit: true },
+    ...segmentsFrom(text, folded, terms, end),
+  ];
+};
+
+const markSegments = (text: string, query: string): Array<MarkSegment> => {
   const folded = normalizeText(text);
   const terms = normalizeText(query)
     .trim()
     .split(/\s+/)
     .filter((term) => term.length > 1);
   if (folded.length !== text.length || terms.length === 0) return [{ text, hit: false }];
-  const segments: Array<{ text: string; hit: boolean }> = [];
-  let cursor = 0;
-  while (cursor < text.length) {
-    let next = -1;
-    let length = 0;
-    for (const term of terms) {
-      const index = folded.indexOf(term, cursor);
-      if (index >= 0 && (next < 0 || index < next)) {
-        next = index;
-        length = term.length;
-      }
-    }
-    if (next < 0) break;
-    if (next > cursor) segments.push({ text: text.slice(cursor, next), hit: false });
-    segments.push({ text: text.slice(next, next + length), hit: true });
-    cursor = next + length;
-  }
-  if (cursor < text.length) segments.push({ text: text.slice(cursor), hit: false });
-  return segments;
+  return segmentsFrom(text, folded, terms, 0);
 };
 
 const marked = (

@@ -19,9 +19,7 @@ export function mountBreadcrumb(
 ): () => void {
   const widths: number[] = [];
   const cuts = new Map<string, boolean>();
-  let signature = '',
-    frame = 0,
-    disposed = false;
+  const state = { signature: '', frame: 0, disposed: false };
   const hover = mountHover(root, {
     itemSelector: '[data-breadcrumb-target]',
     ownsItem: (item) => item.closest('[data-slot=breadcrumb]') === root,
@@ -33,17 +31,15 @@ export function mountBreadcrumb(
     radius: () => `${shapeRadius(root.dataset.radius)}px`,
   });
   const measure = () => {
-    frame = 0;
+    state.frame = 0;
     const count = Number(root.dataset.count);
     widths.length = count;
-    let ellipsis = 44;
-    for (const item of root.querySelectorAll<HTMLElement>('[data-slot=breadcrumb-list] > li')) {
+    const items = [...root.querySelectorAll<HTMLElement>('[data-slot=breadcrumb-list] > li')];
+    const more = items.filter((item) => item.dataset.index === 'more').at(-1);
+    const ellipsis = more ? more.getBoundingClientRect().width : 44;
+    for (const item of items) {
       const index = item.dataset.index;
-      if (index === 'more') {
-        ellipsis = item.getBoundingClientRect().width;
-        continue;
-      }
-      if (index === undefined) continue;
+      if (index === undefined || index === 'more') continue;
       const label = item.querySelector<HTMLElement>('[data-slot=breadcrumb-label]');
       const page = item.querySelector('[aria-current="page"]');
       widths[Number(index)] =
@@ -60,13 +56,13 @@ export function mountBreadcrumb(
       }
     }
     const next = JSON.stringify([widths, root.clientWidth, ellipsis]);
-    if (next !== signature && widths.filter(Number.isFinite).length === count) {
-      signature = next;
+    if (next !== state.signature && widths.filter(Number.isFinite).length === count) {
+      state.signature = next;
       send({ _tag: 'Measured', widths: [...widths], available: root.clientWidth, ellipsis });
     }
   };
   const schedule = () => {
-    if (!disposed && !frame) frame = requestAnimationFrame(measure);
+    if (!state.disposed && !state.frame) state.frame = requestAnimationFrame(measure);
   };
   const resize = new ResizeObserver(schedule);
   resize.observe(root);
@@ -84,20 +80,21 @@ export function mountBreadcrumb(
   send({ _tag: 'Measured', widths: [], available: root.clientWidth, ellipsis: 44 });
   schedule();
   return () => {
-    disposed = true;
+    state.disposed = true;
     resize.disconnect();
     observer.disconnect();
-    cancelAnimationFrame(frame);
+    cancelAnimationFrame(state.frame);
     hover.dispose();
   };
 }
 
 /** Preserve the first step, last link and current page; remove from index 1. */
 export function collapseCount(widths: readonly number[], available: number, ellipsis = 44): number {
-  let total = widths.reduce((sum, width) => sum + width, 0);
+  const total = widths.reduce((sum, width) => sum + width, 0);
   if (total <= available + 0.5) return 0;
-  total += ellipsis;
-  let hidden = 0;
-  while (hidden < widths.length - 3 && total > available + 0.5) total -= widths[++hidden] ?? 0;
-  return hidden;
+  const hide = (hidden: number, remaining: number): number =>
+    hidden < widths.length - 3 && remaining > available + 0.5
+      ? hide(hidden + 1, remaining - (widths[hidden + 1] ?? 0))
+      : hidden;
+  return hide(0, total + ellipsis);
 }

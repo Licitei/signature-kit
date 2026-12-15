@@ -2,6 +2,24 @@ import { shapeRadius } from '../shape';
 import { animate, type AnimationPlaybackControls } from 'motion';
 import { focusRingClass } from './classes';
 
+const motions = new WeakMap<HTMLElement, AnimationPlaybackControls>();
+
+function offsetWithin(
+  root: HTMLElement,
+  ancestor: Element | null,
+  top: number,
+  left: number,
+): { readonly top: number; readonly left: number } {
+  return ancestor instanceof HTMLElement && ancestor !== root && root.contains(ancestor)
+    ? offsetWithin(
+        root,
+        ancestor.offsetParent,
+        top + ancestor.offsetTop + ancestor.clientTop,
+        left + ancestor.offsetLeft + ancestor.clientLeft,
+      )
+    : { top, left };
+}
+
 export function mountListFocus(
   root: HTMLElement,
   rows: () => readonly HTMLElement[],
@@ -13,25 +31,17 @@ export function mountListFocus(
   ring.setAttribute('aria-hidden', 'true');
   ring.hidden = true;
   root.append(ring);
-  let motion: AnimationPlaybackControls | undefined;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const focus = () => {
     const row = rows().find(
       (row) => row === document.activeElement && row.matches(':focus-visible'),
     );
-    motion?.stop();
+    motions.get(ring)?.stop();
     if (!row) {
-      motion = animate(ring, { opacity: 0 }, { duration: reduced.matches ? 0 : 0.06 });
+      motions.set(ring, animate(ring, { opacity: 0 }, { duration: reduced.matches ? 0 : 0.06 }));
       return;
     }
-    let top = row.offsetTop,
-      left = row.offsetLeft,
-      ancestor = row.offsetParent;
-    while (ancestor instanceof HTMLElement && ancestor !== root && root.contains(ancestor)) {
-      top += ancestor.offsetTop + ancestor.clientTop;
-      left += ancestor.offsetLeft + ancestor.clientLeft;
-      ancestor = ancestor.offsetParent;
-    }
+    const { top, left } = offsetWithin(root, row.offsetParent, row.offsetTop, row.offsetLeft);
     const geometry = {
       top: top - 2,
       left: left - 2,
@@ -49,10 +59,9 @@ export function mountListFocus(
       });
       ring.hidden = false;
     } else
-      motion = animate(
+      motions.set(
         ring,
-        { ...geometry, opacity: 1 },
-        { type: 'spring', duration: 0.08, bounce: 0 },
+        animate(ring, { ...geometry, opacity: 1 }, { type: 'spring', duration: 0.08, bounce: 0 }),
       );
   };
   const change = new MutationObserver(focus);
@@ -68,7 +77,8 @@ export function mountListFocus(
   root.addEventListener('focusin', focus);
   root.addEventListener('focusout', focus);
   return () => {
-    motion?.stop();
+    motions.get(ring)?.stop();
+    motions.delete(ring);
     ring.remove();
     change.disconnect();
     resize.disconnect();

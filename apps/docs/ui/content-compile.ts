@@ -109,6 +109,15 @@ const expressionText = (
 
 const markerPattern = /\s*\[#([^\]\s]+)\]\s*$/;
 
+const freeMarkerId = (
+  occurrences: Readonly<Record<string, number>>,
+  base: string,
+  suffix: number,
+): string => {
+  const id = suffix === 0 ? base : `${base}-${suffix}`;
+  return Object.hasOwn(occurrences, id) ? freeMarkerId(occurrences, base, suffix + 1) : id;
+};
+
 const anchorHeadings = (nodes: ContentNode[]) => {
   const slugger = new GithubSlugger();
   const toc: { id: string; title: string }[] = [];
@@ -120,13 +129,12 @@ const anchorHeadings = (nodes: ContentNode[]) => {
         const marker = last?.type === "text" ? last.value.match(markerPattern) : undefined;
         if (marker !== null && marker !== undefined && last?.type === "text")
           children[children.length - 1] = { ...last, value: last.value.slice(0, marker.index) };
-        let id = marker?.[1];
-        if (id !== undefined) {
-          const base = id;
-          let suffix = 0;
-          while (Object.hasOwn(slugger.occurrences, id)) id = `${base}-${++suffix}`;
-          slugger.occurrences[id] = 0;
-        } else id = slugger.slug(toString({ type: "root", children }));
+        const markerId = marker?.[1];
+        const id =
+          markerId === undefined
+            ? slugger.slug(toString({ type: "root", children }))
+            : freeMarkerId(slugger.occurrences, markerId, 0);
+        if (markerId !== undefined) slugger.occurrences[id] = 0;
         if (node.depth === 2) toc.push({ id, title: toString({ type: "root", children }) });
         node.children = [...children, { type: "text", value: ` [#${id}]` }];
       } else if ("children" in node) visit(node.children);

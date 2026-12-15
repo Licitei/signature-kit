@@ -1,9 +1,9 @@
 import { Component, Mount, type View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import { Effect } from "effect";
+import { Effect, Ref } from "effect";
 import type { Scope } from "effect";
 
-let nextMermaidId = 0;
+const mermaidIds = Ref.makeUnsafe(0);
 
 const renderFailed = (node: HTMLElement) =>
   Effect.sync(() => {
@@ -26,8 +26,7 @@ export const MermaidMount = Mount.make("MermaidMount", { args: {} }, (node: HTML
       }),
       (element) => Effect.sync(() => element.remove()),
     );
-    nextMermaidId += 1;
-    const id = `mermaid-${nextMermaidId}`;
+    const id = `mermaid-${yield* Ref.updateAndGet(mermaidIds, (current) => current + 1)}`;
     const { default: mermaid } = yield* Effect.promise(() => import("mermaid"));
     yield* Effect.sync(() => {
       node.setAttribute("data-mermaid-state", "rendering");

@@ -5,12 +5,18 @@ import { dividers } from './layout';
 /** Fluid hover and divider updates over a card group. */
 export function mountCardGroup(element: HTMLElement): () => void {
   const root = element;
-  let active = -1;
   const cards = () =>
     [...root.querySelectorAll<HTMLElement>('[data-slot=card]')].filter(
       (card) => card.closest('[data-slot=card-group]') === root,
     );
-  const paint = () => {
+  const cardIndexAt = (index: number | null) => {
+    const target =
+      index === null
+        ? undefined
+        : cards().filter((card) => card.dataset.clickable === 'true')[index];
+    return target ? Number(target.dataset.cardIndex) : -1;
+  };
+  const paint = (active: number) => {
     const items = cards(),
       cols = Number(root.dataset.columns),
       selected = Number(root.dataset.selectedIndex);
@@ -36,22 +42,13 @@ export function mountCardGroup(element: HTMLElement): () => void {
     followLayout: true,
     enabled: () => root.dataset.fluidHover !== 'false',
     radius: () => `${shapeRadius(root.dataset.radius, 12, 24, 1)}px`,
-    onPick: (index) => {
-      const target =
-        index === null
-          ? undefined
-          : cards().filter((card) => card.dataset.clickable === 'true')[index];
-      active = target ? Number(target.dataset.cardIndex) : -1;
-      paint();
-    },
+    onPick: (index) => paint(cardIndexAt(index)),
   });
   const sync = () => {
-    if (root.dataset.fluidHover === 'false') {
-      active = -1;
-      hover.leave();
-    }
+    const disabled = root.dataset.fluidHover === 'false';
+    if (disabled) hover.leave();
     hover.measure();
-    paint();
+    paint(disabled ? -1 : cardIndexAt(hover.active));
   };
   const observer = new MutationObserver(sync);
   observer.observe(root, {
@@ -60,7 +57,7 @@ export function mountCardGroup(element: HTMLElement): () => void {
     attributes: true,
     attributeFilter: ['data-columns', 'data-selected-index', 'data-separated', 'data-fluid-hover'],
   });
-  paint();
+  paint(-1);
   return () => {
     observer.disconnect();
     hover.dispose();

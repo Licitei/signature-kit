@@ -45,29 +45,31 @@ export function pickNearest({
 }: PickNearestInput): number | null {
   const scaleX = layoutSize.width > 0 ? containerRect.width / layoutSize.width : 1;
   const scaleY = layoutSize.height > 0 ? containerRect.height / layoutSize.height : 1;
-  let closestIndex: number | null = null;
-  let closestDistance = Infinity;
-  let containingIndex: number | null = null;
+  const pick: { closestIndex: number | null; closestDistance: number; containingIndex: number | null } =
+    { closestIndex: null, closestDistance: Infinity, containingIndex: null };
+  const consider = (index: number, inside: boolean, distance: number) => {
+    if (inside) pick.containingIndex = index;
+    if (distance < pick.closestDistance) {
+      pick.closestDistance = distance;
+      pick.closestIndex = index;
+    }
+  };
 
-  for (let index = 0; index < rects.length; index++) {
-    const r = rects[index];
-    if (!r) continue;
-    if (isDisabled?.(index)) continue;
+  rects.forEach((r, index) => {
+    if (!r) return;
+    if (isDisabled?.(index)) return;
 
     if (axis === 'xy') {
       const left = containerRect.left + (border.x + r.left - scroll.x) * scaleX;
       const top = containerRect.top + (border.y + r.top - scroll.y) * scaleY;
       const width = r.width * scaleX;
       const height = r.height * scaleY;
-      if (point.x >= left && point.x <= left + width && point.y >= top && point.y <= top + height) {
-        containingIndex = index;
-      }
-      const distance = Math.hypot(point.x - (left + width / 2), point.y - (top + height / 2));
-      if (distance < closestDistance) {
-        closestDistance = distance;
-        closestIndex = index;
-      }
-      continue;
+      consider(
+        index,
+        point.x >= left && point.x <= left + width && point.y >= top && point.y <= top + height,
+        Math.hypot(point.x - (left + width / 2), point.y - (top + height / 2)),
+      );
+      return;
     }
 
     const horizontal = axis === 'x';
@@ -80,15 +82,12 @@ export function pickNearest({
         (horizontal ? scroll.x : scroll.y)) *
         scale;
     const itemSize = (horizontal ? r.width : r.height) * scale;
-    if (mousePos >= itemStart && mousePos <= itemStart + itemSize) {
-      containingIndex = index;
-    }
-    const distance = Math.abs(mousePos - (itemStart + itemSize / 2));
-    if (distance < closestDistance) {
-      closestDistance = distance;
-      closestIndex = index;
-    }
-  }
+    consider(
+      index,
+      mousePos >= itemStart && mousePos <= itemStart + itemSize,
+      Math.abs(mousePos - (itemStart + itemSize / 2)),
+    );
+  });
 
-  return containingIndex ?? closestIndex;
+  return pick.containingIndex ?? pick.closestIndex;
 }

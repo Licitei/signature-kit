@@ -17,23 +17,22 @@ export function assignRuns(indices: readonly number[], previous: Runs): Runs {
     if (last && last.end + 1 === index) last.end = index;
     else spans.push({ start: index, end: index });
   }
-  let lastId = previous.lastId;
   const byRow = new Map<number, number>(),
     used = new Set<number>();
-  const runs = spans.map((span) => {
-    let id: number | undefined;
-    for (let row = span.start; row <= span.end; row++) {
-      const old = previous.byRow.get(row);
-      if (old !== undefined && !used.has(old)) {
-        id = old;
-        break;
-      }
-    }
-    id ??= ++lastId;
-    used.add(id);
-    for (let row = span.start; row <= span.end; row++) byRow.set(row, id);
-    return { ...span, id };
-  });
+  const { runs, lastId } = spans.reduce<{ runs: Run[]; lastId: number }>(
+    (acc, span) => {
+      const rows = Array.from({ length: span.end - span.start + 1 }, (_, i) => span.start + i);
+      const reused = rows
+        .map((row) => previous.byRow.get(row))
+        .find((old): old is number => old !== undefined && !used.has(old));
+      const id = reused ?? acc.lastId + 1;
+      used.add(id);
+      for (const row of rows) byRow.set(row, id);
+      acc.runs.push({ ...span, id });
+      return { runs: acc.runs, lastId: reused === undefined ? id : acc.lastId };
+    },
+    { runs: [], lastId: previous.lastId },
+  );
   return { runs, byRow, lastId };
 }
 export interface Boundary {

@@ -22,8 +22,7 @@ describe("feedback HTTP integration", () => {
       Effect.scoped(
         Effect.gen(function* () {
           const events: string[] = [];
-          let rejectDelivery = false;
-          let disconnect = false;
+          const delivery = { rejectDelivery: false, disconnect: false };
           const receiver = yield* listen(
             createServer((request, response) => {
               const chunks: Uint8Array[] = [];
@@ -35,7 +34,7 @@ describe("feedback HTTP integration", () => {
                     : Buffer.concat(chunks)
                   ).toString(),
                 );
-                response.writeHead(rejectDelivery ? 400 : 200).end("{}");
+                response.writeHead(delivery.rejectDelivery ? 400 : 200).end("{}");
               });
             }),
           );
@@ -56,12 +55,12 @@ describe("feedback HTTP integration", () => {
                   return;
                 }
                 if (request.url === "/reject") {
-                  rejectDelivery = true;
+                  delivery.rejectDelivery = true;
                   response.writeHead(204).end();
                   return;
                 }
                 if (request.url === "/offline") {
-                  disconnect = true;
+                  delivery.disconnect = true;
                   response.writeHead(204).end();
                   return;
                 }
@@ -69,7 +68,7 @@ describe("feedback HTTP integration", () => {
                   response.writeHead(200).end(events.join("\n"));
                   return;
                 }
-                if (disconnect) {
+                if (delivery.disconnect) {
                   request.socket.destroy();
                   return;
                 }
@@ -117,7 +116,7 @@ describe("feedback HTTP integration", () => {
             expect(events.join("\n")).toContain("text_feedback_submitted");
             expect(events.join("\n")).toContain("page_feedback_submitted");
             expect(events.join("\n")).toContain("texto selecionado");
-            rejectDelivery = true;
+            delivery.rejectDelivery = true;
             const failed = yield* Effect.promise(() =>
               fetch(`${origin}/api/feedback/page`, {
                 method: "POST",

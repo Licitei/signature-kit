@@ -28,17 +28,17 @@ const wrapLines = (
   maxWidth: number,
   maxLines: number,
 ): ReadonlyArray<string> => {
-  const lines: string[] = [];
-  let line = "";
-  for (const word of text.split(/\s+/).filter((part) => part !== "")) {
-    const candidate = line === "" ? word : `${line} ${word}`;
-    if (context.measureText(candidate).width <= maxWidth || line === "") line = candidate;
-    else {
-      lines.push(line);
-      line = word;
-    }
-  }
-  if (line !== "") lines.push(line);
+  const lines = text
+    .split(/\s+/)
+    .filter((part) => part !== "")
+    .reduce<Array<string>>((wrapped, word) => {
+      const line = wrapped.at(-1);
+      const candidate = line === undefined ? word : `${line} ${word}`;
+      if (line === undefined || context.measureText(candidate).width > maxWidth) {
+        wrapped.push(line === undefined ? candidate : word);
+      } else wrapped[wrapped.length - 1] = candidate;
+      return wrapped;
+    }, []);
   if (lines.length <= maxLines) return lines;
   const kept = lines.slice(0, maxLines);
   kept[maxLines - 1] = `${kept[maxLines - 1]}…`;

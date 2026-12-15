@@ -87,18 +87,18 @@ export function mountTabs(
     const rtl = getComputedStyle(root).direction === 'rtl';
     const step =
       event.key === 'ArrowRight' ? (rtl ? -1 : 1) : event.key === 'ArrowLeft' ? (rtl ? 1 : -1) : 0;
-    let next: HTMLElement | undefined;
-    if (event.key === 'Home') next = all.find(enabled);
-    else if (event.key === 'End') next = [...all].reverse().find(enabled);
-    else if (step !== 0)
-      for (let i = 1; i <= all.length; i++) {
-        const tab = all[(from + step * i + all.length * i) % all.length]!;
-        if (enabled(tab)) {
-          next = tab;
-          break;
-        }
-      }
-    else return;
+    if (event.key !== 'Home' && event.key !== 'End' && step === 0) return;
+    const next =
+      event.key === 'Home'
+        ? all.find(enabled)
+        : event.key === 'End'
+          ? [...all].reverse().find(enabled)
+          : all
+              .map((_, index) => {
+                const i = index + 1;
+                return all[(from + step * i + all.length * i) % all.length]!;
+              })
+              .find(enabled);
     event.preventDefault();
     event.stopPropagation();
     next?.focus();
