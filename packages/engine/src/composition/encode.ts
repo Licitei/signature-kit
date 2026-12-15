@@ -30,6 +30,7 @@ import { textOn } from "./colors.js";
 import { readImageDimensions } from "./images.js";
 import { drawing, segments } from "./vector.js";
 import { color, noColor, Wire } from "./wire.js";
+import { inputLength } from "../wasm/input.js";
 
 type Scales = {
   readonly space: ReturnType<typeof resolveSpaceScale>;
@@ -989,7 +990,7 @@ const themed = (theme: ComposeOptions["theme"]): ReadonlyMap<string, number> => 
 
 const requestSize = (encoder: Encoder, body: number): number =>
   [...encoder.fonts, ...encoder.images, ...encoder.photos].reduce(
-    (size, asset) => size + 4 + asset.length,
+    (size, asset) => size + 4 + inputLength(asset),
     16 + body,
   );
 
@@ -1034,7 +1035,7 @@ const extension = Effect.fnUntraced(function* (
     (size, entry) =>
       size +
       4 +
-      entry.bytes.length +
+      inputLength(entry.bytes) +
       entry.texts.reduce((total, text) => total + 4 + text.length, 0) +
       1,
     4 + (conformance === "pdfa-3b" ? 1 : 0),
@@ -1061,7 +1062,7 @@ export const encodeComposition = Effect.fn(function* (
   options: ComposeOptions,
 ) {
   const attachmentBytes = (options.attachments ?? []).reduce(
-    (size, attachment) => size + attachment.bytes.length,
+    (size, attachment) => size + inputLength(attachment.bytes),
     0,
   );
   if (attachmentBytes > composeLimits.requestBytes) {
