@@ -1,6 +1,16 @@
 import { expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
-import { Effect, Fiber, Layer, ManagedRuntime, Redacted, Stream } from "effect";
+import {
+  Cause,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+  References,
+  Stream,
+} from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { stampConfig } from "@signature-kit/engine/stamp";
 import {
@@ -204,6 +214,42 @@ it("shares concurrent leases, evicts unpinned URLs and clears the canvas on succ
   await expect(runtime.runPromise(renderThumbnail(canvas, revision, 4, 1))).rejects.toBeDefined();
   expect([canvas.width, canvas.height]).toEqual([0, 0]);
   await runtime.runPromise(client.releaseDocument(revision.handle));
+});
+
+it("drains a thumbnail lease admitted before its cache closes and revokes it on release", async () => {
+  await using runtime = kitRuntime();
+  const owner = scoped(runtime);
+  const cache = await owner.run(createThumbnailCache({ source: createPages(1) }));
+  const pending = lease(runtime, cache.acquire(0));
+  await owner.close();
+  const thumbnail = await pending;
+  expect((await fetch(thumbnail.url)).ok).toBe(true);
+  await thumbnail.release();
+  await expect(fetch(thumbnail.url)).rejects.toBeDefined();
+  await expect(owner.run(cache.acquire(0))).rejects.toMatchObject({ code: "runtimeClosed" });
+});
+
+it("rejects a non-positive zoom with a schema defect and settles a cancelled render as ready", async () => {
+  await using runtime = kitRuntime();
+  await using owner = scoped(runtime);
+  const viewer = await owner.run(createViewerController({ source: createPages(2) }));
+  await owner.run(viewer.open);
+  const exit = await owner.run(Effect.exit(viewer.setZoom(0)));
+  expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+  expect(Exit.isFailure(exit) && String(Cause.squash(exit.cause))).toContain("greater than 0");
+  expect(await owner.run(viewer.state)).toMatchObject({ status: "ready", zoom: 1 });
+  const host = document.createElement("div");
+  const attaching = owner.run(viewer.attach(host));
+  expect((await owner.run(viewer.state)).status).toBe("loading");
+  await owner.run(viewer.detach);
+  await attaching;
+  expect(await owner.run(viewer.state)).toMatchObject({
+    status: "ready",
+    rendering: false,
+    mounted: false,
+    pageCount: 2,
+  });
+  expect(host.childElementCount).toBe(0);
 });
 
 it("round trips branded boxes through rotation and drags and resizes in CSS pixels", async ({
@@ -414,6 +460,40 @@ it.for([0, 90])(
     await expect(valid()).resolves.toHaveLength(1);
   },
 );
+
+it("serializes concurrent placement attaches into one overlay and rejects attaches after close", async ({
+  onTestFinished,
+}) => {
+  const host = placementHost(onTestFinished);
+  await using runtime = ManagedRuntime.make(Layer.empty);
+  const owner = scoped(runtime);
+  await using attachment = scoped(runtime);
+  const controller = await owner.run(
+    createPlacementController({
+      viewport: placementViewport,
+      page: placementPage,
+      initial: { name: "ICP", pageIndex: 0, rect: PdfRect([20, 20, 60, 40]) },
+      clickToPlace: true,
+    }),
+  );
+  await attachment.run(
+    Effect.all([controller.attach(host), controller.attach(host), controller.attach(host)], {
+      concurrency: "unbounded",
+      discard: true,
+    }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 1)),
+  );
+  expect(host.querySelectorAll("[role=button]")).toHaveLength(1);
+  const [racing, closing, late] = await Promise.allSettled([
+    attachment.run(controller.attach(host)),
+    owner.close(),
+    attachment.run(controller.attach(host)),
+  ]);
+  expect(closing.status).toBe("fulfilled");
+  if (racing.status === "rejected") expect(racing.reason).toMatchObject({ code: "runtimeClosed" });
+  expect(late).toMatchObject({ status: "rejected", reason: { code: "runtimeClosed" } });
+  expect(host.childElementCount).toBe(0);
+  expect(host.style.position).toBe("");
+});
 
 it("renders a fixed-size placement without a resize handle when resizable is false", async ({
   onTestFinished,

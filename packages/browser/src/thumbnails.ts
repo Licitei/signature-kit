@@ -1,5 +1,5 @@
 import { LocalError, type RevisionRef } from "@signature-kit/engine/rpc";
-import { Duration, Effect, Option, RcMap, Ref, Schema, Scope } from "effect";
+import { Data, Duration, Effect, Equal, Exit, Option, RcMap, Ref, Schema, Scope } from "effect";
 import { LocalClient } from "./client.js";
 import { paintWith, releaseQuietly } from "./page-paint.js";
 
@@ -8,8 +8,14 @@ export type Thumbnail = {
   readonly width: number;
   readonly height: number;
 };
-type Resident = { readonly key: string; readonly token: symbol; readonly size: number };
+class ThumbnailKey extends Data.Class<{
+  readonly id: number;
+  readonly pageIndex: number;
+  readonly scale: number;
+}> {}
+type Resident = { readonly key: ThumbnailKey; readonly token: symbol; readonly size: number };
 type Source = { readonly id: number; readonly bytes: Uint8Array | Blob };
+type Admission = { readonly closed: boolean; readonly leases: number };
 
 const encode = (canvas: HTMLCanvasElement, type: string) =>
   Effect.callback<Blob, LocalError>((resume) => {
@@ -24,15 +30,16 @@ const encode = (canvas: HTMLCanvasElement, type: string) =>
     );
   });
 
-const renderWith = (
-  client: LocalClient["Service"],
-  canvas: HTMLCanvasElement,
-  revision: RevisionRef,
-  pageIndex: number,
-  scale: number,
-) =>
-  Effect.gen(function* () {
-    const { width, height } = yield* paintWith(client, canvas, {
+const renderWith = Effect.fnUntraced(
+  function* (
+    client: LocalClient["Service"],
+    owner: Option.Option<Scope.Scope>,
+    canvas: HTMLCanvasElement,
+    revision: RevisionRef,
+    pageIndex: number,
+    scale: number,
+  ) {
+    const { width, height } = yield* paintWith(client, owner, canvas, {
       handle: revision.handle,
       pageIndex,
       scale,
@@ -42,20 +49,25 @@ const renderWith = (
       Effect.catch(() => encode(canvas, "image/png")),
     );
     return { width, height, url: URL.createObjectURL(blob), size: blob.size };
-  }).pipe(
+  },
+  (effect, _client, _owner, canvas) =>
     Effect.ensuring(
+      effect,
       Effect.sync(() => {
         canvas.width = canvas.height = 0;
       }),
     ),
-  );
+);
 
 export const renderThumbnail = (
   canvas: HTMLCanvasElement,
   revision: RevisionRef,
   pageIndex: number,
   scale: number,
-) => LocalClient.use((client) => renderWith(client, canvas, revision, pageIndex, scale));
+) =>
+  LocalClient.use((client) =>
+    renderWith(client, Option.none(), canvas, revision, pageIndex, scale),
+  );
 
 const ThumbnailSettingsSchema = Schema.Struct({
   maxBytes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
@@ -83,8 +95,6 @@ export type ThumbnailCache = {
 };
 
 const isStale = (error: LocalError) => error.code === "staleHandle";
-const thumbnailKey = (id: number, pageIndex: number, scale: number) =>
-  id + ":" + pageIndex + ":" + scale;
 
 export const createThumbnailCache = Effect.fnUntraced(function* (settings: ThumbnailSettings = {}) {
   const client = yield* LocalClient;
@@ -95,69 +105,91 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
   const sources = yield* Ref.make<ReadonlyMap<string | symbol, Source>>(new Map());
   const generation = yield* Ref.make(0);
   const resident = yield* Ref.make<ReadonlyArray<Resident>>([]);
-  const closed = yield* Ref.make(false);
+  const admission = yield* Ref.make<Admission>({ closed: false, leases: 0 });
   const store = yield* Scope.make();
+  const closeStore = (idle: boolean) => (idle ? Scope.close(store, Exit.void) : Effect.void);
+  const admit = Effect.acquireRelease(
+    Ref.modify(admission, (current): [boolean, Admission] =>
+      current.closed ? [false, current] : [true, { ...current, leases: current.leases + 1 }],
+    ),
+    (admitted) =>
+      admitted
+        ? Effect.flatMap(
+            Ref.modify(admission, (current): [boolean, Admission] => {
+              const next = { ...current, leases: current.leases - 1 };
+              return [next.closed && next.leases === 0, next];
+            }),
+            closeStore,
+          )
+        : Effect.void,
+  );
   const sourceBytes = (id: number) =>
     Effect.map(Ref.get(sources), (current) =>
       Option.fromNullishOr(Array.from(current.values()).find((source) => source.id === id)),
     );
   const documents = yield* RcMap.make({
-    lookup: (id: number) =>
-      Effect.gen(function* () {
-        const source = yield* sourceBytes(id);
-        if (Option.isNone(source)) return yield* new LocalError({ code: "staleHandle" });
-        return yield* Effect.acquireRelease(
-          client.openDocument(source.value.bytes, { transfer: false }),
-          (revision) => releaseQuietly(client, revision),
-        );
-      }),
+    lookup: Effect.fnUntraced(function* (id: number) {
+      const source = yield* sourceBytes(id);
+      if (Option.isNone(source)) return yield* new LocalError({ code: "staleHandle" });
+      return yield* Effect.acquireRelease(
+        client.openDocument(source.value.bytes, { transfer: false }),
+        (revision) => releaseQuietly(client, revision),
+      );
+    }),
     idleTimeToLive: Duration.infinity,
   }).pipe(Scope.provide(store));
   const document = (id: number) =>
     RcMap.get(documents, id).pipe(Effect.tapError(() => RcMap.invalidate(documents, id)));
-  const renderOnce = (id: number, pageIndex: number, scale: number) =>
+  const renderOnce = ({ id, pageIndex, scale }: ThumbnailKey) =>
     Effect.scoped(
       Effect.flatMap(document(id), (revision) =>
-        renderWith(client, globalThis.document.createElement("canvas"), revision, pageIndex, scale),
+        renderWith(
+          client,
+          Option.some(store),
+          globalThis.document.createElement("canvas"),
+          revision,
+          pageIndex,
+          scale,
+        ),
       ),
     );
   const thumbnails = yield* RcMap.make({
-    lookup: (key: string) =>
-      Effect.gen(function* () {
-        const [id = 0, pageIndex = 0, scale = 0] = key.split(":").map(Number);
-        const image = yield* Effect.acquireRelease(
-          renderOnce(id, pageIndex, scale).pipe(
-            Effect.catchIf(isStale, () =>
-              Effect.andThen(RcMap.invalidate(documents, id), renderOnce(id, pageIndex, scale)),
-            ),
+    lookup: Effect.fnUntraced(function* (key: ThumbnailKey) {
+      const image = yield* Effect.acquireRelease(
+        renderOnce(key).pipe(
+          Effect.catchIf(isStale, () =>
+            Effect.andThen(RcMap.invalidate(documents, key.id), renderOnce(key)),
           ),
-          ({ url }) => Effect.sync(() => URL.revokeObjectURL(url)),
-        );
-        const token = Symbol();
-        yield* Effect.acquireRelease(
-          Ref.update(resident, (entries) => [...entries, { key, token, size: image.size }]),
-          () => Ref.update(resident, (entries) => entries.filter((entry) => entry.token !== token)),
-        );
-        yield* Effect.forkIn(evict, store);
-        return { url: image.url, width: image.width, height: image.height } satisfies Thumbnail;
-      }),
+        ),
+        ({ url }) => Effect.sync(() => URL.revokeObjectURL(url)),
+      );
+      const token = Symbol();
+      yield* Effect.acquireRelease(
+        Ref.update(resident, (entries) => [...entries, { key, token, size: image.size }]),
+        () => Ref.update(resident, (entries) => entries.filter((entry) => entry.token !== token)),
+      );
+      yield* Effect.forkScoped(evict);
+      return { url: image.url, width: image.width, height: image.height } satisfies Thumbnail;
+    }),
     idleTimeToLive: Duration.infinity,
   }).pipe(Scope.provide(store));
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
-      yield* Ref.set(closed, true);
+      const idle = yield* Ref.modify(admission, (current): [boolean, Admission] => [
+        current.leases === 0,
+        { ...current, closed: true },
+      ]);
       yield* Ref.set(sources, new Map());
       yield* Ref.set(resident, []);
       yield* Effect.forEach(
         yield* RcMap.keys(thumbnails),
         (key) => RcMap.invalidate(thumbnails, key),
-        {
-          discard: true,
-        },
+        { discard: true },
       );
       yield* Effect.forEach(yield* RcMap.keys(documents), (id) => RcMap.invalidate(documents, id), {
         discard: true,
       });
+      yield* closeStore(idle);
     }),
   );
   const evict: Effect.Effect<void> = Effect.gen(function* () {
@@ -169,60 +201,53 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
     yield* RcMap.invalidate(thumbnails, oldest.key);
     return yield* evict;
   });
-  const touch = (key: string) =>
+  const touch = (key: ThumbnailKey) =>
     Ref.update(resident, (entries) => [
-      ...entries.filter((entry) => entry.key !== key),
-      ...entries.filter((entry) => entry.key === key),
+      ...entries.filter((entry) => !Equal.equals(entry.key, key)),
+      ...entries.filter((entry) => Equal.equals(entry.key, key)),
     ]);
-  const releaseSource = (name: string | symbol) =>
-    Effect.gen(function* () {
-      const source = (yield* Ref.get(sources)).get(name);
-      if (source === undefined) return;
-      yield* Ref.update(sources, (current) => {
-        const next = new Map(current);
-        next.delete(name);
-        return next;
-      });
-      const prefix = source.id + ":";
-      const keys = Array.from(yield* RcMap.keys(thumbnails)).filter((key) =>
-        key.startsWith(prefix),
-      );
-      yield* Ref.update(resident, (entries) =>
-        entries.filter(({ key }) => !key.startsWith(prefix)),
-      );
-      yield* Effect.forEach(keys, (key) => RcMap.invalidate(thumbnails, key), { discard: true });
-      yield* RcMap.invalidate(documents, source.id);
+  const releaseSource = Effect.fnUntraced(function* (name: string | symbol) {
+    const source = (yield* Ref.get(sources)).get(name);
+    if (source === undefined) return;
+    yield* Ref.update(sources, (current) => {
+      const next = new Map(current);
+      next.delete(name);
+      return next;
     });
-  const lease = (
+    const keys = Array.from(yield* RcMap.keys(thumbnails)).filter(({ id }) => id === source.id);
+    yield* Ref.update(resident, (entries) => entries.filter(({ key }) => key.id !== source.id));
+    yield* Effect.forEach(keys, (key) => RcMap.invalidate(thumbnails, key), { discard: true });
+    yield* RcMap.invalidate(documents, source.id);
+  });
+  const lease = Effect.fn(function* (
     name: string | symbol,
     bytes: Uint8Array | Blob,
     pageIndex: number,
     options: ThumbnailOptions,
-  ) =>
-    Effect.gen(function* () {
-      if (yield* Ref.get(closed)) return yield* new LocalError({ code: "runtimeClosed" });
-      const { scale = 0.25 } = yield* Schema.decodeUnknownEffect(ThumbnailOptionsSchema)(
-        options,
-      ).pipe(Effect.orDie);
-      const existing = (yield* Ref.get(sources)).get(name);
-      if (existing !== undefined && existing.bytes !== bytes) yield* releaseSource(name);
-      const source =
-        existing?.bytes === bytes
-          ? existing
-          : { id: yield* Ref.getAndUpdate(generation, (id) => id + 1), bytes };
-      yield* Ref.update(sources, (current) => new Map(current).set(name, source));
-      const key = thumbnailKey(source.id, pageIndex, scale);
-      const thumbnail = yield* RcMap.get(thumbnails, key).pipe(
-        Effect.tapError(() => RcMap.invalidate(thumbnails, key)),
-      );
-      if (yield* Ref.get(closed)) {
-        yield* RcMap.invalidate(thumbnails, key);
-        return thumbnail;
-      }
-      yield* touch(key);
-      yield* evict;
+  ) {
+    if (!(yield* admit)) return yield* new LocalError({ code: "runtimeClosed" });
+    const { scale = 0.25 } = yield* Schema.decodeUnknownEffect(ThumbnailOptionsSchema)(
+      options,
+    ).pipe(Effect.orDie);
+    const existing = (yield* Ref.get(sources)).get(name);
+    if (existing !== undefined && existing.bytes !== bytes) yield* releaseSource(name);
+    const source =
+      existing?.bytes === bytes
+        ? existing
+        : { id: yield* Ref.getAndUpdate(generation, (id) => id + 1), bytes };
+    yield* Ref.update(sources, (current) => new Map(current).set(name, source));
+    const key = new ThumbnailKey({ id: source.id, pageIndex, scale });
+    const thumbnail = yield* RcMap.get(thumbnails, key).pipe(
+      Effect.tapError(() => RcMap.invalidate(thumbnails, key)),
+    );
+    if ((yield* Ref.get(admission)).closed) {
+      yield* RcMap.invalidate(thumbnails, key);
       return thumbnail;
-    });
+    }
+    yield* touch(key);
+    yield* evict;
+    return thumbnail;
+  });
   return {
     acquire: (pageIndex, options = {}) =>
       settings.source === undefined
