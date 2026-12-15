@@ -3,7 +3,7 @@
   "framework": "bun",
   "bunVersion": "1.4.x",
   "installCommand": "rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown && rustup default 1.99.1 && cd ../.. && bun install --frozen-lockfile",
-  "ignoreCommand": "cd ../.. && if ! git rev-parse --verify HEAD^ >/dev/null 2>&1; then exit 1; fi; if git diff --name-only HEAD^ HEAD | grep -qEv '^(\\.github/|\\.tegami/|docs/|scripts/|tooling/|README\\.md$|AGENTS\\.md$|konsistent\\.json$|vitest\\.config\\.ts$|tsconfig\\.test\\.json$|clippy\\.toml$|rustfmt\\.toml$|.*(/__tests__/|\\.(test|spec)\\.[cm]?[jt]sx?$|/CHANGELOG\\.md$|/README\\.md$)|crates/[^/]+/(tests|fuzz|benches)/)'; then exit 1; else exit 0; fi",
+  "ignoreCommand": "sh scripts/vercel-ignore.sh",
   "buildCommand": "cd ../.. && NX_CACHE_DIRECTORY=$PWD/node_modules/.cache/nx SIGNATURE_KIT_WASM_CACHE=$PWD/node_modules/.cache/signature-kit-wasm bun run site:build",
   "functions": {
     "server.mjs": {
