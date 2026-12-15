@@ -1,4 +1,4 @@
-import { Context, Effect, Schema } from "effect";
+import { Cache, Context, Duration, Effect, Exit, Schema } from "effect";
 import type {
   ComposeDocument,
   ComposeFont,
@@ -8,6 +8,8 @@ import type {
 } from "./compose.js";
 import type { ComposeError } from "./composition/config.js";
 import { nearestFace } from "./composition/encode.js";
+import { loadBytes } from "./composition/sources.js";
+import type { ByteSource } from "./composition/sources.js";
 
 export const FontFamily = Schema.Literals(["Plex Sans", "Plex Serif", "Plex Mono", "Geist"]);
 export type FontFamily = typeof FontFamily.Type;
@@ -165,4 +167,38 @@ export const withFonts = Effect.fn("withFonts")(function* (
 ) {
   const fonts = yield* fontsFor(document, options);
   return { ...options, fonts: [...fonts, ...(options.fonts ?? [])] } satisfies ComposeOptions;
+});
+
+export type FontFamilyFace = {
+  readonly weight: number;
+  readonly style?: "normal" | "italic" | undefined;
+  readonly src: ByteSource;
+};
+
+export type FontFamilyDefinition = {
+  readonly family: string;
+  readonly faces: ReadonlyArray<FontFamilyFace>;
+};
+
+export const loadFontFamily = Effect.fn("loadFontFamily")(function* ({
+  family,
+  faces,
+}: FontFamilyDefinition) {
+  const fonts: ReadonlyArray<ComposeFont> = yield* Effect.forEach(
+    faces,
+    ({ weight, style = "normal", src }) =>
+      Effect.map(loadBytes(src), (bytes): ComposeFont => ({ family, weight, style, bytes })),
+    { concurrency: "unbounded" },
+  );
+  return fonts;
+});
+
+export const createFontFamily = Effect.fn("createFontFamily")(function* (
+  definition: FontFamilyDefinition,
+) {
+  const cache = yield* Cache.makeWith(() => loadFontFamily(definition), {
+    capacity: 1,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+  });
+  return { family: definition.family, load: Cache.get(cache, definition.family) };
 });

@@ -19,8 +19,14 @@ import type { DetachedCmsVerificationOptions } from "./cades.js";
 import { SignatureTimestampSchema } from "./cms/timestamp.js";
 import { A1Sessions, Documents } from "./engine.js";
 import { compose, ComposeOptionsSchema, Document, Page } from "./compose.js";
-import type { ComposeDocument, ComposeOptions, ComposeRuntime } from "./compose.js";
-import { ComposeErrorCode } from "./composition/config.js";
+import type {
+  ComposeDocument,
+  ComposeFont,
+  ComposeNode,
+  ComposeOptions,
+  ComposeRuntime,
+} from "./compose.js";
+import { ComposeError, ComposeErrorCode } from "./composition/config.js";
 import { PageSchema } from "./composition/schemas.js";
 import { evidenceFetcherHttpLayer } from "./evidence-fetcher.js";
 import {
@@ -35,10 +41,16 @@ import {
 import type { EventEmitter, ParserFormat, SignatureKitEventInput } from "./events.js";
 import { extractText } from "./extract-text.js";
 import type { ExtractTextOptions } from "./extract-text.js";
-import { withFonts } from "./fonts.js";
-import type { FontLibrary } from "./fonts.js";
+import { createFontFamily as fontFamily, withFonts } from "./fonts.js";
+import type { FontFamilyDefinition, FontLibrary } from "./fonts.js";
 import { markdownNodes, MarkdownComposeOptionsSchema } from "./markdown.js";
-import type { MarkdownComposeOptions } from "./markdown.js";
+import { loadImage, readImage } from "./pdf-images.js";
+import type { ImageInfo, ImageSource } from "./pdf-images.js";
+import { renderLetterhead } from "./pdf-letterheads.js";
+import type { LetterheadContentProps } from "./pdf-letterheads.js";
+import { richText, RichTextOptionsSchema } from "./rich-text.js";
+import type { RichTextContent } from "./rich-text.js";
+import type { ImageBatchResolver } from "./composition/sources.js";
 import { PdfSignatures } from "./pdf-signatures.js";
 import { resolveStampOptions } from "./pdf-stamps.js";
 import { composeView, renderView, staticPdf } from "./pdf-ui.js";
@@ -55,8 +67,15 @@ import type { A1Signer, A1SignDocument, A1SessionBinding } from "./rpc-signing.j
 import type { Codecs } from "./wasm/codecs.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
 import { PdfCoreErrorCodeSchema } from "./wasm/config.js";
-import { Parsers } from "./wasm/parsers.js";
-import type { ParsersService } from "./wasm/parsers.js";
+import { CsvWriteOptions as CsvWriteOptionsSchema, Parsers, ParsersError } from "./wasm/parsers.js";
+import type {
+  CsvDocument,
+  CsvOptions,
+  CsvWriteOptions,
+  ParsersService,
+  ZipCreateEntry,
+} from "./wasm/parsers.js";
+import type { ZipCreateOptions } from "./wasm/config.js";
 import type { PdfCore } from "./wasm/pdf-core.js";
 
 export { formatSignatureKitError, isSignatureKitError, SignatureKitErrorLocale } from "./errors.js";
@@ -158,9 +177,12 @@ type Disposable = {
   readonly [Symbol.asyncDispose]: () => Promise<void>;
 };
 
-const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
+const run = <A, E>(
+  effect: Effect.Effect<A, E>,
+  options?: { readonly signal?: AbortSignal | undefined },
+): Promise<A> =>
   // effect-boundary: promise entry point for apps without Effect [allow-run: rejects with the typed SignatureKit error]
-  Effect.runPromise(effect);
+  Effect.runPromise(effect, options);
 
 const managed = async <S, E>(layer: Layer.Layer<S, E>) => {
   const runtime = ManagedRuntime.make(layer);
@@ -175,8 +197,71 @@ const managed = async <S, E>(layer: Layer.Layer<S, E>) => {
 export const renderViewPromise = (render: StaticPdfRender): Promise<ComposeDocument> =>
   run(renderView(render));
 
-export const markdownNodesPromise = (source: string, options: MarkdownComposeOptions = {}) =>
-  run(markdownNodes(source, options));
+const fetchRuntime = ManagedRuntime.make(FetchHttpClient.layer);
+
+export type PromiseImageResolver = (
+  sources: ReadonlyArray<string>,
+) => Promise<Readonly<Record<string, Uint8Array>>>;
+
+const imageBatch = (resolve: PromiseImageResolver | undefined): ImageBatchResolver | undefined =>
+  resolve === undefined
+    ? undefined
+    : (sources) =>
+        Effect.tryPromise({
+          try: () => resolve(sources),
+          catch: () =>
+            new ComposeError({
+              code: "assetLoadFailed",
+              reason: `resolveImages rejected for ${sources.length} image source(s)`,
+            }),
+        });
+
+const PromiseImageResolverSchema = Schema.declare(
+  (value): value is PromiseImageResolver => typeof value === "function",
+);
+
+export const MarkdownNodesPromiseOptionsSchema = Schema.Struct({
+  ...MarkdownComposeOptionsSchema.fields,
+  resolveImages: Schema.optional(PromiseImageResolverSchema),
+});
+export type MarkdownNodesPromiseOptions = typeof MarkdownNodesPromiseOptionsSchema.Type;
+
+export const markdownNodesPromise = (
+  source: string,
+  { resolveImages, ...options }: MarkdownNodesPromiseOptions = {},
+) => run(markdownNodes(source, options, imageBatch(resolveImages)));
+
+export const RichTextNodesPromiseOptionsSchema = Schema.Struct({
+  ...RichTextOptionsSchema.fields,
+  resolveImages: Schema.optional(PromiseImageResolverSchema),
+});
+export type RichTextNodesPromiseOptions = typeof RichTextNodesPromiseOptionsSchema.Type;
+
+export const richTextNodesPromise = (
+  content: RichTextContent,
+  { resolveImages, ...options }: RichTextNodesPromiseOptions = {},
+): Promise<ReadonlyArray<ComposeNode>> =>
+  run(richText(content, options, imageBatch(resolveImages)));
+
+export const renderLetterheadPromise = (input: LetterheadContentProps): Promise<ComposeDocument> =>
+  run(renderLetterhead(input));
+
+export const readImagePromise = (bytes: Uint8Array): Promise<ImageInfo> => run(readImage(bytes));
+
+export const loadImagePromise = (
+  source: ImageSource,
+  options: { readonly signal?: AbortSignal | undefined } = {},
+): Promise<ImageInfo> => fetchRuntime.runPromise(loadImage(source), options);
+
+export type PromiseFontFamily = {
+  readonly family: string;
+  readonly load: () => Promise<ReadonlyArray<ComposeFont>>;
+};
+
+export const createFontFamily = (definition: FontFamilyDefinition): PromiseFontFamily => {
+  const family = fetchRuntime.runPromise(fontFamily(definition));
+  return { family: definition.family, load: () => family.then(({ load }) => run(load)) };
+};
 
 const composeDocument = Effect.fnUntraced(function* (
   document: ComposeDocument,
@@ -253,13 +338,57 @@ type PromiseMethods<Service> = {
     : never;
 };
 
+export type PromiseZipEntry =
+  | ZipCreateEntry
+  | {
+      readonly name: string;
+      readonly data: Blob;
+      readonly compression?: ZipCreateEntry["compression"];
+    };
+
+export const CsvTextWriteOptionsSchema = Schema.Struct({
+  ...CsvWriteOptionsSchema.fields,
+  output: Schema.optional(Schema.Literals(["bytes", "text"])),
+});
+export type CsvTextWriteOptions = typeof CsvTextWriteOptionsSchema.Type;
+
 export type ParsersClient = Disposable &
-  PromiseMethods<ParsersService> & {
+  Omit<PromiseMethods<ParsersService>, "parseCsv" | "writeCsv" | "zipCreate"> & {
+    readonly parseCsv: (input: string | Uint8Array, options?: CsvOptions) => Promise<CsvDocument>;
+    readonly writeCsv: ReturnType<typeof csvWriter>;
+    readonly zipCreate: (
+      entries: ReadonlyArray<PromiseZipEntry>,
+      options?: ZipCreateOptions,
+    ) => Promise<Effect.Success<ReturnType<ParsersService["zipCreate"]>>>;
     readonly extractText: (
       bytes: Uint8Array,
       options?: ExtractTextOptions,
     ) => Promise<Effect.Success<ReturnType<typeof extractText>>>;
   };
+
+const csvBytes = new TextEncoder();
+type CsvRows = ReadonlyArray<ReadonlyArray<string>>;
+
+const csvWriter = (write: (rows: CsvRows, options: CsvWriteOptions) => Promise<Uint8Array>) => {
+  function writeCsv(
+    rows: CsvRows,
+    options?: CsvWriteOptions & { readonly output?: "bytes" },
+  ): Promise<Uint8Array>;
+  function writeCsv(
+    rows: CsvRows,
+    options: CsvWriteOptions & { readonly output: "text" },
+  ): Promise<string>;
+  function writeCsv(rows: CsvRows, options?: CsvTextWriteOptions): Promise<Uint8Array | string>;
+  function writeCsv(rows: CsvRows, { output = "bytes", ...format }: CsvTextWriteOptions = {}) {
+    const written = write(rows, format);
+    return output === "text" ? written.then((bytes) => csvText.decode(bytes)) : written;
+  }
+  return writeCsv;
+};
+const csvText = new TextDecoder("utf-8", { ignoreBOM: true });
+const isBlobEntry = Schema.is(
+  Schema.Struct({ name: Schema.String, data: Schema.instanceOf(Blob) }),
+);
 
 export const createParsersClient = async <E>(
   layer: Layer.Layer<Parsers, E>,
@@ -300,16 +429,31 @@ export const createParsersClient = async <E>(
     );
   return {
     ...disposable,
-    writeCsv: (...args) => observed("csv", args, parsers.writeCsv(...args)),
+    writeCsv: csvWriter((rows, format) => observed("csv", [rows], parsers.writeCsv(rows, format))),
     writeXlsx: (...args) => observed("xlsx", args, parsers.writeXlsx(...args)),
     scanXml: (...args) => observed("xml", args, parsers.scanXml(...args)),
     zipList: (...args) => observed("zip", args, parsers.zipList(...args)),
     zipReadEntry: (...args) => observed("zip", args, parsers.zipReadEntry(...args)),
-    parseCsv: (...args) => observed("csv", args, parsers.parseCsv(...args)),
+    parseCsv: (input, csvOptions) => {
+      const bytes = typeof input === "string" ? csvBytes.encode(input) : input;
+      return observed("csv", [bytes], parsers.parseCsv(bytes, csvOptions));
+    },
     parseDocx: (...args) => observed("docx", args, parsers.parseDocx(...args)),
     parseXlsx: (...args) => observed("xlsx", args, parsers.parseXlsx(...args)),
     parseRtf: (...args) => observed("rtf", args, parsers.parseRtf(...args)),
-    zipCreate: (...args) => observed("zip", args, parsers.zipCreate(...args)),
+    zipCreate: (entries, zipOptions) =>
+      observed(
+        "zip",
+        [],
+        Effect.forEach(entries, (entry) =>
+          isBlobEntry(entry)
+            ? Effect.tryPromise({
+                try: () => entry.data.arrayBuffer(),
+                catch: () => new ParsersError({ code: "invalidOptions" }),
+              }).pipe(Effect.map((buffer) => ({ ...entry, data: new Uint8Array(buffer) })))
+            : Effect.succeed(entry),
+        ).pipe(Effect.flatMap((resolved) => parsers.zipCreate(resolved, zipOptions))),
+      ),
     zipExtract: (...args) => observed("zip", args, parsers.zipExtract(...args)),
     extractText: (bytes, extractOptions = {}) =>
       observed(

@@ -1,5 +1,11 @@
-import type { XlsxCellValue } from "../parser-schemas.js";
+import type {
+  XlsxCellValue,
+  XlsxMatrixValue,
+  XlsxRowsOptions,
+  XlsxWriteSheet,
+} from "../parser-schemas.js";
 import {
+  XlsxMatrixSheet,
   CsvOptions,
   CsvDocument,
   CsvWriteOptions,
@@ -22,6 +28,10 @@ export {
   ScannedXml,
   ZipEntryMetadata,
   XlsxCellValue,
+  XlsxMatrixSheet,
+  XlsxMatrixValue,
+  XlsxRowsOptions,
+  XlsxWriteSheet,
   XlsxWriteWorkbook,
   XlsxWorkbook,
   DocxDocument,
@@ -47,7 +57,10 @@ import {
   writeZipLimits,
   zipCreateRequest,
   zipExtractRequest,
+  ZipCreateDataEntry,
+  ZipCreateEntry,
   ZipCreateInputEntry,
+  zipParts,
 } from "./zip.js";
 
 export {
@@ -55,8 +68,88 @@ export {
   ParsersErrorCode,
   parsersErrorMessages,
   ParsersErrorMessagesSchema,
+  ZipCreateDataEntry,
+  ZipCreateEntry,
   ZipCreateInputEntry,
 };
+
+type CellValue = typeof XlsxCellValue.Type;
+type WriteRows = XlsxWriteSheet["rows"];
+
+const isMatrixSheet = Schema.is(XlsxMatrixSheet);
+const matrixCell = (value: XlsxMatrixValue): CellValue | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null) return { kind: "blank" };
+  if (typeof value === "string") return { kind: "text", value };
+  if (typeof value === "number") return { kind: "number", value: String(value) };
+  if (typeof value === "boolean") return { kind: "bool", value };
+  return value;
+};
+const writeSheet = (
+  sheet: XlsxWriteSheet | XlsxMatrixSheet,
+): {
+  readonly name: string;
+  readonly rows: WriteRows;
+  readonly mergedRanges: ReadonlyArray<string>;
+} => ({
+  name: sheet.name,
+  rows: isMatrixSheet(sheet)
+    ? sheet.rows.flatMap((values, index) => {
+        const cells = Array.from(values, (value, column) => {
+          const cell = matrixCell(value);
+          return cell === undefined ? [] : [{ column, value: cell }];
+        }).flat();
+        return cells.length === 0 ? [] : [{ rowNumber: index + 1, cells }];
+      })
+    : sheet.rows,
+  mergedRanges: (sheet.mergedRanges ?? []).map((range) =>
+    typeof range === "string" ? range : range.reference,
+  ),
+});
+
+type XlsxSheetValues = (typeof XlsxWorkbook.Type)["sheets"][number];
+type XlsxRawValue = string | number | boolean;
+
+const cellText = (value: CellValue, empty: string): string =>
+  value.kind === "blank"
+    ? empty
+    : value.kind === "bool"
+      ? value.value
+        ? "TRUE"
+        : "FALSE"
+      : value.value;
+
+const cellRaw = (value: CellValue, empty: string): XlsxRawValue =>
+  value.kind === "blank" ? empty : value.kind === "number" ? Number(value.value) : value.value;
+
+export function xlsxRows(
+  sheet: XlsxSheetValues,
+  options?: XlsxRowsOptions & { readonly values?: "text" },
+): ReadonlyArray<ReadonlyArray<string>>;
+export function xlsxRows(
+  sheet: XlsxSheetValues,
+  options: XlsxRowsOptions & { readonly values: "raw" },
+): ReadonlyArray<ReadonlyArray<XlsxRawValue>>;
+export function xlsxRows(
+  sheet: XlsxSheetValues,
+  { values = "text", empty = "" }: XlsxRowsOptions = {},
+): ReadonlyArray<ReadonlyArray<XlsxRawValue>> {
+  const read = values === "raw" ? cellRaw : cellText;
+  const height = Math.max(0, ...sheet.rows.map((row) => row.rowNumber));
+  const width = Math.max(
+    0,
+    ...sheet.rows.flatMap((row) => row.cells.map((cell) => cell.column + 1)),
+  );
+  const grid = Array.from({ length: height }, (): XlsxRawValue[] =>
+    Array.from({ length: width }, () => empty),
+  );
+  for (const row of sheet.rows) {
+    const line = grid[row.rowNumber - 1];
+    if (line !== undefined)
+      for (const cell of row.cells) line[cell.column] = read(cell.value, empty);
+  }
+  return grid;
+}
 export type { ParsersErrorMessages };
 
 const HEADER_LEN = 8;
@@ -245,7 +338,7 @@ const cellTags = {
 const encodeWorkbook = (input: typeof XlsxWriteWorkbook.Type) => {
   const writer = payloadWriter();
   writer.u32(input.sheets.length);
-  for (const sheet of input.sheets) {
+  for (const sheet of input.sheets.map(writeSheet)) {
     writer.text(sheet.name);
     writer.u32(sheet.rows.length);
     for (const row of sheet.rows) {
@@ -260,8 +353,8 @@ const encodeWorkbook = (input: typeof XlsxWriteWorkbook.Type) => {
         else if (value.kind !== "blank") writer.text(value.value);
       }
     }
-    writer.u32(sheet.mergedRanges?.length ?? 0);
-    for (const range of sheet.mergedRanges ?? []) writer.text(range.reference);
+    writer.u32(sheet.mergedRanges.length);
+    for (const range of sheet.mergedRanges) writer.text(range);
   }
   return writer.finish();
 };
@@ -492,16 +585,20 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       readRtf,
     ),
     zipCreate: Effect.fn(function* (
-      entries: ReadonlyArray<ZipCreateInputEntry>,
+      entries: ReadonlyArray<ZipCreateEntry>,
       options: ZipCreateOptions = {},
     ) {
-      const input = yield* Schema.decodeUnknownEffect(Schema.Array(ZipCreateInputEntry))(
-        entries,
-      ).pipe(Effect.mapError(invalidOptions));
+      const input = yield* Schema.decodeUnknownEffect(Schema.Array(ZipCreateEntry))(entries).pipe(
+        Effect.mapError(invalidOptions),
+      );
       const validated = yield* Schema.decodeUnknownEffect(ZipCreateOptionsSchema)(options).pipe(
         Effect.mapError(invalidOptions),
       );
-      return yield* run(ZIP_CREATE, zipCreateRequest(input, validated), decodeZipCreate);
+      return yield* run(
+        ZIP_CREATE,
+        zipCreateRequest(input.map(zipParts), validated),
+        decodeZipCreate,
+      );
     }),
     zipExtract: Effect.fn(function* (bytes: Uint8Array, limits: ZipLimits = {}) {
       if (!Schema.is(Schema.Uint8Array)(bytes)) return yield* invalidOptions();

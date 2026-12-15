@@ -6,8 +6,10 @@ import type { ComposeRuntimeService } from "./composition/runtime.js";
 import {
   ComposeOptionsSchema,
   DocumentSchema,
+  StyleSchema,
   takeDecodedDocument,
   takeDecodedOptions,
+  TextStyleSchema,
 } from "./composition/schemas.js";
 import type {
   ComposeDocument,
@@ -94,12 +96,14 @@ export {
 
 export const createStyles = <const T extends Record<string, Style>>(styles: T): T => styles;
 
-export const cx = (...styles: ReadonlyArray<Style | false | null | undefined>): Style => {
+export const mergeStyles = (...styles: ReadonlyArray<Style | false | null | undefined>): Style => {
   const result: Style = {};
   for (const style of styles)
     if (typeof style === "object" && style !== null) Object.assign(result, style);
   return result;
 };
+
+export const cx = mergeStyles;
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
 
@@ -170,7 +174,16 @@ export const Table = (
   style: Style = {},
 ): ComposeNode => ({ kind: "table", style, header, rows });
 
-export type DataTableColumn<Row> = {
+export type DataTableFragmentMeta = {
+  readonly rowIndex: number;
+  readonly fragmentIndex: number;
+  readonly first: boolean;
+  readonly last: boolean;
+};
+
+type CellValue = ComposeNode | string | number;
+
+export type DataTableColumn<Row, Fragment = never> = {
   readonly key?: keyof Row;
   readonly label: string;
   readonly width?: number;
@@ -178,30 +191,47 @@ export type DataTableColumn<Row> = {
   readonly align?: "left" | "center" | "right";
   readonly headerStyle?: Style;
   readonly cellStyle?: Style;
-  readonly render?: (row: Row, index: number) => ComposeNode | string | number;
+  readonly render?: (row: Row, index: number) => CellValue;
+  readonly repeat?: "all" | "first" | "last";
+  readonly renderFragment?: (
+    row: Row,
+    fragment: Fragment,
+    meta: DataTableFragmentMeta,
+  ) => CellValue;
 };
 
-export type DataTableProps<Row> = {
-  readonly columns: ReadonlyArray<DataTableColumn<Row>>;
+export type DataTableProps<Row, Fragment = never> = {
+  readonly columns: ReadonlyArray<DataTableColumn<Row, Fragment>>;
   readonly rows: ReadonlyArray<Row>;
+  readonly fragments?: (row: Row, index: number) => ReadonlyArray<Fragment>;
   readonly headerStyle?: Style;
+  readonly headerRowStyle?: Style;
   readonly cellStyle?: Style;
-  readonly rowStyle?: Style | ((row: Row, index: number) => Style | undefined);
+  readonly rowStyle?:
+    | Style
+    | ((row: Row, index: number, meta?: DataTableFragmentMeta) => Style | undefined);
   readonly zebra?: boolean | string;
   readonly repeatHeader?: boolean;
+  readonly footer?: ReadonlyArray<ComposeNode>;
   readonly style?: Style;
 };
 
-export const DataTable = <Row>({
+const showsRowValue = (repeat: "all" | "first" | "last", meta: DataTableFragmentMeta) =>
+  repeat === "all" || (repeat === "first" ? meta.first : meta.last);
+
+export const DataTable = <Row, Fragment = never>({
   columns,
   rows,
+  fragments,
   headerStyle,
+  headerRowStyle,
   cellStyle,
   rowStyle,
   zebra,
   repeatHeader = true,
+  footer = [],
   style,
-}: DataTableProps<Row>): ComposeNode => {
+}: DataTableProps<Row, Fragment>): ComposeNode => {
   const cells = columns.map((column) => {
     const { width, grow, align } = column;
     const layout: Style = {
@@ -210,31 +240,235 @@ export const DataTable = <Row>({
     };
     return {
       column,
-      header: Text(column.label, cx(headerStyle, column.headerStyle, layout)),
-      body: cx(cellStyle, column.cellStyle, layout),
+      header: Text(column.label, mergeStyles(headerStyle, column.headerStyle, layout)),
+      body: mergeStyles(cellStyle, column.cellStyle, layout),
     };
   });
-  const header = Row(cells.map((cell) => cell.header));
-  const body = rows.map((row, index) =>
+  const header = Row(
+    cells.map((cell) => cell.header),
+    headerRowStyle,
+  );
+  const rowValue = (column: DataTableColumn<Row, Fragment>, row: Row, index: number): CellValue =>
+    column.render === undefined
+      ? String(column.key === undefined ? "" : (row[column.key] ?? ""))
+      : column.render(row, index);
+  const cell = (value: CellValue, body: Style): ComposeNode =>
+    typeof value === "object"
+      ? { ...value, style: mergeStyles(value.style, body) }
+      : Text(String(value), body);
+  const line = (
+    row: Row,
+    index: number,
+    values: ReadonlyArray<CellValue>,
+    meta: DataTableFragmentMeta | undefined,
+  ) =>
     Row(
-      cells.map(({ column, body }) => {
-        const value =
-          column.render === undefined
-            ? String(column.key === undefined ? "" : (row[column.key] ?? ""))
-            : column.render(row, index);
-        return typeof value === "object"
-          ? { ...value, style: cx(value.style, body) }
-          : Text(String(value), body);
-      }),
-      cx(
+      cells.map(({ body }, column) => cell(values[column] ?? "", body)),
+      mergeStyles(
         zebra !== undefined && zebra !== false && index % 2 === 1
           ? { background: zebra === true ? "tint" : zebra }
           : undefined,
-        typeof rowStyle === "function" ? rowStyle(row, index) : rowStyle,
+        typeof rowStyle === "function" ? rowStyle(row, index, meta) : rowStyle,
+      ),
+    );
+  const body = rows.flatMap((row, index) => {
+    const parts = fragments === undefined ? [] : fragments(row, index);
+    if (parts.length === 0)
+      return [
+        line(
+          row,
+          index,
+          cells.map(({ column }) => rowValue(column, row, index)),
+          undefined,
+        ),
+      ];
+    return parts.map((fragment, fragmentIndex) => {
+      const meta: DataTableFragmentMeta = {
+        rowIndex: index,
+        fragmentIndex,
+        first: fragmentIndex === 0,
+        last: fragmentIndex === parts.length - 1,
+      };
+      return line(
+        row,
+        index,
+        cells.map(({ column }) =>
+          column.renderFragment !== undefined
+            ? column.renderFragment(row, fragment, meta)
+            : showsRowValue(column.repeat ?? "first", meta)
+              ? rowValue(column, row, index)
+              : "",
+        ),
+        meta,
+      );
+    });
+  });
+  return repeatHeader
+    ? Table([header], [...body, ...footer], style)
+    : Table([], [header, ...body, ...footer], style);
+};
+
+export type SignatureBlockProps = {
+  readonly anchor: string;
+  readonly name: string;
+  readonly role?: string | undefined;
+  readonly document?: string | undefined;
+  readonly place?: string | undefined;
+  readonly field?: boolean | undefined;
+  readonly align?: "start" | "center" | "end" | undefined;
+};
+
+const SIGNATURE_WIDTH = 240;
+
+export const SignatureBlock = (props: SignatureBlockProps): ComposeNode => {
+  const align = props.align ?? "center";
+  const textAlign = align === "start" ? "left" : align === "end" ? "right" : "center";
+  const line = { fontSize: 9, color: "muted", textAlign } satisfies Style;
+  const width = SIGNATURE_WIDTH;
+  const box = { width, height: 46 } satisfies Style;
+  return Stack(
+    [
+      ...(props.place === undefined ? [] : [Text(props.place, { ...line, margin: [0, 0, 8, 0] })]),
+      props.field === true
+        ? { kind: "anchor", name: props.anchor, field: true, style: box }
+        : { kind: "anchor", name: props.anchor, field: false, style: box },
+      Rect({ background: "muted", height: 0.6, width }),
+      Text(props.name, { fontSize: 9.5, fontWeight: 600, color: "ink", textAlign, width }),
+      ...[props.role, props.document].flatMap((value) =>
+        value === undefined ? [] : [Text(value, { ...line, width })],
+      ),
+    ],
+    { gap: 4, align, keepTogether: true, margin: [24, 0, 0, 0] },
+  );
+};
+
+export const PageCountOptionsSchema = Schema.Struct({
+  style: Schema.optional(StyleSchema),
+  prefix: Schema.optional(Schema.String),
+  separator: Schema.optional(Schema.String),
+  total: Schema.optional(Schema.Boolean),
+});
+export type PageCountOptions = typeof PageCountOptionsSchema.Type;
+
+export const PageCount = ({
+  style = {},
+  prefix = "Página ",
+  separator = " de ",
+  total = true,
+}: PageCountOptions = {}): ComposeNode =>
+  Text(
+    [...(prefix === "" ? [] : [prefix]), PageNumber(), ...(total ? [separator, TotalPages()] : [])],
+    { color: "muted", ...style },
+  );
+
+export const PageFooterOptionsSchema = Schema.Struct({
+  pageCount: Schema.optional(Schema.Union([PageCountOptionsSchema, Schema.Literal(false)])),
+  pageCountWidth: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  style: Schema.optional(StyleSchema),
+});
+export type PageFooterOptions = typeof PageFooterOptionsSchema.Type;
+
+export const PageFooter = (
+  content: ReadonlyArray<ComposeNode> = [],
+  { pageCount = {}, pageCountWidth = 90, style = {} }: PageFooterOptions = {},
+): ComposeNode =>
+  Row(
+    [
+      Stack(content, { basis: 1, grow: 1 }),
+      ...(pageCount === false
+        ? []
+        : [
+            Stack(
+              [
+                PageCount({
+                  ...pageCount,
+                  style: { fontSize: 7.5, textAlign: "right", ...pageCount.style },
+                }),
+              ],
+              { width: pageCountWidth, shrink: 0 },
+            ),
+          ]),
+    ],
+    { gap: 16, align: "end", ...style },
+  );
+
+export const FactSchema = Schema.Struct({
+  label: Schema.String,
+  value: Schema.String,
+  hint: Schema.optional(Schema.String),
+});
+export type Fact = typeof FactSchema.Type;
+
+export const FactsOptionsSchema = Schema.Struct({
+  columns: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 12 }))),
+  layout: Schema.optional(Schema.Literals(["stacked", "inline"])),
+  uppercase: Schema.optional(Schema.Boolean),
+  style: Schema.optional(StyleSchema),
+  itemStyle: Schema.optional(StyleSchema),
+  labelStyle: Schema.optional(TextStyleSchema),
+  valueStyle: Schema.optional(TextStyleSchema),
+  hintStyle: Schema.optional(StyleSchema),
+});
+export type FactsOptions = typeof FactsOptionsSchema.Type;
+
+const factLabel = {
+  fontSize: 7.5,
+  fontWeight: 600,
+  letterSpacing: 0.6,
+  color: "muted",
+} satisfies TextStyle;
+
+export const Facts = (
+  facts: ReadonlyArray<Fact>,
+  {
+    columns = 2,
+    layout = "stacked",
+    uppercase = true,
+    style,
+    itemStyle,
+    labelStyle,
+    valueStyle,
+    hintStyle,
+  }: FactsOptions = {},
+): ComposeNode => {
+  const count = Math.max(1, Math.floor(columns));
+  const label = { ...factLabel, ...labelStyle };
+  const value = { fontSize: 9.5, color: "ink", ...valueStyle } satisfies TextStyle;
+  const hint: Style = { fontSize: 8, color: "muted", lineHeight: 1.35, ...hintStyle };
+  const caption = (fact: Fact) => (uppercase ? fact.label.toLocaleUpperCase("pt-BR") : fact.label);
+  const content = (fact: Fact): ComposeNode[] => [
+    ...(layout === "inline"
+      ? [Text([Span(`${caption(fact)}  `, label), Span(fact.value, value)])]
+      : [Text(caption(fact), label), Text(fact.value, value)]),
+    ...(fact.hint === undefined ? [] : [Text(fact.hint, hint)]),
+  ];
+  const rows = Array.from({ length: Math.ceil(facts.length / count) }, (_, index) =>
+    facts.slice(index * count, index * count + count),
+  );
+  return Stack(
+    rows.map((row) =>
+      Row(
+        Array.from({ length: count }, (_, index) => {
+          const fact = row[index];
+          return Stack(fact === undefined ? [] : content(fact), {
+            basis: 1,
+            grow: 1,
+            padding: [6, 8, 6, index === 0 ? 0 : 8],
+            ...(index === 0 ? {} : { borderLeftWidth: 0.6, borderColor: "line" }),
+            ...itemStyle,
+          });
+        }),
+        { borderBottomWidth: 0.6, borderColor: "line" },
       ),
     ),
+    {
+      borderTopWidth: 0.6,
+      borderColor: "line",
+      margin: [4, 0, 14, 0],
+      keepTogether: true,
+      ...style,
+    },
   );
-  return repeatHeader ? Table([header], body, style) : Table([], [header, ...body], style);
 };
 
 export const Image = (

@@ -15,6 +15,8 @@ import {
 import type { ComposeNode, Inline, ListMarker, Style, TextStyle } from "./compose.js";
 import { ComposeError } from "./composition/config.js";
 import { rasterImage } from "./composition/encode.js";
+import { resolveImageBatch } from "./composition/sources.js";
+import type { ImageBatchResolver } from "./composition/sources.js";
 
 const Attributes = Schema.Record(Schema.String, Schema.Unknown);
 
@@ -54,8 +56,16 @@ export const RichTextOptionsSchema = Schema.Struct({
   images: Schema.optional(Schema.Record(Schema.String, Schema.Uint8Array)),
   hyphens: Schema.optional(Schema.Literals(["auto", "manual"])),
   onInvalidDiagram: Schema.optional(Schema.Literals(["error", "codeBlock"])),
+  plainTextBullets: Schema.optional(Schema.Boolean),
 });
 export type RichTextOptions = typeof RichTextOptionsSchema.Type;
+
+export type RichTextContent = RichTextNode | ReadonlyArray<RichTextNode>;
+
+export const RichTextContent: Schema.Codec<RichTextContent> = Schema.Union([
+  RichTextNode,
+  Schema.Array(RichTextNode),
+]);
 
 const hex = /^#[0-9a-fA-F]{6}$/;
 const alignments: ReadonlyArray<NonNullable<Style["textAlign"]>> = [
@@ -126,11 +136,18 @@ const mentionName = (node: RichTextNode) => {
   return typeof id === "string" && id.trim() !== "" ? id.trim() : undefined;
 };
 
-const inlines = (nodes: ReadonlyArray<RichTextNode>, mono: string): Inline[] => {
-  const out: Inline[] = [];
+type InlineImage = { readonly kind: "inlineImage"; readonly node: RichTextNode };
+type Piece = Inline | InlineImage;
+
+const pieces = (nodes: ReadonlyArray<RichTextNode>, mono: string): Piece[] => {
+  const out: Piece[] = [];
   for (const node of nodes) {
     if (node.type === "hardBreak") {
       out.push(HardBreak());
+      continue;
+    }
+    if (node.type === "image") {
+      out.push({ kind: "inlineImage", node });
       continue;
     }
     const mention = node.type === "mention" ? mentionName(node) : undefined;
@@ -147,8 +164,49 @@ const inlines = (nodes: ReadonlyArray<RichTextNode>, mono: string): Inline[] => 
       );
       continue;
     }
-    if (node.content !== undefined) out.push(...inlines(node.content, mono));
+    if (node.content !== undefined) out.push(...pieces(node.content, mono));
   }
+  return out;
+};
+
+const isInline = (piece: Piece): piece is Inline =>
+  typeof piece === "string" || piece.kind !== "inlineImage";
+
+const inlines = (nodes: ReadonlyArray<RichTextNode>, mono: string): Inline[] =>
+  pieces(nodes, mono).filter(isInline);
+
+const imageBlock = (node: RichTextNode, options: RichTextOptions, spacing: number) => {
+  const source = attribute(node, "src");
+  const bytes = typeof source === "string" ? options.images?.[source] : undefined;
+  return bytes === undefined || !rasterImage(bytes)
+    ? []
+    : [Image(bytes, { maxWidth: "100%", margin: [0, 0, spacing, 0] })];
+};
+
+const flow = (
+  nodes: ReadonlyArray<RichTextNode>,
+  context: Context,
+  spacing: number,
+  text: (runs: Inline[]) => ComposeNode,
+): ComposeNode[] => {
+  const out: ComposeNode[] = [];
+  let pending: Inline[] = [];
+  const flush = () => {
+    if (pending.some((run) => typeof run === "string" || run.kind !== "hardBreak"))
+      out.push(text(pending));
+    pending = [];
+  };
+  for (const piece of pieces(nodes, context.mono)) {
+    if (isInline(piece)) {
+      pending.push(piece);
+      continue;
+    }
+    const image = imageBlock(piece.node, context.options, spacing);
+    if (image.length === 0) continue;
+    flush();
+    out.push(...image);
+  }
+  flush();
   return out;
 };
 
@@ -165,8 +223,69 @@ type Context = {
 
 const headingSizes = [1.6, 1.35, 1.15, 1.05, 1, 1];
 
-const blocks = (nodes: ReadonlyArray<RichTextNode>, context: Context): ComposeNode[] =>
-  nodes.flatMap((node) => block(node, context));
+const BULLET = /^\s*[•●▪◦‣∙·*\-–—]\s+/u;
+
+const lines = (content: ReadonlyArray<RichTextNode>): RichTextNode[][] => {
+  const out: RichTextNode[][] = [[]];
+  const push = (node: RichTextNode) => out[out.length - 1]?.push(node);
+  for (const node of content) {
+    if (node.type === "hardBreak") out.push([]);
+    else if (node.type === "text" && node.text?.includes("\n") === true)
+      node.text.split("\n").forEach((text, index) => {
+        if (index > 0) out.push([]);
+        if (text !== "") push({ ...node, text });
+      });
+    else push(node);
+  }
+  return out.filter((line) =>
+    line.some((node) => node.type !== "text" || node.text?.trim() !== ""),
+  );
+};
+
+const bulletItems = (node: RichTextNode): RichTextNode[][] | undefined => {
+  if (node.type !== "paragraph") return undefined;
+  const found = lines(node.content ?? []);
+  const items: RichTextNode[][] = [];
+  for (const [first, ...rest] of found) {
+    const marker = first?.type === "text" ? BULLET.exec(first.text ?? "") : null;
+    if (first === undefined || marker === null) return undefined;
+    const text = (first.text ?? "").slice(marker[0].length);
+    items.push(text === "" ? rest : [{ ...first, text }, ...rest]);
+  }
+  return items.length === 0 ? undefined : items;
+};
+
+const blocks = (nodes: ReadonlyArray<RichTextNode>, context: Context): ComposeNode[] => {
+  if (context.options.plainTextBullets !== true)
+    return nodes.flatMap((node) => block(node, context));
+  const out: ComposeNode[] = [];
+  let items: RichTextNode[][] = [];
+  const flush = () => {
+    if (items.length > 0)
+      out.push(
+        ...block(
+          {
+            type: "bulletList",
+            content: items.map((content) => ({
+              type: "listItem",
+              content: [{ type: "paragraph", content }],
+            })),
+          },
+          context,
+        ),
+      );
+    items = [];
+  };
+  for (const node of nodes) {
+    const found = bulletItems(node);
+    if (found === undefined) {
+      flush();
+      out.push(...block(node, context));
+    } else items.push(...found);
+  }
+  flush();
+  return out;
+};
 
 const block = (node: RichTextNode, context: Context): ComposeNode[] => {
   const { options, size, mono } = context;
@@ -176,11 +295,8 @@ const block = (node: RichTextNode, context: Context): ComposeNode[] => {
     case "doc":
       return blocks(node.content ?? [], context);
     case "paragraph": {
-      const runs = inlines(node.content ?? [], mono);
       const align = textAlignOf(node) ?? options.textAlign;
-      if (runs.length === 0)
-        return [Text("", { fontSize: size, lineHeight, margin: [0, 0, spacing * 0.5, 0] })];
-      return [
+      const content = flow(node.content ?? [], context, spacing, (runs) =>
         Text(runs, {
           fontSize: size,
           lineHeight,
@@ -192,23 +308,26 @@ const block = (node: RichTextNode, context: Context): ComposeNode[] => {
             ? { textIndent: options.textIndent }
             : {}),
         }),
-      ];
+      );
+      return content.length === 0
+        ? [Text("", { fontSize: size, lineHeight, margin: [0, 0, spacing * 0.5, 0] })]
+        : content;
     }
     case "heading": {
       const level = attribute(node, "level");
       const index = typeof level === "number" && level >= 1 && level <= 6 ? level - 1 : 1;
       const scale = headingSizes[index] ?? 1;
       const align = textAlignOf(node);
-      return [
-        Text(inlines(node.content ?? [], mono), {
-          fontSize: size * scale,
-          fontWeight: 700,
-          lineHeight: 1.25,
-          keepWithNext: true,
-          margin: [index === 0 ? size * 1.2 : size * 0.9, 0, size * 0.45, 0],
-          ...(align === undefined ? {} : { textAlign: align }),
-        }),
-      ];
+      const look: Style = {
+        fontSize: size * scale,
+        fontWeight: 700,
+        lineHeight: 1.25,
+        keepWithNext: true,
+        margin: [index === 0 ? size * 1.2 : size * 0.9, 0, size * 0.45, 0],
+        ...(align === undefined ? {} : { textAlign: align }),
+      };
+      const content = flow(node.content ?? [], context, spacing, (runs) => Text(runs, look));
+      return content.length === 0 ? [Text([], look)] : content;
     }
     case "bulletList":
     case "orderedList":
@@ -276,12 +395,8 @@ const block = (node: RichTextNode, context: Context): ComposeNode[] => {
     }
     case "horizontalRule":
       return [Rule({ margin: [spacing * 0.5, 0, spacing, 0] })];
-    case "image": {
-      const source = attribute(node, "src");
-      const bytes = typeof source === "string" ? options.images?.[source] : undefined;
-      if (bytes === undefined || !rasterImage(bytes)) return [];
-      return [Image(bytes, { maxWidth: "100%", margin: [0, 0, spacing, 0] })];
-    }
+    case "image":
+      return imageBlock(node, options, spacing);
     case "table": {
       const rows = node.content ?? [];
       const header = rows.filter(
@@ -324,7 +439,7 @@ const block = (node: RichTextNode, context: Context): ComposeNode[] => {
     }
     case "text":
     case "hardBreak": {
-      const runs = inlines([node], mono);
+      const runs = inlines([node], context.mono);
       return runs.length === 0 ? [] : [Text(runs, { fontSize: size, lineHeight })];
     }
     default:
@@ -332,11 +447,14 @@ const block = (node: RichTextNode, context: Context): ComposeNode[] => {
   }
 };
 
+const rootOf = (content: RichTextContent): RichTextNode =>
+  "type" in content ? content : { type: "doc", content };
+
 export const richTextNodes = (
-  document: RichTextNode,
+  content: RichTextContent,
   options: RichTextOptions = {},
 ): ComposeNode[] =>
-  block(document, {
+  block(rootOf(content), {
     options,
     size: options.fontSize ?? 10,
     mono: options.monoFamily ?? "Plex Mono",
@@ -344,15 +462,39 @@ export const richTextNodes = (
     indent: true,
   });
 
+const collectImages = (node: RichTextNode, found: Set<string>) => {
+  const source = node.type === "image" ? attribute(node, "src") : undefined;
+  if (typeof source === "string" && source !== "") found.add(source);
+  for (const child of node.content ?? []) collectImages(child, found);
+};
+
+export const richTextImageSources = (content: RichTextContent): ReadonlyArray<string> => {
+  const found = new Set<string>();
+  collectImages(rootOf(content), found);
+  return [...found];
+};
+
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
-export const richText = Effect.fn("richText")(
-  function* (input: unknown, options: unknown = {}) {
-    const document = yield* Schema.decodeUnknownEffect(RichTextNode)(input);
-    const settings = yield* Schema.decodeUnknownEffect(RichTextOptionsSchema)(options);
-    return richTextNodes(document, settings);
-  },
-  Effect.mapError(
-    ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
-  ),
-);
+const invalid = ({ issue }: Schema.SchemaError) =>
+  new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) });
+
+export const richText = Effect.fn("richText")(function* (
+  input: unknown,
+  options: unknown = {},
+  resolveImages?: ImageBatchResolver,
+) {
+  const content = yield* Schema.decodeUnknownEffect(RichTextContent)(input).pipe(
+    Effect.mapError(invalid),
+  );
+  const settings = yield* Schema.decodeUnknownEffect(RichTextOptionsSchema)(options).pipe(
+    Effect.mapError(invalid),
+  );
+  if (resolveImages === undefined) return richTextNodes(content, settings);
+  const images = yield* resolveImageBatch(
+    richTextImageSources(content),
+    settings.images ?? {},
+    resolveImages,
+  );
+  return richTextNodes(content, { ...settings, images });
+});

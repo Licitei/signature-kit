@@ -1,5 +1,5 @@
 import * as P from "./parser-schemas.js";
-import { ZipCreateInputEntry } from "./wasm/zip.js";
+import { ZipCreateEntry } from "./wasm/zip.js";
 import { Brand, CustomImageLetterhead, LetterheadDesign } from "./letterheads.js";
 import { Signatories } from "./signatories.js";
 
@@ -23,7 +23,7 @@ export type {
   ZipEntryMetadata,
 } from "./parser-schemas.js";
 export type { ParsersService } from "./wasm/parsers.js";
-export type { ZipCreateInputEntry } from "./wasm/zip.js";
+export type { ZipCreateEntry, ZipCreateInputEntry } from "./wasm/zip.js";
 export { ParsersError };
 import { Schema, SchemaGetter, Struct } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
@@ -481,7 +481,7 @@ export const ToolsRpcs = RpcGroup.make(
   }),
   Rpc.make("ParserZipCreate", {
     payload: {
-      entries: Schema.Array(ZipCreateInputEntry),
+      entries: Schema.Array(ZipCreateEntry),
       options: Schema.optional(ZipCreateOptionsSchema),
     },
     success: Transferable.Uint8Array,

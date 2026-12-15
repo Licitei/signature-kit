@@ -24,6 +24,8 @@ import {
 import type { ComposeNode, Inline, Style, TextStyle } from "./compose.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
 import { LinkUri } from "./composition/schemas.js";
+import { resolveImageBatch } from "./composition/sources.js";
+import type { ImageBatchResolver } from "./composition/sources.js";
 
 const InlineLeaf = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(["text", "code", "math"]), value: Schema.String }),
@@ -1463,14 +1465,65 @@ const compileBlock = Effect.fnUntraced(function* (
   }
 });
 
+const inlineImages = (nodes: readonly MarkdownInline[], found: Set<string>): void => {
+  for (const node of nodes) {
+    if (node.kind === "image") found.add(node.src);
+    else if ("children" in node) inlineImages(node.children, found);
+  }
+};
+
+const blockImages = (blocks: readonly MarkdownBlock[], found: Set<string>): void => {
+  for (const block of blocks) {
+    switch (block.kind) {
+      case "heading":
+      case "paragraph":
+        inlineImages(block.children, found);
+        break;
+      case "table":
+        for (const cells of [block.header, ...block.rows])
+          for (const cell of cells) inlineImages(cell, found);
+        break;
+      case "blockquote":
+        blockImages(block.children, found);
+        break;
+      case "list":
+        for (const item of block.items) blockImages(item.children, found);
+        break;
+      case "code":
+      case "math":
+      case "diagram":
+      case "thematicBreak":
+        break;
+    }
+  }
+};
+
+export const markdownImageSources = (document: MarkdownDocument): ReadonlyArray<string> => {
+  const found = new Set<string>();
+  blockImages(document.children, found);
+  return [...found];
+};
+
 export const markdownNodes = Effect.fn("markdownNodes")(function* (
   source: string,
   options: MarkdownComposeOptions = {},
+  resolveImages?: ImageBatchResolver,
 ) {
   const document = parseMarkdown(source);
+  const settings =
+    resolveImages === undefined
+      ? options
+      : {
+          ...options,
+          images: yield* resolveImageBatch(
+            markdownImageSources(document),
+            options.images ?? {},
+            resolveImages,
+          ),
+        };
   const nodes: ReadonlyArray<ComposeNode> = yield* compileBlocks(
     document.children,
-    { options, images: new Map(), headings: new Map() },
+    { options: settings, images: new Map(), headings: new Map() },
     10,
   );
   return nodes;
