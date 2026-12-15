@@ -1,5 +1,10 @@
 import { Schema, Struct } from "effect";
-import { CertificateError, CertificateErrorCodeSchema } from "./certificates/config.js";
+import {
+  CertificateError,
+  CertificateErrorCodeSchema,
+  certificateErrorMessages,
+} from "./certificates/config.js";
+import { CmsErrorCodeSchema, cmsErrorMessages } from "./cms/config.js";
 import { ComposeError, ComposeErrorCode, composeErrorMessages } from "./composition/config.js";
 import { LocalErrorCode, localErrorMessages } from "./contracts/signing.js";
 import { EvidenceFetchCode, evidenceFetchErrorMessages } from "./validation/config.js";
@@ -106,6 +111,7 @@ export type PdfErrorCode = typeof PdfErrorCode.Type;
 
 export const SigningErrorCode = Schema.Literals([
   ...SigningLocalCode.literals,
+  ...CmsErrorCodeSchema.literals,
   ...ValidationErrorCode.literals,
 ]);
 export type SigningErrorCode = typeof SigningErrorCode.Type;
@@ -125,14 +131,6 @@ const pickLocal = <const Codes extends ReadonlyArray<LocalErrorCode>>(
   codes: Codes,
 ) => Struct.pick(localErrorMessages[locale], codes);
 
-const certificateMessages = (locale: SignatureKitErrorLocale) => ({
-  "certificates.X509_PARSE_FAILED":
-    locale === "pt-BR"
-      ? "Não foi possível ler o certificado X.509."
-      : "The X.509 certificate could not be read.",
-  ...pickLocal(locale, CertificateLocalCode.literals),
-});
-
 type FamilyMessages = {
   readonly CertificateError: Record<CertificateErrorFamilyCode, string>;
   readonly PdfError: Record<PdfErrorCode, string>;
@@ -143,10 +141,14 @@ type FamilyMessages = {
 };
 
 const familyMessages = (locale: SignatureKitErrorLocale): FamilyMessages => ({
-  CertificateError: certificateMessages(locale),
+  CertificateError: {
+    ...certificateErrorMessages[locale],
+    ...pickLocal(locale, CertificateLocalCode.literals),
+  },
   PdfError: { ...pdfCoreErrorMessages[locale], ...pickLocal(locale, PdfLocalCode.literals) },
   SigningError: {
     ...pickLocal(locale, SigningLocalCode.literals),
+    ...cmsErrorMessages[locale],
     ...validationErrorMessages[locale],
   },
   ComposeError: composeErrorMessages[locale],
@@ -181,6 +183,7 @@ export const PdfErrorFamily = Schema.Union([
 ]);
 export const SigningErrorFamily = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("SigningError"), code: SigningErrorCode }),
+  Schema.Struct({ _tag: Schema.Literal("CmsError"), code: CmsErrorCodeSchema }),
   Schema.Struct({ _tag: Schema.Literal("ValidationError"), code: ValidationErrorCode }),
   localMember(SigningLocalCode),
 ]);

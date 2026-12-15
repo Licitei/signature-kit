@@ -396,7 +396,11 @@ const encodeWorkbook = (input: typeof XlsxWriteWorkbook.Type) => {
 };
 const binaryRequest = (payload: Uint8Array) => ({
   totalLength: payload.byteLength,
-  write: (target: Uint8Array) => target.set(payload),
+  write: (target: Uint8Array) => {
+    if (payload.byteLength !== target.byteLength) return false;
+    target.set(payload);
+    return true;
+  },
 });
 const copyOutput = (payload: Uint8Array<ArrayBuffer>) => Effect.succeed(payload.slice());
 
@@ -435,8 +439,10 @@ const documentRequest = (
           zip,
         );
       options.forEach((value, index) => view.setUint32(4 * index, value ?? maxUint32, true));
+      if (offset + 4 + bytes.byteLength !== target.byteLength) return false;
       view.setUint32(offset, bytes.byteLength, true);
       target.set(bytes, offset + 4);
+      return true;
     },
   };
 };
@@ -472,22 +478,28 @@ const execute = <A>(
     Effect.acquireUseRelease(
       Effect.try({ try: () => core.sk_alloc(length) >>> 0, catch: invalidResult }),
       (pointer) =>
-        Effect.try({
-          try: () => {
-            if (pointer === 0) return undefined;
-            request.write(new Uint8Array(core.memory.buffer, pointer, length));
-            const result = core.parsers_run(operation, pointer, length) >>> 0;
-            if (result === 0) return undefined;
-            const header = new DataView(core.memory.buffer, result, HEADER_LEN);
-            const total = header.getUint32(0, true);
-            return {
-              result,
-              total,
-              status: header.getUint32(4, true),
-              bytes: new Uint8Array(core.memory.buffer, result + HEADER_LEN, total - HEADER_LEN),
-            };
-          },
-          catch: invalidResult,
+        Effect.gen(function* () {
+          if (pointer === 0) return undefined;
+          const complete = yield* Effect.try({
+            try: () => request.write(new Uint8Array(core.memory.buffer, pointer, length)),
+            catch: invalidOptions,
+          });
+          if (!complete) return yield* invalidOptions();
+          return yield* Effect.try({
+            try: () => {
+              const result = core.parsers_run(operation, pointer, length) >>> 0;
+              if (result === 0) return undefined;
+              const header = new DataView(core.memory.buffer, result, HEADER_LEN);
+              const total = header.getUint32(0, true);
+              return {
+                result,
+                total,
+                status: header.getUint32(4, true),
+                bytes: new Uint8Array(core.memory.buffer, result + HEADER_LEN, total - HEADER_LEN),
+              };
+            },
+            catch: invalidResult,
+          });
         }),
       (pointer) =>
         Effect.sync(() => {
@@ -619,7 +631,7 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
             totalLength: prefix.byteLength + archive.totalLength,
             write: (target) => {
               target.set(prefix);
-              archive.write(target.subarray(prefix.byteLength));
+              return archive.write(target.subarray(prefix.byteLength));
             },
           },
           copyOutput,

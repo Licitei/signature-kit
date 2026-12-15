@@ -19,7 +19,6 @@
     "test": "bun run test:rust && bun run test:unit",
     "test:unit": "vitest run --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*' --exclude '**/*.performance.test.*'",
     "test:formal": "bun run test:formal:rust",
-    "test:formal:ts": "vitest run packages/engine/__tests__/pdf/appearance-frame.test.ts",
     "test:formal:rust": "sh tooling/formal/kani.sh",
     "test:integration:docs": "vitest run --dir apps/docs .integration.test.",
     "test:integration:browser": "bun run test:integration:browser:packages && bun run test:integration:browser:docs",

@@ -19,6 +19,8 @@ import {
   SigningErrorCode,
   SigningErrorFamily,
 } from "../dist/errors.js";
+import { certificateErrorMessages } from "../dist/certificates/config.js";
+import { CmsError, CmsErrorCodeSchema, cmsErrorMessages } from "../dist/cms/config.js";
 import { ComposeErrorCode, composeErrorMessages } from "../dist/composition/config.js";
 import { LocalError, LocalErrorCode, localErrorMessages } from "../dist/rpc-signing.js";
 import {
@@ -73,6 +75,10 @@ describe("SignatureKit error families", () => {
           error: new ParsersError({ code }),
           message: parsersErrorMessages[locale][code],
         })),
+        ...CmsErrorCodeSchema.literals.map((code) => ({
+          error: new CmsError({ code, reason: "detail" }),
+          message: cmsErrorMessages[locale][code],
+        })),
         ...ValidationErrorCode.literals.map((code) => ({
           error: new ValidationError({ code }),
           message: validationErrorMessages[locale][code],
@@ -93,6 +99,10 @@ describe("SignatureKit error families", () => {
       }
       const certificate = new CertificateError({ code: "certificates.X509_PARSE_FAILED" });
       expect(familyCount(certificate)).toBe(1);
+      expect(certificate.message).toBe(certificateErrorMessages["en-US"][certificate.code]);
+      expect(formatSignatureKitError(certificate, locale)).toBe(
+        certificateErrorMessages[locale][certificate.code],
+      );
       expect(formatSignatureKitError(certificate, locale)).toBe(
         signatureKitErrorMessages[locale].CertificateError["certificates.X509_PARSE_FAILED"],
       );

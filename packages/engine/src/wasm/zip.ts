@@ -8,6 +8,7 @@ import {
 import type { ZipLimits, ZipCreateOptions, ZipCompressionMode } from "./config.js";
 import { ZipCreateDataEntry } from "../contracts/zip.js";
 import type { ZipCreateEntry, ZipCreateInputEntry } from "../contracts/zip.js";
+import { byteParts } from "./input.js";
 import { writeU64 } from "./integers.js";
 import { PayloadReader } from "./signing-payload.js";
 
@@ -52,16 +53,14 @@ export const zipCreateRequest = (
 ) => {
   const prepared = entries.map((entry) => {
     const nameBytes = utf8Encoder.encode(entry.name);
-    const dataLength = entry.parts.reduce((sum, part) => sum + part.byteLength, 0);
     return {
       nameBytes,
-      dataLength,
-      parts: entry.parts,
+      data: byteParts(entry.parts),
       compression: entry.compression === undefined ? 3 : ZIP_COMPRESSION_MODES[entry.compression],
     };
   });
   const totalLength = prepared.reduce(
-    (sum, item) => sum + 12 + item.nameBytes.byteLength + item.dataLength,
+    (sum, item) => sum + 12 + item.nameBytes.byteLength + item.data.totalLength,
     28,
   );
 
@@ -86,13 +85,13 @@ export const zipCreateRequest = (
         offset += 4;
         memoryBytes.set(item.nameBytes, offset);
         offset += item.nameBytes.byteLength;
-        view.setUint32(offset, item.dataLength, true);
+        view.setUint32(offset, item.data.totalLength, true);
         offset += 4;
-        for (const part of item.parts) {
-          memoryBytes.set(part, offset);
-          offset += part.byteLength;
-        }
+        const end = offset + item.data.totalLength;
+        if (!item.data.write(memoryBytes.subarray(offset, end))) return false;
+        offset = end;
       }
+      return offset === memoryBytes.byteLength;
     },
   };
 };
@@ -129,8 +128,11 @@ export const zipExtractRequest = (zip: Uint8Array, limits: ZipLimits) => ({
     view.setUint32(0, ZIP_EXTRACT_MAGIC, true);
     view.setUint32(4, ZIP_EXTRACT_VERSION, true);
     writeZipLimits(new DataView(memoryBytes.buffer, memoryBytes.byteOffset + 8, 44), limits);
+    const end = ZIP_EXTRACT_HEADER_BYTES + zip.byteLength;
+    if (end !== memoryBytes.byteLength) return false;
     view.setUint32(52, zip.byteLength, true);
     memoryBytes.set(zip, ZIP_EXTRACT_HEADER_BYTES);
+    return true;
   },
 });
 

@@ -51,7 +51,7 @@ makes no claim about caption recognition or exclusion. The Rust property test
 
 ## TypeScript conformance
 
-`bun run test:formal:ts` runs the same `appearance-frame.test.ts` as the unit suite.
+The unit suite runs `appearance-frame.test.ts`.
 It checks the affine basis and the exact mapping from the appearance bounding box
 to the widget rectangle over eight rotations and four rectangle orientations.
 It reads the actual widgets and form streams from Rust for existing fields and

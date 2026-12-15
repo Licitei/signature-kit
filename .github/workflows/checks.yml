@@ -51,7 +51,6 @@ jobs:
       kani_crates: ${{ steps.filter.outputs.kani_crates }}
       packages: ${{ steps.filter.outputs.packages }}
       docs: ${{ steps.filter.outputs.docs }}
-      formal: ${{ steps.filter.outputs.formal }}
       performance: ${{ steps.filter.outputs.performance }}
     steps:
       - name: Detect changed paths
@@ -75,7 +74,6 @@ jobs:
           kani_crates=""
           packages=true
           docs=true
-          formal=true
           performance=false
 
           if [[ "$INPUT_PERFORMANCE" == "true" ]]; then
@@ -109,7 +107,6 @@ jobs:
               rust=false
               packages=false
               docs=false
-              formal=false
               performance=false
               unit=false
               static=false
@@ -127,19 +124,15 @@ jobs:
                 docs=true
               fi
 
-              if grep -qE '^(crates/|packages/engine/|tooling/formal/|tooling/vitest/formal\.config\.ts$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files"; then
-                formal=true
-              fi
-
-              if [[ "$packages" == "true" || "$docs" == "true" || "$formal" == "true" ]] || grep -qE '^(tooling/(formal|static-checks|oxc|typescript|vitest|testing)/|scripts/|\.github/workflows/release\.yml$|konsistent\.json$)' <<<"$files"; then
+              if [[ "$packages" == "true" || "$docs" == "true" ]] || grep -qE '^(tooling/(static-checks|oxc|typescript|vitest|testing)/|scripts/|\.github/workflows/release\.yml$|konsistent\.json$)' <<<"$files"; then
                 unit=true
               fi
 
-              if [[ "$unit" == "true" || "$formal" == "true" || "$rust" == "true" ]] || grep -qE '^(\.github/|tooling/.*\.(ts|tsx|mts|cts|js|mjs|cjs|json|yml|yaml)$|scripts/|konsistent\.json$|tsconfig(\.test)?\.json$|vitest\.config\.ts$)' <<<"$files"; then
+              if [[ "$unit" == "true" || "$rust" == "true" ]] || grep -qE '^(\.github/|tooling/.*\.(ts|tsx|mts|cts|js|mjs|cjs|json|yml|yaml)$|scripts/|konsistent\.json$|tsconfig(\.test)?\.json$|vitest\.config\.ts$)' <<<"$files"; then
                 static=true
               fi
 
-              if [[ "$static" == "true" || "$unit" == "true" || "$packages" == "true" || "$docs" == "true" || "$formal" == "true" ]]; then
+              if [[ "$static" == "true" || "$unit" == "true" || "$packages" == "true" || "$docs" == "true" ]]; then
                 build=true
               fi
             fi
@@ -167,7 +160,6 @@ jobs:
             echo "kani_crates=$kani_crates"
             echo "packages=$packages"
             echo "docs=$docs"
-            echo "formal=$formal"
             echo "performance=$performance"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -267,10 +259,6 @@ jobs:
 
       - name: Run non-browser tests
         run: bun run test:unit
-
-      - name: Run formal suite (TypeScript/Effect)
-        if: needs.changes.outputs.formal == 'true'
-        run: bun run test:formal:ts
 
   performance:
     name: Performance

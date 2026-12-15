@@ -83,7 +83,9 @@ export const sha2Plan = Effect.fnUntraced(function* (
     }
   }
   const tail = prefix % block;
-  const deltaBytes = before.byteLength + (after?.byteLength ?? 0);
+  const beforeLength = before.byteLength;
+  const afterLength = after?.byteLength;
+  const deltaBytes = beforeLength + (afterLength ?? 0);
   const total = prefix + deltaBytes;
   if (!Number.isSafeInteger(total)) {
     return yield* new PdfCoreError({
@@ -101,14 +103,16 @@ export const sha2Plan = Effect.fnUntraced(function* (
     compressed,
     allocationBytes: stateBytes + Math.max(contents, compressed),
     write: (buffer: Uint8Array) => {
+      if (before.byteLength !== beforeLength || after?.byteLength !== afterLength) return false;
       if (checkpoint === undefined) {
         const state = new DataView(buffer.buffer, buffer.byteOffset, stateBytes);
         for (const [index, value] of initial.entries()) state.setUint32(index * 4, value);
       } else {
+        if (checkpoint.byteLength !== checkpointHeader + tail) return false;
         buffer.set(checkpoint.subarray(headerBytes));
       }
       buffer.set(before, stateBytes + tail);
-      if (after !== undefined) buffer.set(after, stateBytes + tail + before.byteLength);
+      if (after !== undefined) buffer.set(after, stateBytes + tail + beforeLength);
       if (finalize) {
         const end = stateBytes + contents;
         buffer.fill(0, end);
@@ -118,6 +122,7 @@ export const sha2Plan = Effect.fnUntraced(function* (
           BigInt(total) * 8n,
         );
       }
+      return true;
     },
     read: (buffer: Uint8Array) => {
       if (finalize) return buffer.slice(0, digest);

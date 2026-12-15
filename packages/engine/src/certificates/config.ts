@@ -19,6 +19,15 @@ export const CertificateOperationValue = {
   schemaDecode: "schema.decode",
 } satisfies Record<string, CertificateOperation>;
 
+export const certificateErrorMessages = {
+  "en-US": {
+    "certificates.X509_PARSE_FAILED": "The X.509 certificate could not be read.",
+  },
+  "pt-BR": {
+    "certificates.X509_PARSE_FAILED": "Não foi possível ler o certificado X.509.",
+  },
+} satisfies Record<"en-US" | "pt-BR", Record<CertificateErrorCode, string>>;
+
 export class CertificateError extends Schema.TaggedError<
   CertificateError,
   { readonly brand: unique symbol }
@@ -31,6 +40,6 @@ export class CertificateError extends Schema.TaggedError<
   asn1Code: Schema.optional(Asn1ErrorCodeSchema),
 }) {
   get message(): string {
-    return this.reason ?? "X.509 parsing failed.";
+    return this.reason ?? certificateErrorMessages["en-US"][this.code];
   }
 }

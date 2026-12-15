@@ -23,6 +23,7 @@ import { isBrowserMainThread } from "../main-thread.js";
 import { wasmInstanceRef, withWasmInstance } from "./instance.js";
 
 const HEADER_LEN = 8;
+const MAX_INPUT = 64 * 1024 * 1024;
 const STATUS_OK = 0;
 const STATUS_FAILED = 1;
 
@@ -82,14 +83,14 @@ const fieldLength = (field: Field): number =>
     Match.exhaustive,
   );
 
-const encodeRequest = (fields: ReadonlyArray<Field>): Uint8Array => {
-  const request = new Uint8Array(fields.reduce((total, field) => total + fieldLength(field), 0));
-  const view = new DataView(request.buffer);
+const writeRequest = (fields: ReadonlyArray<Field>, request: Uint8Array) => {
+  const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
   let offset = 0;
   const put = (value: Uint8Array) => {
-    view.setUint32(offset, value.byteLength, true);
+    const length = value.byteLength;
+    view.setUint32(offset, length, true);
     request.set(value, offset + 4);
-    offset += 4 + value.byteLength;
+    offset += 4 + length;
   };
   for (const field of fields) {
     if (field.kind === "bytes") put(field.value);
@@ -105,7 +106,7 @@ const encodeRequest = (fields: ReadonlyArray<Field>): Uint8Array => {
       for (const entry of field.value) put(entry);
     }
   }
-  return request;
+  return offset === request.byteLength;
 };
 
 const reader = (payload: Uint8Array) => {
@@ -191,16 +192,44 @@ const instantiate = (module: WebAssembly.Module) =>
     ),
   );
 
-const run = (exports: CodecsExports, entry: CodecEntry, request: Uint8Array, secret: boolean) =>
-  Effect.suspend(() => {
-    const release = secret ? exports.codecs_wipe : exports.sk_free;
-    const input = exports.sk_alloc(request.byteLength) >>> 0;
-    if (input === 0) return Effect.die("The codecs module could not allocate the request.");
-    new Uint8Array(exports.memory.buffer, input, request.byteLength).set(request);
-    if (secret) request.fill(0);
-    const result = exports[entry](input, request.byteLength) >>> 0;
-    release(input, request.byteLength);
-    if (result === 0) return Effect.die("The codecs module returned no result.");
+const run = Effect.fnUntraced(function* (
+  exports: CodecsExports,
+  entry: CodecEntry,
+  fields: ReadonlyArray<Field>,
+  secret: boolean,
+) {
+  const length = fields.reduce((total, field) => total + fieldLength(field), 0);
+  if (length > MAX_INPUT) {
+    return yield* new PdfCoreError({
+      code: PdfCoreErrorCodeValue.limitExceeded,
+      reason: "The encoded codecs request exceeds 64 MiB.",
+    });
+  }
+  const release = secret ? exports.codecs_wipe : exports.sk_free;
+  const input = exports.sk_alloc(length) >>> 0;
+  if (input === 0) {
+    return yield* new PdfCoreError({
+      code: PdfCoreErrorCodeValue.limitExceeded,
+      reason: "The codecs module could not allocate the request.",
+    });
+  }
+  const changed = () =>
+    new PdfCoreError({
+      code: PdfCoreErrorCodeValue.invalidOptions,
+      reason: "The codecs input changed during serialization.",
+    });
+  return yield* Effect.gen(function* () {
+    const complete = yield* Effect.try({
+      try: () => writeRequest(fields, new Uint8Array(exports.memory.buffer, input, length)),
+      catch: changed,
+    });
+    if (!complete) return yield* changed();
+    const result = exports[entry](input, length) >>> 0;
+    if (result === 0)
+      return yield* new PdfCoreError({
+        code: PdfCoreErrorCodeValue.limitExceeded,
+        reason: "The codecs module returned no result.",
+      });
     const header = new DataView(exports.memory.buffer, result, HEADER_LEN);
     const total = header.getUint32(0, true);
     const status = header.getUint32(4, true);
@@ -210,8 +239,9 @@ const run = (exports: CodecsExports, entry: CodecEntry, request: Uint8Array, sec
       total - HEADER_LEN,
     ).slice();
     release(result, total);
-    return Effect.succeed({ status, payload });
-  });
+    return { status, payload };
+  }).pipe(Effect.ensuring(Effect.sync(() => release(input, length))));
+});
 
 const hashCode = (hash: HashAlgorithm): number =>
   Match.value(hash).pipe(
@@ -673,15 +703,20 @@ const call = <A, E>(
   decode: (read: Reader) => Effect.Effect<A>,
   fail: (failure: CodecFailure) => Effect.Effect<never, E>,
   secret = false,
-): Effect.Effect<A, E> =>
-  Effect.gen(function* () {
-    const { status, payload } = yield* run(exports, entry, encodeRequest(fields), secret);
-    if (status === STATUS_FAILED) return yield* fail(yield* decodeFailure(payload));
-    if (status !== STATUS_OK) return yield* Effect.die("Unknown codecs result status.");
-    return yield* decode(reader(payload)).pipe(
-      Effect.ensuring(Effect.sync(() => (secret ? payload.fill(0) : undefined))),
-    );
-  });
+): Effect.Effect<A, E | PdfCoreError> =>
+  Effect.acquireUseRelease(
+    run(exports, entry, fields, secret),
+    ({ status, payload }) =>
+      Effect.gen(function* () {
+        if (status === STATUS_FAILED) return yield* fail(yield* decodeFailure(payload));
+        if (status !== STATUS_OK) return yield* Effect.die("Unknown codecs result status.");
+        return yield* decode(reader(payload));
+      }),
+    ({ payload }) =>
+      Effect.sync(() => {
+        if (secret) payload.fill(0);
+      }),
+  );
 
 const pkcs12Open = (exports: CodecsExports, pfx: Uint8Array, phrase: Uint8Array) =>
   call(

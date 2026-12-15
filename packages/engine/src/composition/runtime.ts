@@ -159,13 +159,15 @@ const run = Effect.fnUntraced(function* (
   assetHashes: WeakMap<Uint8Array, AssetHashEntry>,
   digest: Digest.Digest["Service"],
 ) {
-  if (assets.some((asset) => asset.length === 0 || asset.length > assetLimit)) {
+  const requestLength = request.byteLength;
+  const inputs = assets.map((bytes) => ({ bytes, size: bytes.byteLength }));
+  if (inputs.some(({ size }) => size === 0 || size > assetLimit)) {
     return yield* new ComposeError({
       code: "composeFailed",
       reason: "Compose asset must contain between 1 byte and 64 MiB",
     });
   }
-  const requestSize = assets.reduce((size, asset) => size + asset.length, request.length);
+  const requestSize = inputs.reduce((total, asset) => total + asset.size, requestLength);
   if (requestSize > requestLimit) {
     return yield* new ComposeError({
       code: "invalidDocument",
@@ -173,9 +175,19 @@ const run = Effect.fnUntraced(function* (
     });
   }
   const entries = yield* Effect.forEach(
-    assets,
-    (bytes): Effect.Effect<{ key: Uint8Array | string; bytes: Uint8Array }, ComposeError> => {
-      if (defaultBytes.has(bytes)) return Effect.succeed({ key: bytes, bytes });
+    inputs,
+    ({
+      bytes,
+      size,
+    }): Effect.Effect<
+      { key: Uint8Array | string; bytes: Uint8Array; size: number },
+      ComposeError
+    > => {
+      if (bytes.byteLength !== size)
+        return Effect.fail(
+          new ComposeError({ code: "invalidDocument", reason: "Compose asset size changed" }),
+        );
+      if (defaultBytes.has(bytes)) return Effect.succeed({ key: bytes, bytes, size });
       const [lo, hi] = assetFingerprint(bytes);
       const cached = assetHashes.get(bytes);
       if (
@@ -184,13 +196,13 @@ const run = Effect.fnUntraced(function* (
         cached.lo === lo &&
         cached.hi === hi
       ) {
-        return Effect.succeed({ key: cached.key, bytes });
+        return Effect.succeed({ key: cached.key, bytes, size });
       }
       return digest.digest(Digest.sha256, bytes).pipe(
         Effect.map((hash) => {
           const key = Base64.encode(hash);
-          assetHashes.set(bytes, { key, length: bytes.byteLength, lo, hi });
-          return { key, bytes };
+          assetHashes.set(bytes, { key, length: size, lo, hi });
+          return { key, bytes, size };
         }),
         Effect.mapError(
           () => new ComposeError({ code: "wasmFailed", reason: "Compose asset hashing failed" }),
@@ -198,7 +210,7 @@ const run = Effect.fnUntraced(function* (
       );
     },
   );
-  const required = new Map(entries.map(({ key, bytes }) => [key, bytes.length]));
+  const required = new Map(entries.map(({ key, size }) => [key, size]));
   const {
     memory,
     sk_alloc,
@@ -237,7 +249,7 @@ const run = Effect.fnUntraced(function* (
     engine.resident -= asset.size;
   }
   const ids = [];
-  for (const { key, bytes } of entries) {
+  for (const { key, bytes, size } of entries) {
     const prior = engine.registry.get(key);
     if (prior !== undefined) {
       engine.registry.delete(key);
@@ -246,15 +258,16 @@ const run = Effect.fnUntraced(function* (
       continue;
     }
     const id = yield* Effect.acquireUseRelease(
-      allocate(bytes.length, "Compose asset allocation failed"),
+      allocate(size, "Compose asset allocation failed"),
       (pointer) =>
         Effect.try({
           try: () => {
-            new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
-            const registered = pdf_compose_register_asset(pointer, bytes.length) >>> 0;
+            if (bytes.byteLength !== size) return 0;
+            new Uint8Array(memory.buffer, pointer, size).set(bytes);
+            const registered = pdf_compose_register_asset(pointer, size) >>> 0;
             if (registered !== 0) {
-              engine.registry.set(key, { id: registered, size: bytes.length });
-              engine.resident += bytes.length;
+              engine.registry.set(key, { id: registered, size });
+              engine.resident += size;
             }
             return registered;
           },
@@ -264,7 +277,7 @@ const run = Effect.fnUntraced(function* (
               reason: "Compose asset registration trapped",
             }),
         }),
-      (pointer) => Effect.sync(() => sk_free(pointer, bytes.length)),
+      (pointer) => Effect.sync(() => sk_free(pointer, size)),
     );
     if (id === 0) {
       return yield* new ComposeError({
@@ -275,14 +288,19 @@ const run = Effect.fnUntraced(function* (
     ids.push(id);
   }
   const input = yield* Effect.acquireRelease(
-    allocate(request.length, "Compose allocation failed"),
-    (pointer) => Effect.sync(() => sk_free(pointer, request.length)),
+    allocate(requestLength, "Compose allocation failed"),
+    (pointer) => Effect.sync(() => sk_free(pointer, requestLength)),
   );
-  new Uint8Array(memory.buffer, input, request.length).set(request);
-  const view = new DataView(memory.buffer, input, request.length);
+  if (request.byteLength !== requestLength)
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: "Compose request size changed",
+    });
+  new Uint8Array(memory.buffer, input, requestLength).set(request);
+  const view = new DataView(memory.buffer, input, requestLength);
   for (const [index, id] of ids.entries()) view.setUint32(assetIdOffset + index * 4, id, true);
   const result = yield* Effect.try({
-    try: () => pdf_compose_run(input, request.length) >>> 0,
+    try: () => pdf_compose_run(input, requestLength) >>> 0,
     catch: () => new ComposeError({ code: "wasmFailed", reason: "Compose execution trapped" }),
   });
   if (result === 0)
