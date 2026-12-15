@@ -43,11 +43,43 @@ Crie um runtime por aplicação e reutilize as camadas entre chamadas. O bloco a
 
 ```ts
 import { Effect, ManagedRuntime } from "effect"
-import { PdfCore } from "@signature-kit/engine/wasm/pdf-core"
-import { nodePdfCoreLayer } from "@signature-kit/engine/node"
+import { nodePdfCoreLayer, PdfCore } from "@signature-kit/engine/node"
 
 await using runtime = ManagedRuntime.make(nodePdfCoreLayer)
 const core = await runtime.runPromise(Effect.service(PdfCore))
 const { pages } = await runtime.runPromise(core.document(pdf))
 const pieces = await runtime.runPromise(core.split(pdf, { kind: "everyPages", pages: 10 }))
 ```
+
+## Compor camadas no Node [#node-layers]
+
+`@signature-kit/engine/node` expõe só camadas. Não há fábrica que devolva uma Promise: a aplicação junta as camadas `node*Layer` de que precisa e cria um único `ManagedRuntime`. `nodePdfEngineLayer`, `nodePdfSigningLayer` e `nodeValidationLayer` usam a mesma camada de runtime. Por isso a combinação tem um só `Documents`, um só registro de sessões A1 e um só `LocalRuntime`, e um handle aberto vale para assinar e para validar. O sistema de arquivos vem de `@effect/platform-node`, que você instala junto com o pacote. As camadas já trazem os serviços `Digest`, `Signature` e `SecureRandom` de `webCryptoLayer`, que o Effect não fornece por padrão. O `ManagedRuntime` monta a camada uma vez só: se a montagem falha, por exemplo por falta de um arquivo WebAssembly, todas as chamadas seguintes devolvem a mesma falha até você descartar o runtime e criar outro.
+
+```ts
+import { Effect, Layer, ManagedRuntime, Redacted } from "effect"
+import { DocumentValidation } from "@signature-kit/engine/document-validation"
+import { Documents } from "@signature-kit/engine/engine"
+import { nodePdfSigningLayer, nodeValidationLayer } from "@signature-kit/engine/node"
+import { withA1 } from "@signature-kit/engine/pdf-signatures"
+
+await using runtime = ManagedRuntime.make(
+  Layer.merge(nodePdfSigningLayer(), nodeValidationLayer()),
+)
+const report = await runtime.runPromise(
+  Effect.scoped(
+    Effect.gen(function* () {
+      const documents = yield* Documents
+      const signed = yield* withA1(
+        { pfx: Redacted.make(pfx), password: Redacted.make(password) },
+        (signer) => signer.signPdf({ pdf, signatoryId: "owner", stamp: "classic" }),
+      )
+      const revision = yield* Effect.acquireRelease(documents.open(signed.pdf), ({ handle }) =>
+        documents.release(handle).pipe(Effect.orDie),
+      )
+      return yield* (yield* DocumentValidation).validate(revision, { mode: "offline" })
+    }),
+  ),
+)
+```
+
+Para ler um PDF do disco por partes, `pdfCoreFileSource(path)` abre o arquivo no escopo atual e fecha quando o escopo termina. `nodePdfCoreLayer` já fornece o sistema de arquivos do Node.

@@ -18,7 +18,10 @@ const Manifest = Schema.Struct({
   peerDependencies: Schema.Struct({ effect: Schema.String }),
 });
 const RootManifest = Schema.Struct({
-  devDependencies: Schema.Struct({ effect: Schema.String }),
+  devDependencies: Schema.Struct({
+    effect: Schema.String,
+    "@effect/platform-node": Schema.String,
+  }),
 });
 
 const run = (command: string, args: ReadonlyArray<string>, cwd: string) =>
@@ -74,6 +77,8 @@ import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
 import { openA1RawSigner } from "@signature-kit/engine/a1-raw";
 import { Parsers, parsersBytesLayer } from "@signature-kit/engine/parsers";
 import { pdfCoreLayer } from "@signature-kit/engine/wasm/pdf-core";
+import { pdfCoreBackendLayer } from "@signature-kit/engine/wasm/pdf-signing-core";
+import { nodeComposeLayer } from "@signature-kit/engine/node";
 
 const wasm = new URL(import.meta.resolve("@signature-kit/engine/signature-kit.wasm"));
 const compile = async (url) => WebAssembly.compile(await readFile(url));
@@ -94,8 +99,9 @@ const runtime = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(localRuntimeLayer()),
   Layer.provide([
     webCryptoLayer,
-    pdfCoreLayer(await compile(wasm)),
+    pdfCoreBackendLayer.pipe(Layer.provideMerge(pdfCoreLayer(await compile(wasm)))),
     codecs,
+    nodeComposeLayer,
   ]),
 );
 const pfx = await readFile(${JSON.stringify(join(root, "tooling/testing/fixtures/local/ecpf.p12"))});
@@ -147,7 +153,7 @@ import { readA1Certificate, openA1RawSigner } from "@signature-kit/engine/a1-raw
 import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
 import { markdownNodes, markdownToPdf } from "@signature-kit/engine/markdown";
 import { renderView } from "@signature-kit/engine/pdf-ui";
-import { extractText } from "@signature-kit/engine/extract-text";
+import { extractTextWithPdf } from "@signature-kit/engine/extract-text";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { eventsLayer, toByteBucket } from "@signature-kit/engine/events";
 const events = [];
@@ -157,7 +163,7 @@ await using runtime = ManagedRuntime.make(
 const pdfHeader = (bytes) => new TextDecoder().decode(bytes.subarray(0, 5));
 const markdown = await runtime.runPromise(markdownToPdf(${JSON.stringify("# Edital\n\nDesconto de R$-100,00 até R$-200,00.")}));
 assert.equal(pdfHeader(markdown), "%PDF-");
-assert.match((await runtime.runPromise(extractText(markdown))).text, /R\\$-200,00/);
+assert.match((await runtime.runPromise(extractTextWithPdf(markdown))).text, /R\\$-200,00/);
 assert.equal(pdfHeader(await runtime.runPromise(composeDocument(Document(Page([Text("Proposta")]))))), "%PDF-");
 assert.equal((await runtime.runPromise(renderView((h) => h.document(h.page(h.text("Ata")))))).pages.length, 1);
 assert.equal((await runtime.runPromise(markdownNodes("Texto"))).length, 1);
@@ -183,7 +189,7 @@ assert.equal(pdfHeader(await runtime.runPromise(root.composeDocument(root.Docume
 assert.ok(root.LocalRpcs.requests.has("PdfComposeDocument") && root.ToolsRpcs.requests.has("ParserParseCsv"));
 assert.ok(root.LETTERHEAD_CATALOG.length > 0 && root.STAMP_CATALOG.length > 0);
 const cosigned = await readFile(${JSON.stringify(join(root, "tooling/testing/fixtures/cosign/cosigned.pdf"))});
-await using validation = ManagedRuntime.make(nodeValidationLayer({ network: false }));
+await using validation = ManagedRuntime.make(nodeValidationLayer());
 const report = await validation.runPromise(validateDocument(cosigned, { mode: "offline" }));
 assert.deepEqual(report.signatures.map(({ integrity }) => integrity.status), ["intact", "intact"]);
 console.log("ran managed Effect services");
@@ -199,6 +205,20 @@ const rows = await Effect.runPromise(
 );
 assert.deepEqual(rows.rows, [["1", "2"]]);
 console.log("parsed CSV with nodeParsersLayer and only parsers.wasm installed");
+`;
+
+const withoutPlatformNodeProbe = `
+import assert from "node:assert/strict";
+import * as engine from "@signature-kit/engine";
+import * as errors from "@signature-kit/engine/errors";
+assert.equal(typeof engine.composeDocument, "function");
+assert.equal(typeof errors.isSignatureKitError, "function");
+await assert.rejects(import("@signature-kit/engine/node"), (error) => {
+  assert.equal(error.code, "ERR_MODULE_NOT_FOUND");
+  assert.ok(String(error.message).includes("@effect/platform-node"));
+  return true;
+});
+console.log("imported the root entrypoint without @effect/platform-node");
 `;
 
 const program = Effect.gen(function* () {
@@ -222,6 +242,7 @@ const program = Effect.gen(function* () {
     Effect.orDie,
   );
   const effect = `effect@${devDependencies.effect}`;
+  const platformNode = `@effect/platform-node@${devDependencies["@effect/platform-node"]}`;
   const specifiers: string[] = [];
   const files: string[] = [];
   for (const name of packages) {
@@ -256,7 +277,7 @@ const program = Effect.gen(function* () {
     );
     specifiers.push(...entries);
     files.push(join(tarballs, tarball));
-    yield* run("npm", [...install, ...files, effect], consumer);
+    yield* run("npm", [...install, ...files, effect, platformNode], consumer);
     yield* Effect.promise(() =>
       writeFile(
         join(consumer, "core.mjs"),
@@ -278,7 +299,7 @@ ${name === "engine" ? signingProbe : browserProbe}`,
           `${JSON.stringify({ name: "signature-kit-parsers-only", private: true, type: "module" })}\n`,
         ),
       );
-      yield* run("npm", [...install, join(tarballs, tarball), effect], isolated);
+      yield* run("npm", [...install, join(tarballs, tarball), effect, platformNode], isolated);
       const engineWasm = join(isolated, "node_modules/@signature-kit/engine/dist/wasm");
       for (const file of yield* Effect.promise(() => readdir(engineWasm))) {
         if (file.endsWith(".wasm") && file !== "parsers.wasm")
@@ -286,6 +307,17 @@ ${name === "engine" ? signingProbe : browserProbe}`,
       }
       yield* Effect.promise(() => writeFile(join(isolated, "parsers.mjs"), parsersOnlyProbe));
       yield* run("node", ["parsers.mjs"], isolated);
+      const portable = join(directory, "without-platform-node");
+      yield* Effect.promise(() => mkdir(portable, { recursive: true }));
+      yield* Effect.promise(() =>
+        writeFile(
+          join(portable, "package.json"),
+          `${JSON.stringify({ name: "signature-kit-without-platform-node", private: true, type: "module" })}\n`,
+        ),
+      );
+      yield* run("npm", [...install, join(tarballs, tarball), effect], portable);
+      yield* Effect.promise(() => writeFile(join(portable, "root.mjs"), withoutPlatformNodeProbe));
+      yield* run("node", ["root.mjs"], portable);
     }
   }
 

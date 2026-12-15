@@ -1,17 +1,36 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { Effect, Exit, Layer, ManagedRuntime, Redacted, Ref, Schema } from "effect";
+import { fileURLToPath } from "node:url";
+import { Effect, Exit, Layer, ManagedRuntime, Redacted, Ref, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { afterAll, describe, expect, it } from "vitest";
-import { validateDocument } from "../dist/document-validation.js";
-import { A1Sessions, Documents, PdfEngine } from "../dist/engine.js";
+import { composeDocument, Document, Page, Text } from "../dist/compose.js";
+import { DocumentValidation, validateDocument } from "../dist/document-validation.js";
+import { A1Sessions, Documents, LocalRuntime, PdfEngine } from "../dist/engine.js";
 import { PdfSignatures, withA1 } from "../dist/pdf-signatures.js";
-import { PdfVerification, pdfVerificationLayer } from "../dist/pdf-verification.js";
+import { PdfVerification } from "../dist/pdf-verification.js";
 import { stampConfig } from "../dist/stamp.js";
 import { PdfFitOptionsSchema } from "../dist/rpc.js";
+import type { LocalError, RevisionRef } from "../dist/rpc.js";
+import type { ComposeError } from "../dist/errors.js";
+import type { ValidationError } from "../dist/document-validation.js";
 import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../dist/evidence-fetcher.js";
-import { nodePdfEngineLayer, nodePdfSigningLayer, nodeValidationLayer } from "../dist/wasm/node.js";
+import {
+  nodeComposeLayer,
+  nodeParsersLayer,
+  nodePdfCoreLayer,
+  nodePdfEngineLayer,
+  nodePdfSigningLayer,
+  nodeValidationLayer,
+  PdfCore,
+  PdfCoreErrorCodeValue,
+  pdfCoreFileSource,
+} from "../dist/wasm/node.js";
+import type { NodeValidationOptions } from "../dist/wasm/node.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
+import { runRuntimeContract } from "../../../tooling/testing/runtime-contract.js";
+import { extractTextWithPdf } from "../dist/extract-text.js";
+import type { ParsersError } from "../dist/wasm/parsers.js";
 
 const fixture = (path: string) =>
   readFile(new URL(`../../../${path}`, import.meta.url)).then((bytes) => new Uint8Array(bytes));
@@ -64,7 +83,7 @@ describe("nodePdfEngineLayer", () => {
 describe("nodeValidationLayer", () => {
   it("validates signed PDFs offline and wires online evidence on demand", async () => {
     const pdf = await fixture("tooling/testing/fixtures/cosign/cosigned.pdf");
-    await using connected = ManagedRuntime.make(nodeValidationLayer());
+    await using connected = ManagedRuntime.make(nodeValidationLayer({ network: {} }));
     const offline = await connected.runPromise(validateDocument(pdf, { mode: "offline" }));
     expect(offline.signatures.map(({ integrity }) => integrity.status)).toEqual([
       "intact",
@@ -82,7 +101,7 @@ describe("nodeValidationLayer", () => {
     );
     expect(unreadable.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
 
-    await using isolated = ManagedRuntime.make(nodeValidationLayer({ network: false }));
+    await using isolated = ManagedRuntime.make(nodeValidationLayer());
     const failure = await isolated.runPromise(
       Effect.flip(
         validateDocument(pdf, { mode: "online", network: { hosts: ["signature-kit.invalid"] } }),
@@ -96,7 +115,6 @@ describe("nodeValidationLayer", () => {
     const der = new Uint8Array([0x30, 0x03, 0x02, 0x01, 0x00]);
     await using runtime = ManagedRuntime.make(
       nodeValidationLayer({
-        network: false,
         trustStore: {
           id: "external",
           version: "1",
@@ -121,7 +139,7 @@ describe("nodeValidationLayer", () => {
     expect(failure).toMatchObject({ _tag: "ValidationError", code: "invalidTrustAnchor" });
   });
 
-  it("stays offline with network: false even when an outer EvidenceFetcher is provided", async () => {
+  it("stays offline without network options even when an outer EvidenceFetcher is provided", async () => {
     const pdf = await fixture("tooling/testing/fixtures/cosign/cosigned.pdf");
     await Effect.runPromise(
       Effect.scoped(
@@ -137,7 +155,7 @@ describe("nodeValidationLayer", () => {
           );
           const failure = yield* Effect.flip(
             validateDocument(pdf, { mode: "online", network: { hosts: [host] } }).pipe(
-              Effect.provide(nodeValidationLayer({ network: false })),
+              Effect.provide(nodeValidationLayer()),
               Effect.provide(ambient),
             ),
           );
@@ -181,9 +199,7 @@ describe("nodePdfSigningLayer contracts", () => {
       fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
       fixture("tooling/testing/fixtures/cosign/ecpf.p12"),
     ]);
-    await using runtime = ManagedRuntime.make(
-      Layer.provideMerge(pdfVerificationLayer, nodePdfSigningLayer()),
-    );
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const { released, signed, verified, keys } = await runtime.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -221,5 +237,187 @@ describe("nodePdfSigningLayer contracts", () => {
     expect(new Set(released.total).size).toBe(released.total.length);
     expect(signed.pdf.byteLength).toBeGreaterThan(pdf.byteLength);
     expect(verified.signatures[0]).toMatchObject({ integrity: "valid" });
+  });
+});
+
+describe("node layer composition", () => {
+  const orders = [
+    ["signing first", () => Layer.merge(nodePdfSigningLayer(), nodeValidationLayer())],
+    ["validation first", () => Layer.merge(nodeValidationLayer(), nodePdfSigningLayer())],
+  ] as const;
+
+  it.each(orders)(
+    "composes, signs, validates and releases through one document store (%s)",
+    async (_, layer) => {
+      const pfx = await fixture("tooling/testing/fixtures/cosign/ecpf.p12");
+      await using runtime = ManagedRuntime.make(layer());
+      const { instanceId } = await runtime.runPromise(Effect.service(LocalRuntime));
+      const documents = await runtime.runPromise(Effect.service(Documents));
+      const handles = await runtime.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const release = ({ handle }: RevisionRef) =>
+              documents.release(handle).pipe(Effect.orDie);
+            const composed = yield* composeDocument(Document(Page([Text("Node parity")])));
+            expect(composed.buffer).toBeInstanceOf(ArrayBuffer);
+            const source = yield* Effect.acquireRelease(documents.open(composed), release);
+            expect(source.handle.startsWith(`${instanceId}/`)).toBe(true);
+            const signed = yield* withA1(
+              { pfx: Redacted.make(pfx), password: Redacted.make("changeit") },
+              (signer) =>
+                Effect.flatMap(documents.export(source.handle), (pdf) =>
+                  signer.signPdf({
+                    pdf,
+                    field: { kind: "lastPage", size: { width: 220, height: 70 } },
+                    stamp: "classic",
+                  }),
+                ),
+            );
+            expect(signed.pdf.buffer).toBeInstanceOf(ArrayBuffer);
+            expect(signed.receipt.signedRevision.handle.startsWith(`${instanceId}/`)).toBe(true);
+            const revision = yield* Effect.acquireRelease(documents.open(signed.pdf), release);
+            const report = yield* (yield* DocumentValidation).validate(revision, {
+              mode: "offline",
+            });
+            expect(report.signatures.map(({ integrity }) => integrity.status)).toEqual(["intact"]);
+            return [source.handle, revision.handle] as const;
+          }),
+        ),
+      );
+      for (const handle of handles)
+        await expect(runtime.runPromise(documents.export(handle))).rejects.toMatchObject({
+          code: "unknownHandle",
+        });
+    },
+  );
+
+  it("reads PDF ranges through pdfCoreFileSource and closes the file with its scope", async () => {
+    const url = new URL("../../../crates/pdf/tests/fixtures/pdf/links.pdf", import.meta.url);
+    const pdf = new Uint8Array(await readFile(url));
+    await using runtime = ManagedRuntime.make(nodePdfCoreLayer);
+    const scope = await runtime.runPromise(Scope.make());
+    const source = await runtime.runPromise(
+      pdfCoreFileSource(fileURLToPath(url)).pipe(Scope.provide(scope)),
+    );
+    expect(source.size).toBe(pdf.byteLength);
+    expect(await runtime.runPromise(source.read(10, 32))).toEqual(pdf.subarray(10, 42));
+    expect(await runtime.runPromise(source.read(pdf.byteLength - 8, 64))).toEqual(
+      pdf.subarray(pdf.byteLength - 8),
+    );
+    const options = { pageIndexes: [0], format: "markdown" } as const;
+    const text = await runtime.runPromise(
+      Effect.gen(function* () {
+        const core = yield* PdfCore;
+        const document = yield* core.openLazy(source);
+        const lazy = yield* document.text(options);
+        expect(lazy).toEqual(yield* core.text(pdf, options));
+        return lazy;
+      }).pipe(Effect.scoped),
+    );
+    expect(text.length).toBeGreaterThan(0);
+    await runtime.runPromise(Scope.close(scope, Exit.void));
+    await expect(runtime.runPromise(source.read(0, 8))).rejects.toMatchObject({
+      code: PdfCoreErrorCodeValue.rangeReadFailed,
+    });
+  });
+});
+
+it("passes the shared runtime contract through the Node layers", async () => {
+  const pfx = await fixture("tooling/testing/fixtures/local/ecpf.p12");
+  const layer = Layer.mergeAll(nodePdfSigningLayer(), nodeValidationLayer(), nodeParsersLayer);
+  await using runtime = ManagedRuntime.make(layer);
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const verification = yield* PdfVerification;
+      const validation = yield* DocumentValidation;
+      const context = yield* Effect.context<Layer.Success<typeof layer>>();
+      const local = Effect.provideContext(context);
+      yield* runRuntimeContract<ComposeError | LocalError | ParsersError | ValidationError>(
+        {
+          compose: (document) =>
+            Effect.flatMap(composeDocument(document).pipe(local), documents.open),
+          open: (bytes) => documents.open(bytes),
+          export: documents.export,
+          release: documents.release,
+          signA1: (credentials, document) =>
+            withA1(credentials, (signer) => signer.signPdf(document)).pipe(
+              Effect.map(({ pdf }) => pdf),
+              local,
+            ),
+          verify: (revision) => verification.verify(revision),
+          validateOffline: (revision) => validation.validate(revision, { mode: "offline" }),
+          extractText: (bytes) => extractTextWithPdf(bytes).pipe(local),
+        },
+        pfx,
+      );
+    }),
+  );
+});
+
+describe("node layer configuration", () => {
+  it.each([
+    ["network: false", '{"network":false}'],
+    ["an unknown option", '{"netwrok":{}}'],
+  ])("rejects %s as a defect instead of choosing a validation mode", async (_, json) => {
+    const pdf = await fixture("tooling/testing/fixtures/cosign/cosigned.pdf");
+    const options: NodeValidationOptions = JSON.parse(json);
+    await using runtime = ManagedRuntime.make(nodeValidationLayer(options));
+    const exit = await runtime.runPromiseExit(
+      validateDocument(pdf, {
+        mode: "online",
+        network: { hosts: ["signature-kit.invalid"], maxFetches: 0 },
+      }),
+    );
+    expect(Exit.hasDies(exit)).toBe(true);
+  });
+
+  const signingWithFamily = (family: string, bytes: Uint8Array) =>
+    nodePdfSigningLayer({
+      fonts: [
+        { family, weight: 400, style: "normal", bytes },
+        { family, weight: 700, style: "normal", bytes },
+      ],
+    });
+
+  it.each([
+    ["BrandA then BrandB", "BrandA", "BrandB"],
+    ["BrandB then BrandA", "BrandB", "BrandA"],
+  ])("keeps one stamp resolver per signing layer when merged (%s)", async (_, first, last) => {
+    const [pdf, pfx, fontBytes] = await Promise.all([
+      fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
+      fixture("tooling/testing/fixtures/cosign/ecpf.p12"),
+      fixture("packages/engine/assets/fonts/IBMPlexSans-Regular.ttf"),
+    ]);
+    await using runtime = ManagedRuntime.make(
+      Layer.merge(signingWithFamily(first, fontBytes), signingWithFamily(last, fontBytes)),
+    );
+    const signed = await runtime.runPromise(
+      withA1({ pfx: Redacted.make(pfx), password: Redacted.make("changeit") }, (signer) =>
+        signer.signPdf({
+          pdf,
+          field: { kind: "lastPage", size: { width: 220, height: 70 } },
+          stamp: { ...stampConfig("classic"), fontFamily: last },
+        }),
+      ),
+    );
+    const report = await runtime.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const documents = yield* Documents;
+          const revision = yield* Effect.acquireRelease(documents.open(signed.pdf), ({ handle }) =>
+            documents.release(handle).pipe(Effect.orDie),
+          );
+          return yield* (yield* PdfVerification).verify(revision);
+        }),
+      ),
+    );
+    expect(report.signatures.map(({ integrity }) => integrity)).toEqual(["valid"]);
+  });
+
+  it("composes with nodeComposeLayer alone", async () => {
+    await using runtime = ManagedRuntime.make(nodeComposeLayer);
+    const pdf = await runtime.runPromise(composeDocument(Document(Page([Text("Compose only")]))));
+    expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe("%PDF-");
   });
 });

@@ -7,10 +7,10 @@
  *   MEM_WASMS=a.wasm,b.wasm MEM_PDFS=x.pdf,y.pdf [MEM_MODES=text,markdown,tables,lazy,render] \
  *     bun packages/engine/bench/measure-memory.ts
  */
-import { open, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 
-import { pdfCoreNodeSource } from "../dist/wasm/node.js";
+import { nodeFileSystemLayer, pdfCoreFileSource } from "../dist/wasm/node.js";
 import { Effect } from "effect";
 import { makePdfCore } from "../dist/wasm/pdf-core.js";
 
@@ -40,14 +40,13 @@ const pagesOf = async (
       await Effect.runPromise(core.renderPages(bytes, { pageIndexes: [0, 1, 2, 3, 4, 5, 6, 7] }))
     ).length;
   }
-  await using file = await open(pdfPath);
-  const { size } = await file.stat();
   return (
     await Effect.runPromise(
-      Effect.scoped(
-        Effect.flatMap(core.openLazy(pdfCoreNodeSource(file, size)), (document) =>
-          document.text({ format: "markdown" }),
-        ),
+      pdfCoreFileSource(pdfPath).pipe(
+        Effect.flatMap((source) => core.openLazy(source)),
+        Effect.flatMap((document) => document.text({ format: "markdown" })),
+        Effect.scoped,
+        Effect.provide(nodeFileSystemLayer),
       ),
     )
   ).length;

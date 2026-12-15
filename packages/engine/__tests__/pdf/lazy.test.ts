@@ -1,4 +1,3 @@
-import { open } from "node:fs/promises";
 import { readFileSync, readdirSync } from "node:fs";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -7,7 +6,7 @@ import { Exit, Scope, ManagedRuntime, Deferred, Effect, Layer, Ref } from "effec
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import { pdfCoreFileLayer, pdfCoreFileSource } from "../../dist/wasm/file.js";
-import { nodePdfCoreLayer, pdfCoreNodeSource } from "../../dist/wasm/node.js";
+import { nodePdfCoreLayer } from "../../dist/wasm/node.js";
 import { PdfCore, pdfCoreBlobSource, pdfCoreBytesSource } from "../../dist/wasm/pdf-core.js";
 
 const testLayer = pdfCoreFileLayer.pipe(Layer.provideMerge(NodeServices.layer));
@@ -584,10 +583,12 @@ layer(testLayer)("PdfCore byte-range documents", (it) => {
     const core = await runtime.runPromise(Effect.service(PdfCore));
     const path = new URL("links.pdf", fixtures);
     const pdf = readFileSync(path);
-    await using file = await open(path);
     const scope = await runtime.runPromise(Scope.fork(runtime.scope));
     const doc = await runtime.runPromise(
-      core.openLazy(pdfCoreNodeSource(file, pdf.length)).pipe(Scope.provide(scope)),
+      pdfCoreFileSource(path.pathname).pipe(
+        Effect.flatMap((source) => core.openLazy(source)),
+        Scope.provide(scope),
+      ),
     );
     const options = { pageIndexes: [0], format: "markdown" } satisfies Parameters<
       typeof doc.text
