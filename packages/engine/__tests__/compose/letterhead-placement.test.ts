@@ -1,3 +1,4 @@
+import { pdfCoreBackendLayer } from "@signature-kit/engine/wasm/pdf-signing-core";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, layer } from "@effect/vitest";
 import { Effect, Layer, Option, Redacted, Schema } from "effect";
@@ -7,16 +8,16 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brandTheme, Brand } from "../../dist/letterheads.js";
+import { brandTheme, Brand } from "@signature-kit/engine/letterheads";
 import {
   Letterhead,
   LetterheadDesign,
   letterheadPlacementZones,
-} from "../../dist/pdf-letterheads.js";
-import { component, composeView } from "../../dist/pdf-ui.js";
-import { composeFileLayer } from "../../dist/wasm/compose.js";
-import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
-import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
+} from "@signature-kit/engine/pdf-letterheads";
+import { component, composeView } from "@signature-kit/engine/pdf-ui";
+import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
+import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { fontLibraryFileLayer } from "@signature-kit/engine/wasm/fonts";
 import {
   A1Sessions,
   Documents,
@@ -36,8 +37,12 @@ import type { PlacementPage, SignaturePlacement } from "../../src/placement.js";
 import { codecsTestLayer } from "../fixtures/codecs.js";
 import { brands, proposal } from "./letterhead-fixtures.js";
 
-const wasm = Layer.mergeAll(pdfCoreFileLayer, composeFileLayer, fontLibraryFileLayer).pipe(
-  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+const wasm = pdfCoreBackendLayer.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(pdfCoreFileLayer, composeFileLayer, fontLibraryFileLayer).pipe(
+      Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+    ),
+  ),
 );
 const testLayer = pdfSignaturesLayer.pipe(
   Layer.provideMerge(pdfEngineLayer),

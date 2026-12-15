@@ -1,15 +1,15 @@
 import type { View } from "effect/ui";
-import { Effect, Match, Schema } from "effect";
-import { RegistrationMarks } from "./compose.js";
+import { Effect, Layer, Match, Schema } from "effect";
+import { ComposeRuntime, RegistrationMarks } from "./compose.js";
 import { at, Disc, Medallion, WHITE } from "./pdf-letterhead-parts.js";
-import type { FontLibrary } from "./fonts.js";
-import type { ComposeFont, ComposeRuntime, DitherArt, Style } from "./compose.js";
+import { FontLibrary } from "./fonts.js";
+import type { ComposeFont, DitherArt, Style } from "./compose.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
 import { contrastRatio, initials, mixColor } from "./letterheads.js";
 import { component, composeView } from "./pdf-ui.js";
 import type { H } from "./pdf-ui.js";
 import type { Context } from "effect";
-import type { PdfSignatures } from "./pdf-signatures.js";
+import { PdfSignatures, StampResolver, stampResolverUnavailableLayer } from "./pdf-signatures.js";
 import { LocalError } from "./rpc-signing.js";
 import type {
   PdfPrepareOptions,
@@ -28,7 +28,7 @@ import {
   stampType,
 } from "./stamp-facts.js";
 import type { DeclaredSignatory, StampFacts, StampLevel, StampTimeZone } from "./stamp-facts.js";
-import { PdfCore } from "./wasm/pdf-signing-core.js";
+import { PdfCore, PdfTools } from "./wasm/pdf-signing-core.js";
 import {
   handwritingPath,
   RUBRIC_SIZE,
@@ -1133,3 +1133,31 @@ export const RubricStrip = <M>(
             ),
     ),
   );
+
+export const stampResolverLayerWith = <R>(
+  fonts: Effect.Effect<Effect.Effect<FontLibrary["Service"]>, never, R>,
+): Layer.Layer<StampResolver, never, R | PdfSignatures | PdfTools | ComposeRuntime> =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const tools = yield* PdfTools;
+      if (tools._tag === "Unavailable") return stampResolverUnavailableLayer;
+      const signatures = yield* PdfSignatures;
+      const runtime = yield* ComposeRuntime;
+      const currentFonts = yield* fonts;
+      return Layer.succeed(
+        StampResolver,
+        Effect.fn(function* (revision, options, facts) {
+          const core = yield* tools.load.pipe(
+            Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+          );
+          return yield* resolveStampOptions(signatures, revision, options, facts).pipe(
+            Effect.provideService(PdfCore, core),
+            Effect.provideService(ComposeRuntime, runtime),
+            Effect.provideService(FontLibrary, yield* currentFonts),
+          );
+        }),
+      );
+    }),
+  );
+
+export const stampResolverLayer = stampResolverLayerWith(FontLibrary.useSync(Effect.succeed));

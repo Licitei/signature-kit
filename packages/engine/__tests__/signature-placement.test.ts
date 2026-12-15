@@ -1,3 +1,4 @@
+import { pdfCoreBackendLayer } from "@signature-kit/engine/wasm/pdf-signing-core";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Digest } from "effect/crypto";
 import { describe, expect, it } from "@effect/vitest";
@@ -5,7 +6,7 @@ import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
-import { compose, Document, Page, Span, Text } from "../dist/compose.js";
+import { compose, Document, Page, Span, Text } from "@signature-kit/engine/compose";
 import {
   A1Sessions,
   Documents,
@@ -16,13 +17,17 @@ import {
 import { positionTextStamp } from "../src/signature-placement.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
-import { composeFileLayer } from "../dist/wasm/compose.js";
+import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
 import { PdfCore } from "../src/wasm/pdf-core.js";
 import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
-const wasm = Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
-  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+const wasm = pdfCoreBackendLayer.pipe(
+  Layer.provideMerge(
+    Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
+      Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+    ),
+  ),
 );
 const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),

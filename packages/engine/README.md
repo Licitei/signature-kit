@@ -80,7 +80,7 @@ Numeric date cells use the workbook's 1900 or 1904 epoch. The parser preserves E
 
 ### Extract text
 
-`extractText(bytes, { format })` accepts `pdf`, `docx`, `xlsx`, `csv`, `rtf`, `xml`, `txt` or `md`. Omit the hint to detect the format. Use a hint for ambiguous inputs such as one-row CSV or Markdown without headings. Markdown retains its source markup. Provide `Parsers` and, for PDF, `PdfCore`. Text extraction reads the PDF text layer. Scanned images require separate OCR.
+`extractText(bytes, { format })` accepts `pdf`, `docx`, `xlsx`, `csv`, `rtf`, `xml`, `txt` or `md`. Omit the hint to detect the format. Use a hint for ambiguous inputs such as one-row CSV or Markdown without headings. Markdown retains its source markup. Provide `Parsers`. For PDFs, call `extractTextWithPdf`, which also requires `PdfCore`. Text extraction reads the PDF text layer. Scanned images require separate OCR.
 
 ## Sign raw content with A1
 

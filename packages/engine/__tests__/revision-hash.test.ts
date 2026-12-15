@@ -1,11 +1,10 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { signingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { Hex } from "effect/encoding";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { A1Hash } from "../src/a1-certificate.js";
 import { digestAlgorithm } from "../src/crypto/config.js";
 import {
@@ -20,7 +19,7 @@ import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.j
 import { signingCorpus, signingOptions } from "../../../tooling/testing/pdf-signing-benchmark.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
-const coreLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const coreLayer = signingBackendTestLayer;
 const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
   Layer.provideMerge(

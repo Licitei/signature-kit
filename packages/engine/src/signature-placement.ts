@@ -1,7 +1,7 @@
 import { Effect, Match, Option } from "effect";
 import type { Array as Arr } from "effect";
 
-import type { PdfRevision } from "./engine.js";
+import type { PdfRevision } from "./engine-internals.js";
 import {
   clampPlacement,
   fromVisible,

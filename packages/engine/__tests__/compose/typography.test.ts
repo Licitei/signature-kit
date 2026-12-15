@@ -1,3 +1,4 @@
+import { signingBackendTestLayer } from "../fixtures/pdf-backend.js";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
@@ -16,12 +17,19 @@ import {
   webCryptoLayer,
 } from "../../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../../src/pdf-signatures.js";
-import { compose, Document, Page, Text, PageBreak, RunningHead } from "../../dist/compose.js";
-import { composeView } from "../../dist/pdf-ui.js";
-import { composeFileLayer } from "../../dist/wasm/compose.js";
-import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
-import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
-import { PdfCore } from "../../dist/wasm/pdf-core.js";
+import {
+  compose,
+  Document,
+  Page,
+  Text,
+  PageBreak,
+  RunningHead,
+} from "@signature-kit/engine/compose";
+import { composeView } from "@signature-kit/engine/pdf-ui";
+import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
+import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { fontLibraryFileLayer } from "@signature-kit/engine/wasm/fonts";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { codecsTestLayer } from "../fixtures/codecs.js";
 import { Edital, typographyOptions } from "./typography-fixture.js";
 
@@ -33,10 +41,7 @@ const signing = pdfSignaturesLayer.pipe(
   Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
-  Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
-  Layer.provideMerge(
-    composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto])),
-  ),
+  Layer.provideMerge(signingBackendTestLayer),
 );
 const layer = Layer.mergeAll(
   files,

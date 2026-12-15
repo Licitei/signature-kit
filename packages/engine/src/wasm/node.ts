@@ -34,6 +34,9 @@ import {
 import type { NetworkPolicyOptions } from "../network-policy.js";
 import { TrustStoreSource } from "../validation/trust-store.js";
 import { pdfSignaturesLayer } from "../pdf-signatures.js";
+import { stampResolverLayerWith } from "../pdf-stamps.js";
+import { FontLibrary } from "../fonts.js";
+import { pdfCoreBackendLayer } from "./pdf-signing-core.js";
 import { composeFileLayer } from "./compose.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 import { codecsFileLayer, pdfCoreFileLayer } from "./file.js";
@@ -136,17 +139,23 @@ export const nodeEngineLayer = Layer.mergeAll(
   webCryptoLayer,
 );
 
-const nodePdfBaseLayer = Layer.provideMerge(localRuntimeLayer(), nodeEngineLayer);
+const nodePdfBaseLayer = Layer.provideMerge(
+  localRuntimeLayer(),
+  Layer.provideMerge(pdfCoreBackendLayer, nodeEngineLayer),
+);
 export const nodePdfSigningLayer = Layer.provideMerge(
-  pdfSignaturesLayer,
-  Layer.provideMerge(pdfEngineLayer, nodePdfBaseLayer),
+  stampResolverLayerWith(FontLibrary.useSync(Effect.succeed)),
+  Layer.provideMerge(pdfSignaturesLayer, Layer.provideMerge(pdfEngineLayer, nodePdfBaseLayer)),
 );
 
 export const nodePdfEngineLayer = Layer.provideMerge(
   pdfEngineLayer,
   Layer.provideMerge(
     localRuntimeLayer(),
-    Layer.mergeAll(nodeCodecsLayer, nodePdfCoreLayer, webCryptoLayer),
+    Layer.provideMerge(
+      pdfCoreBackendLayer,
+      Layer.mergeAll(nodeCodecsLayer, nodePdfCoreLayer, webCryptoLayer),
+    ),
   ),
 );
 

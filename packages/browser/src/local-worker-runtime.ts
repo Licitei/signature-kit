@@ -4,7 +4,8 @@ import type { ToolMethod } from "@signature-kit/engine/rpc-signing";
 import { Effect, Layer, Redacted, References, Schema } from "effect";
 import type { Digest } from "effect/crypto";
 import * as RpcServer from "effect/rpc/RpcServer";
-import { Batches, batchRuntimeLayer, makePrepareOptions } from "@signature-kit/engine/batches";
+import type { WorkerError } from "effect/workers";
+import { Batches, batchRuntimeLayer } from "@signature-kit/engine/batches";
 import type { ComposeRuntime } from "@signature-kit/engine/compose";
 import {
   A1Sessions,
@@ -15,7 +16,11 @@ import {
   webCryptoLayer,
   pdfEngineLayer,
 } from "@signature-kit/engine/engine";
-import { PdfSignatures, pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
+import {
+  PdfSignatures,
+  pdfSignaturesLayer,
+  StampResolver,
+} from "@signature-kit/engine/pdf-signatures";
 import {
   BatchConfigSchema,
   LocalError,
@@ -25,9 +30,11 @@ import {
 import {
   codecsPrefetchBrowserLayer,
   composeFromModuleLayer,
+  parsersLoaderBrowserLayer,
 } from "@signature-kit/engine/wasm/signing-browser";
+import type { ParsersLoader } from "@signature-kit/engine/wasm/signing-browser";
 import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
-import type { SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
+import type { PdfTools, SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
 
 const wipePfx = (pfx: Redacted.Redacted<Uint8Array>) =>
   Effect.sync(() => Redacted.value(pfx).fill(0));
@@ -41,7 +48,7 @@ const signingHandlersLayer = (
       const { instanceId } = yield* LocalRuntime;
       const documents = yield* Documents;
       const a1 = yield* A1Sessions;
-      const resolve = yield* makePrepareOptions;
+      const resolve = yield* StampResolver;
       const pdf = yield* PdfEngine;
       const signatures = yield* PdfSignatures;
       const batches = yield* Batches;
@@ -127,11 +134,15 @@ const isDedicatedWorker = (scope: object) =>
 export const localWorkerRuntime = <E, R, Services, Caches>(
   server: Layer.Layer<never, E, R>,
   options: LocalWorkerOptions,
-  moduleLoader: Layer.Layer<SigningPdfCore | SigningModuleLoader | Services>,
-  documentCaches: Layer.Layer<
-    Caches,
+  moduleLoader: Layer.Layer<
+    SigningPdfCore | SigningModuleLoader | PdfTools | Services,
     never,
-    Documents | Digest.Digest | Services | PdfSignatures | ComposeRuntime
+    ParsersLoader
+  >,
+  workerServices: Layer.Layer<
+    StampResolver | Caches,
+    never,
+    Documents | Digest.Digest | Services | PdfSignatures | ComposeRuntime | PdfTools
   >,
   capabilities: ReadonlyArray<ToolMethod> = [],
   composeLayer: Layer.Layer<
@@ -139,20 +150,21 @@ export const localWorkerRuntime = <E, R, Services, Caches>(
     never,
     SigningModuleLoader | Digest.Digest
   > = signingComposeLayer,
-) =>
+): Effect.Effect<never, E | WorkerError.WorkerError> =>
   Effect.suspend(() => {
     if (!isDedicatedWorker(globalThis))
       return Effect.die("SignatureKit requires a dedicated worker");
     return Layer.launch(
       server.pipe(
         Layer.provide(signingHandlersLayer(capabilities, options)),
-        Layer.provide(batchRuntimeLayer(makePrepareOptions, options.batchConfig)),
-        Layer.provide(documentCaches),
+        Layer.provide(batchRuntimeLayer(options.batchConfig)),
+        Layer.provide(workerServices),
         Layer.provide(pdfSignaturesLayer),
         Layer.provide(composeLayer),
         Layer.provide(pdfEngineLayer),
         Layer.provide(localRuntimeLayer()),
         Layer.provide(moduleLoader),
+        Layer.provide(parsersLoaderBrowserLayer),
         Layer.provide(codecsPrefetchBrowserLayer),
         Layer.provide(webCryptoLayer),
         Layer.provide(

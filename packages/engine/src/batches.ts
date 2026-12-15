@@ -7,7 +7,6 @@ import {
   Exit,
   Layer,
   Match,
-  Option,
   PubSub,
   Queue,
   Ref,
@@ -16,14 +15,12 @@ import {
   Scope,
   Semaphore,
   Stream,
+  SynchronizedRef,
 } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { A1Sessions, Documents } from "./engine.js";
-import { PdfSignatures } from "./pdf-signatures.js";
-import { resolveStampOptions } from "./pdf-stamps.js";
-import { ComposeRuntime } from "./compose.js";
-import { FontLibrary } from "./fonts.js";
-import { PdfCore } from "./wasm/pdf-signing-core.js";
+import { PdfSignatures, StampResolver } from "./pdf-signatures.js";
+import { finalizeRelease } from "./scoped-pdf.js";
 import {
   batchSigningOptions,
   BatchConfigSchema,
@@ -41,44 +38,8 @@ import type {
   BatchSnapshot,
   BatchState,
   PdfPreparation,
-  WorkerPrepareOptions,
-  StampFacts,
-  PdfPrepareOptions,
   RevisionRef,
 } from "./rpc-signing.js";
-
-export class StampResolver extends Context.Service<
-  StampResolver,
-  (
-    revision: RevisionRef,
-    options: WorkerPrepareOptions,
-    facts?: StampFacts,
-  ) => Effect.Effect<PdfPrepareOptions, LocalError>
->()("@signature-kit/engine/StampResolver") {}
-
-export const makePrepareOptions = Effect.gen(function* () {
-  const resolveStamp = Option.getOrUndefined(yield* Effect.serviceOption(StampResolver));
-  return (
-    revision: RevisionRef,
-    options: WorkerPrepareOptions,
-  ): Effect.Effect<PdfPrepareOptions, LocalError> => {
-    const { appearance, rubric } = options;
-    if (
-      appearance.kind !== "stampConfig" &&
-      (rubric === undefined ||
-        rubric === false ||
-        (typeof rubric === "object" && !("kind" in rubric)))
-    )
-      return Effect.succeed({
-        ...options,
-        appearance,
-        rubric: rubric === false ? undefined : rubric,
-      });
-    if (resolveStamp === undefined)
-      return Effect.fail(new LocalError({ code: "operationUnavailable" }));
-    return resolveStamp(revision, options);
-  };
-});
 
 export class Batches extends Context.Service<
   Batches,
@@ -148,28 +109,7 @@ type Lifecycle = {
   readonly released: boolean;
 };
 
-export const batchesLayer = (options?: BatchConfig) =>
-  batchRuntimeLayer(
-    Effect.gen(function* () {
-      const compose = yield* Effect.serviceOption(ComposeRuntime);
-      const fonts = yield* Effect.serviceOption(FontLibrary);
-      const core = yield* Effect.serviceOption(PdfCore);
-      if (Option.isNone(compose) || Option.isNone(fonts) || Option.isNone(core))
-        return yield* makePrepareOptions;
-      const signatures = yield* PdfSignatures;
-      const services = Context.make(ComposeRuntime, compose.value).pipe(
-        Context.add(FontLibrary, fonts.value),
-        Context.add(PdfCore, core.value),
-      );
-      return StampResolver.of((revision, settings) =>
-        resolveStampOptions(signatures, revision, settings).pipe(Effect.provideContext(services)),
-      );
-    }),
-    options,
-  );
-
 export const batchRuntimeLayer = (
-  resolver: Effect.Effect<StampResolver["Service"], never, PdfSignatures>,
   options: BatchConfig = {
     concurrency: 2,
     queueCapacity: 4,
@@ -187,9 +127,8 @@ export const batchRuntimeLayer = (
       const documents = yield* Documents;
       const a1 = yield* A1Sessions;
       const signatures = yield* PdfSignatures;
-      const resolve = yield* resolver;
+      const resolve = yield* StampResolver;
       const runtimeScope = yield* Effect.scope;
-      const registryLock = yield* Semaphore.make(1);
 
       const makeBatch = Effect.fn(function* (
         id: string,
@@ -341,7 +280,7 @@ export const batchRuntimeLayer = (
           outputs.clear();
           yield* account(-(yield* Ref.get(usage)).retained);
         });
-        yield* Effect.addFinalizer(() => cleanup.pipe(Effect.orDie));
+        yield* Effect.addFinalizer(() => finalizeRelease(cleanup));
 
         const reserveReview = (owned: number, working: number, much: number) =>
           admission.withPermit(
@@ -409,7 +348,7 @@ export const batchRuntimeLayer = (
               Effect.onError(() =>
                 Effect.gen(function* () {
                   if (source !== undefined)
-                    yield* documents.release(source.handle).pipe(Effect.orDie);
+                    yield* finalizeRelease(documents.release(source.handle));
                   yield* account(-owned);
                 }),
               ),
@@ -700,11 +639,11 @@ export const batchRuntimeLayer = (
         };
       });
 
-      const batches = yield* Ref.make(
+      const batches = yield* SynchronizedRef.make(
         new Map<string, Effect.Success<ReturnType<typeof makeBatch>>>(),
       );
       const find = (id: string) =>
-        Ref.get(batches).pipe(
+        SynchronizedRef.get(batches).pipe(
           Effect.flatMap((current) => {
             const batch = current.get(id);
             return batch === undefined
@@ -739,8 +678,8 @@ export const batchRuntimeLayer = (
                 yield* Scope.close(scope, exit);
                 return yield* Effect.failCause(exit.cause);
               }
-              yield* registryLock.withPermit(
-                Ref.update(batches, (current) => new Map(current).set(id, exit.value.batch)),
+              yield* SynchronizedRef.update(batches, (current) =>
+                new Map(current).set(id, exit.value.batch),
               );
               return exit.value.snapshot;
             }),
@@ -753,18 +692,19 @@ export const batchRuntimeLayer = (
         snapshot: (id) => find(id).pipe(Effect.flatMap((batch) => batch.snapshot)),
         events: (id) => Stream.unwrap(find(id).pipe(Effect.map((batch) => batch.events))),
         release: (id) =>
-          registryLock.withPermit(
+          SynchronizedRef.modifyEffect(batches, (current) =>
             Effect.gen(function* () {
-              const batch = yield* find(id);
+              const batch = current.get(id);
+              if (batch === undefined) return yield* new LocalError({ code: "batchUnknown" });
               const released = yield* batch.release;
-              yield* Ref.update(batches, (current) => {
-                const next = new Map(current);
-                next.delete(id);
-                return next;
-              });
-              yield* Scope.close(batch.scope, Exit.void);
-              return released;
-            }).pipe(Effect.uninterruptible),
+              const next = new Map(current);
+              next.delete(id);
+              return [{ batch, released }, next] as const;
+            }),
+          ).pipe(
+            Effect.tap(({ batch }) => Scope.close(batch.scope, Exit.void)),
+            Effect.map(({ released }) => released),
+            Effect.uninterruptible,
           ),
       });
     }),

@@ -1,6 +1,5 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { pdfBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { it } from "@effect/vitest";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer } from "effect";
 import { expect } from "vitest";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
@@ -13,9 +12,9 @@ import {
 } from "../src/engine.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
-const coreLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const coreLayer = pdfBackendTestLayer;
 const runtimeLayer = pdfEngineLayer.pipe(
-  Layer.provide(
+  Layer.provideMerge(
     localRuntimeLayer().pipe(
       Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, coreLayer)),
     ),

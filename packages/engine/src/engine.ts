@@ -5,7 +5,7 @@ import { isBrowserMainThread } from "./main-thread.js";
 import { Codecs } from "./wasm/codecs.js";
 import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
-import type { PdfCoreError, PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
+import type { PdfCoreError } from "./wasm/config.js";
 import type {
   PdfCoreDisplayList,
   PdfCoreOptimizeOptions,
@@ -16,12 +16,8 @@ import type {
   PdfCoreTransformSteps,
 } from "./wasm/tool-schemas.js";
 import type { PdfCoreService } from "./wasm/pdf-core.js";
-import { PdfCore, PdfCoreLoader, SigningPdfCore } from "./wasm/pdf-signing-core.js";
+import { PdfTools, SigningPdfCore } from "./wasm/pdf-signing-core.js";
 import { pdfCoreBlobSource, pdfCoreBytesSource } from "./wasm/pdf-range.js";
-import type {
-  PdfCoreSigningSession,
-  PdfCoreSigningVerificationSession,
-} from "./wasm/pdf-bindings.js";
 import {
   Array as Arr,
   Cache,
@@ -84,22 +80,11 @@ import type {
   ZipLimits,
 } from "./rpc.js";
 import { copiedBytes, isArrayBufferBytes, joinBytes, recordCopy } from "./bytes.js";
-import { loadRevision, makeRevisionHash, prefersCheckpoint } from "./revision-hash.js";
-import type { RevisionBytes } from "./revision-hash.js";
+import { makeRevisionHash } from "./revision-hash.js";
+import { A1Keys, DocumentStore, PdfRevisions } from "./engine-internals.js";
+import type { PdfRevision, SessionCertificate, StoredRevision } from "./engine-internals.js";
 
 const signingDigestSpareBytes = 128 * 1024;
-
-type DetachedSigner = Effect.Success<ReturnType<typeof makeDetachedSigner>>;
-const storeRevision = Symbol();
-const storeDocuments = Symbol();
-const loadSource = Symbol();
-type StoredDocument =
-  | RevisionBytes
-  | {
-      readonly blob: Blob;
-      readonly byteLength: number;
-      readonly materialize: Effect.Effect<RevisionBytes, LocalError>;
-    };
 
 export class Documents extends Context.Service<
   Documents,
@@ -108,16 +93,7 @@ export class Documents extends Context.Service<
       bytes: Uint8Array,
       options?: DocumentOpenOptions,
     ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly [storeRevision]: (
-      source: RevisionBytes,
-      appendix: Uint8Array,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly [storeDocuments]: (
-      bytes: readonly [Uint8Array<ArrayBuffer>, ...ReadonlyArray<Uint8Array<ArrayBuffer>>],
-    ) => Effect.Effect<PdfSplitResult["revisions"], LocalError>;
     readonly openBlob: (blob: Blob) => Effect.Effect<RevisionRef, LocalError>;
-    readonly [loadSource]: (handle: Handle) => Effect.Effect<StoredDocument, LocalError>;
-    readonly [loadRevision]: (handle: Handle) => Effect.Effect<RevisionBytes, LocalError>;
     readonly retain: (revision: RevisionRef) => Effect.Effect<RevisionRef, LocalError>;
     readonly read: (revision: RevisionRef) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
     readonly validate: (revision: RevisionRef) => Effect.Effect<void, LocalError>;
@@ -128,25 +104,19 @@ export class Documents extends Context.Service<
       options?: DocumentsExportZipOptions,
     ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
     readonly release: (handle: Handle) => Effect.Effect<void, LocalError>;
+    readonly onRelease: (
+      invalidate: (handle: Handle) => Effect.Effect<void>,
+    ) => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("@signature-kit/engine/Documents") {}
 
 export class A1Sessions extends Context.Service<
   A1Sessions,
   {
-    readonly sessionLock: Semaphore.Semaphore;
     readonly open: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly close: (generation?: number) => Effect.Effect<void, LocalError>;
     readonly validate: (session: A1SessionBinding) => Effect.Effect<void, LocalError>;
     readonly details: (session: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
-    readonly certificate: (
-      session: A1SessionBinding,
-    ) => Effect.Effect<SessionCertificate, LocalError>;
-    readonly sign: (
-      sessionId: string,
-      generation: number,
-      data: Uint8Array,
-    ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
   }
 >()("@signature-kit/engine/A1Sessions") {}
 
@@ -172,20 +142,19 @@ const materialize = (
     : { bytes: joinBytes(parts), kind: "documentJoin" };
 };
 
+type ReleaseHook = { readonly invalidate: (handle: Handle) => Effect.Effect<void> };
+
 const documentsLayer = (instanceId: InstanceId) =>
-  Layer.effect(
-    Documents,
+  Layer.effectContext(
     Effect.gen(function* () {
       const prefix = `${instanceId}/`;
       const random = yield* SecureRandom.SecureRandom;
       const digest = yield* Digest.Digest;
-      const directCore = Option.getOrUndefined(yield* Effect.serviceOption(PdfCore));
-      const core =
-        Option.getOrUndefined(yield* Effect.serviceOption(SigningPdfCore)) ??
-        (directCore === undefined ? undefined : Effect.succeed(directCore));
-      const documents = yield* Ref.make<HashMap.HashMap<Handle, StoredDocument> | undefined>(
+      const core = yield* SigningPdfCore;
+      const documents = yield* Ref.make<HashMap.HashMap<Handle, StoredRevision> | undefined>(
         HashMap.empty(),
       );
+      const hooks = yield* Ref.make<ReadonlyArray<ReleaseHook>>([]);
       yield* Effect.addFinalizer(() => Ref.set(documents, undefined));
 
       const sourceFor = Effect.fnUntraced(function* (handle: Handle) {
@@ -202,7 +171,7 @@ const documentsLayer = (instanceId: InstanceId) =>
         return "blob" in source ? yield* source.materialize : source;
       });
       const storeBatch = Effect.fnUntraced(function* (
-        revisions: readonly [StoredDocument, ...ReadonlyArray<StoredDocument>],
+        revisions: readonly [StoredRevision, ...ReadonlyArray<StoredRevision>],
       ) {
         const entries = yield* Effect.all(
           Arr.map(revisions, (revision) =>
@@ -227,7 +196,7 @@ const documentsLayer = (instanceId: InstanceId) =>
         }));
       });
 
-      const store = Effect.fnUntraced(function* (revision: StoredDocument) {
+      const storeOne = Effect.fnUntraced(function* (revision: StoredRevision) {
         const [ref] = yield* storeBatch([revision]);
         return ref;
       });
@@ -240,14 +209,14 @@ const documentsLayer = (instanceId: InstanceId) =>
         return stored;
       });
 
-      return Documents.of({
-        [storeRevision]: Effect.fnUntraced(function* (source, appendix) {
+      const store = DocumentStore.of({
+        storeRevision: Effect.fnUntraced(function* (source, appendix) {
           const parts = [...source.parts, new Uint8Array(appendix)];
           const byteLength = source.byteLength + appendix.byteLength;
           const hash = yield* makeRevisionHash(core, digest, parts, byteLength, source.hash);
-          return yield* store({ parts, byteLength, hash });
+          return yield* storeOne({ parts, byteLength, hash });
         }),
-        [storeDocuments]: Effect.fnUntraced(function* (bytes) {
+        storeDocuments: Effect.fnUntraced(function* (bytes) {
           const revisions = yield* Effect.forEach(bytes, (pdf) =>
             Effect.gen(function* () {
               const parts = [pdf];
@@ -258,8 +227,11 @@ const documentsLayer = (instanceId: InstanceId) =>
           );
           return yield* storeBatch(revisions);
         }),
-        [loadRevision]: load,
-        [loadSource]: sourceFor,
+        loadRevision: load,
+        loadSource: sourceFor,
+      });
+
+      const service = Documents.of({
         openBlob: Effect.fn(function* (blob) {
           const byteLength = blob.size;
           const materialize = yield* Effect.cached(
@@ -276,7 +248,7 @@ const documentsLayer = (instanceId: InstanceId) =>
               };
             }),
           );
-          return yield* store({ blob, byteLength, materialize });
+          return yield* storeOne({ blob, byteLength, materialize });
         }),
         open: Effect.fn(
           function* (bytes, options: DocumentOpenOptions = {}) {
@@ -287,7 +259,7 @@ const documentsLayer = (instanceId: InstanceId) =>
             const parts = [stored];
             const byteLength = stored.byteLength;
             const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
-            return yield* store({ parts, byteLength, hash });
+            return yield* storeOne({ parts, byteLength, hash });
           },
           (effect, bytes) =>
             effect.pipe(
@@ -296,7 +268,7 @@ const documentsLayer = (instanceId: InstanceId) =>
               }),
             ),
         ),
-        retain: (revision) => readRevision(revision).pipe(Effect.flatMap(store)),
+        retain: (revision) => readRevision(revision).pipe(Effect.flatMap(storeOne)),
         read: (revision) =>
           readRevision(revision).pipe(
             Effect.flatMap(({ parts }) => {
@@ -317,7 +289,6 @@ const documentsLayer = (instanceId: InstanceId) =>
           return materialized.bytes;
         }),
         exportZip: Effect.fn("local.documents.exportZip")(function* (entries, options) {
-          if (core === undefined) return yield* new LocalError({ code: "operationUnavailable" });
           const resolved = yield* Effect.forEach(entries, (entry) =>
             load(entry.handle).pipe(
               Effect.map(({ parts, byteLength }) => ({
@@ -353,22 +324,27 @@ const documentsLayer = (instanceId: InstanceId) =>
         }),
         release: Effect.fn("local.documents.release")(function* (handle) {
           if (!handle.startsWith(prefix)) return yield* new LocalError({ code: "staleHandle" });
-          yield* Ref.update(documents, (current) =>
-            current === undefined ? current : HashMap.remove(current, handle),
+          const removed = yield* Ref.modify(documents, (current) =>
+            current === undefined || !HashMap.has(current, handle)
+              ? [false, current]
+              : [true, HashMap.remove(current, handle)],
           );
-        }),
+          if (!removed) return;
+          yield* Effect.forEach(yield* Ref.get(hooks), (hook) => hook.invalidate(handle), {
+            discard: true,
+          });
+        }, Effect.uninterruptible),
+        onRelease: (invalidate) =>
+          Effect.acquireRelease(
+            Effect.sync((): ReleaseHook => ({ invalidate })).pipe(
+              Effect.tap((hook) => Ref.update(hooks, (current) => [...current, hook])),
+            ),
+            (hook) => Ref.update(hooks, (current) => current.filter((entry) => entry !== hook)),
+          ).pipe(Effect.asVoid),
       });
+      return Context.make(Documents, service).pipe(Context.add(DocumentStore, store));
     }),
   );
-
-type SessionCertificate = {
-  readonly certificateDer: Uint8Array;
-  readonly chainDer: readonly Uint8Array[];
-  readonly profile: A1SigningProfile;
-  readonly signatureBytes: number;
-  readonly cms: Effect.Effect<DetachedSigner, LocalError>;
-  readonly hash: A1Hash;
-};
 
 type ActiveSession = SessionCertificate & {
   readonly id: string;
@@ -383,8 +359,7 @@ type SessionState = {
 };
 
 const a1SessionsLayer = (hash: A1Hash) =>
-  Layer.effect(
-    A1Sessions,
+  Layer.effectContext(
     Effect.gen(function* () {
       const random = yield* SecureRandom.SecureRandom;
       const signature = yield* Signature.Signature;
@@ -461,8 +436,8 @@ const a1SessionsLayer = (hash: A1Hash) =>
           })),
         );
 
-      return A1Sessions.of({
-        sessionLock: yield* Semaphore.make(1),
+      const exclusive = yield* Semaphore.make(1);
+      const sessions = A1Sessions.of({
         open: Effect.fn("local.a1.open")(
           function* ({ pfx, password, validateValidity }) {
             if (isBrowserMainThread())
@@ -533,6 +508,9 @@ const a1SessionsLayer = (hash: A1Hash) =>
           activeSession(sessionId, generation).pipe(Effect.asVoid),
         details: ({ sessionId, generation }) =>
           Effect.map(activeSession(sessionId, generation), ({ profile }) => a1Details(profile)),
+      });
+      const keys = A1Keys.of({
+        exclusive: (effect) => exclusive.withPermit(effect),
         certificate: Effect.fn(function* ({ sessionId, generation }) {
           const { certificateDer, chainDer, profile, signatureBytes, hash, cms } =
             yield* activeSession(sessionId, generation);
@@ -561,6 +539,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
             : new Uint8Array(signed);
         }),
       });
+      return Context.make(A1Sessions, sessions).pipe(Context.add(A1Keys, keys));
     }),
   );
 
@@ -585,37 +564,11 @@ export const webCryptoLayer = Layer.mergeAll(
   Signature.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
 );
 
-export type PdfLayout = Pick<PdfCoreInspection, "pages" | "text" | "graphics"> & {
-  readonly textLimited: boolean;
-};
-
-export type PdfRevision = {
-  readonly [prefersCheckpoint]: (hash: A1Hash) => Effect.Effect<boolean>;
-  readonly read: Effect.Effect<Uint8Array<ArrayBuffer>>;
-  readonly byteLength: number;
-  readonly digest: (
-    hash: A1Hash,
-    before: Uint8Array,
-    after: Uint8Array,
-  ) => Effect.Effect<Uint8Array, LocalError>;
-  readonly fields: Effect.Effect<PdfCoreSignatureFields, LocalError>;
-  readonly inspection: Effect.Effect<PdfInspection, LocalError>;
-  readonly layout: (pageIndexes?: ReadonlyArray<number>) => Effect.Effect<PdfLayout, LocalError>;
-  readonly signing: Effect.Effect<PdfCoreSigningSession, LocalError>;
-  readonly append: (appendix: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
-  readonly check: (
-    appendix: Uint8Array,
-    validate: (document: PdfCoreSigningVerificationSession) => Effect.Effect<void, LocalError>,
-  ) => Effect.Effect<void, LocalError>;
-};
+export type { PdfLayout } from "./engine-internals.js";
 
 export class PdfEngine extends Context.Service<
   PdfEngine,
   {
-    readonly withRevision: <A, E, R>(
-      revision: RevisionRef,
-      use: (revision: PdfRevision) => Effect.Effect<A, E, R>,
-    ) => Effect.Effect<A, E | LocalError, R>;
     readonly findText: (
       input: PdfFindTextInput,
       pageIndex: number,
@@ -660,22 +613,23 @@ export class PdfEngine extends Context.Service<
   }
 >()("@signature-kit/engine/PdfEngine") {}
 
+type Lease = { readonly count: number; readonly released: boolean };
+
 export const pdfEngineLayer = Layer.effectContext(
   Effect.gen(function* () {
     const documents = yield* Documents;
-    const directCore = Option.getOrUndefined(yield* Effect.serviceOption(PdfCore));
-    const tools =
-      Option.getOrUndefined(yield* Effect.serviceOption(PdfCoreLoader)) ??
-      (directCore === undefined ? undefined : Effect.succeed(directCore));
-    const core = Option.getOrUndefined(yield* Effect.serviceOption(SigningPdfCore)) ?? tools;
-    if (core === undefined) return yield* Effect.die("Missing the PDF signing core");
+    const store = yield* DocumentStore;
+    const core = yield* SigningPdfCore;
+    const tools = yield* PdfTools;
     const useTools: Effect.Effect<PdfCoreService, LocalError | PdfCoreError> =
-      tools ?? Effect.failSync(() => new LocalError({ code: "operationUnavailable" }));
+      tools._tag === "Available"
+        ? tools.load
+        : Effect.failSync(() => new LocalError({ code: "operationUnavailable" }));
     const lock = (yield* Semaphore.make(1)).withPermits(1);
     const cache = yield* ScopedCache.makeWith({
       capacity: Infinity,
       lookup: Effect.fn("local.pdf.open")(function* (handle: Handle) {
-        const source = yield* documents[loadRevision](handle);
+        const source = yield* store.loadRevision(handle);
         const { parts, byteLength } = source;
         const scope = yield* Effect.scope;
         const bytes = () =>
@@ -762,8 +716,7 @@ export const pdfEngineLayer = Layer.effectContext(
               Effect.orElseSucceed(() => Option.none()),
             ),
           );
-        const append: PdfRevision["append"] = (appendix) =>
-          documents[storeRevision](source, appendix);
+        const append: PdfRevision["append"] = (appendix) => store.storeRevision(source, appendix);
         const check: PdfRevision["check"] = (appendix, validate) => {
           const fallback = core.pipe(
             Effect.flatMap((backend) => backend.openSigningDocument([...parts, appendix])),
@@ -788,7 +741,7 @@ export const pdfEngineLayer = Layer.effectContext(
         };
 
         return {
-          [prefersCheckpoint]: (hash: A1Hash) =>
+          prefersCheckpoint: (hash: A1Hash) =>
             Effect.map(source.hash.ready(hash), (state) => state !== undefined),
           byteLength,
           read: Effect.sync(() => joinBytes(parts)),
@@ -811,7 +764,7 @@ export const pdfEngineLayer = Layer.effectContext(
     const views = yield* ScopedCache.makeWith({
       capacity: Infinity,
       lookup: Effect.fn(function* (handle: Handle) {
-        const source = yield* documents[loadSource](handle);
+        const source = yield* store.loadSource(handle);
         const backend = yield* useTools;
         const range =
           "blob" in source
@@ -852,7 +805,7 @@ export const pdfEngineLayer = Layer.effectContext(
       );
 
     const revisionBytes = Effect.fnUntraced(function* (revision: RevisionRef) {
-      const { parts, byteLength } = yield* documents[loadRevision](revision.handle);
+      const { parts, byteLength } = yield* store.loadRevision(revision.handle);
       if (revision.byteLength !== byteLength)
         return yield* new LocalError({ code: "preparationStale" });
       return parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
@@ -881,7 +834,7 @@ export const pdfEngineLayer = Layer.effectContext(
       tool("pdfSplitFailed", (backend) =>
         Effect.gen(function* () {
           const documentsOut = yield* backend.split(yield* revisionBytes(revision), plan, options);
-          const revisions = yield* documents[storeDocuments](
+          const revisions = yield* store.storeDocuments(
             Arr.map(documentsOut, ({ bytes }) => bytes),
           );
           const overBudget = documentsOut.flatMap(({ overBudget: flagged }, index) =>
@@ -905,6 +858,54 @@ export const pdfEngineLayer = Layer.effectContext(
           return { revision: yield* documents.open(bytes, { transfer: true }), ...report };
         }),
       );
+    const leases = yield* Ref.make(HashMap.empty<Handle, Lease>());
+    const invalidate = (handle: Handle) =>
+      ScopedCache.invalidate(cache, handle).pipe(
+        Effect.andThen(ScopedCache.invalidate(views, handle)),
+      );
+    const lease = (handle: Handle) =>
+      Effect.acquireRelease(
+        Ref.update(leases, (current) => {
+          const held = Option.getOrUndefined(HashMap.get(current, handle));
+          return HashMap.set(current, handle, {
+            count: (held?.count ?? 0) + 1,
+            released: held?.released ?? false,
+          });
+        }),
+        () =>
+          Ref.modify(leases, (current): readonly [boolean, HashMap.HashMap<Handle, Lease>] => {
+            const held = Option.getOrUndefined(HashMap.get(current, handle));
+            if (held === undefined) return [false, current];
+            return held.count <= 1
+              ? [held.released, HashMap.remove(current, handle)]
+              : [false, HashMap.set(current, handle, { ...held, count: held.count - 1 })];
+          }).pipe(
+            Effect.flatMap((released) => (released ? lock(invalidate(handle)) : Effect.void)),
+          ),
+      );
+    yield* documents.onRelease((handle) =>
+      lock(
+        Ref.modify(leases, (current): readonly [boolean, HashMap.HashMap<Handle, Lease>] => {
+          const held = Option.getOrUndefined(HashMap.get(current, handle));
+          return held === undefined
+            ? [true, current]
+            : [false, HashMap.set(current, handle, { ...held, released: true })];
+        }).pipe(Effect.flatMap((idle) => (idle ? invalidate(handle) : Effect.void))),
+      ),
+    );
+    const withRevision: PdfRevisions["Service"]["withRevision"] = (revision, use) =>
+      Effect.flatMap(Scope.make(), (scope) =>
+        lock(
+          documents.validate(revision).pipe(
+            Effect.andThen(getDocument(revision.handle)),
+            Effect.tap(() => lease(revision.handle).pipe(Scope.provide(scope))),
+          ),
+        ).pipe(
+          Effect.flatMap(use),
+          Effect.onExit((exit) => Scope.close(scope, exit)),
+        ),
+      );
+
     return Context.make(
       PdfEngine,
       PdfEngine.of({
@@ -914,12 +915,8 @@ export const pdfEngineLayer = Layer.effectContext(
             optimizeToTarget({ revision, targetMaxBytes, options }),
           split,
         ),
-        withRevision: (revision, use) =>
-          lock(
-            documents.validate(revision).pipe(Effect.andThen(getDocument(revision.handle))),
-          ).pipe(Effect.flatMap(use)),
         inspect: (handle) =>
-          (tools === undefined
+          (tools._tag === "Unavailable"
             ? lock(getDocument(handle).pipe(Effect.flatMap(({ inspection }) => inspection)))
             : tool("pdfInspectFailed", () =>
                 getView(handle).pipe(Effect.flatMap(({ inspection }) => inspection)),
@@ -938,7 +935,7 @@ export const pdfEngineLayer = Layer.effectContext(
                 yield* revisionBytes(revision),
                 options,
               );
-              const [stored] = yield* documents[storeDocuments]([bytes]);
+              const [stored] = yield* store.storeDocuments([bytes]);
               return { revision: stored, stats };
             }),
           ).pipe(Effect.withSpan("local.pdf.optimize")),
@@ -950,7 +947,7 @@ export const pdfEngineLayer = Layer.effectContext(
                 steps,
                 options,
               );
-              const [stored] = yield* documents[storeDocuments]([bytes]);
+              const [stored] = yield* store.storeDocuments([bytes]);
               return { revision: stored };
             }),
           ).pipe(Effect.withSpan("local.pdf.transform")),
@@ -1096,23 +1093,6 @@ export const pdfEngineLayer = Layer.effectContext(
           );
         }),
       }),
-    ).pipe(
-      Context.add(
-        Documents,
-        Documents.of({
-          ...documents,
-          release: (handle) =>
-            lock(
-              documents
-                .release(handle)
-                .pipe(
-                  Effect.andThen(ScopedCache.invalidate(cache, handle)),
-                  Effect.andThen(ScopedCache.invalidate(views, handle)),
-                  Effect.uninterruptible,
-                ),
-            ),
-        }),
-      ),
-    );
+    ).pipe(Context.add(PdfRevisions, PdfRevisions.of({ withRevision })));
   }),
 );

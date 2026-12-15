@@ -1,9 +1,9 @@
+import { pdfBackendTestLayer } from "../fixtures/pdf-backend.js";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Digest } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { expect, it } from "@effect/vitest";
 import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Duration, Effect, Layer, Redacted, Schema } from "effect";
 import { readFile } from "node:fs/promises";
 import { enabledEnv } from "../../../../tooling/testing/env.ts";
@@ -44,7 +44,7 @@ const layer = pdfSignaturesLayer.pipe(
   Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
-  Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  Layer.provideMerge(pdfBackendTestLayer),
   Layer.provideMerge(
     composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto])),
   ),

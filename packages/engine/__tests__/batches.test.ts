@@ -1,10 +1,11 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { stampingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { expect, it } from "@effect/vitest";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Deferred, Effect, Fiber, Layer, Queue, Redacted, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
-import { Batches, batchesLayer, nextBatchState } from "../src/batches.js";
+import { Batches, batchRuntimeLayer, nextBatchState } from "../src/batches.js";
+import { A1Keys } from "../src/engine-internals.js";
+import { stampResolverLayer } from "../src/pdf-stamps.js";
 import {
   A1Sessions,
   Documents,
@@ -18,7 +19,7 @@ import { codecsTestLayer } from "./fixtures/codecs.js";
 import { rewriteWithQpdf, verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
 
 const config = { concurrency: 1, queueCapacity: 1, byteBudget: 1024 * 1024, eventCapacity: 2 };
-const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const wasm = stampingBackendTestLayer;
 const fixture = (path: string) =>
   Effect.promise(async () => new Uint8Array(await readFile(new URL(path, import.meta.url))));
 const prepareInput = Effect.gen(function* () {
@@ -56,7 +57,8 @@ const selection = (items: ReadonlyArray<BatchItem>) => {
 };
 
 const base = (options = config) =>
-  batchesLayer(options).pipe(
+  batchRuntimeLayer(options).pipe(
+    Layer.provideMerge(stampResolverLayer),
     Layer.provideMerge(pdfSignaturesLayer),
     Layer.provideMerge(pdfEngineLayer),
   );
@@ -72,10 +74,10 @@ it.effect(
         const secondContinues = yield* Deferred.make<void>();
         let signs = 0;
         const instrumentedA1 = Layer.effect(
-          A1Sessions,
+          A1Keys,
           Effect.gen(function* () {
-            const service = yield* A1Sessions;
-            return A1Sessions.of({
+            const service = yield* A1Keys;
+            return A1Keys.of({
               ...service,
               sign: Effect.fn(function* (id, generation, bytes) {
                 signs += 1;
@@ -94,7 +96,7 @@ it.effect(
         );
         const layer = base().pipe(
           Layer.provideMerge(instrumentedA1),
-          Layer.provide(
+          Layer.provideMerge(
             localRuntimeLayer().pipe(
               Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
             ),
@@ -265,10 +267,10 @@ it.effect(
         const unblocks = yield* Deferred.make<void>();
         let calls = 0;
         const instrumented = Layer.effect(
-          A1Sessions,
+          A1Keys,
           Effect.gen(function* () {
-            const runtimeA1 = yield* A1Sessions;
-            return A1Sessions.of({
+            const runtimeA1 = yield* A1Keys;
+            return A1Keys.of({
               ...runtimeA1,
               sign: Effect.fn(function* (session, generation, bytes) {
                 calls += 1;

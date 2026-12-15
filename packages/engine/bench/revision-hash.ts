@@ -1,16 +1,17 @@
 import { Context, Effect, Layer, Redacted } from "effect";
-import type { Scope } from "effect";
 import { Hex } from "effect/encoding";
-import type { Digest, SecureRandom, Signature } from "effect/crypto";
+import { ComposeRuntime } from "../src/compose.js";
 import { Codecs } from "../src/wasm/codecs.js";
+import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "../src/wasm/config.js";
+import { PdfTools, SigningPdfCore } from "../src/wasm/pdf-signing-core.js";
 import {
   A1Sessions,
   Documents,
-  PdfEngine,
   localRuntimeLayer,
   webCryptoLayer,
   pdfEngineLayer,
 } from "../src/engine.js";
+import { PdfRevisions } from "../src/engine-internals.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { PdfCore } from "../src/wasm/pdf-core.js";
@@ -43,7 +44,7 @@ const scenario = (
 ) =>
   Effect.gen(function* () {
     const documents = yield* Documents;
-    const engine = yield* PdfEngine;
+    const engine = yield* PdfRevisions;
     const a1 = yield* A1Sessions;
     const signatures = yield* PdfSignatures;
     const verification = yield* PdfVerification;
@@ -112,39 +113,38 @@ export const measureRevisionHash = (pfx: Uint8Array, root: Uint8Array) =>
     const input = signingCorpus(core).find(({ name }) => name === "synthetic-21mib");
     if (input === undefined) return yield* Effect.die("Missing the 21 MiB benchmark.");
     const bytes = new Uint8Array(yield* input.pdf);
-    const pdfCore = Layer.succeed(PdfCore, core);
+    const backend = Context.make(PdfCore, core).pipe(
+      Context.add(SigningPdfCore, Effect.succeed(core)),
+      Context.add(PdfTools, { _tag: "Available", load: Effect.succeed(core) }),
+      Context.add(ComposeRuntime, yield* ComposeRuntime),
+    );
     const services = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
       Layer.provideMerge(pdfEngineLayer),
     );
     const checkpointedServices = yield* Layer.build(
       services.pipe(
-        Layer.provideMerge(
-          Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(cryptoServices)), pdfCore),
-        ),
+        Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(cryptoServices))),
+        Layer.provideMerge(Layer.succeedContext(backend)),
+      ),
+    );
+    const withoutCheckpoints = Layer.succeed(
+      SigningPdfCore,
+      Effect.fail(
+        new PdfCoreError({
+          code: PdfCoreErrorCodeValue.unsupportedFeature,
+          operation: PdfCoreOperationValue.load,
+          reason: "Checkpoint hashing is disabled for the full-hash baseline.",
+        }),
       ),
     );
     const fullRuntime = yield* Layer.build(
-      localRuntimeLayer().pipe(Layer.provideMerge(cryptoServices)),
-    ).pipe(
-      Effect.updateContext(
-        (
-          context: Context.Context<
-            | Scope.Scope
-            | PdfCore
-            | Codecs
-            | Digest.Digest
-            | SecureRandom.SecureRandom
-            | Signature.Signature
-          >,
-        ) => Context.omit(PdfCore)(context),
+      localRuntimeLayer().pipe(
+        Layer.provideMerge(cryptoServices),
+        Layer.provide(withoutCheckpoints),
       ),
     );
     const fullServices = yield* Layer.build(
-      services.pipe(
-        Layer.provideMerge(
-          Layer.succeedContext(Context.merge(fullRuntime, Context.make(PdfCore, core))),
-        ),
-      ),
+      services.pipe(Layer.provideMerge(Layer.succeedContext(Context.merge(fullRuntime, backend)))),
     );
     const checkpointed = yield* scenario(bytes, pfx, root).pipe(
       Effect.provide(checkpointedServices),

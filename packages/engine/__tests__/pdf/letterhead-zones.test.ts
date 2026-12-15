@@ -1,14 +1,15 @@
+import { pdfCoreBackendLayer } from "@signature-kit/engine/wasm/pdf-signing-core";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Option, Schema } from "effect";
 import { Digest } from "effect/crypto";
-import { brandTheme, Brand } from "../../dist/letterheads.js";
-import { Letterhead, LetterheadDesign } from "../../dist/pdf-letterheads.js";
-import { component, composeView } from "../../dist/pdf-ui.js";
-import { composeFileLayer } from "../../dist/wasm/compose.js";
-import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
-import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
-import { PdfCore } from "../../dist/wasm/pdf-core.js";
+import { brandTheme, Brand } from "@signature-kit/engine/letterheads";
+import { Letterhead, LetterheadDesign } from "@signature-kit/engine/pdf-letterheads";
+import { component, composeView } from "@signature-kit/engine/pdf-ui";
+import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
+import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { fontLibraryFileLayer } from "@signature-kit/engine/wasm/fonts";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { PageSchema } from "../../src/composition/schemas.js";
 import { Documents, localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../../src/pdf-signatures.js";
@@ -25,8 +26,12 @@ import { paintedInk } from "./ink.js";
 import { exact, quarterTurnOf } from "./placement-model.js";
 import type { Box } from "./placement-model.js";
 
-const wasm = Layer.mergeAll(pdfCoreFileLayer, composeFileLayer, fontLibraryFileLayer).pipe(
-  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+const wasm = pdfCoreBackendLayer.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(pdfCoreFileLayer, composeFileLayer, fontLibraryFileLayer).pipe(
+      Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+    ),
+  ),
 );
 const layer = pdfSignaturesLayer.pipe(
   Layer.provideMerge(pdfEngineLayer),

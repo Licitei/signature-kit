@@ -194,10 +194,11 @@ A raster may have up to 8,192 pixels on an edge and 16,777,216 pixels total.
 `renderTooLarge` lets callers retry at a smaller scale.
 
 For a non-browser engine, import `pdfEngineLayer` from `@signature-kit/engine/engine` and provide it with `localRuntimeLayer()`,
-`webCryptoLayer` (Effect's WebCrypto `Digest`, `SecureRandom` and `Signature` services)
-and your platform's `Codecs` and `PdfCore` layers. Use the `Documents` service returned by
-`pdfEngineLayer`; its release also closes the corresponding parsed WASM
-document. The display list returned by the engine can be painted at the
+`webCryptoLayer` (Effect's WebCrypto `Digest`, `SecureRandom` and `Signature` services),
+your platform's `Codecs` layer and a PDF backend: `pdfCoreBackendLayer` from
+`@signature-kit/engine/wasm/pdf-signing-core` over your `PdfCore` layer. Releasing a handle
+through `Documents` also closes its parsed WASM document. Services that cache per-document
+state register with `Documents.onRelease`. The display list returned by the engine can be painted at the
 platform boundary: `@signature-kit/browser/canvas` exports the Canvas 2D painter
 (`paintDisplayList`, `prepareDisplayListImages`, `renderDisplayListImage`,
 `displayListImageBlobs`) for windows and workers.
@@ -248,23 +249,18 @@ counts. Its status is `embeddedEvidence`. Use `exportComparisonReport` from
 `@signature-kit/engine/rpc` to archive the report as JSON in stable key order. The report can
 contain signer CPF and CNPJ values.
 
-On Node 24+, install `@effect/platform-node` alongside the engine and Effect.
-This layer provides `PdfSignatures`, `Documents` and `A1Sessions` using
-`signature-kit.wasm` and `codecs.wasm` from the engine package.
+On Node 24+, `nodePdfSigningLayer` provides `PdfSignatures`, `Documents`, `A1Sessions` and the
+`StampResolver` used by `withA1`. It loads `signature-kit.wasm`, `codecs.wasm` and the compose
+module from the engine package.
 The browser worker supplies its own layers.
 
 ```ts
-import { NodeServices } from "@effect/platform-node";
-import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "@signature-kit/engine/engine";
-import { pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
-import { codecsFileLayer, pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Layer } from "effect";
+import { withA1 } from "@signature-kit/engine/pdf-signatures";
+import { nodePdfSigningLayer } from "@signature-kit/engine/wasm/node";
+import { Effect } from "effect";
 
-const signingLayer = pdfSignaturesLayer.pipe(
-  Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer()),
-  Layer.provide([webCryptoLayer, pdfCoreFileLayer, codecsFileLayer]),
-  Layer.provide(NodeServices.layer),
+const signed = withA1(credentials, (signer) => signer.signPdf({ pdf, field })).pipe(
+  Effect.provide(nodePdfSigningLayer),
 );
 ```
 

@@ -1,7 +1,7 @@
 import { Context, Effect, Layer } from "effect";
 import { Digest, Signature } from "effect/crypto";
-import { Documents, PdfEngine } from "./engine.js";
-import { loadRevision } from "./revision-hash.js";
+import { Documents } from "./engine.js";
+import { DocumentStore, PdfRevisions } from "./engine-internals.js";
 import type {
   ComparisonReport,
   LocalError,
@@ -35,7 +35,8 @@ export const pdfVerificationLayer = Layer.effect(
   PdfVerification,
   Effect.gen(function* () {
     const documents = yield* Documents;
-    const engine = yield* PdfEngine;
+    const engine = yield* PdfRevisions;
+    const store = yield* DocumentStore;
     const services = {
       codecs: yield* Codecs,
       digest: yield* Digest.Digest,
@@ -45,7 +46,7 @@ export const pdfVerificationLayer = Layer.effect(
       verify: (revision, options) =>
         engine.withRevision(revision, (source) =>
           Effect.gen(function* () {
-            const { parts, hash } = yield* documents[loadRevision](revision.handle);
+            const { parts, hash } = yield* store.loadRevision(revision.handle);
             const signing = yield* source.signing;
             const result = yield* readVerification(
               signing,
@@ -59,10 +60,10 @@ export const pdfVerificationLayer = Layer.effect(
         ),
       compare: Effect.fn(function* (sent, returned, options) {
         yield* documents.validate(sent);
-        const base = yield* documents[loadRevision](sent.handle);
+        const base = yield* store.loadRevision(sent.handle);
         return yield* engine.withRevision(returned, (target) =>
           Effect.gen(function* () {
-            const result = yield* documents[loadRevision](returned.handle);
+            const result = yield* store.loadRevision(returned.handle);
             const prefix = partsHavePrefix(
               base.parts,
               base.byteLength,

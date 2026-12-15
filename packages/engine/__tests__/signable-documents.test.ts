@@ -2,19 +2,19 @@ import { describe, expect, it, layer } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { trustAt } from "../../../tooling/testing/cosign.js";
-import { Documents } from "../dist/engine.js";
-import { letterheadStamp, letterheadZones } from "../dist/pdf-letterheads.js";
-import type { LetterheadDesign } from "../dist/pdf-letterheads.js";
-import { PdfSignatures } from "../dist/pdf-signatures.js";
-import { composeView } from "../dist/pdf-ui.js";
-import type { PdfSignatureFields, RevisionRef } from "../dist/rpc-signing.js";
+import { Documents } from "@signature-kit/engine/engine";
+import { letterheadStamp, letterheadZones } from "@signature-kit/engine/pdf-letterheads";
+import type { LetterheadDesign } from "@signature-kit/engine/pdf-letterheads";
+import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
+import { composeView } from "@signature-kit/engine/pdf-ui";
+import type { PdfSignatureFields, RevisionRef } from "@signature-kit/engine/rpc-signing";
 import {
   rubricFieldName,
   Signatories,
   signatoryProgress,
   signatureFieldName,
-} from "../dist/signatories.js";
-import type { Signatory } from "../dist/signatories.js";
+} from "@signature-kit/engine/signatories";
+import type { Signatory } from "@signature-kit/engine/signatories";
 import { brands } from "./compose/letterhead-fixtures.js";
 import { Signable, signers } from "./compose/signable-fixtures.js";
 import type { SignableKind } from "./compose/signable-fixtures.js";

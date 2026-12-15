@@ -1,6 +1,6 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { A1Keys } from "../src/engine-internals.js";
+import { signingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { describe, expect, it } from "@effect/vitest";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer, Redacted } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
@@ -71,7 +71,7 @@ const baseLayer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
-  Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  Layer.provideMerge(signingBackendTestLayer),
   Layer.provideMerge(
     evidenceFetcherHttpLayer.pipe(
       Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
@@ -248,6 +248,7 @@ describe("ECDSA P-256 and P-384 A1 signing", () => {
           const dir = yield* workspace;
           const pki = yield* generateEcdsaPki(dir);
           const a1 = yield* A1Sessions;
+          const a1Keys = yield* A1Keys;
           const documents = yield* Documents;
           const pdf = yield* PdfSignatures;
           const verification = yield* PdfVerification;
@@ -286,7 +287,7 @@ describe("ECDSA P-256 and P-384 A1 signing", () => {
               pfx: Redacted.make(entry.p12),
               password: Redacted.make("changeit"),
             });
-            const cert = yield* a1.certificate(session);
+            const cert = yield* a1Keys.certificate(session);
             expect(cert.hash).toBe(entry.hash);
 
             const signer = yield* makeDetachedSigner(
@@ -304,7 +305,7 @@ describe("ECDSA P-256 and P-384 A1 signing", () => {
               icpBrasil: IcpBrasilPadesPolicy.adRbV11,
             });
             const cms = yield* detached.sign((attrs) =>
-              a1.sign(session.sessionId, session.generation, attrs),
+              a1Keys.sign(session.sessionId, session.generation, attrs),
             );
             expect(yield* detached.verify(cms)).toBe(true);
 
@@ -422,6 +423,7 @@ describe("CAdES-B-T signature timestamp attribute", () => {
           const dir = yield* workspace;
           const servers = yield* localEvidenceServers;
           const a1 = yield* A1Sessions;
+          const a1Keys = yield* A1Keys;
           const documents = yield* Documents;
           const pdf = yield* PdfSignatures;
           const verification = yield* PdfVerification;
@@ -441,7 +443,7 @@ describe("CAdES-B-T signature timestamp attribute", () => {
             pfx: Redacted.make(signerP12),
             password: Redacted.make("changeit"),
           });
-          const cert = yield* a1.certificate(session);
+          const cert = yield* a1Keys.certificate(session);
 
           const prepared = yield* core.prepareSignature(sourcePdf, {
             field: { kind: "create", name: "CadesBT", page: 0, rect: [32, 28, 192, 76] },
@@ -463,7 +465,7 @@ describe("CAdES-B-T signature timestamp attribute", () => {
             icpBrasil: IcpBrasilPadesPolicy.adRbV11,
           });
           const baseCms = yield* detached.sign((attrs) =>
-            a1.sign(session.sessionId, session.generation, attrs),
+            a1Keys.sign(session.sessionId, session.generation, attrs),
           );
           const parsedBase = yield* codecs.signedData(
             { cms: baseCms, at: new Date() },

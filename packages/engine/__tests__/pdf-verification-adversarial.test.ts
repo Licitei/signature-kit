@@ -1,7 +1,7 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { A1Keys } from "../src/engine-internals.js";
+import { signingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { expect, it } from "@effect/vitest";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer, Redacted } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
@@ -47,7 +47,7 @@ const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
-  Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  Layer.provideMerge(signingBackendTestLayer),
   Layer.provideMerge(
     evidenceFetcherHttpLayer.pipe(
       Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
@@ -301,6 +301,7 @@ it.live(
         const documents = yield* Documents;
         const verification = yield* PdfVerification;
         const a1 = yield* A1Sessions;
+        const a1Keys = yield* A1Keys;
         const digest = yield* Digest.Digest;
         const signature = yield* Signature.Signature;
         const codecs = yield* Codecs;
@@ -330,7 +331,7 @@ it.live(
           pfx: Redacted.make(signerP12),
           password: Redacted.make("changeit"),
         });
-        const cert = yield* a1.certificate(session);
+        const cert = yield* a1Keys.certificate(session);
 
         const prep1 = yield* core.prepareSignature(paddedSentBytes, {
           field: { kind: "existing", name: "Contratante" },
@@ -349,7 +350,7 @@ it.live(
         );
         const detached1 = yield* signer256({ messageDigest: prep1.sha256 });
         const baseCms1 = yield* detached1.sign((attrs) =>
-          a1.sign(session.sessionId, session.generation, attrs),
+          a1Keys.sign(session.sessionId, session.generation, attrs),
         );
         const parsed1 = yield* codecs.signedData({ cms: baseCms1, at: new Date() }, "cms.parse");
         const sig1Bytes = parsed1.signer?.signature;
@@ -375,11 +376,12 @@ it.live(
         if (sha512Digest === undefined) return yield* Effect.die("Missing SHA-512 digest.");
         const cms2 = yield* Effect.gen(function* () {
           const a1Sha512 = yield* A1Sessions;
+          const a1Sha512Keys = yield* A1Keys;
           const session512 = yield* a1Sha512.open({
             pfx: Redacted.make(signerP12),
             password: Redacted.make("changeit"),
           });
-          const cert512 = yield* a1Sha512.certificate(session512);
+          const cert512 = yield* a1Sha512Keys.certificate(session512);
           const signer512 = yield* makeDetachedSigner(
             {
               certificateDer: cert512.certificateDer,
@@ -391,7 +393,7 @@ it.live(
           );
           const detached2 = yield* signer512({ messageDigest: sha512Digest });
           return yield* detached2.sign((attrs) =>
-            a1Sha512.sign(session512.sessionId, session512.generation, attrs),
+            a1Sha512Keys.sign(session512.sessionId, session512.generation, attrs),
           );
         }).pipe(
           Effect.provide(
@@ -414,11 +416,12 @@ it.live(
         );
         const cms3 = yield* Effect.gen(function* () {
           const a1Sha384 = yield* A1Sessions;
+          const a1Sha384Keys = yield* A1Keys;
           const session384 = yield* a1Sha384.open({
             pfx: Redacted.make(signerP12),
             password: Redacted.make("changeit"),
           });
-          const cert384 = yield* a1Sha384.certificate(session384);
+          const cert384 = yield* a1Sha384Keys.certificate(session384);
           const signer384 = yield* makeDetachedSigner(
             {
               certificateDer: cert384.certificateDer,
@@ -430,7 +433,7 @@ it.live(
           );
           const detached3 = yield* signer384({ messageDigest: sha384Digest });
           return yield* detached3.sign((attrs) =>
-            a1Sha384.sign(session384.sessionId, session384.generation, attrs),
+            a1Sha384Keys.sign(session384.sessionId, session384.generation, attrs),
           );
         }).pipe(
           Effect.provide(

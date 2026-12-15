@@ -1,7 +1,6 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { pdfBackendTestLayer, signingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { describe, expect, it } from "@effect/vitest";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Effect, Layer, Redacted, Ref, Schema } from "effect";
+import { Context, Effect, Layer, Redacted, Ref, Schema } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { createHash } from "node:crypto";
@@ -22,7 +21,7 @@ import { Codecs, codecsLayer } from "../src/wasm/codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue } from "../src/wasm/config.js";
 import type { PdfCoreRevisionChanges } from "../src/wasm/config.js";
 import { makeLazyPdfCore } from "../src/wasm/pdf-core.js";
-import { PdfCoreLoader } from "../src/wasm/pdf-signing-core.js";
+import { PdfTools, SigningPdfCore } from "../src/wasm/pdf-signing-core.js";
 import {
   DocumentValidation,
   ValidationReport,
@@ -62,7 +61,7 @@ const runtime = Layer.mergeAll(
     Layer.provideMerge(
       localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
     ),
-    Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+    Layer.provideMerge(signingBackendTestLayer),
   ),
 );
 
@@ -89,11 +88,18 @@ const wasmFile = (name: string) =>
     async () => new Uint8Array(await readFile(new URL(`../dist/wasm/${name}`, import.meta.url))),
   );
 
+const lazyPdfBackend = (loadModule: Effect.Effect<WebAssembly.Module, PdfCoreError>) =>
+  Layer.effectContext(
+    Effect.map(makeLazyPdfCore(loadModule), (load) =>
+      Context.make(PdfTools, { _tag: "Available", load }).pipe(Context.add(SigningPdfCore, load)),
+    ),
+  );
+
 const unloadablePdfCoreRuntime = pdfEngineLayer.pipe(
   Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
-  Layer.provideMerge(Layer.effect(PdfCoreLoader, makeLazyPdfCore(compileModule(notWasm)))),
+  Layer.provideMerge(lazyPdfBackend(compileModule(notWasm))),
 );
 
 const withoutExport = (bytes: Uint8Array<ArrayBuffer>, name: string) => {
@@ -112,12 +118,9 @@ const incompatiblePdfCoreRuntime = (missing: string) =>
       localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
     ),
     Layer.provideMerge(
-      Layer.effect(
-        PdfCoreLoader,
-        makeLazyPdfCore(
-          Effect.flatMap(wasmFile("signature-kit.wasm"), (bytes) =>
-            compileModule(withoutExport(bytes, missing)),
-          ),
+      lazyPdfBackend(
+        Effect.flatMap(wasmFile("signature-kit.wasm"), (bytes) =>
+          compileModule(withoutExport(bytes, missing)),
         ),
       ),
     ),
@@ -141,7 +144,7 @@ const recoveringCodecsRuntime = (loaded: Ref.Ref<boolean>) =>
         ),
       ),
     ),
-    Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+    Layer.provideMerge(pdfBackendTestLayer),
   );
 
 const root = await readFixture("cosign/root.der");

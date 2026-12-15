@@ -12,12 +12,14 @@ import {
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
-import { PdfCore, PdfCoreLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
-import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/parsers";
+import { PdfCore, PdfTools } from "@signature-kit/engine/wasm/pdf-signing-core";
+import { Parsers } from "@signature-kit/engine/parsers";
+import type { ParsersError } from "@signature-kit/engine/wasm/config";
+import { ParsersLoader } from "@signature-kit/engine/wasm/signing-browser";
 import { extractTextWithPdf } from "@signature-kit/engine/extract-text";
 import { validationReportPdf } from "@signature-kit/engine/pdf-validation-report";
 import {
-  resolveStampOptions,
+  stampResolverLayerWith,
   stampSource,
   rubricSource,
   SignaturePanel,
@@ -31,7 +33,7 @@ import { markdownNodes } from "@signature-kit/engine/markdown";
 import type { Handle, PdfComposeDocumentInput } from "@signature-kit/engine/rpc";
 import { RegisterFonts, type RegisteredFont } from "./font-rpc.js";
 import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
-import { composeDocument, ComposeRuntime } from "@signature-kit/engine/compose";
+import { composeDocument } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
 import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
 import {
@@ -57,9 +59,8 @@ import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages }
 import type { DisplayListImageCache } from "./canvas.js";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
-import { StampResolver } from "@signature-kit/engine/batches";
 import { extendFontLibrary, FontLibrary } from "@signature-kit/engine/fonts";
-import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
+import { PdfSignatures, StampResolver } from "@signature-kit/engine/pdf-signatures";
 import { localWorkerRuntime } from "./local-worker-runtime.js";
 import type { LocalWorkerOptions } from "./local-worker-runtime.js";
 
@@ -119,28 +120,14 @@ const registeredFontsLayer = Layer.effect(
   Ref.make<ReadonlyMap<string, RegisteredFont>>(new Map()),
 );
 
-const stampResolverLayer = Layer.effect(
-  StampResolver,
-  Effect.gen(function* () {
-    const load = yield* PdfCoreLoader;
-    const signatures = yield* PdfSignatures;
-    const runtime = yield* ComposeRuntime;
-    const fonts = yield* FontLibrary;
-    const registered = yield* RegisteredFonts;
-    return StampResolver.of(
-      Effect.fn(function* (revision, options, facts) {
-        const core = yield* load.pipe(
-          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-        );
-        const custom = Array.from((yield* Ref.get(registered)).values());
-        return yield* resolveStampOptions(signatures, revision, options, facts).pipe(
-          Effect.provideService(PdfCore, core),
-          Effect.provideService(ComposeRuntime, runtime),
-          Effect.provideService(FontLibrary, extendFontLibrary(fonts, custom)),
-        );
-      }),
-    );
-  }),
+const stampResolverLayer = stampResolverLayerWith(
+  Effect.all([FontLibrary, RegisteredFonts]).pipe(
+    Effect.map(([fonts, registered]) =>
+      Ref.get(registered).pipe(
+        Effect.map((faces) => extendFontLibrary(fonts, Array.from(faces.values()))),
+      ),
+    ),
+  ),
 ).pipe(Layer.provide(fontLibraryBrowserLayer));
 
 const MAX_CACHED_IMAGE_DOCUMENTS = 8;
@@ -149,33 +136,21 @@ class DocumentImageCaches extends Context.Service<
   DocumentImageCaches,
   {
     readonly forDocument: (handle: Handle) => Effect.Effect<DisplayListImageCache>;
-    readonly release: (handle: Handle) => Effect.Effect<void>;
   }
 >()("@signature-kit/browser/DocumentImageCaches") {}
 
-const documentImageCachesLayer = Layer.effectContext(
+const documentImageCachesLayer = Layer.effect(
+  DocumentImageCaches,
   Effect.gen(function* () {
     const documents = yield* Documents;
     const caches = yield* ScopedCache.makeWith({
       capacity: MAX_CACHED_IMAGE_DOCUMENTS,
       lookup: (_handle: Handle) => makeDisplayListImageCache().pipe(Effect.orDie),
     });
-    const service = DocumentImageCaches.of({
+    yield* documents.onRelease((handle) => ScopedCache.invalidate(caches, handle));
+    return DocumentImageCaches.of({
       forDocument: (handle) => ScopedCache.get(caches, handle),
-      release: (handle) => ScopedCache.invalidate(caches, handle),
     });
-    return Context.make(DocumentImageCaches, service).pipe(
-      Context.add(
-        Documents,
-        Documents.of({
-          ...documents,
-          release: (handle) =>
-            documents
-              .release(handle)
-              .pipe(Effect.andThen(service.release(handle)), Effect.uninterruptible),
-        }),
-      ),
-    );
   }),
 );
 
@@ -189,13 +164,13 @@ const viewerHandlers = Effect.gen(function* () {
   const validation = yield* DocumentValidation;
   const imageCaches = yield* DocumentImageCaches;
   const resolveStamp = yield* StampResolver;
-  const load = yield* PdfCoreLoader;
-  const scope = yield* Effect.scope;
-  const parsers = yield* Effect.cached(
-    Layer.buildWithScope(parsersBrowserLayer, scope).pipe(
-      Effect.map((context) => Context.get(context, Parsers)),
-    ),
-  );
+  const signatures = yield* PdfSignatures;
+  const tools = yield* PdfTools;
+  const parsers = yield* ParsersLoader;
+  const parser =
+    <I, A>(run: (service: Parsers["Service"], input: I) => Effect.Effect<A, ParsersError>) =>
+    (input: I) =>
+      Effect.flatMap(parsers, (service) => run(service, input));
   const registered = yield* RegisteredFonts;
   const openComposed = (input: PdfComposeDocumentInput) =>
     Ref.get(registered).pipe(
@@ -265,54 +240,24 @@ const viewerHandlers = Effect.gen(function* () {
       validationReportPdf(report, options).pipe(
         Effect.map((bytes) => (isDedicatedBuffer(bytes) ? bytes : new Uint8Array(bytes))),
       ),
-    PdfAddRubricFields: ({ revision, fields }) =>
-      pdf.withRevision(revision, (source) =>
-        Effect.gen(function* () {
-          const signing = yield* source.signing;
-          const appendix = yield* signing.addRubricFields(fields).pipe(
-            Effect.mapError(
-              ({ code }) =>
-                new LocalError({
-                  code:
-                    code === "pdfCore.DOCUMENT_LOCKED"
-                      ? "documentLocked"
-                      : code === "pdfCore.FIELD_AMBIGUOUS"
-                        ? "fieldAmbiguous"
-                        : code === "pdfCore.PAGE_OUT_OF_RANGE"
-                          ? "invalidPageIndex"
-                          : code === "pdfCore.INVALID_OPTIONS"
-                            ? "placementRectOutsidePage"
-                            : "pdfPrepareFailed",
-                  pdfCode: code,
-                }),
-            ),
-          );
-          return yield* source.append(appendix);
-        }),
-      ),
-    ParserParseCsv: ({ bytes, options }) =>
-      Effect.flatMap(parsers, (service) => service.parseCsv(bytes, options)),
-    ParserWriteCsv: ({ rows, options }) =>
-      Effect.flatMap(parsers, (service) => service.writeCsv(rows, options)),
-    ParserParseXlsx: ({ bytes, options }) =>
-      Effect.flatMap(parsers, (service) => service.parseXlsx(bytes, options)),
-    ParserWriteXlsx: ({ workbook }) =>
-      Effect.flatMap(parsers, (service) => service.writeXlsx(workbook)),
-    ParserParseDocx: ({ bytes, options }) =>
-      Effect.flatMap(parsers, (service) => service.parseDocx(bytes, options)),
-    ParserParseRtf: ({ bytes, options }) =>
-      Effect.flatMap(parsers, (service) => service.parseRtf(bytes, options)),
-    ParserScanXml: ({ bytes, options }) =>
-      Effect.flatMap(parsers, (service) => service.scanXml(bytes, options)),
-    ParserZipList: ({ bytes, options }) =>
-      Effect.flatMap(parsers, (service) => service.zipList(bytes, options)),
-    ParserZipReadEntry: ({ bytes, name, options }) =>
-      Effect.flatMap(parsers, (service) => service.zipReadEntry(bytes, name, options)),
-    ParserZipCreate: ({ entries, options }) =>
-      Effect.flatMap(parsers, (service) => service.zipCreate(entries, options)),
+    PdfAddRubricFields: ({ revision, fields }) => signatures.addRubricFields(revision, fields),
+    ParserParseCsv: parser((service, { bytes, options }) => service.parseCsv(bytes, options)),
+    ParserWriteCsv: parser((service, { rows, options }) => service.writeCsv(rows, options)),
+    ParserParseXlsx: parser((service, { bytes, options }) => service.parseXlsx(bytes, options)),
+    ParserWriteXlsx: parser((service, { workbook }) => service.writeXlsx(workbook)),
+    ParserParseDocx: parser((service, { bytes, options }) => service.parseDocx(bytes, options)),
+    ParserParseRtf: parser((service, { bytes, options }) => service.parseRtf(bytes, options)),
+    ParserScanXml: parser((service, { bytes, options }) => service.scanXml(bytes, options)),
+    ParserZipList: parser((service, { bytes, options }) => service.zipList(bytes, options)),
+    ParserZipReadEntry: parser((service, { bytes, name, options }) =>
+      service.zipReadEntry(bytes, name, options),
+    ),
+    ParserZipCreate: parser((service, { entries, options }) => service.zipCreate(entries, options)),
     ParserExtractText: Effect.fn(function* ({ bytes, options }) {
       const service = yield* parsers;
-      const core = yield* load.pipe(
+      if (tools._tag === "Unavailable")
+        return yield* new LocalError({ code: "operationUnavailable" });
+      const core = yield* tools.load.pipe(
         Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
       );
       return yield* extractTextWithPdf(bytes, options).pipe(

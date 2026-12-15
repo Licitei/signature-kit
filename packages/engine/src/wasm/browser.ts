@@ -1,6 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 
-import { PdfCoreLoader, SigningPdfCore } from "./pdf-signing-core.js";
+import { PdfTools, SigningPdfCore } from "./pdf-signing-core.js";
 import type { PdfCoreError } from "./config.js";
 import { PdfCore, SigningModuleLoader, makeLazyPdfCore, pooledPdfCore } from "./pdf-core.js";
 import { backgroundLoader, compileBrowserModule } from "./signing-browser.js";
@@ -11,19 +11,18 @@ export const pdfCoreBrowserModule = compileBrowserModule(toolsWasm);
 
 export { signingPdfCoreBrowserModule } from "./signing-browser.js";
 
-export const workerModuleLoaderLayer: Layer.Layer<
-  PdfCoreLoader | SigningPdfCore | SigningModuleLoader
-> = Layer.effectContext(
-  Effect.gen(function* () {
-    const tools = yield* backgroundLoader(pdfCoreBrowserModule);
-    const core = yield* makeLazyPdfCore(tools);
-    yield* core.pipe(Effect.ignore, Effect.forkScoped);
-    return Context.make(PdfCoreLoader, core).pipe(
-      Context.add(SigningPdfCore, core),
-      Context.add(SigningModuleLoader, tools),
-    );
-  }),
-);
+export const workerModuleLoaderLayer: Layer.Layer<PdfTools | SigningPdfCore | SigningModuleLoader> =
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const tools = yield* backgroundLoader(pdfCoreBrowserModule);
+      const core = yield* makeLazyPdfCore(tools);
+      yield* core.pipe(Effect.ignore, Effect.forkScoped);
+      return Context.make(PdfTools, { _tag: "Available", load: core }).pipe(
+        Context.add(SigningPdfCore, core),
+        Context.add(SigningModuleLoader, tools),
+      );
+    }),
+  );
 
 export const pdfCoreBrowserLayer: Layer.Layer<PdfCore, PdfCoreError> = Layer.effect(
   PdfCore,

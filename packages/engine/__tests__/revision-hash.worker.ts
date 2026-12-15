@@ -1,5 +1,6 @@
 import { Effect, Layer, Schema } from "effect";
 import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
+import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { codecsBrowserLayer } from "@signature-kit/engine/wasm/signing-browser";
 import { measureRevisionHash } from "../bench/revision-hash.js";
 import { webCryptoLayer } from "../src/engine.js";
@@ -20,7 +21,11 @@ self.onmessage = (event: MessageEvent) => {
         json: JSON.stringify(measurements, null, 2),
       };
     }).pipe(
-      Effect.provide(Layer.mergeAll(pdfCoreBrowserLayer, webCryptoLayer, codecsBrowserLayer)),
+      Effect.provide(
+        Layer.mergeAll(pdfCoreBrowserLayer, codecsBrowserLayer, composeBrowserLayer).pipe(
+          Layer.provideMerge(webCryptoLayer),
+        ),
+      ),
     ),
   ).then(
     (payload) => self.postMessage(payload),

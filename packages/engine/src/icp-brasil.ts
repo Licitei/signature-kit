@@ -2,11 +2,11 @@ import { Clock, Duration, Effect, Exit, Schema } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { bytesEqual } from "./bytes.js";
 import { requestTimestampForImprint, SignatureTimestampSchema } from "./cms/timestamp.js";
-import { Documents, PdfEngine } from "./engine.js";
+import { Documents } from "./engine.js";
+import { DocumentStore, PdfRevisions } from "./engine-internals.js";
 import { decodeSignatureContents, sliceParts } from "./pdf-contents.js";
 import { PdfSignatures } from "./pdf-signatures.js";
 import type { PdfSigningInput } from "./pdf-signatures.js";
-import { loadRevision } from "./revision-hash.js";
 import { NetworkPolicy, permitsHost } from "./network-policy.js";
 import { LocalError } from "./rpc-signing.js";
 import type { RevisionRef } from "./rpc-signing.js";
@@ -44,14 +44,14 @@ export const collectValidationData = Effect.fn("icpBrasil.collectValidationData"
   validation: ValidationSources,
   tsaTrust: readonly Uint8Array[],
 ) {
-  const documents = yield* Documents;
-  const engine = yield* PdfEngine;
+  const engine = yield* PdfRevisions;
+  const store = yield* DocumentStore;
   const services = {
     codecs: yield* Codecs,
     digest: yield* Digest.Digest,
     signature: yield* Signature.Signature,
   };
-  const { parts, hash } = yield* documents[loadRevision](revision.handle);
+  const { parts, hash } = yield* store.loadRevision(revision.handle);
   const at = new Date(yield* Clock.currentTimeMillis);
   const report = yield* engine.withRevision(revision, (source) =>
     source.signing.pipe(

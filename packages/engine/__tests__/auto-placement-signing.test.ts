@@ -1,3 +1,4 @@
+import { pdfCoreBackendLayer } from "@signature-kit/engine/wasm/pdf-signing-core";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
@@ -8,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { composeFileLayer } from "../dist/wasm/compose.js";
+import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
 import {
   A1Sessions,
   Documents,
@@ -23,8 +24,12 @@ import type { RevisionRef } from "../src/rpc.js";
 import { signatureFieldsFor } from "../src/signature-placement.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
-const wasm = Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
-  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+const wasm = pdfCoreBackendLayer.pipe(
+  Layer.provideMerge(
+    Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
+      Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+    ),
+  ),
 );
 const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
