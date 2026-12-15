@@ -71,14 +71,6 @@
       "types": "./dist/pdf-validation-report.d.ts",
       "import": "./dist/pdf-validation-report.js"
     },
-    "./signature-compute": {
-      "types": "./dist/signature-compute.d.ts",
-      "import": "./dist/signature-compute.js"
-    },
-    "./signing-helper": {
-      "types": "./dist/signing-helper.d.ts",
-      "import": "./dist/signing-helper.js"
-    },
     "./events": {
       "types": "./dist/events.d.ts",
       "import": "./dist/events.js"
@@ -90,10 +82,6 @@
     "./parsers": {
       "types": "./dist/wasm/parsers.d.ts",
       "import": "./dist/wasm/parsers.js"
-    },
-    "./telemetry": {
-      "types": "./dist/telemetry.d.ts",
-      "import": "./dist/telemetry.js"
     },
     "./wasm/config": {
       "types": "./dist/wasm/config.d.ts",
@@ -194,10 +182,6 @@
       "types": "./dist/batches.d.ts",
       "import": "./dist/batches.js"
     },
-    "./batch-storage": {
-      "types": "./dist/batch-storage.d.ts",
-      "import": "./dist/batch-storage.js"
-    },
     "./markdown": {
       "types": "./dist/markdown.d.ts",
       "import": "./dist/markdown.js"
@@ -245,13 +229,13 @@
   "scripts": {
     "test": "vitest run"
   },
-  "dependencies": {
-    "effect": "4.2.1"
-  },
   "devDependencies": {
     "asn1js": "3.1.0",
     "binaryen": "130.0.0",
     "pkijs": "3.4.3"
+  },
+  "peerDependencies": {
+    "effect": ">=4.2.1 <5.0.0"
   },
   "engines": {
     "node": ">=24"

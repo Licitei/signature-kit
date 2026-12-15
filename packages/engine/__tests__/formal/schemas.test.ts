@@ -3,12 +3,10 @@ import { Arbitrary, Effect, Result, Schema } from "effect";
 import { PlacementContext, PlacementPage } from "../../src/placement.js";
 import {
   BatchConfigSchema,
-  MAX_SPANS,
   PROTOCOL_VERSION,
   PdfSignatureBadgeContentSchema,
   PdfSignatureBadgeSchema,
   SigningRpcs,
-  TelemetryBatch,
 } from "../../src/rpc-signing.js";
 import { formatBadgeDocumentId, formatBadgeSigningTime } from "../../src/signature-badge.js";
 
@@ -265,27 +263,6 @@ describe("boundary Schemas accept exactly their specification", () => {
             yield* accepts(PdfSignatureBadgeContentSchema, { signerName }),
             `signerName length ${signerName.length}`,
           ).toBe(signerName.length >= 1 && signerName.length <= 256);
-        const span = {
-          name: "local.hello",
-          traceId: "0".repeat(32),
-          spanId: "0".repeat(16),
-          kind: "internal",
-          startTime: "1",
-          endTime: "2",
-          outcome: "success",
-          attributes: [],
-          droppedAttributes: 0,
-        };
-        for (const count of [MAX_SPANS, MAX_SPANS + 1])
-          expect(
-            yield* accepts(TelemetryBatch, {
-              spans: Array.from({ length: count }, () => span),
-              bytes: 0,
-              droppedSpans: 0,
-              droppedAttributes: 0,
-            }),
-            `${count} spans`,
-          ).toBe(count <= MAX_SPANS);
       }),
   );
 

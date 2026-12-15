@@ -75,7 +75,7 @@ describe("PdfCore tracing", () => {
       );
       expect(Exit.isFailure(exit)).toBe(true);
       const text = spanNamed(spans, PdfCoreOperationValue.text);
-      expect(text?.status.code).toBe(2);
+      expect(text?.status.code).toBe("error");
       expect(text?.events.some((event) => event.name === "exception")).toBe(true);
     }),
   );

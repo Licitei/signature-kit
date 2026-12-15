@@ -2,7 +2,6 @@ import { StampConfigSchema, StampFieldsSchema, StampPreset } from "./stamp.js";
 import { ComposeErrorCode, ThemeSchema } from "./composition/config.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
 import {
-  PdfCoreOperationSchema,
   PdfCoreBoxSchema,
   PdfCoreNewSignatureFieldsSchema,
   PdfCorePrepareSignatureRequestSchema,
@@ -43,11 +42,10 @@ import {
 } from "./stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "./stamp-facts.js";
-import { Context, Schema } from "effect";
+import { Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
-import type { Effect } from "effect";
 
 export const ToolMethod = Schema.Literals([
   "ZipExtract",
@@ -83,92 +81,6 @@ export const ToolMethod = Schema.Literals([
 ]);
 export type ToolMethod = typeof ToolMethod.Type;
 
-export const RpcMethod = Schema.Literals([
-  ...ToolMethod.literals,
-  "Hello",
-  "Prewarm",
-  "DocumentsOpen",
-  "DocumentsExport",
-  "DocumentsExportZip",
-  "DocumentsDigest",
-  "DocumentsRelease",
-  "PdfInspect",
-  "A1Open",
-  "A1Read",
-  "A1Close",
-  "A1Details",
-  "PdfSignatureFields",
-  "PdfStampFacts",
-  "PdfPrepare",
-  "PdfConfirm",
-  "PdfRelease",
-  "PdfAddSignatureFields",
-  "PdfPlacementContext",
-  "BatchPrepare",
-  "BatchConfirm",
-  "BatchCancel",
-  "BatchRetry",
-  "BatchSnapshot",
-  "BatchEvents",
-  "BatchRelease",
-  "BatchDelete",
-  "PdfAddValidationData",
-  "PdfPrepareDocumentTimestamp",
-  "PdfAddDocumentTimestamp",
-]);
-const SpanName = Schema.Union([
-  Schema.TemplateLiteral([Schema.Literals(["local.client.", "local.worker."]), RpcMethod]),
-  PdfCoreOperationSchema,
-  Schema.Literals([
-    "local.hello",
-    "local.documents.open",
-    "local.documents.export",
-    "local.documents.exportZip",
-    "local.documents.release",
-    "local.zip.extract",
-    "local.pdf.open",
-    "local.pdf.inspect",
-    "local.pdf.optimize",
-    "local.pdf.transform",
-    "local.pdf.split",
-    "local.pdf.renderPage",
-    "local.pdf.prepare",
-    "local.pdf.prewarm",
-    "local.pdf.confirm",
-    "local.pdf.cms",
-    "local.pdf.selfVerify",
-    "local.pdf.decodeContents",
-    "local.pdf.checkCms",
-    "local.pdf.embed",
-    "local.pdf.verify",
-    "validation.document",
-    "validation.validate",
-    "validation.fetch",
-    "validation.signature",
-    "local.pdf.compare",
-    "local.viewer.paintPage",
-    "local.queue.pdf",
-    "local.batch.item.prepare",
-    "local.batch.item.confirm",
-    "local.queue.raster",
-    "local.a1.open",
-    "local.a1.close",
-    "local.a1.sign",
-    "local.a1.parsePkcs12",
-    "local.crypto.digest",
-    "local.crypto.documentDigest",
-    "local.crypto.importKey",
-    "local.crypto.sign",
-    "pdfCore.wasm.compile",
-    "pdfCore.wasm.instantiate",
-    "pdfCore.wasm.run",
-    "pdfCore.wasm.decode",
-    "pdfCore.wasm.copyIn",
-    "pdfCore.wasm.copyOut",
-    "pdfCore.lazy.supply",
-    "pdfCore.lazy.plan",
-  ]),
-]);
 const PdfSigningPolicy = Schema.Literals(["cades", "icpBrasilAdRbV11"]);
 export const PdfPreparationPolicy = Schema.Literals([
   ...PdfSigningPolicy.literals,
@@ -177,64 +89,9 @@ export const PdfPreparationPolicy = Schema.Literals([
   "AD-RV",
   "AD-RA",
 ]);
-export const Attribute = Schema.Union([
-  Schema.Tuple([
-    Schema.Literals([
-      "byteLength",
-      "certificateCount",
-      "queueWaitMs",
-      "signature_kit.wasm.input_bytes",
-      "signature_kit.wasm.output_bytes",
-      "signature_kit.wasm.result_bytes",
-      "signature_kit.wasm.memory_bytes",
-      "signature_kit.pdf.requested_pages",
-    ]),
-    Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
-  ]),
-  Schema.Tuple([Schema.Literal("policy"), PdfPreparationPolicy]),
-  Schema.Tuple([Schema.Literal("holderKind"), Schema.Literals(["e-cpf", "e-cnpj", "other"])]),
-  Schema.Tuple([Schema.Literal("rpc.system.name"), Schema.Literal("effect_rpc")]),
-  Schema.Tuple([Schema.Literal("rpc.method"), RpcMethod]),
-  Schema.Tuple([Schema.Literal("signature_kit.pdf_core.operation"), PdfCoreOperationSchema]),
-]);
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const SpanId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{16}$/));
-const Nanoseconds = Schema.String.check(Schema.isPattern(/^[0-9]{1,20}$/));
-const Outcome = Schema.Literals(["success", "failure", "interrupted"]);
-export const TelemetrySpan = Schema.Struct({
-  name: SpanName,
-  traceId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/)),
-  spanId: SpanId,
-  parentSpanId: Schema.optional(SpanId),
-  kind: Schema.Literals(["internal", "server", "client", "producer", "consumer"]),
-  startTime: Nanoseconds,
-  endTime: Nanoseconds,
-  outcome: Outcome,
-  attributes: Schema.Array(Attribute).check(Schema.isMaxLength(32)),
-  droppedAttributes: Count,
-});
-export type TelemetrySpan = (typeof TelemetrySpan)["Type"];
 
-export const MAX_SPANS = 4096;
-export const TelemetryBatch = Schema.Struct({
-  spans: Schema.Array(TelemetrySpan).check(Schema.isMaxLength(MAX_SPANS)),
-  bytes: Count,
-  droppedSpans: Count,
-  droppedAttributes: Count,
-});
-export type TelemetryBatch = (typeof TelemetryBatch)["Type"];
-
-export class LocalTelemetry extends Context.Service<
-  LocalTelemetry,
-  {
-    readonly snapshot: Effect.Effect<TelemetryBatch>;
-    readonly drain: Effect.Effect<TelemetryBatch>;
-    readonly receive: (batch: TelemetryBatch) => Effect.Effect<void>;
-    readonly restore: (batch: TelemetryBatch) => Effect.Effect<void>;
-  }
->()("@signature-kit/engine/LocalTelemetry") {}
-
-export const PROTOCOL_VERSION = 17;
+export const PROTOCOL_VERSION = 18;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -667,13 +524,7 @@ export const LocalErrorCode = Schema.Literals([
   "batchSelection",
   "itemExceedsBudget",
   "batchBudgetFull",
-  "batchResumeUnavailable",
-  "batchLocked",
-  "batchStorageFailed",
-  "batchStorageQuota",
-  "batchStorageCorrupt",
   "batchExecutionFailed",
-  "batchResumeMismatch",
   "selfVerificationFailed",
   "zipCreateFailed",
   "zipExtractFailed",
@@ -744,13 +595,7 @@ const localErrorMessagesEnUs = {
   batchSelection: "The selection does not match the eligible batch items.",
   itemExceedsBudget: "The item exceeds the total batch byte budget.",
   batchBudgetFull: "The remaining batch byte budget cannot hold this item for review.",
-  batchResumeUnavailable: "This worker does not have batch persistence enabled.",
-  batchLocked: "Another runtime owns the batch resume record.",
-  batchStorageFailed: "The batch resume record could not be read or written.",
-  batchStorageQuota: "The browser storage quota was exceeded.",
   batchExecutionFailed: "The batch stopped after an unexpected execution fault.",
-  batchStorageCorrupt: "The batch resume record failed integrity validation.",
-  batchResumeMismatch: "The supplied documents or template do not match the saved batch.",
   selfVerificationFailed: "The signed PDF failed verification before export.",
   zipCreateFailed: "The ZIP archive could not be created.",
   zipExtractFailed: "The ZIP archive could not be extracted.",
@@ -815,13 +660,7 @@ export const localErrorMessages = {
     batchSelection: "A seleção não confere com os documentos do lote.",
     itemExceedsBudget: "Um dos documentos é grande demais para o lote.",
     batchBudgetFull: "O lote não tem espaço para todos os documentos.",
-    batchResumeUnavailable: "O lote não pode ser retomado neste ambiente.",
-    batchLocked: "O lote está em uso por outra aba.",
-    batchStorageFailed: "Não foi possível ler ou gravar o lote salvo no navegador.",
-    batchStorageQuota: "O armazenamento do navegador está cheio.",
-    batchStorageCorrupt: "O lote salvo no navegador está corrompido.",
     batchExecutionFailed: "O lote parou depois de uma falha inesperada.",
-    batchResumeMismatch: "Os documentos não conferem com o lote salvo.",
     selfVerificationFailed: "O PDF assinado não passou na conferência interna.",
     zipCreateFailed: "Não foi possível criar o arquivo ZIP.",
     zipExtractFailed: "Não foi possível extrair o arquivo ZIP.",
@@ -903,7 +742,6 @@ export const BatchPrepareInputSchema = Schema.Struct({
   documents: Schema.NonEmptyArray(BatchDocument),
   template: BatchTemplate,
   session: A1SessionBinding,
-  resumeId: Schema.optional(BatchId),
 });
 export type BatchPrepareInput = typeof BatchPrepareInputSchema.Type;
 
@@ -957,7 +795,6 @@ export const BatchSnapshot = Schema.Struct({
   batchId: BatchId,
   seq: Count,
   state: BatchState,
-  signingWorkers: Count,
   items: Schema.Array(BatchItem),
   progress: BatchProgress,
   reason: Schema.optional(LocalErrorCode),
@@ -979,7 +816,6 @@ const Version = Schema.Int.check(Schema.isGreaterThan(0));
 
 export const OperationalCapabilities = Schema.Struct({
   offscreenCanvas: Schema.Boolean,
-  persistence: Schema.Boolean,
   onlineValidation: Schema.Boolean,
 });
 export type OperationalCapabilities = typeof OperationalCapabilities.Type;
@@ -990,7 +826,6 @@ export const SigningRpcs = RpcGroup.make(
     success: Schema.Struct({
       instanceId: InstanceId,
       version: Version,
-      telemetry: Schema.Boolean,
       capabilities: Schema.Array(ToolMethod),
       ...OperationalCapabilities.fields,
     }),
@@ -1080,8 +915,6 @@ export const SigningRpcs = RpcGroup.make(
     success: BatchSnapshot,
     error: LocalError,
   }),
-  Rpc.make("BatchDelete", { payload: { batchId: BatchId }, error: LocalError }),
-  Rpc.make("TelemetryDrain", { success: TelemetryBatch }),
   Rpc.make("Prewarm", { error: LocalError }),
   Rpc.make("PdfSignatureFields", {
     payload: { revision: RevisionRef },

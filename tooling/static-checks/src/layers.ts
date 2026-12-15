@@ -503,10 +503,7 @@ const packageImportDiagnostics = (
         message: `${workspacePackage.name} must use a public ${importedPackage.name} subpath: ${specifier}.`,
       });
     }
-    if (
-      /^packages\/browser\/src\/(?:client|viewer|telemetry-otlp)\.ts$/.test(sourcePath) &&
-      subpath !== "/rpc"
-    ) {
+    if (/^packages\/browser\/src\/(?:client|viewer)\.ts$/.test(sourcePath) && subpath !== "/rpc") {
       diagnostics.push({
         path: sourcePath,
         message: `Page-side browser modules may only import ${importedPackage.name}/rpc.`,

@@ -13,8 +13,6 @@ import {
 } from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
-import { LocalTelemetry } from "@signature-kit/engine/rpc";
-import { localTelemetryLayer } from "@signature-kit/engine/telemetry";
 import {
   medianSigningTime,
   signingCorpus,
@@ -28,7 +26,6 @@ const layer = pdfSignaturesLayer.pipe(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
-  Layer.provideMerge(localTelemetryLayer()),
 );
 
 it.live(
@@ -38,7 +35,6 @@ it.live(
       const documents = yield* Documents;
       const a1 = yield* A1Sessions;
       const signatures = yield* PdfSignatures;
-      const telemetry = yield* LocalTelemetry;
       const pfx = yield* Effect.promise(
         async () =>
           new Uint8Array(
@@ -70,7 +66,6 @@ it.live(
             return milliseconds;
           });
           const timing = yield* medianSigningTime(sign.pipe(trace));
-          yield* telemetry.drain;
 
           const { exit, spans } = yield* recordSpans(sign);
           yield* exit;
@@ -93,9 +88,9 @@ it.live(
             .filter(({ name }) =>
               /^(local\.(pdf|crypto|a1\.sign|documents\.open)|pdfCore\.wasm\.)/.test(name),
             )
-            .map(({ name, duration, attributes }) => ({
+            .map(({ name, durationMs, attributes }) => ({
               name,
-              ms: Number((duration[0] * 1000 + duration[1] / 1_000_000).toFixed(3)),
+              ms: Number(durationMs.toFixed(3)),
               operation: attributes["signature_kit.pdf_core.operation"],
               bytes:
                 attributes["signature_kit.wasm.input_bytes"] ??
@@ -111,7 +106,7 @@ it.live(
           ).toBeLessThanOrEqual(2);
           console.info(
             JSON.stringify({
-              runtime: enabled ? "node-telemetry" : "node",
+              runtime: enabled ? "node-traced" : "node",
               corpus: name,
               bytes: bytes.byteLength,
               ...timing,
@@ -121,10 +116,7 @@ it.live(
                   ({ name }) =>
                     name === "local.crypto.digestPrefix" || name === "pdfCore.wasm.copyIn",
                 )
-                .map(({ name, duration }) => ({
-                  name,
-                  ms: duration[0] * 1000 + duration[1] / 1_000_000,
-                })),
+                .map(({ name, durationMs }) => ({ name, ms: durationMs })),
               steps,
             }),
           );

@@ -7,7 +7,6 @@ import {
   Exit,
   Layer,
   Match,
-  Option,
   PubSub,
   Queue,
   Ref,
@@ -18,10 +17,8 @@ import {
   Stream,
 } from "effect";
 import { SecureRandom } from "effect/crypto";
-import { BatchPlan, BatchStorage } from "./batch-storage.js";
 import { A1Sessions, Documents } from "./engine.js";
 import { PdfSignatures } from "./pdf-signatures.js";
-import { SignaturePool, localComputeBytes } from "./signature-compute.js";
 import {
   BatchConfigSchema,
   BatchEventSchema,
@@ -54,7 +51,6 @@ export class Batches extends Context.Service<
     readonly snapshot: (id: string) => Effect.Effect<BatchSnapshot, LocalError>;
     readonly events: (id: string) => Stream.Stream<BatchEvent, LocalError>;
     readonly release: (id: string) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly delete: (id: string) => Effect.Effect<void, LocalError>;
   }
 >()("@signature-kit/engine/Batches") {}
 
@@ -67,7 +63,6 @@ type Source = {
 
 const terminal = (state: BatchState) =>
   state === "completed" || state === "failed" || state === "cancelled";
-const encodePlan = Schema.encodeEffect(Schema.fromJsonString(BatchPlan));
 
 export const BatchTransitionSchema = Schema.Literals([
   "Review",
@@ -129,8 +124,6 @@ export const batchesLayer = (
       const documents = yield* Documents;
       const a1 = yield* A1Sessions;
       const signatures = yield* PdfSignatures;
-      const storage = Option.getOrUndefined(yield* Effect.serviceOption(BatchStorage));
-      const pool = Option.getOrUndefined(yield* Effect.serviceOption(SignaturePool));
       const runtimeScope = yield* Effect.scope;
       const registryLock = yield* Semaphore.make(1);
 
@@ -139,13 +132,6 @@ export const batchesLayer = (
         input: BatchPrepareInput,
         scope: Scope.Closeable,
       ) {
-        const persistence = input.resumeId === undefined ? undefined : storage;
-        const needsHelpers = input.documents.some(
-          ({ revision }) => revision.byteLength < localComputeBytes,
-        );
-        const signingWorkers =
-          pool === undefined || !needsHelpers ? Effect.succeed(0) : pool.available;
-        const compute = pool;
         const lock = yield* Semaphore.make(1);
         const bytes = yield* Semaphore.make(config.byteBudget);
         const admission = yield* Semaphore.make(1);
@@ -199,12 +185,11 @@ export const batchesLayer = (
             };
           }),
         );
-        const snapshot = Effect.all([Ref.get(lifecycle), progress, signingWorkers]).pipe(
-          Effect.map(([{ seq, state, reason }, current, workers]): BatchSnapshot => ({
+        const snapshot = Effect.all([Ref.get(lifecycle), progress]).pipe(
+          Effect.map(([{ seq, state, reason }, current]): BatchSnapshot => ({
             batchId: id,
             seq,
             state,
-            signingWorkers: workers,
             items: Array.from(items.values()),
             progress: current,
             reason,
@@ -240,24 +225,10 @@ export const batchesLayer = (
             reason: code,
           });
         });
-        const save = (item: BatchItem, outputDigest?: string) => {
-          const { preparation: _preparation, ...stored } = item;
-          return (
-            persistence?.writeItem(id, {
-              ...stored,
-              version: 1,
-              ...(outputDigest === undefined ? {} : { outputDigest }),
-            }) ?? Effect.void
-          );
-        };
         const change = Effect.fn(function* (item: BatchItem) {
           items.set(item.itemId, item);
           yield* PubSub.publish(updates, { _tag: "itemStateChanged", seq: yield* nextSeq, item });
           yield* publishProgress;
-        });
-        const update = Effect.fn(function* (item: BatchItem) {
-          yield* save(item);
-          yield* change(item);
         });
         const account = (delta: number) =>
           Ref.updateAndGet(usage, (current) => {
@@ -309,31 +280,6 @@ export const batchesLayer = (
           revision,
           anchors,
         }: BatchPrepareInput["documents"][number]) {
-          const saved = yield* persistence?.readItem(id, itemId) ?? Effect.succeed(undefined);
-          const receipt = saved?.receipt;
-          if (saved?.state === "signed" && persistence !== undefined) {
-            if (receipt === undefined || saved.outputDigest === undefined) {
-              return yield* new LocalError({ code: "batchStorageCorrupt" });
-            }
-            const length = receipt.signedRevision.byteLength;
-            yield* reserveReview(length, length, length);
-            const output = yield* persistence.readOutput(id, itemId);
-            if (output?.byteLength !== length) {
-              return yield* new LocalError({ code: "batchStorageCorrupt" });
-            }
-            yield* raisePeak(length);
-            const restored = yield* documents.open(output);
-            outputs.set(itemId, restored);
-            if ((yield* documents.digest(restored)) !== saved.outputDigest) {
-              return yield* new LocalError({ code: "batchStorageCorrupt" });
-            }
-            return yield* change({
-              itemId,
-              attemptId: saved.attemptId,
-              state: "signed",
-              receipt: { ...receipt, signedRevision: restored },
-            });
-          }
           const { field, ...template } = input.template;
           const started = yield* Clock.currentTimeMillis;
           let owned = 0;
@@ -353,11 +299,7 @@ export const batchesLayer = (
             if (field.kind === "anchor" && placement === undefined) {
               return yield* new LocalError({ code: "fieldNotFound" });
             }
-            const helperCopy =
-              revision.byteLength >= localComputeBytes || (yield* signingWorkers) === 0
-                ? 0
-                : revision.byteLength;
-            const sourceBytes = revision.byteLength + helperCopy;
+            const sourceBytes = revision.byteLength;
             yield* reserveReview(sourceBytes, 0, sourceBytes);
             owned = sourceBytes;
             source = yield* documents.retain(revision);
@@ -376,7 +318,6 @@ export const batchesLayer = (
               {
                 identity: owner,
                 nonce: yield* random.uuidV4(),
-                compute,
                 reserve: ({
                   appendixBytes,
                   digestBytes,
@@ -386,10 +327,7 @@ export const batchesLayer = (
                 }) => {
                   const additional = preparedPayloadBytes + digestBytes + previewBytes;
                   return Effect.gen(function* () {
-                    working =
-                      appendixBytes +
-                      contentsCapacity * 2 +
-                      previewBytes * (persistence === undefined ? 2 : 3);
+                    working = appendixBytes + contentsCapacity * 2 + previewBytes * 2;
                     yield* reserveReview(owned + additional, working, additional);
                     owned += additional;
                     yield* raisePeak(preparedPayloadBytes - previewBytes - digestBytes);
@@ -412,56 +350,12 @@ export const batchesLayer = (
             ),
           );
           if (Result.isSuccess(result)) {
-            return yield* update({ itemId, preparation: result.success, state: "ready" });
+            return yield* change({ itemId, preparation: result.success, state: "ready" });
           }
-          yield* update({ itemId, state: "needsAttention", reason: result.failure.code });
+          yield* change({ itemId, state: "needsAttention", reason: result.failure.code });
         });
 
         const prepare = Effect.gen(function* () {
-          if (persistence !== undefined) {
-            const { profile } = yield* a1.certificate(input.session);
-            const plan = BatchPlan.make({
-              version: 2,
-              signerFingerprint: profile.fingerprintSha256,
-              template: input.template,
-              documents: yield* Effect.forEach(input.documents, ({ itemId, revision, anchors }) =>
-                documents.digest(revision).pipe(
-                  Effect.map((digest) => ({
-                    itemId,
-                    digest,
-                    anchors:
-                      anchors === undefined
-                        ? undefined
-                        : Object.fromEntries(
-                            Object.entries(anchors).sort(([left], [right]) =>
-                              left.localeCompare(right),
-                            ),
-                          ),
-                  })),
-                ),
-              ),
-            });
-            yield* Scope.provide(persistence.lock(id), scope);
-            const existing = yield* persistence.readPlan(id);
-            if (existing === undefined) {
-              yield* persistence.writePlan(id, plan);
-            } else {
-              const stored = existing.template.appearance;
-              const next = plan.template.appearance;
-              const refreshed =
-                stored.kind === "stamp" &&
-                next.kind === "stamp" &&
-                stored.timeZone === next.timeZone;
-              const before = yield* encodePlan(
-                refreshed
-                  ? { ...existing, template: { ...existing.template, appearance: next } }
-                  : existing,
-              ).pipe(Effect.orDie);
-              const after = yield* encodePlan(plan).pipe(Effect.orDie);
-              if (before !== after) return yield* new LocalError({ code: "batchResumeMismatch" });
-              if (refreshed) yield* persistence.writePlan(id, plan);
-            }
-          }
           yield* Effect.forEach(input.documents, prepareOne, {
             concurrency: config.concurrency,
             discard: true,
@@ -483,7 +377,7 @@ export const batchesLayer = (
           const begin = lock.withPermit(
             Effect.gen(function* () {
               if (yield* Deferred.isDone(stopped)) return false;
-              yield* update({ ...item, state: "signing" });
+              yield* change({ ...item, state: "signing" });
               yield* Ref.update(usage, (current) => {
                 const inFlight = current.inFlight + source.working;
                 return {
@@ -509,7 +403,7 @@ export const batchesLayer = (
               yield* lock.withPermit(
                 Effect.gen(function* () {
                   if (Result.isFailure(result)) {
-                    yield* update({ ...item, state: "failed", reason: result.failure.code });
+                    yield* change({ ...item, state: "failed", reason: result.failure.code });
                     return;
                   }
                   const receipt = result.success;
@@ -520,11 +414,6 @@ export const batchesLayer = (
                     state: "signed",
                     receipt,
                   };
-                  if (persistence !== undefined) {
-                    const output = yield* documents.export(receipt.signedRevision.handle);
-                    yield* persistence.writeOutput(id, itemId, output);
-                    yield* save(signed, yield* documents.digest(receipt.signedRevision));
-                  }
                   yield* releaseWork(working);
                   working = 0;
                   yield* dropSource(itemId, receipt.signedRevision.byteLength);
@@ -574,7 +463,6 @@ export const batchesLayer = (
                 yield* move("Drain");
               }
               const wasCancelled = yield* Deferred.isDone(stopped);
-              let storageCode: LocalError["code"] | undefined;
               for (const item of items.values()) {
                 if (item.state === "queued" || item.state === "signing") {
                   yield* dropSource(item.itemId);
@@ -584,16 +472,12 @@ export const batchesLayer = (
                     state: wasCancelled ? "cancelled" : "failed",
                     reason: wasCancelled ? undefined : "batchExecutionFailed",
                   };
-                  const persisted = yield* Effect.result(save(next));
-                  if (Result.isFailure(persisted)) storageCode ??= persisted.failure.code;
                   yield* change(next);
                 }
               }
               if (Exit.isFailure(result)) {
                 const failure = result.cause.reasons.find(Cause.isFailReason);
                 yield* move("Fail", failure?.error.code ?? "batchExecutionFailed");
-              } else if (storageCode !== undefined) {
-                yield* move("Fail", storageCode);
               } else {
                 yield* move(wasCancelled ? "Cancel" : "Complete");
               }
@@ -622,7 +506,6 @@ export const batchesLayer = (
               ),
             );
           });
-          yield* Effect.forEach([...skipped, ...queued], (item) => save(item), { discard: true });
           yield* move(event);
           for (const item of skipped) {
             yield* dropSource(item.itemId);
@@ -662,16 +545,12 @@ export const batchesLayer = (
           if (state !== "draining") yield* move("Drain");
           yield* Deferred.succeed(stopped, undefined);
           if (alreadyReviewing) {
-            let storageCode: LocalError["code"] | undefined;
             for (const item of items.values()) {
               if (item.state !== "ready") continue;
               yield* dropSource(item.itemId);
-              const cancelled: BatchItem = { itemId: item.itemId, state: "cancelled" };
-              const persisted = yield* Effect.result(save(cancelled));
-              if (Result.isFailure(persisted)) storageCode ??= persisted.failure.code;
-              yield* change(cancelled);
+              yield* change({ itemId: item.itemId, state: "cancelled" });
             }
-            yield* storageCode === undefined ? move("Cancel") : move("Fail", storageCode);
+            yield* move("Cancel");
           }
           return yield* snapshot;
         });
@@ -747,11 +626,6 @@ export const batchesLayer = (
       const batches = yield* Ref.make(
         new Map<string, Effect.Success<ReturnType<typeof makeBatch>>>(),
       );
-      const preparing = yield* Ref.make<ReadonlySet<string>>(new Set());
-      const occupied = (id: string) =>
-        Effect.all([Ref.get(batches), Ref.get(preparing)]).pipe(
-          Effect.map(([current, pending]) => current.has(id) || pending.has(id)),
-        );
       const find = (id: string) =>
         Ref.get(batches).pipe(
           Effect.flatMap((current) => {
@@ -771,19 +645,10 @@ export const batchesLayer = (
           ) {
             return yield* new LocalError({ code: "batchSelection" });
           }
-          if (parsed.resumeId !== undefined && storage === undefined) {
-            return yield* new LocalError({ code: "batchResumeUnavailable" });
-          }
           yield* a1.validate(parsed.session);
-          const id = parsed.resumeId ?? (yield* random.uuidV4());
+          const id = yield* random.uuidV4();
           return yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
-              yield* registryLock.withPermit(
-                Effect.gen(function* () {
-                  if (yield* occupied(id)) return yield* new LocalError({ code: "batchLocked" });
-                  yield* Ref.update(preparing, (current) => new Set(current).add(id));
-                }),
-              );
               const scope = yield* Scope.fork(runtimeScope);
               const exit = yield* Effect.exit(
                 restore(
@@ -793,22 +658,13 @@ export const batchesLayer = (
                   }),
                 ),
               );
-              if (Exit.isFailure(exit)) yield* Scope.close(scope, exit);
+              if (Exit.isFailure(exit)) {
+                yield* Scope.close(scope, exit);
+                return yield* Effect.failCause(exit.cause);
+              }
               yield* registryLock.withPermit(
-                Effect.gen(function* () {
-                  yield* Ref.update(preparing, (current) => {
-                    const next = new Set(current);
-                    next.delete(id);
-                    return next;
-                  });
-                  if (Exit.isSuccess(exit)) {
-                    yield* Ref.update(batches, (current) =>
-                      new Map(current).set(id, exit.value.batch),
-                    );
-                  }
-                }),
+                Ref.update(batches, (current) => new Map(current).set(id, exit.value.batch)),
               );
-              if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
               return exit.value.snapshot;
             }),
           );
@@ -832,18 +688,6 @@ export const batchesLayer = (
               yield* Scope.close(batch.scope, Exit.void);
               return released;
             }).pipe(Effect.uninterruptible),
-          ),
-        delete: (id) =>
-          registryLock.withPermit(
-            Effect.scoped(
-              Effect.gen(function* () {
-                if (storage === undefined)
-                  return yield* new LocalError({ code: "batchResumeUnavailable" });
-                if (yield* occupied(id)) return yield* new LocalError({ code: "batchLocked" });
-                yield* storage.lock(id);
-                yield* storage.delete(id);
-              }),
-            ),
           ),
       });
     }),

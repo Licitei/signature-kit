@@ -29,7 +29,7 @@ Delivery order is fixed:
 | `crates/{der,crypto,x509,cms,pkcs12}`              | DER/BER, PKCS#12 ciphers and KDFs, X.509/CRL/OCSP parsing and path building, detached CMS and RFC 3161, assembled into the on-demand `codecs.wasm`. |
 | `packages/engine/src/{crypto,cms,certificates}`      | Effect services over `codecs.wasm`: PKCS#12 import, certificate profiles, the CAdES signer, CMS/timestamp verification and revocation evaluation. Public-key signature checks run through `effect/crypto`. |
 | WebCrypto                                            | Private-key operations. A1 keys are imported once per session as non-extractable `CryptoKey`s and remain in the worker.               |
-| `packages/browser`                                   | Browser transport, worker assembly, viewer and optional page-side OTLP export.                                                        |
+| `packages/browser`                                   | Browser transport, worker assembly and viewer.                                                                                        |
 
 ## Packages
 
@@ -48,7 +48,7 @@ Delivery order is fixed:
   The Cargo workspace builds both from the `crates/wasm` cdylib using the `tools`
   and `signing` features. `tools` is the default and has a `pdf` alias.
   `crates/pdf` is an rlib. The signing engine exposes the operations needed by
-  the signing-only worker and signing helpers. Book extraction, render, JPEG
+  the signing-only worker. Book extraction, render, JPEG
   recompression, transforms, and splitting are tools operations.
   The tools worker uses the separate `compose.wasm` module for letterheads.
 - Document generation has three layers. The compose IR (`compose`) is a Schema
@@ -60,12 +60,10 @@ Delivery order is fixed:
   The view helpers in `pdf-blocks` use its types only. Bundled fonts beyond
   Plex Sans load through the `FontLibrary` service when a document uses them.
   The signing worker does not load Effect UI.
-  The signing worker and its helpers use the signing module for badge composition
-  and font subsetting.
-  The signing worker compiles the signing module
-  in the background at startup. A tools worker compiles the tools module, and
-  compiles the signing module as well when it starts signing helpers. Helpers
-  receive the signing module. Compilation does not block the handshake.
+  The signing worker uses the signing module for badge composition and font
+  subsetting. The signing worker compiles the signing module in the background
+  at startup and a tools worker compiles the tools module. Compilation does not
+  block the handshake.
 - `@signature-kit/browser/worker` assembles the worker RPC server from the public
   engine subpaths. `@signature-kit/browser/signing-worker` assembles the same
   protocol. Standalone composition, canvas rendering, optimization, transforms,
@@ -121,16 +119,17 @@ Delivery order is fixed:
 ## Runtime
 
 - Web Worker is the reference runtime; Node runs the same engine for tests.
-- The browser worker starts fetching and compiling the PDF engine it needs when the worker is created, while the `Hello` protocol handshake returns immediately without blocking on WASM download or compilation. The module is instantiated on the first PDF operation or during `prewarm()`. Await `prewarm()` (or the first operation) before going offline to guarantee that the WASM modules and signing helpers are loaded and ready to sign without network access.
+- The browser worker starts fetching and compiling the PDF engine it needs when the worker is created, while the `Hello` protocol handshake returns immediately without blocking on WASM download or compilation. The module is instantiated on the first PDF operation or during `prewarm()`. Await `prewarm()` (or the first operation) before going offline to guarantee that the WASM modules are loaded and ready to sign without network access.
 - RPC is Effect `RpcGroup` with Schema-encoded requests, typed errors and a
   protocol version handshake. Abrupt worker death surfaces as a typed failure;
   orderly shutdown drains in-flight work.
-- Batches use an exhaustive `BatchState` transition table over a `Ref` for the
-  batch lifecycle, `Queue.bounded` for admission with a separate byte budget,
-  and a `Stream` of `{ snapshot, seq }` events per observer.
-- Telemetry: Effect spans across UI → RPC → worker → queue → WASM → crypto, with
-  an attribute allowlist (no document bytes, file names, CPF/CNPJ, fingerprints,
-  PFX or password), a bounded offline buffer and an optional OTel exporter.
+- Batches live in the runtime worker's memory. They use an exhaustive
+  `BatchState` transition table over a `Ref` for the batch lifecycle,
+  `Queue.bounded` for admission with a separate byte budget, and a `Stream` of
+  `{ snapshot, seq }` events per observer.
+- Product events: `@signature-kit/engine/events` is a closed, zero-PII event
+  schema (size buckets and code catalogs) delivered to the application's
+  `onEvent` listener. The packages do not ship span telemetry or an exporter.
 
 ## Evidence discipline
 

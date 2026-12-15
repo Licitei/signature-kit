@@ -18,7 +18,6 @@ import {
 import { signedBytes } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
-import { computePlacement, noteHelperHandoff } from "../src/signature-compute.js";
 import { PdfCore } from "../src/wasm/pdf-core.js";
 import { loadRevision } from "../src/revision-hash.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
@@ -52,15 +51,10 @@ it.effect("keeps an owned byte range in one ArrayBuffer through verification", (
     expect(detachedContent(view).copied).toBe(true);
     expect(dedicatedBytes(content)).toEqual({ bytes: content, copied: false });
     expect(dedicatedBytes(view).copied).toBe(true);
-    expect(computePlacement(64)).toBe("helper");
-    expect(computePlacement(2 * 1024 * 1024)).toBe("local");
-    const part = new Uint8Array([1, 2, 3, 4]);
-    yield* noteHelperHandoff(part.byteLength);
     yield* Effect.exit(verifyDetachedSignedData({ cms: content, content }));
     expect(Object.fromEntries(yield* counts)).toEqual({
       documentJoin: 0,
       documentCopy: 0,
-      helperHandoff: 1,
       byteRange: 0,
       cmsContent: 0,
     });
@@ -115,7 +109,6 @@ it.effect("copies a signed document once per contiguous consumer and never twice
     expect(signed).toEqual({
       documentJoin: 1,
       documentCopy: 2,
-      helperHandoff: 0,
       byteRange: 0,
       cmsContent: 1,
     });
@@ -129,7 +122,6 @@ it.effect("takes ownership of a transferred document without copying it", () =>
     expect(signed).toEqual({
       documentJoin: 1,
       documentCopy: 1,
-      helperHandoff: 0,
       byteRange: 0,
       cmsContent: 1,
     });
@@ -190,6 +182,5 @@ it.effect("prepares a checkpointed revision without joining or re-reading its by
     const after = yield* counts;
     expect(after.get("byteRange") ?? 0).toBe(0);
     expect(after.get("cmsContent") ?? 0).toBe(1);
-    expect(after.get("helperHandoff") ?? 0).toBe(0);
   }).pipe(Effect.provide(byteCopiesLayer), Effect.provide(signing)),
 );

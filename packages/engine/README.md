@@ -22,7 +22,6 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 - `@signature-kit/engine/a1-raw` — local raw signatures for XML-DSig and SEFAZ integrations.
 - `@signature-kit/engine/rpc` — wire schemas, typed errors, the RPC group and protocol version.
 - `@signature-kit/engine/engine` — Effect services for documents, sessions and PDF operations.
-- `@signature-kit/engine/telemetry` — bounded tracing and telemetry summaries.
 - `@signature-kit/engine/compose` — typed component functions and the Effect composition API.
 - `@signature-kit/engine/graphics` — charts, sparklines, KPI tiles, SVG logos, QR Codes and bar codes as compose nodes.
 - `@signature-kit/engine/signatories` — the `Signatory` schema, signature and rubric field names, field sizes and signing progress.
@@ -40,7 +39,7 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the inspection and signing schemas.
 - `@signature-kit/engine/wasm/tool-schemas` — option and result schemas for text, tables, rendering, optimization, lazy loading, editing, merge, transform, split, creation and fonts.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
-- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates the tools engine `signature-kit.wasm` when the layer is built. `workerModuleLoaderLayer` compiles the tools engine in the background, and also compiles the signing engine lazily when that worker starts helpers. `@signature-kit/engine/wasm/signing-browser` is the signing engine `signature-kit-signing.wasm`: `signingWorkerModuleLoaderLayer` compiles it in the background and shares that module with signing helpers. None of these block the handshake, and instantiation stays on the first PDF operation. Every loader falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
+- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates the tools engine `signature-kit.wasm` when the layer is built. `workerModuleLoaderLayer` compiles the tools engine in the background. `@signature-kit/engine/wasm/signing-browser` is the signing engine `signature-kit-signing.wasm`: `signingWorkerModuleLoaderLayer` compiles it in the background. None of these block the handshake, and instantiation stays on the first PDF operation. Every loader falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
 - `@signature-kit/engine/wasm/promise` — `loadPdfCoreBrowser()` and `createPdfCoreClient(module)`: the same operations as `PdfCore`, returning Promises.
 - `@signature-kit/engine/wasm/node` — `loadPdfCoreNode()`: reads `signature-kit.wasm` next to the module with `node:fs` and returns the Promise client. Also Node/Bun layers without `@effect/platform-node` (`nodeEngineLayer` and one per engine) and Promise functions: `composePdfNode`, `renderPdfViewNode`, `markdownToPdfNode`, `createParsersNode`, `extractTextNode`, `parseA1Node`, `signDetachedCmsNode`, `verifyDetachedCmsNode`.
@@ -296,7 +295,7 @@ Set `page.book` to a `BookMaster` with `inside` and `outside` margins. Choose `b
 
 `@signature-kit/engine/pdf-ui` is an Effect UI vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine.
 
-`pdf-ui`, `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models` use `effect/ui`, included in the engine’s `effect` dependency. No additional UI package is required. The view helpers in `pdf-blocks` use only the UI types.
+`pdf-ui`, `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models` use `effect/ui`, included in the `effect` peer dependency. No additional UI package is required. The view helpers in `pdf-blocks` use only the UI types.
 
 `@signature-kit/engine/pdf-blocks` adds view functions for common documents: `DocumentHeader`, `SignatureBlock` (a signature field or an invisible anchor for v2 text placement), `ProposalItems` (repeated table header, totals and discount), and `CatalogGrid`.
 

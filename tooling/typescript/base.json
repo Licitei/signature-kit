@@ -50,7 +50,6 @@
       "@signature-kit/engine/rpc": ["../../packages/engine/src/rpc.ts"],
       "@signature-kit/engine/engine": ["../../packages/engine/src/engine.ts"],
       "@signature-kit/engine/pdf-signatures": ["../../packages/engine/src/pdf-signatures.ts"],
-      "@signature-kit/engine/signing-helper": ["../../packages/engine/src/signing-helper.ts"],
       "@signature-kit/engine/pdf-verification": ["../../packages/engine/src/pdf-verification.ts"],
       "@signature-kit/engine/document-validation": [
         "../../packages/engine/src/document-validation.ts"
@@ -62,14 +61,11 @@
       "@signature-kit/engine/pdf-validation-report": [
         "../../packages/engine/src/pdf-validation-report.ts"
       ],
-      "@signature-kit/engine/signature-compute": ["../../packages/engine/src/signature-compute.ts"],
       "@signature-kit/engine/batches": ["../../packages/engine/src/batches.ts"],
-      "@signature-kit/engine/batch-storage": ["../../packages/engine/src/batch-storage.ts"],
       "@signature-kit/engine/evidence-fetcher": ["../../packages/engine/src/evidence-fetcher.ts"],
       "@signature-kit/engine/events": ["../../packages/engine/src/events.ts"],
       "@signature-kit/engine/node": ["../../packages/engine/src/wasm/node.ts"],
       "@signature-kit/engine/parsers": ["../../packages/engine/src/wasm/parsers.ts"],
-      "@signature-kit/engine/telemetry": ["../../packages/engine/src/telemetry.ts"],
       "@signature-kit/engine/wasm/config": ["../../packages/engine/src/wasm/config.ts"],
       "@signature-kit/engine/wasm/tool-schemas": ["../../packages/engine/src/wasm/tool-schemas.ts"],
       "@signature-kit/engine/wasm/pdf-core": ["../../packages/engine/src/wasm/pdf-core.ts"],
@@ -92,10 +88,6 @@
       "@signature-kit/engine/wasm/codecs": ["../../packages/engine/src/wasm/codecs.ts"],
       "@signature-kit/engine/wasm/display-list": ["../../packages/engine/src/wasm/display-list.ts"],
       "@signature-kit/browser/promise": ["../../packages/browser/src/promise.ts"],
-      "@signature-kit/browser/signing-helper": ["../../packages/browser/src/signing-helper.ts"],
-      "@signature-kit/browser/signing-helper-server": [
-        "../../packages/browser/src/signing-helper-server.ts"
-      ],
       "@signature-kit/browser/client": ["../../packages/browser/src/client.ts"],
       "@signature-kit/browser/canvas": ["../../packages/browser/src/canvas.ts"],
       "@signature-kit/browser/viewer": ["../../packages/browser/src/viewer.ts"],
@@ -105,8 +97,6 @@
       "@signature-kit/browser/signing-worker-server": [
         "../../packages/browser/src/signing-worker-server.ts"
       ],
-      "@signature-kit/browser/worker-telemetry": ["../../packages/browser/src/worker-telemetry.ts"],
-      "@signature-kit/browser/telemetry-otlp": ["../../packages/browser/src/telemetry-otlp.ts"],
       "@signature-kit/browser/vision": ["../../packages/browser/src/vision.ts"]
     }
   },

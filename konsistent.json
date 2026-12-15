@@ -58,7 +58,7 @@
     {
       "name": "page-code-imports-the-rpc-boundary",
       "description": "Page-side browser modules import the RPC contract from the engine.",
-      "paths": "packages/browser/src/{client,promise,viewer,canvas,vision,telemetry-otlp}.ts",
+      "paths": "packages/browser/src/{client,promise,viewer,canvas,vision}.ts",
       "mustNot": {
         "importValuesFrom": [
           "@signature-kit/engine",
@@ -72,8 +72,7 @@
           "@signature-kit/engine/signature-kit-signing.wasm",
           "@signature-kit/engine/parsers",
           "@signature-kit/engine/promise",
-          "@signature-kit/engine/extract-text",
-          "@signature-kit/engine/telemetry"
+          "@signature-kit/engine/extract-text"
         ],
         "importTypesFrom": [
           "@signature-kit/engine",
@@ -87,8 +86,7 @@
           "@signature-kit/engine/signature-kit-signing.wasm",
           "@signature-kit/engine/parsers",
           "@signature-kit/engine/promise",
-          "@signature-kit/engine/extract-text",
-          "@signature-kit/engine/telemetry"
+          "@signature-kit/engine/extract-text"
         ]
       }
     }

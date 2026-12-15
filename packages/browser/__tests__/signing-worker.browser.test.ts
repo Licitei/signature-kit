@@ -1,13 +1,11 @@
-import { Effect, Layer, Redacted, Stream } from "effect";
+import { Effect, Redacted, Stream } from "effect";
 import { commands } from "vitest/browser";
 import { expect, it } from "vitest";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { createPages, pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { contractDocument } from "../../../tooling/testing/compose-documents.js";
-import { LocalTelemetry } from "@signature-kit/engine/rpc";
-import type { BatchTemplate } from "@signature-kit/engine/rpc";
 import { LocalClient, localClientLayer } from "../src/client.js";
-import { batchTelemetry, reviewedSelection } from "./batch-page.js";
+import { reviewedSelection } from "./batch-page.js";
 
 const createSigningWorker = () =>
   new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" });
@@ -111,7 +109,6 @@ it("signs documents and batches with vector badges offline on the signing-only w
         policy: "cades",
       },
     });
-    expect(reviewed.signingWorkers).toBeGreaterThan(0);
     yield* client.confirmBatch(reviewed.batchId, yield* reviewedSelection(reviewed.items));
     yield* client.batchEvents(reviewed.batchId).pipe(Stream.runDrain);
     const completed = yield* client.batchSnapshot(reviewed.batchId);
@@ -126,74 +123,3 @@ it("signs documents and batches with vector badges offline on the signing-only w
     Effect.scoped(program).pipe(Effect.provide(localClientLayer(createSigningWorker))),
   );
 }, 120_000);
-
-it("starts helpers on the first batch without offloading a single signature", async () => {
-  const program = Effect.gen(function* () {
-    yield* Effect.acquireRelease(
-      Effect.promise(() => commands.trackLocalRuntimeRequests("start")),
-      () => Effect.promise(() => commands.trackLocalRuntimeRequests("stop")),
-    );
-    const helperRequests = Effect.promise(async () =>
-      (await commands.trackLocalRuntimeRequests("read")).filter((url) =>
-        new URL(url).pathname.endsWith("/browser/src/signing-helper.ts"),
-      ),
-    );
-    yield* Effect.gen(function* () {
-      const client = yield* LocalClient;
-      const pfx = yield* Effect.promise(
-        async () => new Uint8Array(await (await fetch(ecpfUrl)).arrayBuffer()),
-      );
-      const session = yield* client.openA1({
-        pfx: Redacted.make(pfx),
-        password: Redacted.make("changeit"),
-      });
-      const revision = yield* client.openDocument(createPages(1));
-      const template = {
-        field: { kind: "create", name: "Approval", page: 0, rect: [32, 28, 192, 80] },
-        appearance: { kind: "visible" },
-        policy: "cades",
-      } satisfies typeof BatchTemplate.Type;
-      const preparation = yield* client.preparePdf(revision, { session, ...template });
-      yield* client.confirmPdf(preparation.preparationId);
-      expect(yield* helperRequests).toHaveLength(0);
-      const batch = yield* client.prepareBatch({
-        session,
-        documents: [{ itemId: "first", revision }],
-        template,
-      });
-      expect(batch.signingWorkers).toBeGreaterThan(0);
-      expect(batch.items.every(({ state }) => state === "ready")).toBe(true);
-      expect((yield* helperRequests).length).toBeGreaterThan(0);
-      yield* client.confirmBatch(batch.batchId, yield* reviewedSelection(batch.items));
-      yield* client.batchEvents(batch.batchId).pipe(Stream.runDrain);
-      expect((yield* client.batchSnapshot(batch.batchId)).progress.signed).toBe(1);
-      yield* client.releaseBatch(batch.batchId);
-    }).pipe(Effect.provide(localClientLayer(createSigningWorker)));
-  });
-  await Effect.runPromise(Effect.scoped(program));
-}, 120_000);
-
-it("prewarms on browser idle when explicitly enabled", async () => {
-  const program = Effect.gen(function* () {
-    const client = yield* LocalClient;
-    const telemetry = yield* LocalTelemetry;
-    yield* Effect.sleep("2 seconds");
-    yield* client.collectTelemetry();
-    const { spans } = yield* telemetry.drain;
-    expect(spans.some((span) => span.name === "local.pdf.prewarm")).toBe(true);
-  });
-  await Effect.runPromise(
-    Effect.scoped(program).pipe(
-      Effect.provide(
-        localClientLayer(
-          () =>
-            new Worker(new URL("./batch-benchmark.worker.ts", import.meta.url), {
-              type: "module",
-              name: "1",
-            }),
-          { prewarmOnIdle: true },
-        ).pipe(Layer.provideMerge(batchTelemetry)),
-      ),
-    ),
-  );
-}, 30_000);

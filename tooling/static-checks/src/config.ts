@@ -54,8 +54,6 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   "packages/engine/src/promise.ts": ["SecureRandom.layerWebCrypto", "FetchHttpClient.layer"],
   "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
-  "packages/browser/src/signing-pool.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
-  "packages/browser/src/telemetry-otlp.ts": ["Resource.layer"],
   "packages/browser/src/worker-server.ts": [
     "pdfVerificationLayer",
     "composeBrowserLayer",
@@ -65,17 +63,8 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "FontLibrary,",
     "Parsers,",
   ],
-  "packages/browser/src/signing-helper-server.ts": [
-    "RpcServer.layerProtocolWorkerRunner",
-    "BrowserWorkerRunner.layer",
-    "Layer.succeed",
-    "webCryptoLayer",
-  ],
   "packages/browser/src/signing-worker-server.ts": ["unavailableHandlersLayer"],
   "packages/browser/src/local-worker-runtime.ts": [
-    "BrowserKeyValueStore.layerIndexedDb",
-    "indexedDbWorkerLayer",
-    "localTelemetryLayer",
     "Layer.succeed",
     "RpcServer.layerProtocolWorkerRunner",
     "BrowserWorkerRunner.layer",

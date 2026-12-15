@@ -11,12 +11,10 @@ import {
 } from "effect";
 import { commands } from "vitest/browser";
 import { expect, inject, it } from "vitest";
-import { LocalTelemetry } from "@signature-kit/engine/rpc";
 import type {
   A1SessionBinding,
   BatchSelection,
   PdfPrepareOptions,
-  TelemetrySpan,
 } from "@signature-kit/engine/rpc";
 import { contractDocument } from "../../../tooling/testing/compose-documents.js";
 import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
@@ -25,24 +23,14 @@ import ecpf from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { signingCorpus } from "../../../tooling/testing/pdf-signing-benchmark.js";
 import { LocalClient, localClientLayer } from "../src/client.js";
-import { batchTelemetry } from "./batch-page.js";
 import { phase } from "./phase.js";
 
-const poolSize = inject("benchmarkWorkers");
 const perfTrials = inject("perfTrials");
-const plainWorker = (workers: number) => () =>
-  new Worker(new URL("./signing-benchmark.worker.ts", import.meta.url), {
-    type: "module",
-    name: String(workers),
-  });
+const plainWorker = () =>
+  new Worker(new URL("./batch-benchmark.worker.ts", import.meta.url), { type: "module" });
 const bundledWorker = () => new Worker(inject("bundledWorkerUrl"), { type: "module" });
 const bundledSigningWorker = () =>
   new Worker(inject("bundledSigningWorkerUrl"), { type: "module" });
-const tracedWorker = () =>
-  new Worker(new URL("./batch-benchmark.worker.ts", import.meta.url), {
-    type: "module",
-    name: String(poolSize),
-  });
 
 const nearest = (values: ReadonlyArray<number>, p: number) => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -61,67 +49,6 @@ const summarize = (rows: ReadonlyArray<Record<string, number>>) => {
   return Object.fromEntries(
     Object.keys(first).map((key) => [key, summary(rows.map((row) => row[key] ?? 0))]),
   );
-};
-
-const spanMs = ({ startTime, endTime }: TelemetrySpan) =>
-  Number(BigInt(endTime) - BigInt(startTime)) / 1_000_000;
-const trace = (spans: ReadonlyArray<TelemetrySpan>, root: string) => {
-  const found = spans.find(({ name }) => name === root);
-  return found === undefined ? [] : spans.filter(({ traceId }) => traceId === found.traceId);
-};
-const total = (spans: ReadonlyArray<TelemetrySpan>, name: string) =>
-  spans.filter((span) => span.name === name).reduce((sum, span) => sum + spanMs(span), 0);
-const attribute = (spans: ReadonlyArray<TelemetrySpan>, name: string, key: string) =>
-  spans
-    .filter((span) => span.name === name)
-    .flatMap(({ attributes }) => attributes)
-    .reduce(
-      (sum, [entry, value]) => (entry === key && typeof value === "number" ? sum + value : sum),
-      0,
-    );
-
-const signingStages = (spans: ReadonlyArray<TelemetrySpan>, byteLength: number) => {
-  const prepare = trace(spans, "local.worker.PdfPrepare");
-  const confirm = trace(spans, "local.worker.PdfConfirm");
-  const prepareMs = total(prepare, "local.worker.PdfPrepare");
-  const confirmMs = total(confirm, "local.worker.PdfConfirm");
-  const stages = {
-    transferIn:
-      total(spans, "local.client.DocumentsOpen") - total(spans, "local.worker.DocumentsOpen"),
-    documentOpen: total(spans, "local.documents.open"),
-    pdfOpen: total(prepare, "pdfCore.openSigningDocument"),
-    fieldResolve: total(prepare, "pdfCore.signatureFields"),
-    apAndIncrementalWrite: total(prepare, "pdfCore.prepareSignature"),
-    byteRangeDigest: total(prepare, "local.crypto.digest"),
-    cmsBuild: total(confirm, "local.pdf.cms") - total(confirm, "local.a1.sign"),
-    webCryptoSign: total(confirm, "local.crypto.sign"),
-    cmsEmbed: total(confirm, "local.pdf.embed"),
-    selfVerify:
-      total(confirm, "local.pdf.selfVerify") + total(confirm, "pdfCore.openSigningDocument"),
-    transferOut:
-      total(spans, "local.client.DocumentsExport") - total(spans, "local.worker.DocumentsExport"),
-    exportCopy: total(spans, "local.documents.export"),
-    prepareRpc: total(prepare, "local.client.PdfPrepare") - prepareMs,
-    confirmRpc: total(confirm, "local.client.PdfConfirm") - confirmMs,
-  };
-  return {
-    ...stages,
-    prepareOther:
-      prepareMs -
-      stages.pdfOpen -
-      stages.fieldResolve -
-      stages.apAndIncrementalWrite -
-      stages.byteRangeDigest,
-    receiptOther:
-      confirmMs - stages.cmsBuild - stages.webCryptoSign - stages.cmsEmbed - stages.selfVerify,
-    prepare: prepareMs,
-    confirm: confirmMs,
-    confirmWithoutSign: confirmMs - stages.webCryptoSign,
-    wasmCopiesPerSignature:
-      (attribute(prepare, "pdfCore.wasm.copyIn", "signature_kit.wasm.input_bytes") +
-        attribute(confirm, "pdfCore.wasm.copyIn", "signature_kit.wasm.input_bytes")) /
-      byteLength,
-  };
 };
 
 const pfxBytes = Effect.promise(
@@ -287,32 +214,8 @@ const signOnce = (
     };
   });
 
-const collectSpans = Effect.gen(function* () {
-  const client = yield* LocalClient;
-  const telemetry = yield* LocalTelemetry;
-  yield* client.collectTelemetry();
-  return (yield* telemetry.drain).spans;
-});
-
 const buildClient = <E>(layer: Layer.Layer<LocalClient, E>) =>
   Layer.build(layer).pipe(Effect.map((context) => Context.get(context, LocalClient)));
-
-const helperMemory = Effect.promise(() => commands.sampleRuntimeMemory()).pipe(
-  Effect.map(({ perWorker }) => {
-    const bundled = perWorker.filter(({ url }) => url.includes("worker-bundle"));
-    const helpers = bundled.filter(({ url }) => url.includes("signing-helper"));
-    const runtime = bundled.filter(({ url }) => !url.includes("signing-helper"));
-    const mean = (rows: typeof perWorker, key: "heapBytes" | "backingBytes") =>
-      rows.length === 0 ? 0 : rows.reduce((sum, row) => sum + row[key], 0) / rows.length;
-    return {
-      signingHelpers: helpers.length,
-      helperHeapBytes: mean(helpers, "heapBytes"),
-      helperBackingBytes: mean(helpers, "backingBytes"),
-      runtimeHeapBytes: mean(runtime, "heapBytes"),
-      runtimeBackingBytes: mean(runtime, "backingBytes"),
-    };
-  }),
-);
 
 const coldPlain = (fixture: Fixture, createWorker: () => Worker, prewarm = false) =>
   Effect.scoped(
@@ -322,42 +225,18 @@ const coldPlain = (fixture: Fixture, createWorker: () => Worker, prewarm = false
       );
       return yield* Effect.gen(function* () {
         const { ms: prewarmMs } = yield* timed(prewarm ? client.prewarm() : Effect.void);
-        const memory = prewarm ? yield* helperMemory : {};
         yield* blockNetwork;
         const { value: session, ms: a1OpenMs } = yield* timed(openSession);
         const signing = yield* signOnce(fixture, session);
         return {
           bootMs,
           ...(prewarm ? { prewarmMs } : {}),
-          ...memory,
           a1OpenMs,
           ...signing,
           firstSignatureMs: bootMs + prewarmMs + a1OpenMs + signing.totalMs,
           afterBootMs: a1OpenMs + signing.totalMs,
         };
       }).pipe(Effect.provideService(LocalClient, client));
-    }),
-  );
-
-const coldTraced = (fixture: Fixture) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const context = yield* Layer.build(
-        localClientLayer(tracedWorker).pipe(Layer.provideMerge(batchTelemetry)),
-      );
-      return yield* Effect.gen(function* () {
-        yield* blockNetwork;
-        yield* signOnce(fixture, yield* openSession);
-        const spans = yield* collectSpans;
-        return {
-          wasmCompile: total(spans, "pdfCore.wasm.compile"),
-          wasmInstantiate: total(spans, "pdfCore.wasm.instantiate"),
-          a1Open: total(spans, "local.worker.A1Open"),
-          pkcs12Parse: total(spans, "local.a1.parsePkcs12"),
-          keyImport: total(spans, "local.crypto.importKey"),
-          ...signingStages(spans, fixture.bytes.byteLength),
-        };
-      }).pipe(Effect.provide(context));
     }),
   );
 
@@ -513,14 +392,10 @@ const bootProbe = (url: string, kind: "visible" | "badge", pfx: Uint8Array, prew
     }),
   );
 
-it("keeps the signing worker and helper JavaScript within budget", () => {
-  const signing = inject("bundleSizes")["signing-worker"] ?? {};
-  const worker = signing["worker.js"] ?? 0;
-  const helper = signing["assets/signing-helper.js"] ?? 0;
+it("keeps the signing worker JavaScript within budget", () => {
+  const worker = inject("bundleSizes")["signing-worker"]?.["worker.js"] ?? 0;
   expect(worker, "signing worker entry bytes").toBeGreaterThan(0);
-  expect(helper, "signing helper entry bytes").toBeGreaterThan(0);
   expect(worker, "signing worker entry bytes").toBeLessThanOrEqual(560_000);
-  expect(helper, "signing helper entry bytes").toBeLessThanOrEqual(390_000);
 });
 
 it("pairs cold signing starts and records worker entry and timer hops", async () => {
@@ -607,9 +482,8 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     if (contract === undefined) return yield* Effect.die("Expected the contract fixture.");
 
     const coldTrials = perfTrials ?? 3;
-    const coldTracedTrials = Math.max(1, Math.floor(coldTrials / 3));
     const cold = yield* Effect.forEach(Array.from({ length: coldTrials }), () =>
-      coldPlain(contract, plainWorker(poolSize)),
+      coldPlain(contract, plainWorker),
     ).pipe(phase("cold plain worker", "1 minute"));
     const coldBundled = yield* Effect.forEach(Array.from({ length: coldTrials }), () =>
       coldPlain(contract, bundledWorker),
@@ -620,9 +494,6 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     const coldSigning = yield* Effect.forEach(Array.from({ length: coldTrials }), () =>
       coldPlain(contract, bundledSigningWorker),
     ).pipe(phase("cold signing worker", "1 minute"));
-    const coldStages = yield* Effect.forEach(Array.from({ length: coldTracedTrials }), () =>
-      coldTraced(contract),
-    ).pipe(phase("cold traced stages", "1 minute"));
 
     yield* client.prewarm().pipe(phase("prewarm", "30 seconds"));
     yield* blockNetwork;
@@ -681,158 +552,22 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
       coldBundled: summarize(coldBundled),
       coldPrewarmed: summarize(coldPrewarmed),
       coldSigning: summarize(coldSigning),
-      coldStages: summarize(coldStages),
       warm,
       backingAfterWarmBytes: afterWarm.workerBackingBytes,
       batches,
     };
   });
 
-  const traced = Effect.gen(function* () {
-    const client = yield* LocalClient;
-    const corpus = yield* fixtures;
-    yield* client.prewarm();
-    yield* blockNetwork;
-    const session = yield* openSession;
-    yield* collectSpans;
-    return yield* Effect.forEach(corpus, (fixture) =>
-      Effect.gen(function* () {
-        for (let index = 0; index < fixture.warmups; index += 1) yield* signOnce(fixture, session);
-        yield* collectSpans;
-        const samples = yield* Effect.forEach(
-          Array.from({ length: Math.min(fixture.samples, 11) }),
-          () =>
-            Effect.gen(function* () {
-              const memory = yield* memorySampler;
-              yield* signOnce(fixture, session);
-              const peaks = yield* memory.stop;
-              const stages = signingStages(yield* collectSpans, fixture.bytes.byteLength);
-              return {
-                ...stages,
-                workerHeapBytes: peaks.workerHeapBytes,
-                workerBackingBytes: peaks.workerBackingBytes,
-              };
-            }).pipe(Effect.scoped),
-        );
-        yield* client.collectTelemetry();
-        return { fixture: fixture.name, bytes: fixture.bytes.byteLength, ...summarize(samples) };
-      }),
-    );
-  });
-
-  const scaling = Effect.forEach(
-    [...new Set([0, 1, 2, 4, poolSize])].sort((left, right) => left - right),
-    (workers) =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const session = yield* openSession;
-          yield* (yield* LocalClient).prewarm();
-          yield* batchRun(10, session).pipe(phase(`scaling ${workers} warmup`, "30 seconds"));
-          yield* blockNetwork;
-          const runs = yield* Effect.forEach([1, 2], (run) =>
-            batchRun(200, session).pipe(
-              phase(`scaling ${workers} batch 200 run ${run}`, "1 minute"),
-            ),
-          );
-          return {
-            signingWorkers: workers,
-            documents: 200,
-            prepareMs: summary(runs.map(({ prepareMs }) => prepareMs)),
-            signMs: summary(runs.map(({ signMs }) => signMs)),
-            totalMs: summary(runs.map(({ totalMs }) => totalMs)),
-            workerBackingPeakBytes: Math.max(
-              ...runs.map(({ workerBackingBytes }) => workerBackingBytes),
-            ),
-          };
-        }).pipe(
-          Effect.provide(
-            localClientLayer(plainWorker(workers), { requestTimeout: Duration.seconds(120) }),
-          ),
-        ),
-      ),
-  );
-
-  const tracedBatches = Effect.gen(function* () {
-    const session = yield* openSession;
-    yield* batchRun(10, session);
-    yield* (yield* LocalClient).prewarm();
-    yield* blockNetwork;
-    yield* collectSpans;
-    return yield* Effect.forEach([10, 50, 200], (count) =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const spans: TelemetrySpan[] = [];
-          let droppedSpans = 0;
-          const client = yield* LocalClient;
-          const telemetry = yield* LocalTelemetry;
-          const gather = client.collectTelemetry().pipe(
-            Effect.andThen(telemetry.drain),
-            Effect.tap((batch) =>
-              Effect.sync(() => {
-                spans.push(...batch.spans);
-                droppedSpans += batch.droppedSpans;
-              }),
-            ),
-          );
-          let stopped = false;
-          const fiber = yield* gather.pipe(
-            Effect.andThen(Effect.sleep("25 millis")),
-            Effect.repeat({ while: () => !stopped }),
-            Effect.forkScoped,
-          );
-          yield* batchRun(count, session).pipe(phase(`traced batch ${count}`, "1 minute"));
-          stopped = true;
-          yield* Fiber.join(fiber);
-          yield* gather;
-          const durations = (name: string) =>
-            spans.filter((span) => span.name === name).map(spanMs);
-          const confirms = durations("local.batch.item.confirm");
-          expect(confirms).toHaveLength(count);
-
-          return {
-            documents: count,
-            itemPrepareMs: summary(durations("local.batch.item.prepare")),
-            itemConfirmMs: summary(confirms),
-            droppedSpans,
-          };
-        }),
-      ),
-    );
-  });
-
   const result = await Effect.runPromise(
     Effect.gen(function* () {
       const measured = yield* Effect.scoped(program).pipe(
-        Effect.provide(
-          localClientLayer(plainWorker(poolSize), { requestTimeout: Duration.seconds(120) }),
-        ),
+        Effect.provide(localClientLayer(plainWorker, { requestTimeout: Duration.seconds(120) })),
         phase("measured program", "5 minutes"),
       );
-      const stages = yield* Effect.scoped(traced).pipe(
-        Effect.provide(
-          localClientLayer(tracedWorker, { requestTimeout: Duration.seconds(120) }).pipe(
-            Layer.provideMerge(batchTelemetry),
-          ),
-        ),
-        phase("traced stages", "2 minutes"),
-      );
-      const batchItems = yield* Effect.scoped(tracedBatches).pipe(
-        Effect.provide(
-          localClientLayer(tracedWorker, { requestTimeout: Duration.seconds(120) }).pipe(
-            Layer.provideMerge(batchTelemetry),
-          ),
-        ),
-        phase("traced batches", "2 minutes"),
-      );
-      const poolScaling = yield* scaling.pipe(phase("pool scaling", "3 minutes"));
       return {
         hardwareConcurrency: navigator.hardwareConcurrency,
         bundleSizes: inject("bundleSizes"),
-        signingWorkers: poolSize,
-        poolScaling,
         ...measured,
-        stages,
-        batchItems,
       };
     }),
   );
@@ -848,22 +583,11 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     p50(
       new Map(Object.entries(result.warm.find((row) => row.fixture === fixture) ?? {})).get(metric),
     );
-  const stage = (fixture: string, metric: string) =>
-    p50(
-      new Map(Object.entries(result.stages.find((row) => row.fixture === fixture) ?? {})).get(
-        metric,
-      ),
-    );
   const batch = (documents: number) =>
     p50(result.batches.find((row) => row.documents === documents)?.totalMs);
   const gates = [
     { name: "contract-1p prepare", measured: warm("contract-1p", "prepareMs"), limit: 5 },
     { name: "contract-1p confirm", measured: warm("contract-1p", "confirmMs"), limit: 8 },
-    {
-      name: "contract-1p confirm without sign",
-      measured: warm("contract-1p", "confirmMs") - stage("contract-1p", "webCryptoSign"),
-      limit: 5,
-    },
     { name: "report-100p total", measured: warm("report-100p", "totalMs"), limit: 25 },
     { name: "synthetic-21mib prepare", measured: warm("synthetic-21mib", "prepareMs"), limit: 140 },
     { name: "synthetic-21mib confirm", measured: warm("synthetic-21mib", "confirmMs"), limit: 12 },
@@ -960,9 +684,7 @@ it("compares vector badge and text-only signing in paired Chromium trials", asyn
       return { firstBadge, withoutBadge: summarizeMode(false), withBadge: summarizeMode(true) };
     }).pipe(
       Effect.scoped,
-      Effect.provide(
-        localClientLayer(plainWorker(poolSize), { requestTimeout: Duration.seconds(120) }),
-      ),
+      Effect.provide(localClientLayer(plainWorker, { requestTimeout: Duration.seconds(120) })),
       phase("badge comparison", "10 minutes"),
     ),
   );

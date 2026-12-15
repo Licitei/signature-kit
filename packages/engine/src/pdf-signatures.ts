@@ -58,7 +58,6 @@ const PREPARATION_WINDOW = 15 * 60 * 1000;
 type PreparationAllocation = {
   readonly identity: symbol;
   readonly nonce: string;
-  readonly compute?: SignatureComputeService | undefined;
   readonly reserve: (sizes: {
     readonly appendixBytes: number;
     readonly digestBytes: number;
@@ -215,7 +214,7 @@ export const pdfSignaturesLayer = Layer.effect(
       digester.digestHex(Digest.sha256, new TextEncoder().encode(value));
     const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
     const renderBadge = yield* makeSignatureBadge(composeRuntime);
-    const local = makeLocalCompute(a1, renderBadge);
+    const compute = makeLocalCompute(a1, renderBadge);
     const entries = yield* Ref.make<HashMap.HashMap<PreparationId, Entry> | undefined>(
       HashMap.empty(),
     );
@@ -413,7 +412,6 @@ export const pdfSignaturesLayer = Layer.effect(
               signatory: options.signatory,
             };
             const sourceLength = source.byteLength;
-            const compute = allocation?.compute ?? local;
             const key = `${revision.handle}/${yield* random.uuidV4()}`;
             let held = true;
             return yield* Effect.gen(function* () {
@@ -674,7 +672,7 @@ export const pdfSignaturesLayer = Layer.effect(
             Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
           );
         }
-        yield* prewarmSigning(documents, engine, local);
+        yield* prewarmSigning(documents, engine, compute);
       }).pipe(Effect.withSpan("local.pdf.prewarm")),
     });
   }),
