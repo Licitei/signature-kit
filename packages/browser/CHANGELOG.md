@@ -1,3 +1,15 @@
+## @signature-kit/browser@2.0.0-rc.5 (rc)
+
+### Scoped A1 signing, stamp placement and browser resource management
+
+Read A1 details and sign multiple PDFs in one scoped session on Node and in the browser. Choose existing fields or visible page coordinates, control rubric placement and preview customized stamps. Share browser clients and release owned viewer, thumbnail, composition and byte-budget revisions automatically.
+
+Upgrade the browser client and worker together for RPC protocol 17. The new certificate read operation preserves an active signing session.
+
+### PDF viewer
+
+Keep the current page visible during redraws and expose rendering status and diagnostics. Align and clip overlays on cropped, rotated and scaled pages, limit bitmap memory at high zoom, improve search across styles and line breaks, scroll to active results and support telephone and email links.
+
 ## @signature-kit/browser@2.0.0-rc.4 (rc)
 
 ### Composition, signing and viewer improvements

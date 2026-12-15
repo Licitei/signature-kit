@@ -1,6 +1,8 @@
 ---
 packages:
-  "@signature-kit/browser": patch
+  "@signature-kit/browser":
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## PDF viewer

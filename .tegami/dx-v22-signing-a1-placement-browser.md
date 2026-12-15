@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Scoped A1 signing, stamp placement and browser resource management
