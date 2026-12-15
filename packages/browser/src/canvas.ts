@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from "effect";
 import type { Scope } from "effect";
 import { Digest } from "effect/crypto";
+import { fitScale } from "./bitmap-limits.js";
 
 import {
   PdfCoreError,
@@ -1082,28 +1083,6 @@ export const prepareDisplayListImages = (
     return prepared;
   });
 
-const fitScale = (list: PdfCoreDisplayList, scale: number): number => {
-  const fits = (candidate: number): boolean => {
-    const viewport = displayListViewport(list, candidate);
-    return (
-      viewport.width <= MAX_CANVAS_SIDE &&
-      viewport.height <= MAX_CANVAS_SIDE &&
-      viewport.width * viewport.height <= MAX_CANVAS_AREA
-    );
-  };
-  if (fits(scale)) return scale;
-  const viewport = displayListViewport(list, scale);
-  let fitted =
-    scale *
-    Math.min(
-      MAX_CANVAS_SIDE / viewport.width,
-      MAX_CANVAS_SIDE / viewport.height,
-      Math.sqrt(MAX_CANVAS_AREA / (viewport.width * viewport.height)),
-    );
-  for (let attempt = 0; attempt < 16 && !fits(fitted); attempt += 1) fitted *= 0.999;
-  return fitted;
-};
-
 export const renderDisplayListImage = (
   list: PdfCoreDisplayList,
   rawOptions: PdfCorePaintOptions = {},
@@ -1120,7 +1099,10 @@ export const renderDisplayListImage = (
           }),
       ),
     );
-    const scale = fitScale(list, options.scale ?? list.scale);
+    const scale = fitScale(
+      { ...list, scale: options.scale ?? list.scale },
+      { side: MAX_CANVAS_SIDE, area: MAX_CANVAS_AREA },
+    );
     const viewport = displayListViewport(list, scale);
     const images = yield* prepareDisplayListImages(list);
     const canvas = yield* Effect.try({

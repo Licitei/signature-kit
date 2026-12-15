@@ -26,6 +26,7 @@ import type {
   WorkerPrepareOptions,
   RevisionRef,
 } from "@signature-kit/engine/rpc";
+import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
 import { addRubricFields } from "./rubric-fields.js";
 import { compose, ComposeRuntime } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
@@ -226,7 +227,7 @@ const viewerHandlers = Effect.gen(function* () {
         Effect.gen(function* () {
           const { list, viewport } = yield* pdf.renderPage(input);
           const { width, height } = viewport;
-          if (width > 8192 || height > 8192 || width * height > 4096 * 4096) {
+          if (!fitsBitmap(viewport, workerBitmapLimits)) {
             return yield* new LocalError({ code: "renderTooLarge" });
           }
           const canvas = yield* Effect.try({

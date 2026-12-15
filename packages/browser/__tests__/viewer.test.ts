@@ -42,3 +42,54 @@ it("uses the bitmap's effective rotation including the original page angle", () 
     { x: 40, y: 200, width: 180, height: 20 },
   ]);
 });
+
+it("keeps style boundaries inside words, separates real gaps and folds only line-end hyphens", () => {
+  const split: PdfReadPageResult = {
+    ...page,
+    runs: [
+      { text: "Licita", rect: [10, 100, 40, 110], fontSize: 10, style: 0 },
+      { text: "ção", rect: [40.25, 100, 55, 110], fontSize: 10, style: 1 },
+      { text: "pública", rect: [58, 100, 93, 110], fontSize: 10, style: 0 },
+      { text: "licita-", rect: [110, 80, 145, 90], fontSize: 10, style: 0 },
+      { text: "cao", rect: [10, 65, 25, 75], fontSize: 10, style: 0 },
+      { text: "pré-", rect: [35, 65, 55, 75], fontSize: 10, style: 0 },
+      { text: "edital", rect: [55, 65, 85, 75], fontSize: 10, style: 1 },
+    ],
+  };
+  const viewport = { zoom: 1 };
+  expect(findPageMatches(split, viewport, "  licitacao\n")).toEqual([
+    {
+      index: 0,
+      text: "Licitação",
+      rects: [
+        { x: 10, y: 90, width: 30, height: 10 },
+        { x: 40.25, y: 90, width: 14.75, height: 10 },
+      ],
+    },
+    {
+      index: 1,
+      text: "licitacao",
+      rects: [
+        { x: 110, y: 110, width: 30, height: 10 },
+        { x: 10, y: 125, width: 15, height: 10 },
+      ],
+    },
+  ]);
+  expect(searchPage(split, viewport, "cao publica")).toHaveLength(2);
+  expect(searchPage(split, viewport, "caopublica")).toEqual([]);
+  expect(searchPage(split, viewport, "pre-edital")).toHaveLength(2);
+  expect(searchPage(split, viewport, "preedital")).toEqual([]);
+  expect(searchPage(split, viewport, "\t \n ")).toEqual([]);
+});
+
+it("clips sub-run matches against the visible crop before rotation and user scaling", () => {
+  const cropped: PdfReadPageResult = {
+    ...page,
+    page: { ...page.page, cropBox: [55, 85, 115, 95], userUnit: 2 },
+  };
+  expect(searchPage(cropped, { zoom: 1, rotation: 90 }, "Licitação")).toEqual([
+    { x: 10, y: 0, width: 10, height: 110 },
+  ]);
+  expect(searchPage(cropped, { zoom: 1 }, "Lic")).toEqual([]);
+  expect(searchPage(cropped, { zoom: 1 }, "Pública")).toEqual([]);
+});

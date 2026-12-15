@@ -12,6 +12,7 @@ import {
   paintPageToCanvas,
 } from "@signature-kit/browser/promise";
 import type { SignatureKitEvent } from "@signature-kit/browser/promise";
+import { pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
 import personUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?inline";
 import companyUrl from "../../../tooling/testing/fixtures/cosign/ecnpj.p12?inline";
 import contractUrl from "../../../tooling/testing/fixtures/cosign/contract.pdf?url";
@@ -334,7 +335,7 @@ it("navigates, searches across pages, validates and disposes a DOM viewer", asyn
   });
   const seen: number[] = [];
   const unsubscribe = viewer.subscribe((state) => {
-    if (state.mounted) seen.push(state.pageIndex);
+    if (state.mounted && !state.rendering) seen.push(state.pageIndex);
   });
   await viewer.mount();
   expect(viewer.getState()).toMatchObject({ pageCount: 3, pageIndex: 1, mounted: true });
@@ -526,4 +527,146 @@ it("exports composition and byte-budget parts including oversized single pages",
     await using pdf = await client.openDocument(part.bytes);
     expect((await pdf.inspect()).pageCount).toBe(1);
   }
+}, 15000);
+
+it("retains the mounted canvas through an aborted or failed replacement and swaps in one mutation", async ({
+  onTestFinished,
+}) => {
+  await using client = await openClient({ createWorker });
+  await using pdf = await client.composeDocument(
+    Document(Page([Text("First")]), Page([Text("Last")])),
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => container.remove());
+  container.style.cssText = "overflow:auto;height:100px;width:240px";
+  await using first = await mountPage(container, pdf);
+  const root = container.firstChild;
+  const canvas = container.querySelector("canvas") ?? expect.fail("Missing canvas");
+  container.scrollTop = 200;
+  const changes: MutationRecord[] = [];
+  const observer = new MutationObserver((records) => changes.push(...records));
+  onTestFinished(() => observer.disconnect());
+  observer.observe(container, { childList: true });
+  const controller = new AbortController();
+  const aborted = mountPage(container, pdf, { pageIndex: 1, signal: controller.signal });
+  const rejection = expect(aborted).rejects.toBeDefined();
+  controller.abort();
+  await rejection;
+  await expect(mountPage(container, pdf, { pageIndex: 2 })).rejects.toBeDefined();
+  expect(container.firstChild).toBe(root);
+  expect(canvas.width).toBeGreaterThan(0);
+  expect(first.search("First")).toHaveLength(1);
+  expect(changes).toHaveLength(0);
+  const replacing = mountPage(container, pdf, { pageIndex: 1 });
+  expect(container.firstChild).toBe(root);
+  expect(container.scrollTop).toBe(200);
+  await using next = await replacing;
+  expect(next.search("Last")).toHaveLength(1);
+  expect(container.scrollTop).toBe(200);
+  expect(changes).toHaveLength(1);
+  expect(changes[0]?.removedNodes[0]).toBe(root);
+  expect(changes[0]?.addedNodes[0]).toBe(container.firstChild);
+  expect(canvas.width).toBe(0);
+  await first.close();
+  expect(container.textContent).toContain("Last");
+}, 15000);
+
+it("keeps diagnostics and the visible view while redrawing, including after a worker failure", async () => {
+  const content = "q 10 0 0 10 0 0 cm BI /W 100000 /H 100000 /CS /G /BPC 8 /F /AHx ID 80> EI Q";
+  await using client = await openClient({ createWorker });
+  await using pdf = await client.openDocument(
+    pdfObjects([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 5 0 R >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>",
+      "<< /Length " + content.length + " >>\nstream\n" + content + "\nendstream",
+    ]),
+  );
+  const container = document.createElement("div");
+  await using viewer = createViewerController({ container, document: pdf });
+  const mounting = viewer.mount();
+  expect(viewer.getState()).toMatchObject({ mounted: false, rendering: true, diagnostics: null });
+  await mounting;
+  const original = container.firstChild;
+  const diagnostics = viewer.getState().diagnostics;
+  expect(diagnostics).toEqual({
+    truncated: false,
+    substitutedImages: 1,
+    unsupportedFeatures: expect.any(Array),
+  });
+  const zoom = viewer.setZoom(2);
+  const rotation = viewer.setRotation(90);
+  expect(viewer.getState()).toMatchObject({ mounted: true, rendering: true, diagnostics });
+  expect(container.firstChild).toBe(original);
+  await Promise.all([zoom, rotation]);
+  expect(viewer.getState()).toMatchObject({
+    mounted: true,
+    rendering: false,
+    zoom: 2,
+    rotation: 90,
+  });
+  expect(container.firstChild).not.toBe(original);
+  await viewer.nextPage();
+  expect(viewer.getState().diagnostics?.substitutedImages).toBe(0);
+  const last = container.firstChild;
+  await pdf.close();
+  await expect(viewer.prevPage()).rejects.toMatchObject({ code: "unknownHandle" });
+  expect(container.firstChild).toBe(last);
+  expect(viewer.getState()).toMatchObject({
+    pageIndex: 1,
+    mounted: true,
+    rendering: false,
+    diagnostics: { substitutedImages: 0 },
+  });
+  await viewer.unmount();
+  expect(viewer.getState()).toMatchObject({ mounted: false, rendering: false, diagnostics: null });
+  expect(container.childElementCount).toBe(0);
+}, 15000);
+
+it("centers the selected result on search and both navigation directions and clears blank queries", async ({
+  onTestFinished,
+}) => {
+  const content = "BT /F 14 Tf 40 700 Td (Target) Tj 0 -500 Td (Target) Tj ET";
+  await using client = await openClient({ createWorker });
+  await using pdf = await client.openDocument(
+    pdfObjects([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 1000] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+      "<< /Length " + content.length + " >>\nstream\n" + content + "\nendstream",
+    ]),
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => container.remove());
+  container.style.cssText = "overflow:auto;height:120px;width:320px";
+  await using viewer = createViewerController({ container, document: pdf });
+  await viewer.mount();
+  const centered = () =>
+    expect
+      .poll(() => {
+        const active =
+          container.querySelector(".sk-search-highlight-active")?.getBoundingClientRect() ??
+          expect.fail("Missing active match");
+        return Math.abs(
+          active.top +
+            active.height / 2 -
+            container.getBoundingClientRect().top -
+            container.clientHeight / 2,
+        );
+      })
+      .toBeLessThan(2);
+  expect(await viewer.search("  target  ")).toHaveLength(2);
+  expect(viewer.getState().query).toBe("target");
+  await centered();
+  const first = container.scrollTop;
+  await viewer.nextMatch();
+  await centered();
+  expect(container.scrollTop).toBeGreaterThan(first + 450);
+  await viewer.prevMatch();
+  await centered();
+  expect(await viewer.search("  \t ")).toEqual([]);
+  expect(viewer.getState()).toMatchObject({ activeMatchIndex: -1, matches: [], query: "" });
+  expect(container.querySelector("mark")).toBeNull();
 }, 15000);

@@ -308,13 +308,19 @@ it("selects and searches worker text, filters links and reports degraded preview
       const wrapped = searchPage(page, viewport, "total devido");
       expect(wrapped.map(({ x }) => x)).toEqual([150, 20]);
       expect(wrapped[0]?.y).not.toBe(wrapped[1]?.y);
-      expect(wrapped[1]?.width).toBeCloseTo(
-        ((searchPage(page, viewport, "devido hoje")[0]?.width ?? 0) * 6) / 11,
-      );
+      const selectedWidth = (index: number, from: number, to: number) => {
+        const text =
+          container.querySelectorAll("span")[index]?.firstChild ?? expect.fail("Missing text run");
+        const range = document.createRange();
+        range.setStart(text, from);
+        range.setEnd(text, to);
+        return range.getBoundingClientRect().width;
+      };
+      expect(wrapped[1]?.width).toBeCloseTo(selectedWidth(3, 0, 6), 1);
       const partial = searchPage(page, viewport, "lor   to");
       expect(partial).toHaveLength(2);
-      expect(partial[0]?.width).toBeCloseTo(((first[0]?.width ?? 0) * 3) / 5);
-      expect(partial[1]?.width).toBeCloseTo(((first[1]?.width ?? 0) * 2) / 5);
+      expect(partial[0]?.width).toBeCloseTo(selectedWidth(1, 2, 5), 1);
+      expect(partial[1]?.width).toBeCloseTo(selectedWidth(2, 0, 2), 1);
       expect(searchPage(page, viewport, "Valor devido")).toEqual([]);
       let destination = -1;
       container.append(
