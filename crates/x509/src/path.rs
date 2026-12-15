@@ -336,10 +336,6 @@ pub fn build_millis<'data>(
 /// # Errors
 ///
 /// Same as [`build_millis`], additionally enforcing `leaf_usage` constraints on `leaf`.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 pub fn build_with_usage_millis<'data>(
     leaf: &Certificate<'data>,
     candidates: &[Certificate<'data>],

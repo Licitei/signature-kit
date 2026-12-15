@@ -35,10 +35,6 @@ impl DosDateTime {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "civil calendar conversion is not a hot-path function"
-    )]
     pub fn from_unix_timestamp(unix_seconds: i64) -> Self {
         let clamped = unix_seconds.clamp(UNIX_1980_01_01, UNIX_2107_12_31_23_59_58);
         let clamped_u64 = u64::try_from(clamped).unwrap_or(0);

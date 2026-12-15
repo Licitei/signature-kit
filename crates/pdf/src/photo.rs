@@ -26,10 +26,6 @@ const MAX_PIXELS: u64 = 64 << 20;
 static YCC: Ycc = Ycc::new();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the compose photo pipeline reads these fields directly"
-)]
 pub struct Header {
     pub exif: Vec<u8>,
     pub height: u32,
@@ -37,10 +33,6 @@ pub struct Header {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the compose photo pipeline reads these fields directly"
-)]
 pub struct Pixels {
     pub channels: u8,
     pub exif: Vec<u8>,
@@ -311,14 +303,6 @@ impl PngRows<'_> {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn jpeg_header(bytes: &[u8]) -> Outcome<Header> {
     let mut data = bytes
         .strip_prefix(&[0xFF, 0xD8])
@@ -366,14 +350,6 @@ pub fn jpeg_header(bytes: &[u8]) -> Outcome<Header> {
     })
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn jpeg_pixels(bytes: &[u8], minimum: [u32; 2], rows: [u32; 2]) -> Outcome<Pixels> {
     let header = jpeg_header(bytes)?;
     let decoder = Decoder::photo(bytes)
@@ -491,14 +467,6 @@ pub fn jpeg_pixels(bytes: &[u8], minimum: [u32; 2], rows: [u32; 2]) -> Outcome<P
     })
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn png_header(bytes: &[u8]) -> Outcome<Header> {
     let (header, chunks) = png_chunks(bytes)?;
     Ok(Header {
@@ -508,14 +476,6 @@ pub fn png_header(bytes: &[u8]) -> Outcome<Header> {
     })
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn png_pixels(bytes: &[u8]) -> Outcome<Pixels> {
     let (header, chunks) = png_chunks(bytes)?;
     let expected = header.inflated_len();

@@ -263,10 +263,6 @@ fn running_book_keys(drafts: &[PageDraft]) -> Vec<FurnitureKey> {
 ///
 /// Returns a PDF failure for invalid ranges, unreadable input, or exceeded limits.
 /// The sink can return a failure to stop extraction.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "the runtime monomorphizes the sink and profiler at assembly"
-)]
 pub fn write_markdown<Write, Observe>(
     bytes: &[u8],
     range: Option<Range<usize>>,
@@ -400,10 +396,6 @@ pub fn select(range: &Range<usize>, limits: &Limits) -> Outcome<PageRequest<&'st
 /// # Errors
 ///
 /// Returns a PDF failure for an incomplete selection, unreadable content, or exceeded limits.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "the runtime monomorphizes the sink at assembly"
-)]
 pub fn write_opened<Write>(
     document: &Document<'_>,
     pages: &[(usize, &Page)],

@@ -34,10 +34,6 @@ static FORCE_TEST_COLLISIONS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "the WASM ABI and TypeScript schema share this exact option contract"
-)]
-#[expect(
     clippy::struct_excessive_bools,
     reason = "each sanitize switch is an independent bit in the compact WASM ABI"
 )]
@@ -52,10 +48,6 @@ pub struct SanitizeOptions {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "the WASM ABI and TypeScript schema share this exact option contract"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "the public operation name is optimize, so the option type keeps that prefix"
 )]
@@ -67,10 +59,6 @@ pub struct OptimizeOptions {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the WASM ABI and TypeScript schema share this exact stats contract"
-)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "the public operation name is optimize, so the stats type keeps that prefix"
@@ -103,20 +91,12 @@ pub struct OptimizeStats {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the WASM ABI and TypeScript schema share this exact result contract"
-)]
 pub struct OptimizedPdf {
     pub bytes: Vec<u8>,
     pub stats: OptimizeStats,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the WASM ABI and TypeScript schema share this exact option contract"
-)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each sanitize switch is an independent bit in the compact WASM ABI"
@@ -145,10 +125,6 @@ impl Default for SanitizePdfOptions {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the WASM ABI and TypeScript schema share this exact stats contract"
-)]
 pub struct SanitizePdfStats {
     pub actions_removed: u64,
     pub attachments_removed: u64,
@@ -158,20 +134,12 @@ pub struct SanitizePdfStats {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the WASM ABI and TypeScript schema share this exact result contract"
-)]
 pub struct SanitizedPdf {
     pub bytes: Vec<u8>,
     pub stats: SanitizePdfStats,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the WASM ABI and TypeScript schema share this exact result contract"
-)]
 pub struct TargetSizeResult {
     pub achieved: bool,
     pub applied_dpi: Option<u32>,
@@ -344,14 +312,6 @@ impl ObjectHasher {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcome<OptimizedPdf> {
     if options
         .jpeg_quality
@@ -473,14 +433,6 @@ pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcom
 }
 
 #[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "the public operation is optimize_to_target_size, matching optimize"
 )]
@@ -584,14 +536,6 @@ pub fn optimize_to_target_size(
 }
 
 #[cfg(feature = "tools")]
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the sanitized PDF is the result of the operation"]
 pub fn sanitize_pdf(
     bytes: &[u8],

@@ -27,10 +27,6 @@ pub enum XmlEvent<'data> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain parsed qualified XML name with explicit fields"
-)]
 pub struct QualifiedName<'data> {
     pub local: &'data str,
     pub prefix: Option<&'data str>,
@@ -38,30 +34,18 @@ pub struct QualifiedName<'data> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain scan output container with events and truncation flag"
-)]
 pub struct ScannedXml<'data> {
     pub events: Vec<XmlEvent<'data>>,
     pub truncated: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain parsed XML attribute with name and raw value slice"
-)]
 pub struct XmlAttribute<'data> {
     pub name: QualifiedName<'data>,
     pub raw_value: &'data str,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain limits configuration struct with explicit fields and Default"
-)]
 pub struct XmlLimits {
     pub max_attributes_per_tag: usize,
     pub max_bytes: usize,
@@ -174,11 +158,6 @@ impl<'data> XmlScanner<'data> {
         self.depth
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn from_bytes(bytes: &'data [u8], limits: XmlLimits) -> XmlResult<Self> {
         if bytes.len() > limits.max_bytes {
             return Err(XmlError::new(
@@ -204,11 +183,6 @@ impl<'data> XmlScanner<'data> {
         None
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn new(input: &'data str, limits: XmlLimits) -> XmlResult<Self> {
         if input.len() > limits.max_bytes {
             return Err(XmlError::new(
@@ -227,11 +201,6 @@ impl<'data> XmlScanner<'data> {
         })
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn next_event(&mut self) -> XmlResult<Option<XmlEvent<'data>>> {
         loop {
             if self.cursor >= self.bytes.len() {
@@ -593,11 +562,6 @@ const fn is_xml_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is XmlResult"
-)]
 pub fn scan_all(input: &str, limits: XmlLimits) -> XmlResult<ScannedXml<'_>> {
     let mut scanner = XmlScanner::new(input, limits)?;
     let mut events = Vec::new();

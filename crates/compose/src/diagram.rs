@@ -65,10 +65,6 @@ pub enum EdgeKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "flowchart node definition has a fixed field layout"
-)]
 pub struct FlowNode {
     pub id: String,
     pub label: String,
@@ -76,10 +72,6 @@ pub struct FlowNode {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "flowchart edge definition has a fixed field layout"
-)]
 pub struct FlowEdge {
     pub from: usize,
     pub kind: EdgeKind,
@@ -88,10 +80,6 @@ pub struct FlowEdge {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "flowchart AST has a fixed field layout"
-)]
 pub struct Flowchart {
     pub direction: Direction,
     pub edges: Vec<FlowEdge>,
@@ -111,20 +99,12 @@ pub enum ArrowKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "sequence participant record has a fixed field layout"
-)]
 pub struct Participant {
     pub id: String,
     pub label: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "sequence message record has a fixed field layout"
-)]
 pub struct SequenceMessage {
     pub activate_target: bool,
     pub deactivate_source: bool,
@@ -151,10 +131,6 @@ pub enum SequenceEvent {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "sequence diagram AST has a fixed field layout"
-)]
 pub struct Sequence {
     pub events: Vec<SequenceEvent>,
     pub participants: Vec<Participant>,
@@ -174,10 +150,6 @@ pub enum TaskStatus {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "gantt task record has a fixed field layout"
-)]
 pub struct GanttTask {
     pub duration_days: u32,
     pub id: Option<String>,
@@ -188,10 +160,6 @@ pub struct GanttTask {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "gantt diagram AST has a fixed field layout"
-)]
 pub struct Gantt {
     pub sections: Vec<String>,
     pub tasks: Vec<GanttTask>,
@@ -210,10 +178,6 @@ pub enum Diagram {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "diagram style parameters form a fixed configuration struct"
-)]
 pub struct Style {
     pub font_size: f64,
     pub padding: f64,
@@ -271,10 +235,6 @@ pub enum DrawPrimitive {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "placed diagram text label has a fixed coordinate contract"
-)]
 pub struct TextLabel {
     pub align: TextAlign,
     pub color: [f64; 3],
@@ -285,10 +245,6 @@ pub struct TextLabel {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "laid-out diagram geometry has fixed dimensions and primitive lists"
-)]
 pub struct Layout {
     pub height: f64,
     pub labels: Vec<TextLabel>,
@@ -322,14 +278,6 @@ enum DashStyle {
 }
 
 impl Layout {
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "errors are returned through the crate Outcome contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn to_pdf_document(&self, face: Option<&Face<'_>>, padding: f64) -> Outcome<Vec<u8>> {
         if !padding.is_finite() || padding < 0.0_f64 {
             return Err(Failure::request("Diagram PDF padding must be non-negative"));
@@ -359,10 +307,6 @@ impl Layout {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn to_pdf_ops(&self, origin_x: f64, origin_y: f64, font_name: &str) -> String {
         let mut out = String::new();
         out.push_str("q\n");
@@ -388,14 +332,6 @@ impl Layout {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "errors are returned through the crate Outcome contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn parse(source: &str) -> Outcome<Diagram> {
     let lines: Vec<&str> = source
         .lines()
@@ -431,14 +367,6 @@ pub fn parse(source: &str) -> Outcome<Diagram> {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "errors are returned through the crate Outcome contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn layout(diagram: &Diagram, face: Option<&Face<'_>>, style: Style) -> Outcome<Layout> {
     if !style.font_size.is_finite()
         || style.font_size <= 0.0_f64
@@ -455,14 +383,6 @@ pub fn layout(diagram: &Diagram, face: Option<&Face<'_>>, style: Style) -> Outco
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "errors are returned through the crate Outcome contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn render_pdf(source: &str, face: Option<&Face<'_>>, style: Style) -> Outcome<Vec<u8>> {
     let diagram = parse(source)?;
     let laid = layout(&diagram, face, style)?;

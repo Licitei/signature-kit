@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { compose } from "../../dist/compose.js";
-import { contractTemplate } from "../../dist/templates.js";
+import { contractDocument } from "../../../../tooling/testing/compose-documents.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import type {
@@ -292,7 +292,7 @@ layer(testLayer)((it) => {
           "-out",
           join(directory, "cert.pem"),
         ]);
-        const bytes = yield* compose(contractTemplate());
+        const bytes = yield* compose(contractDocument());
         const field = "assinatura-contratante";
         const prepared = yield* core.prepareSignature(bytes, {
           ...request(field),

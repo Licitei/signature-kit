@@ -1,4 +1,3 @@
-import { Match, Schema } from "effect";
 import {
   Badge,
   Document,
@@ -17,10 +16,8 @@ import {
   Table,
   Text,
   TotalPages,
-} from "./compose.js";
-import type { ComposeNode, PathCommand, Style } from "./compose.js";
-import { A1Profile, PdfLtvLevel } from "./rpc.js";
-import type { PdfSignatureVerification } from "./rpc.js";
+} from "../../packages/engine/dist/compose.js";
+import type { ComposeNode, PathCommand, Style } from "../../packages/engine/dist/compose.js";
 
 const LabelStyle = {
   color: "accent",
@@ -88,7 +85,7 @@ const signatureArea = (field: string, label: string, name: string) =>
     { gap: 5 },
   );
 
-export const contractTemplate = (pageCount = 2) => {
+export const contractDocument = (pageCount = 2) => {
   const first = [
     heading(
       "ACORDO  •  CTS–2026–014",
@@ -203,37 +200,6 @@ export const contractTemplate = (pageCount = 2) => {
   );
 };
 
-const ChangeCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const ReportSignature = Schema.Struct({
-  signer: Schema.optional(Schema.String),
-  holderKind: Schema.optional(A1Profile.fields.holderKind),
-  signedAt: Schema.optional(Schema.String),
-  field: Schema.optional(Schema.String),
-  coverage: Schema.Struct({ kind: Schema.Literals(["wholeFile", "partial", "invalid"]) }),
-  integrity: Schema.Literals(["valid", "invalid", "unsupported"]),
-  trust: Schema.Literals(["trusted", "untrusted", "notEvaluated"]),
-  revocation: Schema.Union([
-    Schema.Literals(["notChecked", "embeddedEvidence"]),
-    Schema.Struct({
-      kind: Schema.Literal("verified"),
-      status: Schema.Literals(["good", "revoked", "unknown"]),
-    }),
-  ]),
-  timestamp: Schema.optional(Schema.Literals(["absent", "unverified", "verified"])),
-  mdp: Schema.optional(Schema.Literals(["none", "respected", "violated"])),
-  ltvLevel: Schema.optional(PdfLtvLevel),
-  changes: Schema.optional(Schema.Struct({ recognised: ChangeCount, unknown: ChangeCount })),
-});
-type ReportSignature = (typeof ReportSignature)["Type"];
-const TimelineEntry = Schema.Struct({ time: Schema.String, detail: Schema.String });
-export const EvidenceReport = Schema.Struct({
-  document: Schema.String,
-  digest: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/i)),
-  signers: Schema.Array(ReportSignature),
-  timeline: Schema.Array(TimelineEntry),
-});
-export type EvidenceReport = typeof EvidenceReport.Type;
-
 const statusStyles = {
   success: { color: "accent", background: "tint" },
   neutral: { color: "muted", background: "#ebeef0" },
@@ -241,110 +207,41 @@ const statusStyles = {
   danger: { color: "#9c252c", background: "#fae7e7" },
 } satisfies Record<string, Style>;
 
-const coverageBadges = {
-  wholeFile: { label: "arquivo inteiro", tone: "success" },
-  partial: { label: "revisão parcial", tone: "neutral" },
-  invalid: { label: "inválida", tone: "danger" },
-} satisfies Record<typeof ReportSignature.Type.coverage.kind, Status>;
-const integrityBadges = {
-  valid: { label: "íntegra", tone: "success" },
-  invalid: { label: "violada", tone: "danger" },
-  unsupported: { label: "não avaliada", tone: "neutral" },
-} satisfies Record<typeof ReportSignature.Type.integrity, Status>;
-const trustBadges = {
-  trusted: { label: "confiável", tone: "success" },
-  untrusted: { label: "não confiável", tone: "danger" },
-  notEvaluated: { label: "não avaliada", tone: "neutral" },
-} satisfies Record<typeof ReportSignature.Type.trust, Status>;
-const timestampBadges = {
-  absent: { label: "ausente", tone: "neutral" },
-  unverified: { label: "não verificado", tone: "warning" },
-  verified: { label: "verificado", tone: "success" },
-} satisfies Record<NonNullable<ReportSignature["timestamp"]>, Status>;
-const mdpBadges = {
-  none: { label: "sem restrição", tone: "neutral" },
-  respected: { label: "respeitada", tone: "success" },
-  violated: { label: "violada", tone: "danger" },
-} satisfies Record<NonNullable<ReportSignature["mdp"]>, Status>;
-const ltvBadges = {
-  "B-B": { label: "PAdES B-B", tone: "neutral" },
-  "B-T": { label: "PAdES B-T", tone: "neutral" },
-  "B-LT": { label: "PAdES B-LT", tone: "success" },
-  "B-LTA": { label: "PAdES B-LTA", tone: "success" },
-} satisfies Record<PdfLtvLevel, Status>;
-const notEvaluated: Status = { label: "não avaliado", tone: "neutral" };
-const holderLabels = {
-  "e-cpf": "e-CPF",
-  "e-cnpj": "e-CNPJ",
-  other: "Outro certificado",
-} satisfies Record<NonNullable<typeof ReportSignature.Type.holderKind>, string>;
-
-type Status = { label: string; tone: keyof typeof statusStyles };
-const revocationBadge = (revocation: typeof ReportSignature.Type.revocation): Status =>
-  Match.value(revocation).pipe(
-    Match.when("notChecked", (): Status => ({ label: "não verificada", tone: "neutral" })),
-    Match.when("embeddedEvidence", (): Status => ({
-      label: "evidência embutida",
-      tone: "warning",
-    })),
-    Match.when({ status: "good" }, (): Status => ({ label: "válida", tone: "success" })),
-    Match.when({ status: "revoked" }, (): Status => ({ label: "revogada", tone: "danger" })),
-    Match.when({ status: "unknown" }, (): Status => ({ label: "desconhecida", tone: "warning" })),
-    Match.exhaustive,
-  );
-
-const changesBadge = (changes: ReportSignature["changes"]): Status =>
-  changes === undefined
-    ? { label: "não avaliadas", tone: "neutral" }
-    : changes.recognised + changes.unknown === 0
-      ? { label: "nenhuma alteração", tone: "neutral" }
-      : {
-          label: `${changes.unknown} ${changes.unknown === 1 ? "desconhecida" : "desconhecidas"} de ${changes.recognised + changes.unknown}`,
-          tone: changes.unknown > 0 ? "warning" : "neutral",
-        };
-
-export const reportSignature = (
-  verification: PdfSignatureVerification,
-  signedAt?: string,
-): ReportSignature => {
-  const { signer, fieldName, mdp, changes, ltvLevel, revocation } = verification;
-  return {
-    ...(signer?.commonName == null ? {} : { signer: signer.commonName }),
-    ...(signer === undefined ? {} : { holderKind: signer.holderKind }),
-    ...(signedAt === undefined ? {} : { signedAt }),
-    ...(fieldName === undefined ? {} : { field: fieldName }),
-    coverage: { kind: verification.coverage.kind },
-    integrity: verification.integrity,
-    trust: verification.trust,
-    revocation:
-      revocation.kind === "verified"
-        ? { kind: "verified", status: revocation.result.status }
-        : revocation.kind,
-    timestamp: verification.timestampEvidence.kind,
-    mdp:
-      mdp === undefined
-        ? "none"
-        : mdp.pageContentViolation || mdp.violations.length > 0
-          ? "violated"
-          : "respected",
-    ...(ltvLevel === undefined ? {} : { ltvLevel }),
-    ...(changes === undefined
-      ? {}
-      : {
-          changes: {
-            recognised: changes.recognisedObjectCount,
-            unknown: changes.unknownObjectCount,
-          },
-        }),
-  };
-};
-
-const status = (name: string, { label, tone }: Status) =>
+const status = (name: string, label: string, tone: keyof typeof statusStyles) =>
   Stack([small(name), Badge(label, { ...statusStyles[tone], textAlign: "center" })], {
     gap: "xs",
   });
 
-export const evidenceReportTemplate = (data: EvidenceReport) =>
+const signerCard = (
+  index: number,
+  name: string,
+  certificate: string,
+  detail: string,
+  badges: readonly ComposeNode[],
+) =>
+  card(
+    [
+      Row([
+        Stack(
+          [labels(`SIGNATÁRIO ${String(index).padStart(2, "0")}`), Text(name, { fontWeight: 700 })],
+          { gap: "xs" },
+        ),
+        Stack(
+          [
+            Text(certificate, { color: "accent", fontWeight: 700, textAlign: "right" }),
+            small(detail, { textAlign: "right" }),
+          ],
+          { gap: "xs" },
+        ),
+      ]),
+      Rule(),
+      Row(badges.slice(0, 4), { gap: "sm" }),
+      Row(badges.slice(4), { gap: "sm" }),
+    ],
+    { padding: 13 },
+  );
+
+export const evidenceDocument = () =>
   Document(
     Page(
       [
@@ -358,11 +255,18 @@ export const evidenceReportTemplate = (data: EvidenceReport) =>
             card(
               [
                 labels("DOCUMENTO ANALISADO"),
-                Text(data.document, { fontWeight: 700, fontSize: "subtitle" }),
+                Text("Contrato de prestação de serviços.pdf", {
+                  fontWeight: 700,
+                  fontSize: "subtitle",
+                }),
                 Row(
                   [
                     small("SHA-256", { width: 60, shrink: 0 }),
-                    Text(data.digest, { fontSize: "caption", letterSpacing: 0.32, grow: 1 }),
+                    Text("1f6a9db5c7e2f498e7402418477cbda43f1cd6ae05dd7c0f495b8c8264917216e2", {
+                      fontSize: "caption",
+                      letterSpacing: 0.32,
+                      grow: 1,
+                    }),
                   ],
                   { align: "center", gap: "sm" },
                 ),
@@ -370,74 +274,51 @@ export const evidenceReportTemplate = (data: EvidenceReport) =>
               { background: "tint", padding: 13 },
             ),
             Heading("Signatários", { fontSize: "subtitle" }),
-            ...data.signers.map((signer, index) =>
-              card(
-                [
-                  Row([
-                    Stack(
-                      [
-                        labels(`SIGNATÁRIO ${String(index + 1).padStart(2, "0")}`),
-                        Text(signer.signer ?? "Identidade não disponível", { fontWeight: 700 }),
-                      ],
-                      { gap: "xs" },
-                    ),
-                    Stack(
-                      [
-                        Text(
-                          signer.holderKind === undefined
-                            ? "Certificado não identificado"
-                            : holderLabels[signer.holderKind],
-                          {
-                            color: "accent",
-                            fontWeight: 700,
-                            textAlign: "right",
-                          },
-                        ),
-                        small(
-                          `${signer.field ?? "campo não identificado"} · ${signer.signedAt ?? "data não informada"}`,
-                          { textAlign: "right" },
-                        ),
-                      ],
-                      { gap: "xs" },
-                    ),
-                  ]),
-                  Rule(),
-                  Row(
-                    [
-                      status("Cobertura", coverageBadges[signer.coverage.kind]),
-                      status("Integridade", integrityBadges[signer.integrity]),
-                      status("Confiança", trustBadges[signer.trust]),
-                      status("Revogação", revocationBadge(signer.revocation)),
-                    ],
-                    { gap: "sm" },
-                  ),
-                  Row(
-                    [
-                      status(
-                        "Carimbo do tempo",
-                        signer.timestamp === undefined
-                          ? notEvaluated
-                          : timestampBadges[signer.timestamp],
-                      ),
-                      status(
-                        "Certificação",
-                        signer.mdp === undefined ? notEvaluated : mdpBadges[signer.mdp],
-                      ),
-                      status(
-                        "Longo prazo",
-                        signer.ltvLevel === undefined ? notEvaluated : ltvBadges[signer.ltvLevel],
-                      ),
-                      status("Após a assinatura", changesBadge(signer.changes)),
-                    ],
-                    { gap: "sm" },
-                  ),
-                ],
-                { padding: 13 },
-              ),
+            signerCard(
+              1,
+              "Marina Ferreira",
+              "e-CPF",
+              "assinatura-contratante · 25 nov. 2026, 10:42 BRT",
+              [
+                status("Cobertura", "revisão parcial", "neutral"),
+                status("Integridade", "íntegra", "success"),
+                status("Confiança", "confiável", "success"),
+                status("Revogação", "evidência embutida", "warning"),
+                status("Carimbo do tempo", "não verificado", "warning"),
+                status("Certificação", "respeitada", "success"),
+                status("Longo prazo", "PAdES B-B", "neutral"),
+                status("Após a assinatura", "2 desconhecidas de 3", "warning"),
+              ],
+            ),
+            signerCard(
+              2,
+              "Estúdio Campo Digital Ltda.",
+              "e-CNPJ",
+              "assinatura-contratada · 25 nov. 2026, 11:08 BRT",
+              [
+                status("Cobertura", "arquivo inteiro", "success"),
+                status("Integridade", "íntegra", "success"),
+                status("Confiança", "confiável", "success"),
+                status("Revogação", "válida", "success"),
+                status("Carimbo do tempo", "verificado", "success"),
+                status("Certificação", "sem restrição", "neutral"),
+                status("Longo prazo", "PAdES B-LTA", "success"),
+                status("Após a assinatura", "nenhuma alteração", "neutral"),
+              ],
             ),
             Table(
               [Heading("Linha do tempo", { fontSize: "subtitle", margin: [0, 0, 6, 0] })],
-              data.timeline.map(({ time, detail }) =>
+              [
+                { time: "25 nov. · 10:30", detail: "Revisão 0  ·  documento original criado" },
+                {
+                  time: "25 nov. · 10:42",
+                  detail: "Revisão 1  ·  assinatura da contratante adicionada",
+                },
+                {
+                  time: "25 nov. · 11:08",
+                  detail: "Revisão 2  ·  assinatura da contratada adicionada",
+                },
+              ].map(({ time, detail }) =>
                 Stack(
                   [
                     Rule(),
@@ -461,46 +342,6 @@ export const evidenceReportTemplate = (data: EvidenceReport) =>
       { footer: footer("RELATÓRIO DE ASSINATURAS  /  R01") },
     ),
   );
-
-export const sampleEvidence: EvidenceReport = {
-  document: "Contrato de prestação de serviços.pdf",
-  digest: "1f6a9db5c7e2f498e7402418477cbda43f1cd6ae05dd7c0f495b8c8264917216e2",
-  signers: [
-    {
-      signer: "Marina Ferreira",
-      holderKind: "e-cpf",
-      signedAt: "25 nov. 2026, 10:42 BRT",
-      field: "assinatura-contratante",
-      coverage: { kind: "partial" },
-      integrity: "valid",
-      trust: "trusted",
-      revocation: "embeddedEvidence",
-      timestamp: "unverified",
-      mdp: "respected",
-      ltvLevel: "B-B",
-      changes: { recognised: 1, unknown: 2 },
-    },
-    {
-      signer: "Estúdio Campo Digital Ltda.",
-      holderKind: "e-cnpj",
-      signedAt: "25 nov. 2026, 11:08 BRT",
-      field: "assinatura-contratada",
-      coverage: { kind: "wholeFile" },
-      integrity: "valid",
-      trust: "trusted",
-      revocation: { kind: "verified", status: "good" },
-      timestamp: "verified",
-      mdp: "none",
-      ltvLevel: "B-LTA",
-      changes: { recognised: 0, unknown: 0 },
-    },
-  ],
-  timeline: [
-    { time: "25 nov. · 10:30", detail: "Revisão 0  ·  documento original criado" },
-    { time: "25 nov. · 10:42", detail: "Revisão 1  ·  assinatura da contratante adicionada" },
-    { time: "25 nov. · 11:08", detail: "Revisão 2  ·  assinatura da contratada adicionada" },
-  ],
-};
 
 const square = (x: number, y: number, n: number): readonly PathCommand[] => [
   { kind: "move", point: [x, y] },
@@ -546,7 +387,7 @@ const invoiceLine = (description: string, quantity: string, amount: string, head
   );
 };
 
-export const receiptTemplate = () =>
+export const receiptDocument = () =>
   Document(
     Page(
       [

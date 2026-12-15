@@ -10,7 +10,7 @@ export const quarterTurnOf = (rotate: number): QuarterTurn => {
   return degrees === 90 ? 90 : degrees === 180 ? 180 : degrees === 270 ? 270 : 0;
 };
 
-export type Handle = "topLeft" | "topRight" | "bottomLeft" | "bottomRight";
+type Handle = "topLeft" | "topRight" | "bottomLeft" | "bottomRight";
 
 export const placementModel = <N, B>(A: Algebra<N, B>) => {
   const box = (x0: N, y0: N, x1: N, y1: N): Box<N> => [x0, y0, x1, y1];
@@ -118,21 +118,19 @@ export const placementModel = <N, B>(A: Algebra<N, B>) => {
   const clamp = (turn: QuarterTurn, crop: Box<N>, value: Box<N>, margin: N): Box<N> =>
     fromVisible(turn, crop, clampVisible(turn, crop, value, margin));
 
-  const resizeFrame = (
+  const resize = (
     turn: QuarterTurn,
     crop: Box<N>,
     value: Box<N>,
     resize: { readonly handle: Handle; readonly dx: N; readonly dy: N },
     margin: N,
     minWidthOption: N,
-    aspectRatio?: N,
-    targetOverride?: N,
   ): Box<N> => {
     const [x0, y0, x1, y1] = toVisible(turn, crop, value);
     const tiny = A.num(1e-6);
     const width = A.max(A.sub(x1, x0), tiny);
     const height = A.max(A.sub(y1, y0), tiny);
-    const aspect = aspectRatio ?? A.div(width, height);
+    const aspect = A.div(width, height);
     const right = resize.handle === "topRight" || resize.handle === "bottomRight";
     const bottom = resize.handle === "bottomLeft" || resize.handle === "bottomRight";
     const anchorX = right ? x0 : x1;
@@ -149,48 +147,14 @@ export const placementModel = <N, B>(A: Algebra<N, B>) => {
     const roomX = right ? A.sub(area[2], anchorX) : A.sub(anchorX, area[0]);
     const roomY = bottom ? A.sub(area[3], anchorY) : A.sub(anchorY, area[1]);
     const minWidth = A.min(A.min(minWidthOption, roomX), A.mul(roomY, aspect));
-    const target = targetOverride ?? A.ite(byWidth, grownWidth, A.mul(grownHeight, aspect));
+    const target = A.ite(byWidth, grownWidth, A.mul(grownHeight, aspect));
     const nextWidth = A.max(minWidth, A.min(A.min(target, roomX), A.mul(roomY, aspect)));
     const nextHeight = A.div(nextWidth, aspect);
     const nx0 = right ? anchorX : A.sub(anchorX, nextWidth);
     const ny0 = bottom ? anchorY : A.sub(anchorY, nextHeight);
-    return box(nx0, ny0, A.add(nx0, nextWidth), A.add(ny0, nextHeight));
+    const frame = box(nx0, ny0, A.add(nx0, nextWidth), A.add(ny0, nextHeight));
+    return clamp(turn, crop, fromVisible(turn, crop, frame), margin);
   };
-
-  const resizeVisible = (
-    turn: QuarterTurn,
-    crop: Box<N>,
-    value: Box<N>,
-    resize: { readonly handle: Handle; readonly dx: N; readonly dy: N },
-    margin: N,
-    minWidth: N,
-    aspectRatio?: N,
-  ): Box<N> =>
-    clampVisible(
-      turn,
-      crop,
-      fromVisible(
-        turn,
-        crop,
-        resizeFrame(turn, crop, value, resize, margin, minWidth, aspectRatio),
-      ),
-      margin,
-    );
-
-  const resize = (
-    turn: QuarterTurn,
-    crop: Box<N>,
-    value: Box<N>,
-    change: { readonly handle: Handle; readonly dx: N; readonly dy: N },
-    margin: N,
-    minWidth: N,
-    aspectRatio?: N,
-  ): Box<N> =>
-    fromVisible(
-      turn,
-      crop,
-      resizeVisible(turn, crop, value, change, margin, minWidth, aspectRatio),
-    );
 
   const displayTransform = (turn: QuarterTurn, view: Box<N>, scale: N): Matrix<N> => {
     const [x0, y0, x1, y1] = view;
@@ -229,11 +193,7 @@ export const placementModel = <N, B>(A: Algebra<N, B>) => {
     pdfToViewer,
     viewerToPdf,
     safeArea,
-    fitInside,
-    clampVisible,
     clamp,
-    resizeFrame,
-    resizeVisible,
     resize,
     displayTransform,
     contains,

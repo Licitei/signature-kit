@@ -9,7 +9,7 @@
     "build": "bun ui/build.ts",
     "start": "bun ui/host.mjs",
     "types:check": "tsc -p tsconfig.json --noEmit",
-    "test": "cd ../.. && vitest run --config vitest.config.ts apps/docs/ui --exclude '**/*.browser.test.*'"
+    "test": "cd ../.. && vitest run --config vitest.config.ts apps/docs/ui --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*'"
   },
   "dependencies": {
     "@effect/platform-browser": "4.2.1",

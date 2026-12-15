@@ -146,10 +146,6 @@ pub enum Slot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct AnnotationInfo {
     pub index: u32,
     pub page_index: u32,
@@ -162,10 +158,6 @@ pub struct AnnotationInfo {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct PageEntry {
     pub annotation_count: u32,
     pub info: PageInfo,
@@ -173,10 +165,6 @@ pub struct PageEntry {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct DocumentInfo {
     pub acro_form: bool,
     pub annotations: Vec<AnnotationInfo>,
@@ -764,14 +752,6 @@ impl Store<'_, '_> {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn edit(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
     let mut reader = Reader {
         data: payload,
@@ -825,14 +805,6 @@ pub fn edit(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
     rewrite(&document, &store.changed, layout)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn document_info(
     pdf: &[u8],
     annotation_pages: Option<&[u32]>,

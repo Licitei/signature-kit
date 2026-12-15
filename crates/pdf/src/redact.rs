@@ -58,20 +58,12 @@ const OP_TW: u32 = op(b"Tw");
 const OP_TZ: u32 = op(b"Tz");
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "page redaction targets are a closed contract for the redaction API"
-)]
 pub struct PageRedaction {
     pub page_index: u32,
     pub rects: Vec<[f64; 4]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "redaction reports are a closed contract for the redaction API"
-)]
 pub struct RedactionReport {
     pub bytes: Vec<u8>,
     pub redacted_image_ops: u64,
@@ -80,10 +72,6 @@ pub struct RedactionReport {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "redaction requests are a closed contract for the redaction API"
-)]
 pub struct RedactionRequest {
     pub fill_color: [f64; 3],
     pub invalidate_signatures: bool,
@@ -1181,14 +1169,6 @@ enum TjItem {
     Number(f64),
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the public PDF failure contract is documented on Failure"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the redacted PDF report is the result of the operation"]
 pub fn redact(
     bytes: &[u8],

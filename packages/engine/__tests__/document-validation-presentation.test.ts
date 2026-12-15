@@ -223,6 +223,48 @@ describe("validation presentation", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect("distinguishes revoked, good, unknown and unchecked evidence in the PDF", () =>
+    Effect.gen(function* () {
+      const value = yield* report;
+      const first = value.signatures[0];
+      if (first === undefined) return yield* Effect.die("Missing signature.");
+      const pdf = yield* validationReportPdf(
+        {
+          ...value,
+          signatures: [
+            {
+              ...first,
+              integrity: { status: "broken" },
+              trust: { status: "untrusted" },
+              revocation: { status: "revoked", chain: "revoked", source: "ocsp" },
+            },
+            { ...first, index: 2, revocation: { status: "good", chain: "checked", source: "crl" } },
+            {
+              ...first,
+              index: 3,
+              revocation: { status: "unknown", chain: "partial" },
+              ltv: { ...first.ltv, level: "B-LT" },
+            },
+            { ...first, index: 4, revocation: { status: "notChecked", chain: "notChecked" } },
+          ],
+        },
+        { locale: "pt-BR" },
+      );
+      const text = (yield* (yield* PdfCore).text(pdf)).join(" ").replace(/\s+/g, " ");
+      for (const label of [
+        "violada",
+        "não confiável",
+        "revogado · OCSP",
+        "não revogado · CRL",
+        "situação desconhecida",
+        "não verificada",
+        "B-LT",
+      ]) {
+        expect(text).toContain(label);
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("composes a PDF report that external readers accept", () =>
     Effect.scoped(
       Effect.gen(function* () {

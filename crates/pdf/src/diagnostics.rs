@@ -28,10 +28,6 @@ pub enum TextLayer {
     clippy::module_name_repetitions,
     reason = "the internal ABI retains the existing PDF operation names"
 )]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct PageDiagnostics {
     pub glyphs: u32,
     pub image_count: u32,
@@ -170,14 +166,6 @@ fn unmapped_character(ch: char) -> bool {
     clippy::module_name_repetitions,
     reason = "the internal ABI retains the existing PDF operation names"
 )]
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn document_diagnostics(
     bytes: &[u8],
     selection: PageRequest<&[u32]>,
@@ -192,10 +180,6 @@ pub fn document_diagnostics(
 #[expect(
     clippy::module_name_repetitions,
     reason = "the internal ABI retains the existing PDF operation names"
-)]
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
 )]
 pub fn opened_diagnostics(
     document: &Document<'_>,

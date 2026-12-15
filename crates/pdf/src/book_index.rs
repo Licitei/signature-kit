@@ -81,10 +81,6 @@ fn push_page(
 /// # Errors
 ///
 /// Returns a PDF failure if the source cannot be indexed.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "the book ABI owns the call boundary"
-)]
 pub fn prepare(bytes: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
     let document = Document::open(bytes, limits)?;
     let entries = document.book_entries()?.clone();
@@ -207,10 +203,6 @@ fn plan_parts<'plan>(
 /// # Errors
 ///
 /// Returns a PDF failure if the plan, source or range is invalid.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "the book ABI owns the call boundary"
-)]
 pub fn write_markdown<Write>(
     bytes: &[u8],
     plan: &[u8],

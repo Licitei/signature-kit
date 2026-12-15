@@ -17,7 +17,6 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 
 - `@signature-kit/engine/wasm/parsers` — the `Parsers` service and layers for CSV, XLSX, DOCX, RTF, XML and ZIP. Bundlers can resolve `@signature-kit/engine/parsers.wasm` directly.
 - `@signature-kit/engine/extract-text` — `extractText` returns plain text and ordered sections.
-- `@signature-kit/engine/lgpd-pii` — `scanTextForPii` finds Brazilian personal data in a string.
 - `@signature-kit/engine/cades` — `ExternalSigner`, `signDetachedCms` and `verifyDetachedCms` for detached binary CMS files.
 - `@signature-kit/engine/icp-brasil` — `signIcpBrasilPdf` and `collectValidationData` for PDF profiles.
 - `@signature-kit/engine/a1-raw` — local raw signatures for XML-DSig and SEFAZ integrations.
@@ -32,7 +31,6 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 - `@signature-kit/engine/pdf-models` — proposal, declaration, contract and minutes documents.
 - `@signature-kit/engine/placement` — the pure signature placement model: viewer↔PDF conversion, drag, resize, snap, typed collision warnings, best-guess suggestions and rubric placements.
 - `@signature-kit/engine/signature-placement` — `signatureFieldsFor`, which validates named placements before `addPdfSignatureFields`.
-- `@signature-kit/engine/templates` — Portuguese contract, signature evidence report, and receipt examples.
 - `@signature-kit/engine/document-validation` — `validateDocument`, the versioned `ValidationReport` (ETSI EN 319 102-1 indications, Lei 14.063 level, ICP-Brasil policy, revocation, LTV and changes after signing), pt-BR/en-US messages, the ICP-Brasil trust store and `signedRevision`. Online validation requires an `EvidenceFetcher` and an explicit `network.hosts` allowlist. Configure it from trusted application settings. The default Fetch transport rejects redirects. Custom transports must also disable automatic redirects.
 - `@signature-kit/engine/validation-presentation` — pure summaries, revision timeline and field highlights built from a `ValidationReport`.
 - `@signature-kit/engine/pdf-validation-report` — `validationReportPdf`, an A4 validation report with a verification QR code.
@@ -82,23 +80,9 @@ Numeric date cells use the workbook's 1900 or 1904 epoch. The parser preserves E
 
 `zipList(bytes, limits)` returns central-directory metadata. `zipReadEntry(bytes, name, limits)` checks and decompresses only the selected entry. Both enforce archive limits. `scanXml(bytes, limits)` returns ordered events with qualified names, decoded attributes and text, literal CDATA and a truncation flag. DTDs are rejected.
 
-### Extract and scan text
+### Extract text
 
 `extractText(bytes, { format })` accepts `pdf`, `docx`, `xlsx`, `csv`, `rtf`, `xml`, `txt` or `md`. Omit the hint to detect the format. Use a hint for ambiguous inputs such as one-row CSV or Markdown without headings. Markdown retains its source markup. Provide `Parsers` and, for PDF, `PdfCore`. Text extraction reads the PDF text layer. Scanned images require separate OCR.
-
-```ts
-import { Effect } from "effect";
-import { extractText } from "@signature-kit/engine/extract-text";
-import { scanTextForPii } from "@signature-kit/engine/lgpd-pii";
-
-const scan = (bytes: Uint8Array) =>
-  Effect.gen(function* () {
-    const { text } = yield* extractText(bytes);
-    return scanTextForPii(text, { kinds: ["cpf", "cnpj", "email"] });
-  });
-```
-
-Findings include a masked preview, confidence and UTF-16 offsets for `text.slice(start, end)`. Matches are line-local. Review the findings before redaction.
 
 ## Sign raw content with A1
 

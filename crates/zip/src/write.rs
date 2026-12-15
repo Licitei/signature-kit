@@ -86,10 +86,6 @@ pub struct ZipEntryInput<'data> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain configuration struct with explicit fields and Default"
-)]
 pub struct ZipWriteOptions {
     pub default_compression: CompressionMode,
     pub force_zip64: bool,
@@ -261,11 +257,6 @@ impl<'data> ZipWriter<'data> {
         self.entries.len()
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is ZipResult"
-    )]
     pub fn finish(self) -> ZipResult<Vec<u8>> {
         write_zip_with_options(&self.entries, self.options)
     }
@@ -560,20 +551,10 @@ fn write_local_file_header(out: &mut Vec<u8>, item: &PreparedEntry<'_>) -> ZipRe
     Ok(())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is ZipResult"
-)]
 pub fn write_zip(entries: &[ZipEntryInput<'_>]) -> ZipResult<Vec<u8>> {
     write_zip_with_options(entries, ZipWriteOptions::default())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is ZipResult"
-)]
 pub fn write_zip_borrowed(
     entries: &[(&str, &[u8], Option<CompressionMode>)],
     options: ZipWriteOptions,
@@ -706,11 +687,6 @@ where
     Ok(out)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is ZipResult"
-)]
 pub fn write_zip_with_options(
     entries: &[ZipEntryInput<'_>],
     options: ZipWriteOptions,

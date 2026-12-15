@@ -27,10 +27,6 @@ impl PixelFormat {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "Sauvola and contour simplification configuration is a plain data struct"
-)]
 pub struct TraceConfig {
     pub dynamic_range: f64,
     pub min_contrast: f64,
@@ -55,10 +51,6 @@ impl Default for TraceConfig {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "inclusive pixel bounding box has fixed coordinates"
-)]
 pub struct InkBounds {
     pub max_x: usize,
     pub max_y: usize,
@@ -81,20 +73,12 @@ impl InkBounds {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "2D ink contour point has fixed coordinates"
-)]
 pub struct InkPoint {
     pub x: f64,
     pub y: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "cropped alpha bitmap result has a fixed field layout"
-)]
 pub struct InkMask {
     pub alpha: Vec<u8>,
     pub bounds: Option<InkBounds>,
@@ -103,10 +87,6 @@ pub struct InkMask {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "vectorized ink trace output has a fixed field layout"
-)]
 pub struct InkTrace {
     pub bounds: Option<InkBounds>,
     pub height: usize,
@@ -117,10 +97,6 @@ pub struct InkTrace {
 
 impl InkTrace {
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn to_pdf_path(&self, target: [f64; 4]) -> String {
         let Some(bounds) = self.bounds else {
             return String::new();
@@ -489,10 +465,6 @@ fn point_segment_distance_sq(point: InkPoint, start: InkPoint, end: InkPoint) ->
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn ramer_douglas_peucker(points: &[InkPoint], epsilon: f64) -> Vec<InkPoint> {
     if points.len() <= 2 {
         return points.to_vec();
@@ -728,14 +700,6 @@ fn trace_contours(
     polylines
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "errors are returned through the crate Outcome contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn trace_signature(
     pixels: &[u8],
     width: usize,
@@ -760,14 +724,6 @@ pub fn trace_signature(
     })
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "errors are returned through the crate Outcome contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn extract_alpha_mask(
     pixels: &[u8],
     width: usize,

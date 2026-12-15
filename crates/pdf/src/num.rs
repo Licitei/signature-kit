@@ -132,10 +132,6 @@ const _: () = assert!(
     clippy::as_conversions,
     reason = "usize is at least 32 bits wide, asserted at compile time above"
 )]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn widen<T>(value: T) -> usize
 where
     T: Into<u32>,
@@ -175,10 +171,6 @@ pub(crate) const fn usize_to_f64(value: usize) -> f64 {
     reason = "PDF numbers beyond 2^53 are approximations by definition"
 )]
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub const fn u64_to_f64(value: u64) -> f64 {
     value as f64
 }

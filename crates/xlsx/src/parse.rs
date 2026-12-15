@@ -757,20 +757,10 @@ fn parse_workbook_sheets(
     Ok((entries, epoch, scanner.is_truncated()))
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is XlsxResult"
-)]
 pub fn parse_xlsx(bytes: &[u8]) -> XlsxResult<XlsxWorkbook> {
     parse_xlsx_with_limits(bytes, ZipLimits::default(), XmlLimits::default())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is XlsxResult"
-)]
 pub fn parse_xlsx_with_limits(
     bytes: &[u8],
     zip_limits: ZipLimits,

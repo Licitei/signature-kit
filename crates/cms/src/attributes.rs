@@ -62,10 +62,6 @@ impl<'data> Attribute<'data> {
     ///
     /// Returns a decode error when an OBJECT IDENTIFIER or hash value inside a policy attribute is
     /// invalid.
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-    )]
     pub fn signature_policy(&self) -> Result<Option<SignaturePolicy<'data>>, Error> {
         for value in &self.values {
             if let Some(found) = parse_signature_policy(*value)
@@ -136,10 +132,6 @@ impl<'data> SignerInfo<'data> {
     /// # Errors
     ///
     /// Returns a decode error when the signed signature policy attribute contains an invalid OID.
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-    )]
     pub fn signature_policy(&self) -> Result<Option<SignaturePolicy<'data>>, Error> {
         let Some(attribute) = self
             .signed()
@@ -157,10 +149,6 @@ impl<'data> SignerInfo<'data> {
             .map_or(&[], |signed| signed.attributes.as_slice())
     }
 
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-    )]
     #[must_use]
     pub fn signing_certificate(&self) -> SigningCertificate<'data> {
         let mut found = None;
@@ -203,10 +191,6 @@ impl<'data> SignerInfo<'data> {
     /// Returns a timestamp error when the token lacks exactly one `id-ct-TSTInfo` content type,
     /// one non-empty message digest and one ESS signing-certificate attribute with one value.
     /// Returns `Ok(None)` when that attribute value does not hold a supported certificate hash.
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-    )]
     pub fn timestamp_signing_certificate(
         &self,
     ) -> Result<Option<EssCertificateHash<'data>>, Error> {
@@ -239,10 +223,6 @@ impl<'data> SignerInfo<'data> {
         }
     }
 
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-    )]
     #[must_use]
     pub fn timestamp_tokens(&self) -> Vec<&'data [u8]> {
         let mut tokens = Vec::new();
@@ -257,10 +237,6 @@ impl<'data> SignerInfo<'data> {
     }
 }
 
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 #[must_use]
 pub fn single_value<'data>(attributes: &[Attribute<'data>], kind: &[u8]) -> Option<Tlv<'data>> {
     let mut found = None;

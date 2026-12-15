@@ -28,10 +28,6 @@ pub enum XlsxDiagnosticCode {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain parsed XLSX cell record with value and optional formula"
-)]
 pub struct XlsxCell {
     pub column: u32,
     pub formula: Option<String>,
@@ -40,10 +36,6 @@ pub struct XlsxCell {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain diagnostic record for non-fatal XLSX anomalies"
-)]
 pub struct XlsxDiagnostic {
     pub cell_ref: Option<String>,
     pub code: XlsxDiagnosticCode,
@@ -52,10 +44,6 @@ pub struct XlsxDiagnostic {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain merged cell coordinate range"
-)]
 pub struct XlsxMergedRange {
     pub end_col: u32,
     pub end_row: u32,
@@ -65,20 +53,12 @@ pub struct XlsxMergedRange {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain worksheet row holding 1-based row number and cells"
-)]
 pub struct XlsxRow {
     pub cells: Vec<XlsxCell>,
     pub row_number: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain parsed worksheet with rows and merged ranges"
-)]
 pub struct XlsxSheet {
     pub merged_ranges: Vec<XlsxMergedRange>,
     pub name: String,
@@ -87,10 +67,6 @@ pub struct XlsxSheet {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain parsed workbook holding sheets and non-fatal diagnostics"
-)]
 pub struct XlsxWorkbook {
     pub diagnostics: Vec<XlsxDiagnostic>,
     pub sheets: Vec<XlsxSheet>,
@@ -148,10 +124,6 @@ impl XlsxRow {
 
 impl XlsxSheet {
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "resolves column header lookup on the first row and returns four-state result"
-    )]
     pub fn lookup_by_header(&self, data_row_index: usize, header_name: &str) -> XlsxCellLookup<'_> {
         let Some(header_row) = self.rows.first() else {
             return XlsxCellLookup::MissingHeader;
@@ -183,10 +155,6 @@ impl XlsxSheet {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "formats worksheet rows into RFC 4180 CSV"
-    )]
     pub fn to_csv(&self) -> String {
         let mut out = String::new();
         let max_col = self.rows.iter().filter_map(XlsxRow::max_column).max();
@@ -218,10 +186,6 @@ impl XlsxWorkbook {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "formats all worksheets into sectioned RFC 4180 CSV"
-    )]
     pub fn to_csv(&self) -> String {
         let mut out = String::new();
         for (index, sheet) in self.sheets.iter().enumerate() {

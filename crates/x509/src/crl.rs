@@ -66,10 +66,6 @@ impl<'data> IssuingDistributionPoint<'data> {
     /// # Errors
     ///
     /// Returns `X509_PARSE_FAILED` when `value` is not a valid RFC 5280 `IssuingDistributionPoint`.
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-    )]
     pub fn parse(value: &'data [u8]) -> Result<Self, Error> {
         const INVALID: &str = "Invalid IssuingDistributionPoint";
         let tlv = der::parse(value, Mode::Ber)?;
@@ -197,10 +193,6 @@ impl<'data> CertificateList<'data> {
     ///
     /// Returns `X509_PARSE_FAILED` when an `IssuingDistributionPoint` extension is present but
     /// malformed.
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-    )]
     pub fn issuing_distribution_point(
         &self,
     ) -> Result<Option<IssuingDistributionPoint<'data>>, Error> {

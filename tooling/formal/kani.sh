@@ -39,12 +39,17 @@ for path in Path("crates").rglob("*.rs"):
 for name in sorted(proofs.keys() | listed.keys()):
     if proofs[name] != 1 or listed[name] != 1:
         sys.exit(f"Kani inventory mismatch: {name} ({proofs[name]} proofs, {listed[name]} entries)")
-if not proofs or len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] not in lists):
+inventory_only = sys.argv[1:] == ["--inventory-only"]
+selected = dict.fromkeys(sys.argv[1:]) or lists
+if not proofs or (not inventory_only and selected.keys() - lists.keys()):
     sys.exit(f"Empty or invalid Kani selection: {sys.argv[1:]}")
 print(f"Kani inventory: {len(proofs)} proofs matched", flush=True)
 
+if inventory_only:
+    sys.exit(0)
+
 covers = 0
-for crate in sys.argv[1:] or lists:
+for crate in selected:
     args = ["cargo-kani", "-Z", "stubbing", "-j", os.getenv("KANI_JOBS", "2"), "--output-format=terse", "--exact"]
     if crate == "vision":
         args.extend(["--features", "wasm"])

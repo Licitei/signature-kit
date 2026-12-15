@@ -20,10 +20,6 @@ impl EntryNameDeduplicator {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "performs path normalization and collision search"
-    )]
     pub fn next_name(&mut self, raw: &str) -> String {
         let base = sanitize_entry_name_with_max_bytes(raw, self.max_bytes);
         let base_key = fold_entry_key(&base);
@@ -123,10 +119,6 @@ const fn is_control_char(ch: char) -> bool {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "inspects path segments for macOS archive metadata"
-)]
 pub fn is_archive_junk_path(path: &str) -> bool {
     let mut last_non_empty = "";
     let bytes = path.as_bytes();
@@ -233,19 +225,11 @@ fn join_clamped(dir_prefix: &str, stem: &str, suffix: &str, ext: &str, max_bytes
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "allocates and normalizes entry paths"
-)]
 pub fn sanitize_entry_name(raw: &str) -> String {
     sanitize_entry_name_with_max_bytes(raw, DEFAULT_MAX_SANITIZED_NAME_BYTES)
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "allocates and normalizes entry paths"
-)]
 pub fn sanitize_entry_name_with_max_bytes(raw: &str, max_bytes: usize) -> String {
     let budget = max_bytes.clamp(1, MAX_NAME_BYTES);
     let mut cleaned = String::with_capacity(raw.len());

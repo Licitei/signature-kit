@@ -160,20 +160,12 @@ pub enum BraillePolarity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "6D ASCII glyph shape vector is a fixed data record"
-)]
 pub struct AsciiGlyphShape {
     pub ch: char,
     pub vector: [f64; 6],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "Alex Harri 6D ASCII rendering configuration has fixed fields"
-)]
 pub struct ShapeAsciiConfig {
     pub contrast_power: f64,
     pub directional_power: f64,
@@ -429,10 +421,6 @@ impl Mosaic {
 
 impl ShapeAsciiMatcher {
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn builtin() -> Self {
         let raw: Vec<(char, [f64; 6])> = BITMAP_GLYPHS
             .iter()
@@ -465,10 +453,6 @@ impl ShapeAsciiMatcher {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn match_vector(&self, target: [f64; 6]) -> char {
         let mut best_char = ' ';
         let mut best_dist = f64::MAX;
@@ -487,10 +471,6 @@ impl ShapeAsciiMatcher {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn render(
         &self,
         luma: &[f64],
@@ -616,10 +596,6 @@ pub fn braille_char(dots: [[bool; 2]; 4]) -> char {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn render_braille(
     luma: &[f64],
     width: usize,
@@ -696,10 +672,6 @@ fn bitmap_shape_vector(rows: [u8; 7]) -> [f64; 6] {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn apply_directional_crunch(internal: [f64; 6], external: [f64; 10], power: f64) -> [f64; 6] {
     let exponent = power.max(1.0_f64);
     let mut out = internal;

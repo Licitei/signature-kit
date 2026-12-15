@@ -89,17 +89,11 @@ impl<'data> VriEntry<'data> {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "the WASM bindings document the DSS contract"
-)]
 pub fn add_validation_data(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
     add_validation_data_in(&DocumentRevisions::new(pdf), payload, limits)
 }
 
 #[inline]
-#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
 pub fn add_validation_data_in(
     revision: &DocumentRevisions<'_>,
     payload: &[u8],
@@ -189,11 +183,6 @@ pub fn add_validation_data_in(
     incremental_update(&document, &store.changed, pdf, None).map(|(appendix, _)| appendix)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "appends top-level DSS evidence and per-signature /VRI entries per ISO 32000-2"
-)]
 pub fn add_validation_data_with_vri(
     pdf: &[u8],
     certs: &[&[u8]],
@@ -277,29 +266,14 @@ pub fn add_validation_data_with_vri(
     incremental_update(&document, &store.changed, pdf, None).map(|(appendix, _)| appendix)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "the WASM bindings document the DSS contract"
-)]
 pub fn read_validation_data(pdf: &[u8], limits: &Limits) -> Outcome<[Vec<Vec<u8>>; 3]> {
     read_validation_data_in(&DocumentRevisions::new(pdf), limits)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "returns structured DSS top-level and per-signature VRI validation evidence"
-)]
 pub fn read_validation_data_full(pdf: &[u8], limits: &Limits) -> Outcome<DssData> {
     read_validation_data_full_in(&DocumentRevisions::new(pdf), limits)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "returns structured DSS top-level and per-signature VRI validation evidence"
-)]
 pub fn read_validation_data_full_in(
     revision: &DocumentRevisions<'_>,
     limits: &Limits,
@@ -377,11 +351,6 @@ pub fn read_validation_data_full_in(
     })
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "used by the WASM ABI"
-)]
 pub fn read_validation_data_in(
     revision: &DocumentRevisions<'_>,
     limits: &Limits,
@@ -401,10 +370,6 @@ pub fn read_validation_data_in(
     Ok(lists)
 }
 
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "computes uppercase hex SHA-1 VRI key"
-)]
 #[must_use]
 pub fn vri_key(signature_contents: &[u8]) -> [u8; 40] {
     let digest = sha1(signature_contents);

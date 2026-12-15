@@ -472,10 +472,6 @@ sha2!(
     [14, 4, 23_u32]
 );
 
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "an inline hint on the PDF encryption and signing paths grows the fat-LTO signing wasm"
-)]
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     sha256_parts(&[data])
@@ -492,10 +488,6 @@ pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     digest
 }
 
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "an inline hint on the PDF encryption and signing paths grows the fat-LTO signing wasm"
-)]
 #[must_use]
 pub fn sha512(data: &[u8], variant: Sha512Variant) -> Vec<u8> {
     sha512_parts(&[data], variant)

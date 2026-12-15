@@ -22,11 +22,10 @@ import {
 } from "../dist/compose.js";
 import type { ComposeDocument } from "../dist/compose.js";
 import {
-  contractTemplate,
-  evidenceReportTemplate,
-  receiptTemplate,
-  sampleEvidence,
-} from "../dist/templates.js";
+  contractDocument,
+  evidenceDocument,
+  receiptDocument,
+} from "../../../tooling/testing/compose-documents.js";
 import { encodeComposition } from "../dist/composition/encode.js";
 import { PdfCore } from "../dist/wasm/pdf-core.js";
 import { pdfCoreFileLayer } from "../dist/wasm/file.js";
@@ -96,13 +95,13 @@ const generatedDocument = (count: number): ComposeDocument =>
   );
 
 const cases = [
-  { name: "contract-10", document: contractTemplate(10), pages: 10 },
+  { name: "contract-10", document: contractDocument(10), pages: 10 },
   {
     name: "report-100",
-    document: repeated(evidenceReportTemplate(sampleEvidence), 100),
+    document: repeated(evidenceDocument(), 100),
     pages: 100,
   },
-  { name: "receipt-100", document: repeated(receiptTemplate(), 100), pages: 100 },
+  { name: "receipt-100", document: repeated(receiptDocument(), 100), pages: 100 },
   { name: "generated-200", document: generatedDocument(200), pages: 200 },
 ];
 

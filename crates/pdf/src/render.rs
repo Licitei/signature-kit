@@ -59,10 +59,6 @@ const RULE_NONZERO: u8 = 0;
 const RULE_EVENODD: u8 = 1;
 
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct RenderedPage {
     pub list: DisplayList,
     pub page_index: u32,
@@ -2297,14 +2293,6 @@ fn tile_color(data: &[u8]) -> [u8; 3] {
     clippy::module_name_repetitions,
     reason = "the internal ABI retains the existing PDF operation names"
 )]
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn render_pages(
     bytes: &[u8],
     page_indexes: PageRequest<&[u32]>,
@@ -2344,14 +2332,6 @@ fn render_document(
 #[expect(
     clippy::module_name_repetitions,
     reason = "the internal ABI retains the existing PDF operation names"
-)]
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn opened_render(
     document: &Document<'_>,

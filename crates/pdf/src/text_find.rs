@@ -19,10 +19,6 @@ pub enum FindOccurrence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct FindTextOptions {
     pub accent_insensitive: bool,
     pub case_insensitive: bool,
@@ -32,30 +28,18 @@ pub struct FindTextOptions {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct TextMatch {
     pub page_index: u32,
     pub quads: Vec<[f64; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct TextSearchPage {
     pub info: PageInfo,
     pub page_index: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct TextSearch {
     pub matches: Vec<TextMatch>,
     pub page_count: u32,
@@ -450,14 +434,6 @@ fn geometry(pages: &[Page], page_count: u32, matches: &[TextMatch]) -> Vec<TextS
         .collect()
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Outcome<TextSearch> {
     let case = if options.case_insensitive {
         Case::Insensitive

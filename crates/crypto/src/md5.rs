@@ -73,10 +73,6 @@ const MD5_SHIFTS: [u32; 64] = [
     21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
 ];
 
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "an inline hint on the PDF encryption and signing paths grows the fat-LTO signing wasm"
-)]
 #[must_use]
 pub fn md5(data: &[u8]) -> [u8; 16] {
     let bits = u64::try_from(data.len()).unwrap_or(0).wrapping_mul(8);

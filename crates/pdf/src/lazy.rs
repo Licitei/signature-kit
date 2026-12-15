@@ -94,10 +94,6 @@ impl Segment {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct Tuning {
     pub gap: usize,
     pub probe: usize,
@@ -637,14 +633,6 @@ impl Lazy {
         )
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "the TypeScript bindings document the public error contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn execute<A, Run>(&self, limits: &Limits, run: Run) -> Outcome<Option<A>>
     where
         Run: FnOnce(&Document<'_>, &[(usize, &Page)]) -> Outcome<A>,
@@ -672,18 +660,10 @@ impl Lazy {
         result.map(Some)
     }
 
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn feed(&mut self, offset: usize, bytes: &[u8]) -> bool {
         self.sparse.feed(offset, bytes)
     }
 
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn full_bytes(&self) -> Option<&[u8]> {
         if !self.fallback {
             return None;
@@ -820,19 +800,11 @@ impl Lazy {
         None
     }
 
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn needs_ranges(&self) -> bool {
         self.sparse.misses() != 0
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn new(size: usize, tuning: Tuning) -> Self {
         Self {
             cache: DocumentCache::new(),
@@ -953,10 +925,6 @@ impl Lazy {
         }
     }
 
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn plan_with_recovery(
         &mut self,
         requested: PageRequest<&[u32]>,
@@ -989,14 +957,6 @@ impl Lazy {
         )
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "the TypeScript bindings document the public error contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn render(&mut self, scale: f64, limits: &Limits) -> Outcome<Option<Vec<RenderedPage>>> {
         let pending = match self.phase {
             Phase::Probe => PendingReads::Abort,
@@ -1061,10 +1021,6 @@ impl Lazy {
         &self.session
     }
 
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn trim(&mut self, limit: usize) -> usize {
         self.session.trim(limit);
         let cached = self.sparse.cached_bytes();

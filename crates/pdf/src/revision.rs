@@ -88,10 +88,6 @@ impl From<Reason> for u32 {
     clippy::struct_excessive_bools,
     reason = "each flag is an independent scanner outcome reported over the ABI"
 )]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct ScanFlags {
     pub limit: bool,
     pub parse_failed: bool,
@@ -100,10 +96,6 @@ pub struct ScanFlags {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct FieldSpan {
     pub key_start: usize,
     pub value_end: usize,
@@ -111,10 +103,6 @@ pub struct FieldSpan {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct SignatureDictionary {
     pub byte_range: Option<FieldSpan>,
     pub byte_range_values: Option<[f64; 4]>,
@@ -128,10 +116,6 @@ pub struct SignatureDictionary {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct Report {
     pub dictionaries: Vec<SignatureDictionary>,
     pub failure: Option<Reason>,
@@ -1840,10 +1824,6 @@ pub struct DocumentRevisions<'data> {
 
 impl<'data> DocumentRevisions<'data> {
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn analyze(&self, analysis: Analysis) -> Report {
         match analysis {
             Analysis::Scan => {
@@ -2025,10 +2005,6 @@ pub(crate) fn contains_signature(pdf: &[u8]) -> Outcome<bool> {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn analyze(pdf: &[u8], analysis: Analysis) -> Report {
     DocumentRevisions::new(pdf).analyze(analysis)
 }
@@ -2038,10 +2014,6 @@ pub fn analyze(pdf: &[u8], analysis: Analysis) -> Report {
     reason = "the internal ABI retains the existing PDF operation names"
 )]
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn revision_complete(pdf: &[u8], end: usize) -> bool {
     if end == 0 || end > pdf.len() {
         return false;

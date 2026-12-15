@@ -331,10 +331,6 @@ impl PageLayout {
 type LinkRect = ([f64; 4], usize);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct TextOptions {
     pub drop_running: bool,
     pub markdown: bool,
@@ -3107,10 +3103,6 @@ fn page_layout(
     layout
 }
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn text_limits() -> Limits {
     Limits {
         max_items_per_page: 250_000,
@@ -3160,14 +3152,6 @@ fn single_page(
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn document_text(
     bytes: &[u8],
     page_indexes: PageRequest<&[u32]>,
@@ -3180,10 +3164,6 @@ pub fn document_text(
 }
 
 #[inline(never)]
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
 pub fn opened_text(
     document: &Document<'_>,
     selected: &[(usize, &Page)],
@@ -3554,14 +3534,6 @@ fn markdown_pages(
     Ok(texts)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn document_tables(
     bytes: &[u8],
     page_indexes: PageRequest<&[u32]>,
@@ -3575,10 +3547,6 @@ pub fn document_tables(
 }
 
 #[inline(never)]
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
 pub fn opened_tables(
     document: &Document<'_>,
     selected: &[(usize, &Page)],

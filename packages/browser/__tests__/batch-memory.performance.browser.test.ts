@@ -1,7 +1,7 @@
 import { Duration, Effect, Fiber, Redacted, Schedule, Stream } from "effect";
 import { commands } from "vitest/browser";
 import { expect, inject, it } from "vitest";
-import { contractTemplate } from "@signature-kit/engine/templates";
+import { contractDocument } from "../../../tooling/testing/compose-documents.js";
 import type { A1SessionBinding } from "@signature-kit/engine/rpc";
 import ecpf from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { LocalClient, localClientLayer } from "../src/client.js";
@@ -30,7 +30,7 @@ const runBatch = (count: number, session: A1SessionBinding) =>
         Array.from({ length: count }, (_, index) => index),
         (index) =>
           Effect.acquireRelease(
-            client.composePdf({ document: contractTemplate(2 + (index % 2)) }),
+            client.composePdf({ document: contractDocument(2 + (index % 2)) }),
             (revision) => client.releaseDocument(revision.handle).pipe(Effect.ignore),
           ).pipe(Effect.map((revision) => ({ itemId: String(index + 1), revision }))),
       );
