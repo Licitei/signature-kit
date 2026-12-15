@@ -59,10 +59,9 @@ const unavailableHandlersLayer = unavailableRpcs.toLayer(unavailableHandlers);
 
 export const signingWorker = (options: LocalWorkerOptions = {}) =>
   localWorkerRuntime(
-    RpcServer.layer(signingWorkerRpcs, {
-      spanPrefix: "local.worker",
-      disableTracing: options.tracing !== true,
-    }).pipe(Layer.provide(unavailableHandlersLayer)),
+    RpcServer.layer(signingWorkerRpcs, { disableTracing: true }).pipe(
+      Layer.provide(unavailableHandlersLayer),
+    ),
     options,
     signingWorkerModuleLoaderLayer,
     Layer.empty,

@@ -69,7 +69,7 @@ The worker keeps the private key non-extractable and closes when the call finish
 | Package | Responsibility |
 | --- | --- |
 | [@signature-kit/engine](packages/engine/README.md) | RPC contract, document revisions, A1 sessions, PAdES/CAdES signing & validation, paginated PDF composition, and Rust/WASM bindings |
-| [@signature-kit/browser](packages/browser/README.md) | Browser worker (full and signing-only), helper pool, typed client, offline canvas viewer, and optional OTLP telemetry |
+| [@signature-kit/browser](packages/browser/README.md) | Browser worker (full and signing-only), typed client and offline canvas viewer |
 
 The Cargo workspace under `crates/` contains the zero-dependency Rust engines (`pdf`, `compose`, `font`, `flate`, `crypto`, `der`, `x509`, `cms`, `pkcs12`, `zip`, `vision`, and format readers) and the WebAssembly C ABI in `crates/wasm`.
 

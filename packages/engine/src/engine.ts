@@ -27,7 +27,6 @@ import {
   Effect,
   Exit,
   HashMap,
-  Function,
   Layer,
   Option,
   Redacted,
@@ -53,13 +52,7 @@ import {
   signingKey,
 } from "./a1-certificate.js";
 import type { A1SigningKey } from "./a1-certificate.js";
-import {
-  A1SessionInfo,
-  LocalTelemetry,
-  Handle,
-  LocalError,
-  isDedicatedBuffer,
-} from "./rpc-signing.js";
+import { A1SessionInfo, Handle, LocalError, isDedicatedBuffer } from "./rpc-signing.js";
 import type {
   A1Details,
   A1OpenInput,
@@ -87,7 +80,6 @@ import type {
   ZipExtractedEntry,
   ZipLimits,
 } from "./rpc.js";
-import { withQueueTiming } from "./telemetry.js";
 import { copiedBytes, isArrayBufferBytes, joinBytes, recordCopy } from "./bytes.js";
 import { loadRevision, makeRevisionHash, prefersCheckpoint } from "./revision-hash.js";
 import type { RevisionBytes } from "./revision-hash.js";
@@ -372,15 +364,6 @@ const a1SessionsLayer = (hash: A1Hash) =>
   Layer.effect(
     A1Sessions,
     Effect.gen(function* () {
-      const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
-      const trace = (
-        name: "local.crypto.importKey" | "local.crypto.sign",
-      ): (<A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E>) =>
-        telemetry
-          ? Effect.withSpan(name, undefined, { captureStackTrace: false })
-          : Function.identity;
-      const importKey = trace("local.crypto.importKey");
-      const sign = trace("local.crypto.sign");
       const random = yield* SecureRandom.SecureRandom;
       const signature = yield* Signature.Signature;
       const digest = yield* Digest.Digest;
@@ -453,9 +436,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
               const { profile, keyKind } = yield* a1SessionCertificate(certificate, digest, codecs);
               if (validateValidity === true) yield* validateA1Validity(profile);
               const sessionHash = a1KeyHash(keyKind, hash);
-              const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind).pipe(
-                importKey,
-              );
+              const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind);
               const imported = yield* signingKey(key, sessionHash, keyKind);
               const signatureBytes =
                 imported.algorithm._tag === "RsaPkcs1v15"
@@ -536,10 +517,9 @@ const a1SessionsLayer = (hash: A1Hash) =>
         sign: Effect.fn("local.a1.sign")(function* (sessionId, generation, data) {
           yield* Effect.annotateCurrentSpan("byteLength", data.byteLength);
           const active = yield* activeSession(sessionId, generation);
-          const signed = yield* signature.sign(active.signingKey, data).pipe(
-            Effect.mapError(() => new LocalError({ code: "signFailed" })),
-            sign,
-          );
+          const signed = yield* signature
+            .sign(active.signingKey, data)
+            .pipe(Effect.mapError(() => new LocalError({ code: "signFailed" })));
           yield* activeSession(sessionId, generation);
           return active.keyKind.kind === "ecdsa"
             ? yield* ecdsaRawToDer(signed)
@@ -651,8 +631,7 @@ export const pdfEngineLayer = Layer.effectContext(
     if (core === undefined) return yield* Effect.die("Missing the PDF signing core");
     const useTools: Effect.Effect<PdfCoreService, LocalError | PdfCoreError> =
       tools ?? Effect.failSync(() => new LocalError({ code: "operationUnavailable" }));
-    const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
-    const lock = withQueueTiming(yield* Semaphore.make(1), telemetry, "local.queue.pdf");
+    const lock = (yield* Semaphore.make(1)).withPermits(1);
     const cache = yield* ScopedCache.makeWith({
       capacity: Infinity,
       lookup: Effect.fn("local.pdf.open")(function* (handle: Handle) {

@@ -1,7 +1,8 @@
 import type { makeDetachedSigner } from "./cms/detached.js";
-import { Context, Effect, Match, Schema } from "effect";
+import { Effect, Match, Schema } from "effect";
+import type { Context } from "effect";
 import * as Transferable from "effect/workers/Transferable";
-import { bytesEqual, recordCopy } from "./bytes.js";
+import { bytesEqual } from "./bytes.js";
 import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import type { CmsError } from "./cms/config.js";
@@ -31,14 +32,6 @@ import type {
   PdfCoreSignatureFields,
 } from "./wasm/config.js";
 import type { PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
-
-export const localComputeBytes = 1024 * 1024;
-export const helperByteBudget = 64 * 1024 * 1024;
-
-export const computePlacement = (byteLength: number) =>
-  byteLength >= localComputeBytes ? "local" : "helper";
-
-export const noteHelperHandoff = (byteLength: number) => recordCopy("helperHandoff", byteLength);
 
 export const ResolvedPdfPrepareOptionsSchema = Schema.Struct({
   ...PdfPrepareOptionsSchema.fields,
@@ -90,12 +83,6 @@ export const SignComputeInputSchema = Schema.Struct({
 });
 export type SignComputeInput = (typeof SignComputeInputSchema)["Type"];
 
-export const HelperSignComputeInputSchema = Schema.Struct({
-  ...SignComputeInputSchema.fields,
-  prepared: Schema.optional(SignPreparedSchema),
-});
-export type HelperSignComputeInput = (typeof HelperSignComputeInputSchema)["Type"];
-
 export type ComputeSource = {
   readonly key: string;
   readonly revision: PdfRevision;
@@ -112,15 +99,6 @@ export type SignatureComputeService = {
   ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
   readonly release: (key: string) => Effect.Effect<void>;
 };
-
-export class SignaturePool extends Context.Service<
-  SignaturePool,
-  SignatureComputeService & {
-    readonly size: number;
-    readonly available: Effect.Effect<number, LocalError>;
-    readonly prewarm: Effect.Effect<void, LocalError>;
-  }
->()("@signature-kit/engine/SignaturePool") {}
 
 export type BadgeRenderer = (
   session: A1SessionBinding,

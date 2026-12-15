@@ -262,7 +262,6 @@ export type BrowserClient = Resource<
       readonly batchSnapshot: (id: string) => Promise<Rpc.BatchSnapshot>;
       readonly batchEvents: (id: string) => AsyncIterable<Rpc.BatchEvent>;
       readonly releaseBatch: (id: string) => Promise<Rpc.BatchSnapshot>;
-      readonly deleteBatch: (id: string) => Promise<void>;
     }
 >;
 
@@ -642,7 +641,6 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
     instanceId: client.instanceId,
     capabilities: client.capabilities,
     offscreenCanvas: client.offscreenCanvas,
-    persistence: client.persistence,
     onlineValidation: client.onlineValidation,
     prewarm: () => run(client.prewarm()),
     openDocument,
@@ -697,7 +695,6 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
     cancelBatch: (id) => run(client.cancelBatch(id), progress),
     batchSnapshot: (id) => run(client.batchSnapshot(id), progress),
     releaseBatch: (id) => run(client.releaseBatch(id), progress),
-    deleteBatch: (id) => run(client.deleteBatch(id)),
     batchEvents: (id) => Stream.toAsyncIterable(client.batchEvents(id)),
   };
 };

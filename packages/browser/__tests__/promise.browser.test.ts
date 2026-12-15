@@ -32,7 +32,6 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
   });
   expect(client.offscreenCanvas).toBe(true);
   expect(client.onlineValidation).toBe(false);
-  expect(client.persistence).toBe(false);
   const unsubscribe = client.onEvent((event) => subscribed.push(event));
   const person = new File([await blob(personUrl)], "confidential.p12");
   await expect(client.openA1(person, "wrong")).rejects.toMatchObject({ code: "wrongPassword" });

@@ -32,7 +32,7 @@ async function sign(container: HTMLElement, pfx: File, password: string) {
 
 Keep each resource open for its full period of use. All four handles and the mounted page also expose an idempotent `close()`. Pass an `AbortSignal` to `openClient` or `mountPage` to tie their lifetimes to your UI. The signing-only worker supports the signing RPCs and returns an empty tools list. Use the default worker for configurable stamps, composition, the viewer, validation, and file parsers. It loads `parsers.wasm` on the first parser call. Bundle or cache the needed fonts and optional modules before going offline.
 
-`onEvent` receives schema-validated events for operations through the Promise client. It works with the default worker and leaves RPC tracing disabled. Use `client.onEvent(listener)` for an unsubscribe function. The `telemetry` option accepts sampling rates, a per-minute limit, a deduplication window and an application version. Use a release version with no personal identifiers. Event payloads use size buckets and code catalogs. Keep certificate details, search text and error details out of application logs.
+`onEvent` receives schema-validated events for operations through the Promise client. It works with the default worker. Use `client.onEvent(listener)` for an unsubscribe function. The `telemetry` option accepts sampling rates, a per-minute limit, a deduplication window and an application version. Use a release version with no personal identifiers. Event payloads use size buckets and code catalogs. Keep certificate details, search text and error details out of application logs.
 
 ## Effect client
 
@@ -56,7 +56,7 @@ const result = readBack(new Uint8Array([1, 2, 3])).pipe(Effect.provide(runtime))
 
 The client checks the protocol version when the layer starts. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Calls default to a 30-second deadline, configurable with an Effect `Duration`.
 
-`prewarm()` explicitly warms the PDF core and signing helpers before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Browsers without the idle callback pair use a one-millisecond timer. Idle prewarm is never enabled by default.
+`prewarm()` explicitly warms the PDF core and the signing path before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Browsers without the idle callback pair use a one-millisecond timer. Idle prewarm is never enabled by default.
 
 The client preserves caller buffers. The worker transport transfers the client-owned snapshots and independent export buffers. Direct calls through `LocalRpcs` transfer ownership of their byte-array backing buffers.
 
@@ -86,10 +86,8 @@ The default worker accepts `rubricConfig` on `pdf.prepare` and `pdf.sign`. For e
 
 Host the Vite-built worker and its emitted WASM assets with your application. The
 `Hello` protocol handshake returns immediately while the worker fetches and
-compiles the bundled tools engine `signature-kit.wasm` (and starts any signing
-helpers with `signature-kit-signing.wasm`) in the background. Await `prewarm()`
-before going offline so the WASM modules and signing helpers are compiled and
-ready; once `prewarm()` resolves, opening, inspecting, rendering, signing and
+compiles the bundled tools engine `signature-kit.wasm` in the background. Await
+`prewarm()` before going offline so the WASM modules are compiled and ready; once `prewarm()` resolves, opening, inspecting, rendering, signing and
 releasing local documents need no network access.
 
 ```ts
@@ -156,44 +154,6 @@ bounds match the oracle and that the mapped interior lands on the same color.
 To measure the Chromium-targeted worker, WASM and protocol/client bundles after
 building the packages, run `bun run bench:bundle`.
 
-## Local telemetry
-
-The default worker leaves RPC tracing disabled and does not install a telemetry
-tracer. To opt in, use the telemetry worker and provide the page buffer to the
-client layer.
-
-```ts
-import TelemetryWorker from "@signature-kit/browser/worker-telemetry?worker";
-import { localClientLayer } from "@signature-kit/browser/client";
-import { localTelemetryLayer } from "@signature-kit/engine/telemetry";
-import { Layer } from "effect";
-
-const runtime = localClientLayer(() => new TelemetryWorker()).pipe(
-  Layer.provideMerge(localTelemetryLayer()),
-);
-```
-
-Call `LocalClient.collectTelemetry()` to pull finished worker spans into the
-page buffer. `LocalTelemetry.snapshot` reads the current batch.
-`LocalTelemetry.drain` removes it and resets its drop counts. Each buffer keeps
-up to 512 spans and 256 KiB of serialized span records by default, evicting the
-oldest records first. Failed exports can temporarily hold one additional
-bounded batch while new spans continue to accumulate.
-
-`summarizeTelemetry` groups completed worker RPCs by operation and reports
-outcomes, server handling time, queue wait, execution time excluding the measured
-queue wait, instrumented WASM and crypto time,
-and bytes copied at the WASM input and render output boundaries. For matched
-client and server spans, RPC wait is client round-trip time minus worker
-handling time. Truncated traces can leave some measurements unmatched.
-
-For optional OTLP HTTP export, install the optional OpenTelemetry peers and compose
-`localTelemetryOtlpLayer(collectorUrl).pipe(Layer.provideMerge(runtime))` at
-the page assembly boundary. Its scoped background worker pulls and exports
-allowlisted span records periodically. Failed transient exports return their
-batch to the bounded page buffer after a limited retry. The collector must
-allow requests from the page's origin.
-
 ## PDF signatures
 
 Use `addPdfSignatureFields(source, fields)` to place named empty signature widgets before
@@ -257,10 +217,10 @@ Chromium worker measurements and WASM copy breakdown.
 ## Signing-only worker
 
 `@signature-kit/browser/signing-worker` is a separate worker entry for pages that only
-sign. It compiles `signature-kit-signing.wasm` in the background and shares the
-module with its signing helpers. The module composes vector signature badges and
-subsets their fonts. The same `LocalRpcs` protocol covers documents, inspection,
-A1 sessions, signature fields, preparation, confirmation, batches, and telemetry.
+sign. It compiles `signature-kit-signing.wasm` in the background. The module
+composes vector signature badges and subsets their fonts. The same `LocalRpcs`
+protocol covers documents, inspection, A1 sessions, signature fields, preparation,
+confirmation and batches.
 The `Hello` handshake exposes optional RPC names in `client.capabilities`, for
 example `client.capabilities.includes("PdfReadPage")`. The signing-only worker
 advertises an empty list and returns `operationUnavailable` for tools. The full
@@ -295,42 +255,12 @@ invalidates the batch-owned handles and returns its final byte counters.
 
 The worker reserves bytes per batch for source documents, retained signing
 buffers, previews and signed outputs. The reservation also covers the signed
-copy used in self-verification and an export copy when persistence is enabled.
-The peak counter measures these reservations. Chromium's heap, internal PDF and
-cryptographic scratch allocations, and browser storage overhead have their own
-lifetimes.
+copy used in self-verification. The peak counter measures these reservations.
+Chromium's heap and internal PDF and cryptographic scratch allocations have their
+own lifetimes.
 
-The shipped worker signs batch items on `min(4, navigator.hardwareConcurrency - 1)`
-helper workers; the Chromium benchmark stopped improving past four. Helpers receive
-the session's non-extractable `CryptoKey` and certificate chain from the runtime
-worker, so the PFX is parsed once, and the compiled signing
-`WebAssembly.Module`, so `signature-kit-signing.wasm` is fetched and compiled once
-and shared with every helper. The
-runtime worker keeps handles, digests, receipts, admission, the byte budget and
-events. A custom entry sets the count with the Schema-checked `signingWorkers`
-option (0–64) and passes the helper factory as `createSigningHelper`, for example
-`localWorker({ signingWorkers: 2, createSigningHelper: () => new Worker(new URL("./signing-helper.js", import.meta.url), { type: "module" }) })`;
-omit either to sign batch items in the runtime worker.
-
-Helpers start in the background when the worker boots, so a batch started after
-the network drops still runs on them. Helpers that do not start (for example when
-the network drops before their script loads) or that stop responding are left
-out, and their items run in the runtime worker. A helper is left out as soon as
-it raises an `error` event, which the runtime worker handles so it does not
-reach the page, or when a request to it gets no answer within
-`signingHelperTimeout` (a `Duration`, 30 seconds by default). The helper is then
-terminated and the batch keeps signing its items in the runtime worker. Every batch snapshot reports the
-effective helper count in `signingWorkers`; `0` means the batch signs in the runtime
-worker. `LocalClient.prewarm()` waits for the configured helpers and warms the
-signing path in each of them.
-
-To opt in to recovery, import `localWorker` from
-`@signature-kit/browser/worker-server`. In your worker entry, pass
-`localWorker({ resumeBatches: true })` to `BrowserRuntime.runMain`.
-Pass a stable UUID as
-`resumeId` to `prepareBatch`. On reload, open a new A1 session and pass the same
-template and source documents with that UUID. Committed signed results are
-restored with new document handles. Prepare and confirm the remaining items
-using the new review snapshot. The worker holds a same-origin Web Lock for the
-batch until release or worker exit. After release, call `deleteBatch` to remove
-the recovery record and signed outputs.
+Batches live in the runtime worker's memory and sign with the session's
+non-extractable `CryptoKey`, so the PFX is parsed once. Reloading the page or
+closing the worker discards the batch; prepare it again from the source documents.
+A custom entry tunes concurrency, queue capacity, byte budget and event capacity
+with the Schema-checked `batchConfig` option of `localWorker`.

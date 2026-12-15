@@ -1,24 +1,11 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
-import {
-  Context,
-  Deferred,
-  Effect,
-  Function,
-  Layer,
-  Option,
-  Redacted,
-  Ref,
-  Schema,
-  Stream,
-  Tracer,
-} from "effect";
+import { Context, Deferred, Effect, Layer, Redacted, Ref, Schema, Stream } from "effect";
 import type { Duration } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import {
   DocumentOpenOptionsSchema,
   isDedicatedBuffer,
-  LocalTelemetry,
   LocalError,
   LocalRpcs,
   PROTOCOL_VERSION,
@@ -174,7 +161,6 @@ export class LocalClient extends Context.Service<
       readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
       readonly readA1: (input: A1OpenInput) => Effect.Effect<A1Details, LocalError>;
       readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
-      readonly collectTelemetry: () => Effect.Effect<void, LocalError>;
       readonly closeA1: (generation?: number) => Effect.Effect<void, LocalError>;
       readonly pdfSignatureFields: (
         revision: RevisionRef,
@@ -223,7 +209,6 @@ export class LocalClient extends Context.Service<
       readonly batchSnapshot: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
       readonly batchEvents: (batchId: string) => Stream.Stream<BatchEvent, LocalError>;
       readonly releaseBatch: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
-      readonly deleteBatch: (batchId: string) => Effect.Effect<void, LocalError>;
       readonly verifyPdf: (
         revision: RevisionRef,
         options?: PdfVerifyOptions,
@@ -278,29 +263,14 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
       return Layer.effect(
         LocalClient,
         Effect.gen(function* () {
-          const telemetry = Option.getOrUndefined(yield* Effect.serviceOption(LocalTelemetry));
-          const tracer = yield* Tracer.Tracer;
-          const trace = telemetry === undefined ? Function.identity : Effect.withTracer(tracer);
-          const rpc = yield* RpcClient.make(LocalRpcs, {
-            spanPrefix: "local.client",
-            disableTracing: telemetry === undefined,
-          });
-          const {
-            instanceId,
-            capabilities,
-            version,
-            telemetry: workerTelemetry,
-            offscreenCanvas,
-            persistence,
-            onlineValidation,
-          } = yield* trace(
-            deadline(
+          const rpc = yield* RpcClient.make(LocalRpcs, { disableTracing: true });
+          const { instanceId, capabilities, version, offscreenCanvas, onlineValidation } =
+            yield* deadline(
               rpc
                 .Hello({ version: PROTOCOL_VERSION })
                 .pipe(Effect.catchTag("RpcClientError", rpcUnavailable)),
-            ),
-          );
-          if (version !== PROTOCOL_VERSION || workerTelemetry !== (telemetry !== undefined))
+            );
+          if (version !== PROTOCOL_VERSION)
             return yield* new LocalError({ code: "protocolMismatch" });
 
           const pending = yield* Ref.make({ closing: false, count: 0 });
@@ -335,7 +305,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
           const run = <A, E>(request: () => Effect.Effect<A, E>) =>
             Effect.acquireUseRelease(
               admit,
-              () => trace(deadline(request())),
+              () => deadline(request()),
               () => settle,
             );
           const parserCall = <A>(
@@ -367,7 +337,6 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             instanceId,
             capabilities,
             offscreenCanvas,
-            persistence,
             onlineValidation,
             composeDocument: (input) => call(() => rpc.PdfComposeDocument(input)),
             addPdfRubricFields: (revision, fields) =>
@@ -438,13 +407,6 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             readA1: (input) => call(() => rpc.A1Read(copyA1Input(input))),
             closeA1: (generation) => call(() => rpc.A1Close({ generation })),
             a1Details: (session) => call(() => rpc.A1Details({ session })),
-            collectTelemetry:
-              telemetry === undefined
-                ? () => Effect.void
-                : () =>
-                    call(() =>
-                      rpc.TelemetryDrain(undefined).pipe(Effect.withTracerEnabled(false)),
-                    ).pipe(Effect.flatMap(telemetry.receive)),
             pdfSignatureFields: (revision) => call(() => rpc.PdfSignatureFields({ revision })),
             pdfStampFacts: (session) => call(() => rpc.PdfStampFacts({ session })),
             addPdfSignatureFields: (revision, fields) =>
@@ -500,7 +462,6 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
                 }),
               ),
             releaseBatch: (batchId) => call(() => rpc.BatchRelease({ batchId })),
-            deleteBatch: (batchId) => call(() => rpc.BatchDelete({ batchId })),
             verifyPdf: (revision, options = {}) => call(() => rpc.PdfVerify({ revision, options })),
             validatePdf: (revision, options) =>
               run(() =>

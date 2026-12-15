@@ -64,9 +64,9 @@ layer(codecsTestLayer)("certificate tracing", (it) => {
         ),
       );
       expect(Exit.isFailure(exit)).toBe(true);
-      expect(spanNamed(spans, "crypto.pkcs12.parse")?.status.code).toBe(2);
+      expect(spanNamed(spans, "crypto.pkcs12.parse")?.status.code).toBe("error");
       const parse = spanNamed(spans, "certificates.readPkcs12");
-      expect(parse?.status.code).toBe(2);
+      expect(parse?.status.code).toBe("error");
       expect(parse?.events.map((event) => event.name)).toContain("exception");
       expect(JSON.stringify(spans.map((span) => [span.attributes, span.events]))).not.toContain(
         "wrong-password",

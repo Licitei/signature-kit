@@ -6,11 +6,9 @@ import type { A1SessionBinding } from "@signature-kit/engine/rpc";
 import ecpf from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { LocalClient, localClientLayer } from "../src/client.js";
 
-const helperCount = 7;
 const createWorker = () => {
-  const worker = new Worker(new URL("./signing-benchmark.worker.ts", import.meta.url), {
+  const worker = new Worker(new URL("./batch-benchmark.worker.ts", import.meta.url), {
     type: "module",
-    name: String(helperCount),
   });
   worker.addEventListener("error", (event) => {
     console.error(`worker error ${event.message}`);
@@ -89,14 +87,13 @@ const settledMemory = Effect.promise(() =>
   commands.sampleRuntimeMemory({ collectGarbage: true }),
 ).pipe(
   Effect.map((memory) => {
-    const [coordinator, ...helpers] = memory.perWorker;
+    const [coordinator] = memory.perWorker;
     return {
       pageHeapBytes: memory.pageHeapBytes,
       workerHeapBytes: memory.workerHeapBytes,
       workerBackingBytes: memory.workerBackingBytes,
       coordinatorHeapBytes: coordinator?.heapBytes ?? 0,
       coordinatorBackingBytes: coordinator?.backingBytes ?? 0,
-      helperBackingBytes: helpers.reduce((sum, { backingBytes }) => sum + backingBytes, 0),
       workers: memory.workers,
     };
   }),
@@ -153,7 +150,6 @@ it("keeps no worker memory after successive batch-200 releases", async () => {
         settledWorkerHeapSlope: slope(series(({ settled }) => settled.workerHeapBytes)),
         coordinatorBackingSlope: slope(series(({ settled }) => settled.coordinatorBackingBytes)),
         coordinatorHeapSlope: slope(series(({ settled }) => settled.coordinatorHeapBytes)),
-        helperBackingSlope: slope(series(({ settled }) => settled.helperBackingBytes)),
         pageHeapSlope: slope(series(({ settled }) => settled.pageHeapBytes)),
       },
     };
@@ -169,6 +165,5 @@ it("keeps no worker memory after successive batch-200 releases", async () => {
   expect(result.trials).toHaveLength(trialCount);
   expect(result.summary.coordinatorHeapSlope).toBeLessThan(retainedBytesPerBatch);
   expect(result.summary.coordinatorBackingSlope).toBeLessThan(retainedBytesPerBatch);
-  expect(result.summary.helperBackingSlope).toBeLessThan(retainedBytesPerBatch);
   expect(result.summary.pageHeapSlope).toBeLessThan(retainedBytesPerBatch);
 }, 900_000);

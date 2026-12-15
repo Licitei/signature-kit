@@ -57,7 +57,7 @@ O cliente confere a versão do protocolo quando a layer inicia. Mantenha a layer
 const runtime = localClientLayer(() => new LocalWorker(), { requestTimeout: "1 minute" });
 ```
 
-`prewarm()` aquece o motor de PDF e os auxiliares de assinatura antes do primeiro documento. Para fazer isso no tempo ocioso do navegador, passe `{ prewarmOnIdle: true }`: o cliente agenda um único `requestIdleCallback` e o cancela se o runtime fechar antes.
+`prewarm()` aquece o motor de PDF e a assinatura antes do primeiro documento. Para fazer isso no tempo ocioso do navegador, passe `{ prewarmOnIdle: true }`: o cliente agenda um único `requestIdleCallback` e o cancela se o runtime fechar antes.
 
 ## Bundlers [#bundlers]
 

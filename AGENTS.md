@@ -120,7 +120,7 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
   `signature-kit.wasm`, `signature-kit-signing.wasm`, `compose.wasm`,
   `compose-full.wasm`, `compose-art.wasm`, and `codecs.wasm`.
 - `packages/engine` owns the RPC contract, document revisions, A1 sessions,
-  batches, telemetry, the `Codecs` service over `codecs.wasm`, and WASM bindings.
+  batches, product events, the `Codecs` service over `codecs.wasm`, and WASM bindings.
   Public-key signature checks stay in TypeScript through `effect/crypto`. Private
   signing keys stay inside the worker as non-extractable WebCrypto keys.
 - `packages/browser` owns the Web Worker, client, and viewer. The worker uses
@@ -138,7 +138,7 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
 | Directory | npm package | Responsibility |
 | --- | --- | --- |
 | `packages/engine` | `@signature-kit/engine` | RPC contract, engine services, codecs and WASM bindings |
-| `packages/browser` | `@signature-kit/browser` | Browser worker, client, viewer and OTLP export |
+| `packages/browser` | `@signature-kit/browser` | Browser worker, client and viewer |
 
 The Rust crates and `apps/docs` are not published to npm.
 

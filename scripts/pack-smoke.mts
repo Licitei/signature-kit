@@ -14,7 +14,11 @@ const Manifest = Schema.Struct({
   name: Schema.String,
   engines: Schema.Struct({ node: Schema.Literal(">=24") }),
   exports: Schema.Record(Schema.String, Schema.Unknown),
-  peerDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  dependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  peerDependencies: Schema.Struct({ effect: Schema.String }),
+});
+const RootManifest = Schema.Struct({
+  devDependencies: Schema.Struct({ effect: Schema.String }),
 });
 
 const run = (command: string, args: ReadonlyArray<string>, cwd: string) =>
@@ -114,7 +118,7 @@ await Effect.runPromise(Effect.gen(function* () {
   const report = yield* verifier.verify(yield* documents.open(signed));
   assert.equal(report.signatures.length, 1);
   assert.equal(report.signatures[0].integrity, "valid");
-  console.log("signed PDF without optional peers", signed.byteLength);
+  console.log("signed PDF from the packed engine", signed.byteLength);
 }).pipe(Effect.provide(runtime)));
 `;
 
@@ -174,15 +178,22 @@ const program = Effect.gen(function* () {
     ),
   );
   const install = ["install", "--no-audit", "--no-fund", "--ignore-scripts"];
+  const { devDependencies } = yield* Effect.promise(() =>
+    readFile(join(root, "package.json"), "utf8"),
+  ).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(RootManifest))),
+    Effect.orDie,
+  );
+  const effect = `effect@${devDependencies.effect}`;
   const specifiers: string[] = [];
   const files: string[] = [];
-  const peers = new Map<string, string>();
   for (const name of packages) {
     const cwd = join(root, "packages", name);
     const manifest = yield* Effect.promise(() => readFile(join(cwd, "package.json"), "utf8")).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Manifest))),
       Effect.orDie,
     );
+    assert.equal(manifest.dependencies?.["effect"], undefined, `${manifest.name} bundles effect`);
     yield* run("bunx", [publint, "--strict", "--pack", "bun"], cwd);
     const before = new Set(yield* Effect.promise(() => readdir(tarballs)));
     yield* run("bun", ["pm", "pack", "--destination", tarballs, "--quiet"], cwd);
@@ -203,26 +214,18 @@ const program = Effect.gen(function* () {
       ],
       root,
     );
-    for (const [peer, range] of Object.entries(manifest.peerDependencies ?? {})) {
-      peers.set(peer, `${peer}@${range}`);
-    }
     const entries = keys.map((key) =>
       key === "." ? manifest.name : `${manifest.name}/${key.slice(2)}`,
     );
     specifiers.push(...entries);
     files.push(join(tarballs, tarball));
-    yield* run("npm", [...install, "--omit=peer", ...files], consumer);
-    const core = entries.filter((entry) => entry !== "@signature-kit/browser/telemetry-otlp");
+    yield* run("npm", [...install, ...files, effect], consumer);
     yield* Effect.promise(() =>
       writeFile(
         join(consumer, "core.mjs"),
         `
 import assert from "node:assert/strict";
-for (const peer of ${JSON.stringify([...peers.keys()])}) {
-  assert.throws(() => import.meta.resolve(peer), { code: "ERR_MODULE_NOT_FOUND" });
-  console.log("absent", peer);
-}
-${importProbe(core)}
+${importProbe(entries)}
 ${name === "engine" ? signingProbe : ""}`,
       ),
     );
@@ -258,7 +261,7 @@ ${name === "engine" ? signingProbe : ""}`,
     yield* Effect.promise(() => readFile(join(root, "crates/compose/data", notice))),
   );
 
-  yield* run("npm", [...install, ...files, ...peers.values()], consumer);
+  yield* run("npm", [...install, ...files, effect], consumer);
   yield* Effect.promise(() => writeFile(join(consumer, "probe.mjs"), importProbe(specifiers)));
   yield* run("node", ["probe.mjs"], consumer);
 });

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, ScopedCache, Semaphore } from "effect";
+import { Context, Effect, Layer, ScopedCache, Semaphore } from "effect";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { withFonts, FontLibrary } from "@signature-kit/engine/fonts";
@@ -42,12 +42,10 @@ import {
   isDedicatedBuffer,
   LocalRpcs,
   LocalError,
-  LocalTelemetry,
   ToolMethod,
   ToolsRpcs,
 } from "@signature-kit/engine/rpc";
 
-import { withQueueTiming } from "@signature-kit/engine/telemetry";
 import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages } from "./canvas.js";
 import type { DisplayListImageCache } from "./canvas.js";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
@@ -171,8 +169,7 @@ const viewerHandlers = Effect.gen(function* () {
       ),
       Effect.flatMap((bytes) => documents.open(bytes, { transfer: true })),
     );
-  const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
-  const raster = withQueueTiming(yield* Semaphore.make(1), telemetry, "local.queue.raster");
+  const raster = (yield* Semaphore.make(1)).withPermits(1);
   return {
     PdfReadPage: pdf.readPage,
     PdfMerge: pdf.merge,
@@ -289,14 +286,11 @@ const viewerHandlersLayer = (options: LocalWorkerOptions) =>
 
 export const localWorker = (options: LocalWorkerOptions = {}) =>
   localWorkerRuntime(
-    RpcServer.layer(LocalRpcs, {
-      spanPrefix: "local.worker",
-      disableTracing: options.tracing !== true,
-    }).pipe(Layer.provide(viewerHandlersLayer(options))),
-    options,
-    workerModuleLoaderLayer(
-      options.createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0,
+    RpcServer.layer(LocalRpcs, { disableTracing: true }).pipe(
+      Layer.provide(viewerHandlersLayer(options)),
     ),
+    options,
+    workerModuleLoaderLayer,
     Layer.merge(documentImageCachesLayer, stampResolverLayer),
     ToolMethod.literals,
     composeBrowserLayer,

@@ -95,9 +95,9 @@ describe("CMS tracing", () => {
         );
         expect(Exit.isFailure(exit)).toBe(true);
         const timestamp = spanNamed(spans, CmsOperationValue.timestamp);
-        expect(timestamp?.status.code).toBe(2);
+        expect(timestamp?.status.code).toBe("error");
         const client = childSpans(spans, timestamp).find((span) => span.name === "POST");
-        expect(client?.kind).toBe(2);
+        expect(client?.kind).toBe("client");
         expect(client?.attributes).toMatchObject({
           "http.request.method": "POST",
           "http.response.status_code": 503,

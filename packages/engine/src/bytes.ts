@@ -4,7 +4,6 @@ import { isDedicatedBuffer } from "./rpc-signing.js";
 export const CopyKind = Schema.Literals([
   "documentJoin",
   "documentCopy",
-  "helperHandoff",
   "byteRange",
   "cmsContent",
 ]);

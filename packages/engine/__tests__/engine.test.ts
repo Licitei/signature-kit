@@ -10,7 +10,6 @@ import { readA1Certificate } from "../src/a1-raw.js";
 import { importA1SigningKey } from "../src/a1-certificate.js";
 import { A1Sessions, Documents, localRuntimeLayer, webCryptoLayer } from "../src/engine.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
-import { LocalRpcs, RpcMethod } from "../src/rpc.js";
 import { Codecs } from "../src/wasm/codecs.js";
 
 const openPkcs12 = (pfx: Uint8Array, secret: Redacted.Redacted<string>) =>
@@ -26,12 +25,6 @@ const readSanFixture = (name: "ecpf" | "ecnpj") =>
         ),
       ),
   );
-
-it("tracks every local RPC except TelemetryDrain", () => {
-  expect(new Set(RpcMethod.literals)).toEqual(
-    new Set([...LocalRpcs.requests.keys()].filter((tag) => tag !== "TelemetryDrain")),
-  );
-});
 
 describe("local documents", () => {
   it.effect("keeps an immutable revision and releases it idempotently", () =>
@@ -192,9 +185,7 @@ describe("local A1 sessions", () => {
       for (const open of opens) {
         expect(
           spans.filter(
-            (span) =>
-              span.name === "local.a1.parsePkcs12" &&
-              span.parentSpanContext?.spanId === open.spanContext().spanId,
+            (span) => span.name === "local.a1.parsePkcs12" && span.parentSpanId === open.spanId,
           ),
         ).toHaveLength(1);
       }

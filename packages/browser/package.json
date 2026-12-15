@@ -14,10 +14,8 @@
   ],
   "type": "module",
   "sideEffects": [
-    "./dist/signing-helper.js",
     "./dist/signing-worker.js",
-    "./dist/worker.js",
-    "./dist/worker-telemetry.js"
+    "./dist/worker.js"
   ],
   "exports": {
     "./client": {
@@ -35,14 +33,6 @@
     "./worker": {
       "types": "./dist/worker.d.ts",
       "import": "./dist/worker.js"
-    },
-    "./worker-telemetry": {
-      "types": "./dist/worker-telemetry.d.ts",
-      "import": "./dist/worker-telemetry.js"
-    },
-    "./telemetry-otlp": {
-      "types": "./dist/telemetry-otlp.d.ts",
-      "import": "./dist/telemetry-otlp.js"
     },
     "./worker-server": {
       "types": "./dist/worker-server.d.ts",
@@ -63,14 +53,6 @@
     "./promise": {
       "types": "./dist/promise.d.ts",
       "import": "./dist/promise.js"
-    },
-    "./signing-helper": {
-      "types": "./dist/signing-helper.d.ts",
-      "import": "./dist/signing-helper.js"
-    },
-    "./signing-helper-server": {
-      "types": "./dist/signing-helper-server.d.ts",
-      "import": "./dist/signing-helper-server.js"
     }
   },
   "publishConfig": {
@@ -81,28 +63,14 @@
   },
   "dependencies": {
     "@effect/platform-browser": "4.2.1",
-    "@signature-kit/engine": "workspace:^",
-    "effect": "4.2.1"
+    "@signature-kit/engine": "workspace:^"
   },
   "devDependencies": {
     "@typeonce/effect-machine": "0.47.1",
     "pdfjs-dist": "6.3.289"
   },
   "peerDependencies": {
-    "@effect/opentelemetry": "4.2.1",
-    "@opentelemetry/api": "1.10.0",
-    "@opentelemetry/exporter-trace-otlp-http": "0.302.0"
-  },
-  "peerDependenciesMeta": {
-    "@effect/opentelemetry": {
-      "optional": true
-    },
-    "@opentelemetry/api": {
-      "optional": true
-    },
-    "@opentelemetry/exporter-trace-otlp-http": {
-      "optional": true
-    }
+    "effect": ">=4.2.1 <5.0.0"
   },
   "engines": {
     "node": ">=24"
