@@ -159,7 +159,7 @@ const signOnce = (
     const client = yield* LocalClient;
     const copied =
       fixture.name === "synthetic-21mib"
-        ? yield* timed(client.openDocument(fixture.bytes))
+        ? yield* timed(client.openDocument(fixture.bytes, { transfer: false }))
         : undefined;
     if (copied !== undefined) yield* client.releaseDocument(copied.value.handle);
     const owned = fixture.bytes.slice();

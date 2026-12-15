@@ -115,6 +115,7 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.signatureFields",
   "pdfCore.prepareSignature",
   "pdfCore.addSignatureFields",
+  "pdfCore.addRubricFields",
   "pdfCore.revisionChanges",
   "pdfCore.readValidationData",
   "pdfCore.addValidationData",
@@ -160,6 +161,7 @@ export const PdfCoreOperationValue = {
   signatureFields: "pdfCore.signatureFields",
   prepareSignature: "pdfCore.prepareSignature",
   addSignatureFields: "pdfCore.addSignatureFields",
+  addRubricFields: "pdfCore.addRubricFields",
   revisionChanges: "pdfCore.revisionChanges",
   readValidationData: "pdfCore.readValidationData",
   addValidationData: "pdfCore.addValidationData",
@@ -599,6 +601,7 @@ export const PdfCoreGraphicsPageSchema = Schema.Struct({
 export type PdfCoreGraphicsPage = (typeof PdfCoreGraphicsPageSchema)["Type"];
 
 export const PdfCoreTextMatchSchema = Schema.Struct({
+  text: Schema.String,
   pageIndex: pageIndexSchema,
   quads: Schema.Array(PdfCoreBoxSchema).check(Schema.isMinLength(1)),
 });

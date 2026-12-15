@@ -59,7 +59,8 @@ Delivery order is fixed:
   `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models`.
   The view helpers in `pdf-blocks` use its types only. Bundled fonts beyond
   Plex Sans load through the `FontLibrary` service when a document uses them.
-  The signing worker does not load Effect UI.
+  The tools worker renders configured stamps and rubrics using public signer facts.
+  The signing worker receives the resolved appearance and does not load Effect UI.
   The signing worker uses the signing module for badge composition and font
   subsetting. The signing worker compiles the signing module in the background
   at startup and a tools worker compiles the tools module. Compilation does not
@@ -121,8 +122,15 @@ Delivery order is fixed:
 - Web Worker is the reference runtime; Node runs the same engine for tests.
 - The browser worker starts fetching and compiling the PDF engine it needs when the worker is created, while the `Hello` protocol handshake returns immediately without blocking on WASM download or compilation. The module is instantiated on the first PDF operation or during `prewarm()`. Await `prewarm()` (or the first operation) before going offline to guarantee that the WASM modules are loaded and ready to sign without network access.
 - RPC is Effect `RpcGroup` with Schema-encoded requests, typed errors and a
-  protocol version handshake. Abrupt worker death surfaces as a typed failure;
-  orderly shutdown drains in-flight work.
+  protocol version handshake. A single factory serves all requests. With two
+  factories, the signing worker owns A1 sessions and batches while the tools
+  worker handles viewing, composition and parsing. Each worker has a separate
+  lifetime. After a crash the client replaces the failed worker and reports
+  the failure to callers without replaying their requests.
+- The viewer opens Blob ranges in the tools worker. Inspection, search,
+  rendering and page text share a scoped lazy document. One cancellable search
+  stream emits per-page results. Visible pages take priority over search and
+  thumbnails. Operations that need the entire revision materialize it on demand.
 - Batches live in the runtime worker's memory. They use an exhaustive
   `BatchState` transition table over a `Ref` for the batch lifecycle,
   `Queue.bounded` for admission with a separate byte budget, and a `Stream` of

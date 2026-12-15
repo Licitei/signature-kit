@@ -72,6 +72,8 @@ export const ToolMethod = Schema.Literals([
   "PdfValidate",
   "PdfCompare",
   "PdfReadPage",
+  "PdfFindText",
+  "PdfResolveStamp",
   "PdfMerge",
   "PdfRedact",
   "PdfSanitize",
@@ -90,7 +92,7 @@ export const PdfPreparationPolicy = Schema.Literals([
 ]);
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-export const PROTOCOL_VERSION = 19;
+export const PROTOCOL_VERSION = 20;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -293,20 +295,26 @@ export const PdfSignatureTextPlacementSchema = Schema.Struct({
 });
 export type PdfSignatureTextPlacement = (typeof PdfSignatureTextPlacementSchema)["Type"];
 
+const LastPagePlacement = Schema.Struct({
+  kind: Schema.Literal("lastPage"),
+  position: Schema.optional(PlacementCorner),
+  avoidContent: Schema.optional(Schema.Boolean),
+  margin: Schema.optional(PdfSignaturePlacementFallbackSchema.fields.margin),
+  size: PdfSignaturePlacementSizeSchema,
+});
+
 export const PdfSignaturePlacementSpecSchema = Schema.Union([
   ...PdfCorePrepareSignatureRequestSchema.fields.field.members,
   PdfSignatureTextPlacementSchema,
   Schema.Struct({
+    ...LastPagePlacement.fields,
+    name: Schema.optional(PdfCorePrepareSignatureRequestSchema.fields.field.members[0].fields.name),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("auto"),
-    prefer: Schema.optional(Schema.Literals(["existingVisible", "existing"])),
+    prefer: Schema.optional(Schema.Literals(["existingVisible", "existing", "never"])),
     namePrefix: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(4080))),
-    fallback: Schema.Struct({
-      kind: Schema.Literal("lastPage"),
-      position: Schema.optional(PlacementCorner),
-      avoidContent: Schema.optional(Schema.Boolean),
-      margin: Schema.optional(PdfSignaturePlacementFallbackSchema.fields.margin),
-      size: PdfSignaturePlacementSizeSchema,
-    }),
+    fallback: LastPagePlacement,
   }),
   Schema.Struct({
     kind: Schema.Literal("visibleRect"),
@@ -344,7 +352,7 @@ export const WorkerPrepareOptionsSchema = Schema.Struct({
   rubric: Schema.optional(
     Schema.Union([
       Schema.Literal(false),
-      Schema.Literal("auto"),
+      Schema.Literals(["auto", "required"]),
       PdfRubricSchema,
       Schema.Struct({
         kind: Schema.Literal("rubricConfig"),
@@ -362,6 +370,14 @@ export const WorkerPrepareOptionsSchema = Schema.Struct({
   ]),
 });
 export type WorkerPrepareOptions = typeof WorkerPrepareOptionsSchema.Type;
+
+export const needsStampRenderer = ({
+  appearance,
+  rubric,
+}: Pick<WorkerPrepareOptions, "appearance" | "rubric">) =>
+  appearance.kind === "stampConfig" ||
+  typeof rubric === "string" ||
+  (typeof rubric === "object" && "kind" in rubric);
 
 export const A1SignDocumentSchema = Schema.Struct({
   pdf: Schema.Uint8Array,
@@ -427,7 +443,9 @@ export const signingOptions = (
     signatory,
     appearance:
       appearance ??
-      (stamp === undefined ? { kind: "none" } : { kind: "stampConfig", config: stamp }),
+      (stamp === undefined
+        ? { kind: "none" }
+        : { kind: "stampConfig", config: stamp, fields: { reason, location } }),
     rubric:
       rubric ??
       (rubricConfig === undefined
@@ -491,6 +509,7 @@ export const LocalErrorCode = Schema.Literals([
   "staleGeneration",
   "protocolMismatch",
   "workerUnavailable",
+  "workerTimeout",
   "operationUnavailable",
   "runtimeClosed",
   "digestFailed",
@@ -560,6 +579,7 @@ const localErrorMessagesEnUs = {
   staleGeneration: "The A1 session changed.",
   protocolMismatch: "The local runtime protocol versions do not match.",
   workerUnavailable: "The local worker failed to respond.",
+  workerTimeout: "The local worker exceeded the operation deadline.",
   operationUnavailable: "This worker entry does not include the requested operation.",
   runtimeClosed: "The local runtime is closed.",
   digestFailed: "The document digest could not be computed.",
@@ -623,6 +643,7 @@ export const localErrorMessages = {
     sessionClosed: "A sessão do certificado foi encerrada. Carregue o certificado de novo.",
     staleGeneration: "O certificado mudou. Carregue o certificado de novo.",
     protocolMismatch: "A versão do assinador não confere. Recarregue a aplicação.",
+    workerTimeout: "O tempo limite da operação local foi excedido.",
     workerUnavailable:
       "Não foi possível iniciar o assinador. Recarregue a aplicação e tente novamente.",
     operationUnavailable: "Esta operação não está disponível neste assinador.",
@@ -728,7 +749,10 @@ export const BatchConfigSchema = Schema.Struct({
 export type BatchConfig = typeof BatchConfigSchema.Type;
 
 export const BatchTemplate = Schema.Struct({
-  ...PdfPrepareOptionsSchema.fields,
+  ...WorkerPrepareOptionsSchema.fields,
+  stampConfig: Schema.optional(StampSelection),
+  rubricConfig: Schema.optional(StampSelection),
+  appearance: Schema.optional(WorkerPrepareOptionsSchema.fields.appearance),
   field: Schema.Union([
     ...PdfPrepareOptionsSchema.fields.field.members,
     Schema.Struct({ kind: Schema.Literal("anchor"), name: NonEmptyText, anchor: NonEmptyText }),
@@ -747,6 +771,46 @@ export const BatchPrepareInputSchema = Schema.Struct({
   session: A1SessionBinding,
 });
 export type BatchPrepareInput = typeof BatchPrepareInputSchema.Type;
+
+export const WorkerBatchPrepareInputSchema = Schema.Struct({
+  ...BatchPrepareInputSchema.fields,
+  documents: Schema.NonEmptyArray(
+    Schema.Struct({
+      ...BatchDocument.fields,
+      rendered: Schema.optional(
+        Schema.Union([
+          Schema.Struct({
+            appearance: PdfAppearance,
+            rubric: PdfPrepareOptionsSchema.fields.rubric,
+          }),
+          LocalError,
+        ]),
+      ),
+    }),
+  ),
+});
+export type WorkerBatchPrepareInput = typeof WorkerBatchPrepareInputSchema.Type;
+
+export const batchSigningOptions = (
+  { template: { field, stampConfig, ...template }, session }: BatchPrepareInput,
+  { anchors }: BatchPrepareInput["documents"][number],
+) => {
+  if (field.kind !== "anchor")
+    return signingOptions({ ...template, stamp: stampConfig, field }, session);
+  const placement =
+    anchors !== undefined && Object.hasOwn(anchors, field.anchor)
+      ? anchors[field.anchor]
+      : undefined;
+  if (placement === undefined) return undefined;
+  return signingOptions(
+    {
+      ...template,
+      stamp: stampConfig,
+      field: { kind: "create", name: field.name, ...placement },
+    },
+    session,
+  );
+};
 
 export const BatchSelection = Schema.NonEmptyArray(
   Schema.Struct({ itemId: NonEmptyText, preparationId: PreparationId }),
@@ -834,6 +898,11 @@ export const SigningRpcs = RpcGroup.make(
     }),
     error: LocalError,
   }),
+  Rpc.make("DocumentsOpenBlob", {
+    payload: Schema.Struct({ blob: Transferable.schema(Schema.instanceOf(Blob), () => []) }),
+    success: RevisionRef,
+    error: LocalError,
+  }),
   Rpc.make("DocumentsOpen", {
     payload: { bytes: Transferable.Uint8Array },
     success: RevisionRef,
@@ -883,7 +952,7 @@ export const SigningRpcs = RpcGroup.make(
     error: LocalError,
   }),
   Rpc.make("BatchPrepare", {
-    payload: BatchPrepareInputSchema,
+    payload: WorkerBatchPrepareInputSchema,
     success: BatchSnapshot,
     error: LocalError,
   }),
@@ -960,11 +1029,11 @@ export const SigningRpcs = RpcGroup.make(
   }),
   Rpc.make("PdfPrepareDocumentTimestamp", {
     payload: { revision: RevisionRef },
-    success: Schema.Uint8Array,
+    success: Transferable.Uint8Array,
     error: LocalError,
   }),
   Rpc.make("PdfAddDocumentTimestamp", {
-    payload: { revision: RevisionRef, token: Schema.Uint8Array },
+    payload: { revision: RevisionRef, token: Transferable.Uint8Array },
     success: RevisionRef,
     error: LocalError,
   }),

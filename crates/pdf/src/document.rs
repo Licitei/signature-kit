@@ -2349,6 +2349,14 @@ pub fn decrypt_pdf(bytes: &[u8], password: &[u8], limits: &Limits) -> Outcome<Ve
 
 pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outcome<Inspection> {
     let document = Document::open(bytes, limits)?;
+    inspect_opened(&document, options, limits)
+}
+
+pub fn inspect_opened(
+    document: &Document<'_>,
+    options: &InspectOptions,
+    limits: &Limits,
+) -> Outcome<Inspection> {
     let pages = document.pages()?;
     let mut inspection = Inspection {
         pages: pages.iter().map(|page| page.info).collect(),
@@ -2377,7 +2385,7 @@ pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outco
                 structure: false,
                 skip_rulings: false,
             };
-            let mut content = extract_content(&document, page, limits, capture, &mut session)?;
+            let mut content = extract_content(document, page, limits, capture, &mut session)?;
             let page_index = u32::try_from(position)
                 .ok()
                 .ok_or_else(Failure::page_out_of_range)?;

@@ -141,7 +141,7 @@ it("signs a batch in the Chromium signing worker, exports one ZIP directly from 
     Effect.scoped(
       Effect.gen(function* () {
         const client = yield* LocalClient;
-        const extracted = yield* client.zipExtract(zipBytes);
+        const extracted = yield* client.zipExtract(zipBytes.slice());
         expect(extracted.map(({ name }) => name)).toEqual([
           "Declaração de Habilitação.pdf",
           "contrato.pdf",
@@ -152,7 +152,7 @@ it("signs a batch in the Chromium signing worker, exports one ZIP directly from 
         for (const entry of extracted) {
           expect(entry.method).toBe("store");
           expect(entry.uncompressedSize).toBe(entry.bytes.byteLength);
-          const opened = yield* client.openDocument(entry.bytes);
+          const opened = yield* client.openDocument(entry.bytes, { transfer: false });
           const report = yield* client.verifyPdf(opened);
           expect(report.signatures).toHaveLength(1);
           expect(report.signatures[0]?.integrity).toBe("valid");

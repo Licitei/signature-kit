@@ -74,7 +74,7 @@ const measure = (canvas: HTMLCanvasElement, source: Source, roundIndex: number) 
   Effect.gen(function* () {
     const client = yield* LocalClient;
     const started = performance.now();
-    const { handle } = yield* client.openDocument(source.bytes);
+    const { handle } = yield* client.openDocument(source.bytes, { transfer: false });
     const opened = performance.now();
     yield* paintPage(canvas, { handle, pageIndex: 0, scale, rotation: 0 });
     const firstDone = performance.now();

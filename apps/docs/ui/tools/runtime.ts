@@ -3,7 +3,6 @@ import type { LocalClient } from "@signature-kit/browser/client";
 import { LocalError } from "@signature-kit/engine/rpc";
 import type { RevisionRef } from "@signature-kit/engine/rpc";
 import { Context, Effect, HashMap, Layer, Option, Ref, Schema } from "effect";
-import { fileBytes } from "../tool-client";
 
 export const EngineState = Schema.Literals(["starting", "ready", "failed"]);
 export type EngineState = typeof EngineState.Type;
@@ -78,10 +77,8 @@ export const withDocument = <A, E, R>(
   file: File,
   use: (revision: RevisionRef) => Effect.Effect<A, E, R>,
 ) =>
-  Effect.acquireUseRelease(
-    fileBytes(file).pipe(Effect.flatMap((bytes) => client.openDocument(bytes))),
-    use,
-    (revision) => client.releaseDocument(revision.handle).pipe(Effect.ignore),
+  Effect.acquireUseRelease(client.openDocument(file), use, (revision) =>
+    client.releaseDocument(revision.handle).pipe(Effect.ignore),
   );
 
 export const takeRevision = (client: LocalClient["Service"], revision: RevisionRef) =>

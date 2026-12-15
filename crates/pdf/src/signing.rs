@@ -1270,6 +1270,11 @@ fn create_field(
         dict.insert(b"Lock", Object::Dict(lock_dictionary(value)));
     }
     store.set_body(reference, Object::Dict(dict), None);
+    append_field(store, reference)?;
+    Ok(widget_for_page(field.page, field.rect, reference))
+}
+
+fn append_field(store: &mut Store<'_, '_>, reference: ObjRef) -> Outcome<()> {
     let catalog = store
         .document
         .catalog()?
@@ -1281,7 +1286,10 @@ fn create_field(
         )
     {
         let root = store.root_ref()?;
-        dict_of(store.object_mut(root)?)?.insert(b"AcroForm", Object::Dict(Dict::default()));
+        let edited_catalog = dict_of(store.object_mut(root)?)?;
+        if !matches!(edited_catalog.get(b"AcroForm"), Some(Object::Dict(_))) {
+            edited_catalog.insert(b"AcroForm", Object::Dict(Dict::default()));
+        }
     }
     let target = Target {
         base: Base::Catalog,
@@ -1292,8 +1300,7 @@ fn create_field(
         b"Fields",
         Object::Ref(reference),
         super::ArrayEdit::Append,
-    )?;
-    Ok(widget_for_page(field.page, field.rect, reference))
+    )
 }
 
 fn select_field(
@@ -1800,6 +1807,117 @@ pub fn prepare_signature_update_in(
     prepare_update(revision, &Request::decode(payload)?, limits)
 }
 
+pub fn add_rubric_fields(
+    revision: &DocumentRevisions<'_>,
+    payload: &[u8],
+    limits: &Limits,
+) -> Outcome<Vec<u8>> {
+    let mut reader = Reader {
+        data: payload,
+        pos: 0,
+    };
+    let count = read_field_count(&mut reader)?;
+    if count == 0 {
+        return Err(Failure::request("no rubric fields supplied"));
+    }
+    let document = appendable_revision(revision, limits)?;
+    let tree = FieldTree::read(&document, PageIndex::Build)?;
+    if matches!(doc_mdp(&document)?.0, Certification::Certified)
+        || tree
+            .fields
+            .iter()
+            .any(|field| field.signature && field.value.is_some())
+    {
+        return Err(Failure::new(FailureCode::DocumentLocked, "signed document"));
+    }
+    let names: HashSet<_> = tree
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    let mut objects = Objects(next_object_number(&document));
+    let mut store = Store {
+        changed: Changes::default(),
+        document: &document,
+        pages: Some(document.pages()?),
+    };
+    let mut parents = HashMap::new();
+    for _ in 0..count {
+        let field = read_new_field(&mut reader)?;
+        if !field.name.strip_prefix(RUBRIC_PREFIX).is_some_and(|id| {
+            (1..=48).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        }) || reader.u32()? != 0
+        {
+            return Err(Failure::request("invalid rubric field"));
+        }
+        if names.contains(field.name) {
+            return Err(Failure::new(
+                FailureCode::FieldAmbiguous,
+                "rubric field already exists",
+            ));
+        }
+        let page = store
+            .pages
+            .as_ref()
+            .and_then(|pages| pages.get(widen(field.page)))
+            .ok_or_else(Failure::page_out_of_range)?;
+        let [left, bottom, right, top] = page.info.crop_box;
+        let [x, y, end_x, end_y] = field.rect;
+        if x < left || y < bottom || end_x > right || end_y > top || end_x <= x || end_y <= y {
+            return Err(Failure::request("rubric outside crop box"));
+        }
+        let parent = if let Some(&parent) = parents.get(field.name) {
+            parent
+        } else {
+            let parent = objects.reserve()?;
+            let _: Option<ObjRef> = parents.insert(field.name, parent);
+            let dict = dictionary([
+                (b"FT", name(b"Btn")),
+                (b"Ff", Object::Integer(PUSH_BUTTON | 1)),
+                (b"T", pdf_text(field.name)),
+                (b"Kids", Object::Array(Vec::new())),
+            ]);
+            store.set_body(parent, Object::Dict(dict), None);
+            append_field(&mut store, parent)?;
+            parent
+        };
+        let reference = objects.reserve()?;
+        let widget = dictionary([
+            (b"Type", name(b"Annot")),
+            (b"Subtype", name(b"Widget")),
+            (b"Parent", Object::Ref(parent)),
+            (b"Rect", rect_object(field.rect)),
+        ]);
+        store.set_body(reference, Object::Dict(widget), None);
+        store.edit_array(
+            &Target {
+                base: Base::Object(parent),
+                path: Vec::new(),
+            },
+            b"Kids",
+            Object::Ref(reference),
+            super::ArrayEdit::Append,
+        )?;
+        write_widget(
+            &mut store,
+            &mut objects,
+            &widget_for_page(field.page, field.rect, reference),
+            None,
+            &tree,
+            limits,
+            LinkImport::Drop,
+        )?;
+    }
+    if reader.pos != payload.len() {
+        return Err(Failure::request("trailing rubric data"));
+    }
+    incremental_update(&document, &store.changed, revision.bytes(), None)
+        .map(|(appendix, _)| appendix)
+}
+
 pub fn add_signature_fields(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
     add_signature_fields_in(&DocumentRevisions::new(pdf), payload, limits)
 }
@@ -2249,6 +2367,34 @@ mod tests {
     fn string(payload: &mut Vec<u8>, value: &[u8]) {
         number(payload, u32::try_from(value.len()).unwrap());
         payload.extend_from_slice(value);
+    }
+
+    #[test]
+    fn rubric_widgets_share_one_parent_and_preserve_fields() {
+        let mut pdf = fixture(SecondTitle::Distinct);
+        let mut payload = Vec::new();
+        number(&mut payload, 2);
+        for y in [80.0_f64, 140.0_f64] {
+            string(&mut payload, b"rubric-one");
+            number(&mut payload, 0);
+            for coord in [20.0_f64, y, 90.0_f64, y + 25.0_f64] {
+                payload.extend_from_slice(&coord.to_le_bytes());
+            }
+            number(&mut payload, 0);
+        }
+        let limits = Limits::default();
+        let appendix = add_rubric_fields(&DocumentRevisions::new(&pdf), &payload, &limits).unwrap();
+        pdf.extend_from_slice(&appendix);
+        let report = signature_fields(&pdf, &limits).unwrap();
+        assert_eq!(report.rubrics.len(), 1);
+        assert_eq!(report.rubrics.first().unwrap().widgets.len(), 2);
+        assert!(report.fields.iter().any(|field| field.name == "Second"));
+        assert_eq!(
+            add_rubric_fields(&DocumentRevisions::new(&pdf), &payload, &limits)
+                .unwrap_err()
+                .code,
+            FailureCode::FieldAmbiguous
+        );
     }
 
     fn request(title: &str, selection: FieldSelection, permission: u32, digest: Digest) -> Vec<u8> {

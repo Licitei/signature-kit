@@ -5,7 +5,9 @@ import type { PageView } from "./state.js";
 import type { Handle } from "@signature-kit/engine/rpc";
 import { Context, Effect, Layer, Option, Ref } from "effect";
 
-const createWorker = () =>
+const createSignerWorker = () =>
+  new Worker(new URL("../signing-worker.ts", import.meta.url), { type: "module" });
+const createToolsWorker = () =>
   new Worker(new URL("../compose-worker.ts", import.meta.url), { type: "module" });
 
 const renderScale = 1.5;
@@ -38,9 +40,10 @@ export class SignerEngine extends Context.Service<
     Effect.gen(function* () {
       const scope = yield* Effect.scope;
       const client = yield* Effect.cached(
-        Layer.buildWithScope(localClientLayer(createWorker), scope).pipe(
-          Effect.map((context) => Context.get(context, LocalClient)),
-        ),
+        Layer.buildWithScope(
+          localClientLayer({ createSignerWorker, createToolsWorker }),
+          scope,
+        ).pipe(Effect.map((context) => Context.get(context, LocalClient))),
       );
       const certificate = yield* Ref.make(Option.none<File>());
       const logo = yield* Ref.make(Option.none<Uint8Array>());

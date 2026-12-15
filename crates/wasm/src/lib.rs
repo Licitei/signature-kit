@@ -5,6 +5,9 @@ extern crate alloc;
 mod abi;
 
 #[cfg(feature = "pdf-abi")]
+mod slab;
+
+#[cfg(feature = "pdf-abi")]
 mod hash;
 
 #[cfg(any(feature = "pdf-abi", feature = "parsers"))]

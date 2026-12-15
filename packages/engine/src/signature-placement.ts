@@ -131,10 +131,10 @@ export const positionTextStamp = (
 
 export const preferredSignatureField = (
   report: PdfSignatureFields,
-  prefer: "existingVisible" | "existing" = "existingVisible",
+  prefer: "existingVisible" | "existing" | "never" = "existingVisible",
 ) =>
   report.fields.find(({ signed, widgets }) => {
-    if (signed) return false;
+    if (signed || prefer === "never") return false;
     if (prefer === "existing") return true;
     const [widget] = widgets;
     const rect = widget?.rect;
@@ -203,16 +203,22 @@ export const resolveSignaturePlacement = (
         return { kind: "create", ...resolved } satisfies PdfCorePrepareSignatureRequest["field"];
       }),
     ),
-    Match.when({ kind: "auto" }, (spec) =>
+    Match.whenOr({ kind: "auto" }, { kind: "lastPage" }, (spec) =>
       Effect.gen(function* () {
         const report = yield* source.fields;
-        const selected = preferredSignatureField(report, spec.prefer);
+        const selected =
+          spec.kind === "auto" ? preferredSignatureField(report, spec.prefer) : undefined;
         if (selected !== undefined)
           return {
             kind: "existing",
             name: selected.name,
           } satisfies PdfCorePrepareSignatureRequest["field"];
-        const { size, margin, position, avoidContent = true } = spec.fallback;
+        const {
+          size,
+          margin,
+          position,
+          avoidContent = true,
+        } = spec.kind === "auto" ? spec.fallback : spec;
         const { pages } = yield* source.inspection;
         const page = pages.length - 1;
         const layout = avoidContent
@@ -241,7 +247,10 @@ export const resolveSignaturePlacement = (
           return yield* new LocalError({ code: "placementRectOutsidePage" });
         return {
           kind: "create",
-          name: nextFieldName(report, spec.namePrefix),
+          name:
+            spec.kind === "lastPage"
+              ? (spec.name ?? nextFieldName(report))
+              : nextFieldName(report, spec.namePrefix),
           ...suggestion.value.placement,
         } satisfies PdfCorePrepareSignatureRequest["field"];
       }),

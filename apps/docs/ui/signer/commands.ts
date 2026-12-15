@@ -3,6 +3,7 @@ import { HtmlFiles } from "effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
 import {
   A1SessionBinding,
+  isDedicatedBuffer,
   LocalError,
   PreparationId,
   RevisionRef,
@@ -87,11 +88,10 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
       const engine = yield* SignerEngine;
       const open = (file: File, render: boolean, group: string, holder: AutoPlaceSigner) =>
         Effect.gen(function* () {
-          const bytes = yield* HtmlFiles.readAsBytes(file);
           const opened = yield* engine.use(
             Effect.gen(function* () {
               const client = yield* LocalClient;
-              const revision = yield* client.openDocument(bytes);
+              const revision = yield* client.openDocument(file);
               const first = yield* client.pdfPlacementContext(revision, [0]);
               const last = Math.max(first.pages.length - 1, 0);
               const context =
@@ -289,7 +289,10 @@ export class OpenCertificate extends Command.Service<OpenCertificate>()("signer/
           const opened = yield* engine.use(
             Effect.gen(function* () {
               const client = yield* LocalClient;
-              return yield* client.openA1({ pfx: Redacted.make(new Uint8Array(bytes)), password });
+              return yield* client.openA1({
+                pfx: Redacted.make(isDedicatedBuffer(bytes) ? bytes : new Uint8Array(bytes)),
+                password,
+              });
             }),
           );
           captureDocsEvent("pdf_signer_certificate_profile_loaded");

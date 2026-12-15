@@ -18,7 +18,17 @@ import type {
   RevisionRef,
   PdfComposeDocumentInput,
 } from "@signature-kit/engine/rpc";
-import { Cause, Effect, Exit, Layer, ManagedRuntime, Redacted, Scope, Stream } from "effect";
+import {
+  Cause,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+  Scope,
+  Stream,
+} from "effect";
 import { pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
 import personUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?inline";
 import companyUrl from "../../../tooling/testing/fixtures/cosign/ecnpj.p12?inline";
@@ -83,7 +93,9 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
   );
   const person = new File([await fixtureBytes(personUrl)], "confidential.p12");
   const pfx = new Uint8Array(await person.arrayBuffer());
-  await expect(runtime.runPromise(client.openA1(credentials(pfx, "wrong")))).rejects.toMatchObject({
+  await expect(
+    runtime.runPromise(client.openA1(credentials(pfx.slice(), "wrong"))),
+  ).rejects.toMatchObject({
     code: "wrongPassword",
   });
   const first = await runtime.runPromise(
@@ -217,7 +229,7 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
   }
 }, 30000);
 
-it("loads parsers only on demand, shares their instance and preserves input buffers", async ({
+it("loads parsers only on demand, shares their instance and transfers dedicated buffers", async ({
   onTestFinished,
 }) => {
   await commands.trackLocalRuntimeRequests("start");
@@ -258,8 +270,9 @@ it("loads parsers only on demand, shares their instance and preserves input buff
       }),
     ),
   ]);
-  expect((await runtime.runPromise(client.parseCsv(csv))).rows).toEqual([["private"]]);
+  expect((await runtime.runPromise(client.parseCsv(csv.slice()))).rows).toEqual([["private"]]);
   expect((await runtime.runPromise(client.parseXlsx(workbook))).sheets[0]?.name).toBe("Sheet");
+  expect(workbook.byteLength).toBe(0);
   expect((await runtime.runPromise(client.extractText(csv, { format: "csv" }))).text).toContain(
     "private",
   );
@@ -273,19 +286,23 @@ it("loads parsers only on demand, shares their instance and preserves input buff
   const xml = new TextEncoder().encode(
     "<w:document><w:body><w:p><w:r><w:t>Test</w:t></w:r></w:p></w:body></w:document>",
   );
-  expect((await runtime.runPromise(client.scanXml(xml))).events.length).toBeGreaterThan(0);
+  expect((await runtime.runPromise(client.scanXml(xml.slice()))).events.length).toBeGreaterThan(0);
   const relationships = new TextEncoder().encode(
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
   );
   const zip = await runtime.runPromise(
     client.zipCreate([
-      { name: "word/document.xml", parts: [xml] },
+      { name: "word/document.xml", parts: [xml.slice()] },
       { name: "_rels/.rels", parts: [relationships] },
     ]),
   );
-  expect((await runtime.runPromise(client.zipList(zip)))[0]?.name).toBe("word/document.xml");
-  expect(await runtime.runPromise(client.zipReadEntry(zip, "word/document.xml"))).toEqual(xml);
-  expect((await runtime.runPromise(client.zipExtract(zip)))[0]?.bytes).toEqual(xml);
+  expect((await runtime.runPromise(client.zipList(zip.slice())))[0]?.name).toBe(
+    "word/document.xml",
+  );
+  expect(await runtime.runPromise(client.zipReadEntry(zip.slice(), "word/document.xml"))).toEqual(
+    xml,
+  );
+  expect((await runtime.runPromise(client.zipExtract(zip.slice())))[0]?.bytes).toEqual(xml);
   expect((await runtime.runPromise(client.parseDocx(zip))).blocks).toHaveLength(1);
   expect(await parserLoads()).toHaveLength(1);
   expect(events).toHaveLength(2);
@@ -591,8 +608,9 @@ it("uses a single worker A1 session for multiple signatures and honors disabled 
     ),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
-  const input = { ...credentials(await fixtureBytes(personUrl)), validateValidity: true };
-  const details = await runtime.runPromise(client.readA1(input));
+  const bytes = await fixtureBytes(personUrl);
+  const input = () => ({ ...credentials(bytes.slice()), validateValidity: true });
+  const details = await runtime.runPromise(client.readA1(input()));
   expect(details.cpf).toBeTruthy();
   expect(details).not.toHaveProperty("brazilian");
   const pdf = await runtime.runPromise(
@@ -606,7 +624,7 @@ it("uses a single worker A1 session for multiple signatures and honors disabled 
   );
   const companyInput = credentials(await fixtureBytes(companyUrl));
   const results = await runtime.runPromise(
-    client.withA1(input, (signer) =>
+    client.withA1(input(), (signer) =>
       Effect.gen(function* () {
         expect(signer.profile.subjectName).toBe(details.subjectName);
         const company = yield* client.readA1(companyInput);
@@ -646,10 +664,10 @@ it("uses a single worker A1 session for multiple signatures and honors disabled 
   }
   await expect(
     runtime.runPromise(
-      client.withA1(input, (signer) => signer.signPdf({ pdf, signatoryId: "absent" })),
+      client.withA1(input(), (signer) => signer.signPdf({ pdf, signatoryId: "absent" })),
     ),
   ).rejects.toMatchObject({ code: "fieldNotFound" });
-  const escaped = await runtime.runPromise(client.withA1(input, Effect.succeed));
+  const escaped = await runtime.runPromise(client.withA1(input(), Effect.succeed));
   await expect(runtime.runPromise(escaped.details())).rejects.toMatchObject({
     code: "staleGeneration",
   });
@@ -884,4 +902,138 @@ it("centers the selected result on search and both navigation directions and cle
   expect(await viewer.search("  \t ")).toEqual([]);
   expect(viewer.getState()).toMatchObject({ activeMatchIndex: -1, matches: [], query: "" });
   expect(container.querySelector("mark")).toBeNull();
+}, 15000);
+
+it("streams Blob search results and renders a thumbnail through the tools worker", async ({
+  onTestFinished,
+}) => {
+  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const bytes = await runtime.runPromise(
+    composeBytes(client, Document(Page([Text("First")]), Page([Text("Last LAST")]))),
+  );
+  const { handle } = await runtime.runPromise(client.openDocument(new Blob([bytes])));
+  expect((await runtime.runPromise(client.inspectPdf(handle))).pageCount).toBe(2);
+  expect(
+    (await runtime.runPromise(client.readPage({ handle, pageIndex: 1 }))).runs
+      .map((run) => run.text)
+      .join(""),
+  ).toContain("Last");
+  const results = client.findText({ handle, query: "last", caseInsensitive: true });
+  expect(await runtime.runPromise(Stream.runCollect(results))).toEqual([
+    { pageIndex: 0, pageCount: 2, matches: [] },
+    { pageIndex: 1, pageCount: 2, matches: ["Last", "LAST"] },
+  ]);
+  expect(await runtime.runPromise(Stream.runCollect(results.pipe(Stream.take(1))))).toHaveLength(1);
+  const { bitmap } = await runtime.runPromise(
+    client.thumbnail({ handle, pageIndex: 0, scale: 0.2 }),
+  );
+  onTestFinished(() => bitmap.close());
+  expect(bitmap.width).toBeGreaterThan(0);
+  await runtime.runPromise(client.releaseDocument(handle));
+  await expect(runtime.runPromise(Stream.runDrain(results))).rejects.toMatchObject({
+    code: "unknownHandle",
+  });
+});
+
+it("keeps the signer session through a tools timeout and signs a configured batch", async () => {
+  const failed = createWorker();
+  let starts = 0;
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(
+      {
+        createSignerWorker: () =>
+          new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" }),
+        createToolsWorker: () => (starts++ === 0 ? failed : createWorker()),
+      },
+      { timeouts: { interactive: Duration.seconds(1) } },
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const session = await runtime.runPromise(
+    client.openA1(credentials(await fixtureBytes(personUrl))),
+  );
+  const old = await runtime.runPromise(client.openDocument(await fixtureBytes(contractUrl)));
+  failed.terminate();
+  await expect(runtime.runPromise(client.inspectPdf(old.handle))).rejects.toMatchObject({
+    code: "workerTimeout",
+    detail: "interactive",
+  });
+  expect((await runtime.runPromise(client.a1Details(session))).cpf).toBeTruthy();
+  const source = await runtime.runPromise(
+    client.composeDocument(
+      Document(
+        Page([Rubric("rubric-one", { width: 46 })]),
+        Page([SignatureField("signature-one", { width: 208, height: 74 })]),
+      ),
+    ),
+  );
+  expect(starts).toBe(2);
+  const batch = await runtime.runPromise(
+    client.prepareBatch({
+      session,
+      documents: [{ itemId: "one", revision: source }],
+      template: {
+        field: { kind: "existing", name: "signature-one" },
+        policy: "cades",
+        stampConfig: "classic",
+        rubricConfig: "compact",
+      },
+    }),
+  );
+  const prepared = batch.items[0]?.preparation ?? expect.fail(JSON.stringify(batch.items));
+  await runtime.runPromise(
+    client.confirmBatch(batch.batchId, [{ itemId: "one", preparationId: prepared.preparationId }]),
+  );
+  await runtime.runPromise(Stream.runDrain(client.batchEvents(batch.batchId)));
+  const completed = await runtime.runPromise(client.batchSnapshot(batch.batchId));
+  const signed =
+    completed.items[0]?.receipt?.signedRevision ?? expect.fail(JSON.stringify(completed.items));
+  expect((await runtime.runPromise(client.pdfSignatureFields(signed))).rubrics[0]?.stamped).toBe(
+    true,
+  );
+  expect((await runtime.runPromise(client.verifyPdf(signed))).signatures[0]?.integrity).toBe(
+    "valid",
+  );
+  await runtime.runPromise(client.releaseBatch(batch.batchId));
+  await runtime.runPromise(client.releaseDocument(source.handle));
+}, 30000);
+
+it("replaces a crashed idle worker before the next request", async () => {
+  const first = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
+  first.addEventListener("error", (error) => error.preventDefault());
+  let starts = 0;
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(() => (starts++ === 0 ? first : createWorker())),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const id = client.instanceId;
+  first.postMessage("crash");
+  await expect.poll(() => client.instanceId, { timeout: 8000 }).not.toBe(id);
+  expect(starts).toBe(2);
+  const pdf = await runtime.runPromise(client.openDocument(await fixtureBytes(contractUrl)));
+  expect((await runtime.runPromise(client.inspectPdf(pdf.handle))).pageCount).toBeGreaterThan(0);
+  await runtime.runPromise(client.releaseDocument(pdf.handle));
+}, 15000);
+
+it("replaces a non-responsive tools worker after interruption within the grace period", async ({
+  onTestFinished,
+}) => {
+  const first = createWorker();
+  let starts = 0;
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(() => (starts++ === 0 ? first : createWorker())),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const id = client.instanceId;
+  first.terminate();
+  const controller = new AbortController();
+  const bytes = Uint8Array.of(1);
+  const pending = runtime.runPromiseExit(client.openDocument(bytes), { signal: controller.signal });
+  onTestFinished(() => controller.abort());
+  await expect.poll(() => bytes.byteLength).toBe(0);
+  controller.abort();
+  expect(Exit.hasInterrupts(await pending)).toBe(true);
+  await expect.poll(() => client.instanceId, { timeout: 8000 }).not.toBe(id);
+  expect(starts).toBe(2);
 }, 15000);

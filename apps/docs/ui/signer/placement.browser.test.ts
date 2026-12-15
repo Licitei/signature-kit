@@ -103,7 +103,7 @@ const signedField = (bytes: Uint8Array) =>
   withClient(
     Effect.gen(function* () {
       const client = yield* LocalClient;
-      const revision = yield* client.openDocument(bytes);
+      const revision = yield* client.openDocument(bytes, { transfer: false });
       const verification = yield* client.verifyPdf(revision);
       const context = yield* client.pdfPlacementContext(revision);
       return { verification, fields: context.fields };

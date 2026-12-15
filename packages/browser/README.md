@@ -53,11 +53,26 @@ const runtime = localClientLayer(() => new LocalWorker());
 const result = readBack(new Uint8Array([1, 2, 3])).pipe(Effect.provide(runtime));
 ```
 
-The client checks the protocol version when the layer starts. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Calls default to a 30-second deadline, configurable with an Effect `Duration`.
+The client checks the protocol version when the layer starts. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Control calls have five seconds, interactive work ten seconds, signing sixty seconds and heavy jobs two minutes. Streams allow two minutes between responses. Set `timeouts` with Effect durations for `control`, `interactive`, `sign`, `heavy` or `stream`. The optional `requestTimeout` sets the default for classes without an override. A deadline fails with `workerTimeout`.
+
+To keep signing available during rendering, give the client two factories.
+
+```ts
+import SignerWorker from "@signature-kit/browser/signing-worker?worker";
+import ToolsWorker from "@signature-kit/browser/worker?worker";
+import { localClientLayer } from "@signature-kit/browser/client";
+
+const runtime = localClientLayer({
+  createSignerWorker: () => new SignerWorker(),
+  createToolsWorker: () => new ToolsWorker(),
+});
+```
+
+Each factory must create a fresh worker. After a crash, reopen the affected worker's documents or A1 session. The client never replays signing requests. Setting `idleTimeoutMs` enables reclamation of idle tools workers and their resident handles. In single-worker mode that also closes the A1 session.
 
 `prewarm()` explicitly warms the PDF core and the signing path before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Browsers without the idle callback pair use a one-millisecond timer. Idle prewarm is never enabled by default.
 
-The client preserves caller buffers. The worker transport transfers the client-owned snapshots and independent export buffers. Direct calls through `LocalRpcs` transfer ownership of their byte-array backing buffers.
+`openDocument`, A1 operations and parser calls transfer dedicated byte buffers to the worker. Use `openDocument(bytes, { transfer: false })` or pass a fresh slice to retain the original. Subarray views that share a larger allocation are copied. Pass a `File` or `Blob` directly to `openDocument` or `openViewer` for range reads. Export, signing and recovery may require reading the entire file. The `findText` stream emits the original matched strings for each page.
 
 Pass PFX bytes and passwords to `openA1` as `Redacted` values. A successful open returns public certificate metadata. Use `closeA1(generation)` to close only the matching session. An unconditional close invalidates the current generation. Private signing keys stay inside the engine as non-extractable WebCrypto keys. The holder classification reads ICP-Brasil OIDs from X.509 Subject Alternative Name otherNames.
 
@@ -185,9 +200,7 @@ Use `releasePdf(preparationId)` to discard the preparation or its retained recei
 source, preview, and signed document handles independently with `releaseDocument`. An open PDF
 can be inspected with `pdfSignatureFields` and verified with `verifyPdf`. Trust evaluation
 requires explicit DER roots and accepts an optional evaluation date. `validatePdf` returns a
-`ValidationReport` checked against the ICP-Brasil trust store; online revocation checks need
-`validationNetwork: true` in the `localWorker` options and a nonempty list of trusted hosts
-in `validatePdf` (for example, `{ mode: "online", network: { hosts: ["ocsp.example.org"] } }`).
+`ValidationReport` checked against the ICP-Brasil trust store; the bundled worker runs validation offline.
 
 Open both the sent and returned PDFs and call `comparePdf(sent, returned, { trust, at })`.
 The report identifies the preserved revision, new signatures, their coverage and trust, and
@@ -245,6 +258,7 @@ const runtime = localClientLayer(() => new SigningWorker());
 Use `prepareBatch` with a session binding, document revisions and a shared signing
 template. The template can select an existing field by name, create a field at a
 fixed placement, or resolve a named anchor from each document's `anchors` map.
+The template accepts the same `appearance` and `rubric` options as `preparePdf`, or `stampConfig` and `rubricConfig` presets. Use `rubric: "required"` to reject a missing matching rubric with `fieldNotFound`. Use `field: { kind: "lastPage", size: { width: 208, height: 74 } }` or `prefer: "never"` with automatic placement to create a new field.
 The review snapshot includes the prepared preview revision for each ready item
 and a typed reason for each item that needs attention.
 
@@ -264,5 +278,3 @@ own lifetimes.
 Batches live in the runtime worker's memory and sign with the session's
 non-extractable `CryptoKey`, so the PFX is parsed once. Reloading the page or
 closing the worker discards the batch; prepare it again from the source documents.
-A custom entry tunes concurrency, queue capacity, byte budget and event capacity
-with the Schema-checked `batchConfig` option of `localWorker`.

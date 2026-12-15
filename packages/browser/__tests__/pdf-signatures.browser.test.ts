@@ -40,7 +40,7 @@ it("verifies warm-session signing through the Chromium worker", async () => {
     });
 
     for (const { bytes } of documents) {
-      const source = yield* client.openDocument(bytes);
+      const source = yield* client.openDocument(bytes, { transfer: false });
       const preparation = yield* client.preparePdf(source, signingOptions(session));
       const receipt = yield* client.confirmPdf(preparation.preparationId);
       const signed = yield* client.exportDocument(receipt.signedRevision.handle);

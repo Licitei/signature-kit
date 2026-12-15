@@ -76,6 +76,9 @@ export type PdfCoreSigningSession = {
   readonly prepareDocumentTimestamp: Effect.Effect<PdfCorePreparedUpdate, PdfCoreError>;
   readonly addDocumentTimestamp: (token: Uint8Array) => Effect.Effect<Uint8Array, PdfCoreError>;
   readonly fields: Effect.Effect<PdfCoreSignatureFields, PdfCoreError>;
+  readonly addRubricFields: (
+    fields: PdfCoreNewSignatureFields,
+  ) => Effect.Effect<Uint8Array, PdfCoreError>;
   readonly addFields: (
     fields: PdfCoreNewSignatureFields,
   ) => Effect.Effect<Uint8Array, PdfCoreError>;
@@ -158,7 +161,7 @@ const FIND_OCCURRENCE_SHIFT = 8;
 
 const FIND_TEXT_MAGIC = 0x5446_4450;
 
-const FIND_TEXT_VERSION = 2;
+const FIND_TEXT_VERSION = 3;
 
 const FIND_TEXT_PAGE_RECORD_BYTES = 88;
 
@@ -249,6 +252,16 @@ export type Entry = (
   pagesPointer: number,
   pagesLength: number,
 ) => number;
+
+export type BlockReader = <A>(
+  operation: PdfCoreOperation,
+  entry: Entry,
+  flags: number,
+  pageIndexes: ReadonlyArray<number>,
+  decode: (block: ResultBlock) => Effect.Effect<A, PdfCoreError>,
+  scale?: number,
+  runLazy?: (handle: number) => number,
+) => Effect.Effect<A, PdfCoreError>;
 
 export const makeSigningBindings = <Exports extends PdfSigningExports>(
   module: WebAssembly.Module,
@@ -779,8 +792,8 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
         );
       });
 
-    const inspect = Effect.fn(PdfCoreOperationValue.inspect)(function* (
-      pdf: Uint8Array,
+    const runInspect = Effect.fn(PdfCoreOperationValue.inspect)(function* (
+      read: BlockReader,
       rawOptions: PdfCoreInspectOptions,
     ) {
       const options = yield* Schema.decodeUnknownEffect(PdfCoreInspectOptionsSchema)(
@@ -803,10 +816,9 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
         (options.runs === true ? FLAG_RUNS : 0) |
         (options.graphics === true ? FLAG_GRAPHICS : 0) |
         (options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES);
-      const inspection = yield* readBlock(
+      const inspection = yield* read(
         PdfCoreOperationValue.inspect,
         core.pdf_core_inspect,
-        pdf,
         flags,
         pageIndexes,
         decodeBlock,
@@ -864,8 +876,11 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
           const quads = Array.from({ length: quadCount }, (_, quadIndex) =>
             box(cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadIndex * 32),
           );
-          matches.push({ pageIndex, quads });
-          cursor = align8(cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadCount * 32);
+          const length = view.getUint32(cursor + 8, true);
+          const at = cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadCount * 32;
+          const text = utf8.decode(new Uint8Array(block.memory, block.pointer + at, length));
+          matches.push({ pageIndex, quads, text });
+          cursor = align8(at + length);
         }
         return yield* Schema.decodeUnknownEffect(PdfCoreFindTextSchema)({
           pageCount,
@@ -883,8 +898,15 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       });
 
     const runFindText = Effect.fn(PdfCoreOperationValue.findText)(function* (
-      pdf: SigningInput,
+      read: BlockReader,
       rawOptions: PdfCoreFindTextOptions,
+      sparse?: (
+        handle: number,
+        flags: number,
+        pointer: number,
+        length: number,
+        index: number,
+      ) => number,
     ) {
       const operation = PdfCoreOperationValue.findText;
       const options = yield* Schema.decodeUnknownEffect(PdfCoreFindTextOptionsSchema)(
@@ -900,15 +922,8 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       }
       return yield* Effect.scoped(
         Effect.gen(function* () {
-          const input = yield* pdf(operation);
-          const queryBytes = utf8Encoder.encode(options.query);
-          const query = yield* copyIn(operation, queryBytes);
+          const query = yield* copyIn(operation, utf8Encoder.encode(options.query));
           const pageIndexes = options.pageIndexes ?? [];
-          const pages = yield* allocate(
-            operation,
-            pageIndexes.length * Uint32Array.BYTES_PER_ELEMENT,
-          );
-          new Uint32Array(core.memory.buffer, pages.pointer, pageIndexes.length).set(pageIndexes);
           const occurrence = options.occurrence ?? { kind: "first" };
           const occurrenceMode = Match.value(occurrence).pipe(
             Match.when({ kind: "first" }, () => 0),
@@ -923,19 +938,18 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
             (options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES) |
             (occurrenceMode << FIND_OCCURRENCE_SHIFT);
           const index = occurrence.kind === "index" ? occurrence.index - 1 : 0;
-          const block = yield* resultBlock(operation, () =>
-            entry(
-              input.pointer,
-              input.length,
-              flags,
-              pages.pointer,
-              pageIndexes.length,
-              query.pointer,
-              queryBytes.byteLength,
-              index,
-            ),
+          return yield* read(
+            operation,
+            (ptr, len, _flags, pages, count) =>
+              entry(ptr, len, flags, pages, count, query.pointer, query.length, index),
+            flags & FLAG_PAGE_INDEXES,
+            pageIndexes,
+            decodeFindTextBlock,
+            undefined,
+            sparse === undefined
+              ? undefined
+              : (handle) => sparse(handle, flags, query.pointer, query.length, index),
           );
-          return yield* decodeResult(block, decodeFindTextBlock);
         }),
       );
     });
@@ -1212,15 +1226,18 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
         ),
       );
 
-    const addSignatureFields = Effect.fn(PdfCoreOperationValue.addSignatureFields)(function* (
+    const addFields = Effect.fn(function* (
       pdf: SigningInput,
       input: PdfCoreNewSignatureFields,
+      operation: "pdfCore.addSignatureFields" | "pdfCore.addRubricFields",
     ) {
-      const operation = PdfCoreOperationValue.addSignatureFields;
       const fields = yield* Schema.decodeUnknownEffect(PdfCoreNewSignatureFieldsSchema)(input).pipe(
         Effect.mapError(invalidOptions(operation)),
       );
-      const entry = core.pdf_core_add_signature_fields;
+      const entry =
+        operation === PdfCoreOperationValue.addSignatureFields
+          ? core.pdf_core_add_signature_fields
+          : core.pdf_core_add_rubric_fields;
       return yield* signingCall(
         pdf,
         operation,
@@ -1362,17 +1379,6 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       );
     });
 
-    const cacheSigningRevision = ({ pointer, length }: Allocation) => {
-      const open = core.pdf_core_cache_signing_revision;
-      const close = core.pdf_core_uncache_signing_revision;
-      return open === undefined || close === undefined
-        ? Effect.void
-        : Effect.acquireRelease(
-            Effect.sync(() => open(pointer, length)),
-            () => Effect.sync(() => close(pointer, length)),
-          );
-    };
-
     const openSigningDocument = Effect.fn(PdfCoreOperationValue.openSigningDocument)(function* (
       parts: ReadonlyArray<Uint8Array>,
       spareBytes = 0,
@@ -1381,7 +1387,17 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       const length = parts.reduce((sum, part) => sum + part.byteLength, 0);
       const spare = Number.isSafeInteger(spareBytes) && spareBytes > 0 ? spareBytes : 0;
       const allocation = yield* exclusive.withPermit(
-        allocate(operation, length + spare).pipe(
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            length + spare > maxUint32 ? 0 : core.pdf_core_signing_open(length, spare) >>> 0,
+          ),
+          (handle) => Effect.sync(() => core.pdf_core_signing_close(handle)),
+        ).pipe(
+          Effect.filterOrFail(
+            (handle) => handle !== 0,
+            () => new PdfCoreError({ code: PdfCoreErrorCodeValue.limitExceeded, operation }),
+          ),
+          Effect.map((handle) => ({ handle, pointer: core.pdf_core_signing_buffer(handle) >>> 0 })),
           Effect.tap((allocated) =>
             Effect.sync(() => {
               let offset = allocated.pointer;
@@ -1404,7 +1420,7 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
         ),
       );
       const input = { pointer: allocation.pointer, length };
-      yield* cacheSigningRevision(input);
+
       const lock = yield* Semaphore.make(1);
       const closed = yield* Ref.make(false);
       yield* Effect.addFinalizer(() => lock.withPermit(Ref.set(closed, true)));
@@ -1421,7 +1437,22 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
           ),
         );
 
-      const resident: SigningInput = () => Effect.succeed(input);
+      const residentRead: BlockReader = (operation, entry, flags, indexes, decode) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const pages = yield* allocate(
+              operation,
+              indexes.length * Uint32Array.BYTES_PER_ELEMENT,
+            );
+            new Uint32Array(core.memory.buffer, pages.pointer, indexes.length).set(indexes);
+            const block = yield* resultBlock(operation, () =>
+              entry(input.pointer, length, flags, pages.pointer, indexes.length),
+            );
+            return yield* decodeResult(block, decode);
+          }),
+        );
+      const resident: SigningInput = () =>
+        Effect.succeed({ pointer: 0, length: allocation.handle });
       const digestUpdate = (hash: A1Hash, before: Uint8Array, after: Uint8Array) =>
         live(
           Effect.gen(function* () {
@@ -1470,19 +1501,22 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
                     appendix.byteLength,
                   ).set(appendix),
                 );
-                const updated = {
-                  pointer: input.pointer,
-                  length: input.length + appendix.byteLength,
-                };
-                const extended: SigningInput = () => Effect.succeed(updated);
-                const check = use({
-                  signatures: (analysis) => signatures(extended, analysis),
-                  changes: (from) => revisionChanges(extended, from),
-                });
-                const result = yield* appendix.byteLength === 0
-                  ? check
-                  : Effect.scoped(cacheSigningRevision(updated).pipe(Effect.andThen(check)));
-                return Option.some(result);
+                return yield* Effect.acquireUseRelease(
+                  Effect.sync(
+                    () =>
+                      core.pdf_core_signing_extend(allocation.handle, appendix.byteLength) >>> 0,
+                  ),
+                  (handle) => {
+                    if (handle === 0) return Effect.succeedNone;
+                    const extended: SigningInput = () =>
+                      Effect.succeed({ pointer: 0, length: handle });
+                    return use({
+                      signatures: (analysis) => signatures(extended, analysis),
+                      changes: (from) => revisionChanges(extended, from),
+                    }).pipe(Effect.asSome);
+                  },
+                  (handle) => Effect.sync(() => core.pdf_core_signing_close(handle)),
+                );
               });
             }),
           ),
@@ -1490,8 +1524,11 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       };
       return {
         fields: live(signatureFields(resident)),
-        addFields: (fields) => live(addSignatureFields(resident, fields)),
-        findText: (options) => live(runFindText(resident, options)),
+        addFields: (fields) =>
+          live(addFields(resident, fields, PdfCoreOperationValue.addSignatureFields)),
+        addRubricFields: (fields) =>
+          live(addFields(resident, fields, PdfCoreOperationValue.addRubricFields)),
+        findText: (options) => live(runFindText(residentRead, options)),
         prepare: (request, reserve) => live(prepareSignatureUpdate(resident, request, reserve)),
         digestUpdate,
         signatures: (analysis) => live(signatures(resident, analysis)),
@@ -1593,7 +1630,12 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
 
     const service: SigningPdfCoreService = {
       wasmMemoryBytes: () => Effect.sync(() => core.memory.buffer.byteLength),
-      inspect,
+      inspect: (pdf, options) =>
+        runInspect(
+          (operation, entry, flags, indexes, decode) =>
+            readBlock(operation, entry, pdf, flags, indexes, decode),
+          options,
+        ),
       signatures: (pdf, analysis) => signatures(signingInput(pdf), analysis),
       signatureFields: (pdf) => signatureFields(signingInput(pdf)),
       prepareSignature,
@@ -1605,6 +1647,8 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
     };
     return {
       service,
+      runInspect,
+      runFindText,
       collectCopySizes,
       core,
       requireExport,

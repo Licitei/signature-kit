@@ -1,5 +1,15 @@
 import { LocalError, pdfToViewer } from "@signature-kit/engine/rpc";
-import { Effect, Option, Schema, type ManagedRuntime } from "effect";
+import {
+  Effect,
+  Exit,
+  Fiber,
+  FiberHandle,
+  Option,
+  Scope,
+  Schema,
+  Stream,
+  type ManagedRuntime,
+} from "effect";
 import type {
   RevisionRef,
   ValidationReport,
@@ -457,7 +467,7 @@ export const mountPage = async (
       workerBitmapLimits,
     );
     const viewport = await runtime.runPromise(
-      paintPage(canvas, { handle, pageIndex, scale, rotation }),
+      paintPage(canvas, { handle, pageIndex, scale, rotation, priority: "thumbnail" }),
       { signal: controller.signal },
     );
     controller.signal.throwIfAborted();
@@ -551,7 +561,14 @@ export const createViewerController = ({
   let page: MountedPage | undefined;
   type View = Pick<ViewerState, "pageIndex" | "zoom" | "rotation">;
   let painting: { controller: AbortController; target: View } | undefined;
-  let searching: AbortController | undefined;
+  const searchScope = Scope.makeUnsafe();
+  let searches: Promise<FiberHandle.FiberHandle<void, LocalError>> | undefined;
+  let searchGeneration = 0;
+  const cancelSearch = () => {
+    searchGeneration++;
+    if (searches !== undefined)
+      void searches.then((handle) => runtime.runPromise(FiberHandle.clear(handle)));
+  };
   let validating: AbortController | undefined;
   let searchOptions: SearchOptions = {};
   const update = (change: Partial<ViewerState>) => {
@@ -658,7 +675,7 @@ export const createViewerController = ({
     });
   };
   const clearSearch = () => {
-    searching?.abort();
+    cancelSearch();
     if (state.closed) return;
     update({ query: "", matches: [], activeMatchIndex: -1 });
     highlight();
@@ -671,36 +688,40 @@ export const createViewerController = ({
     clearSearch();
     const query = input.trim();
     if (query.length === 0) return [];
-    const controller = new AbortController();
-    searching = controller;
-    const { signal } = controller;
-    const scan = async () => {
-      const count =
-        state.pageCount > 0
-          ? state.pageCount
-          : (
-              await runtime.runPromise(
-                LocalClient.use((client) => client.inspectPdf(revision.handle)),
-                { signal },
-              )
-            ).pageCount;
-      const matches: ViewerMatch[] = [];
-      for (let pageIndex = 0; pageIndex < count; pageIndex++) {
-        signal.throwIfAborted();
-        const read = await runtime.runPromise(
-          LocalClient.use((client) => client.readPage({ handle: revision.handle, pageIndex })),
-          { signal },
-        );
-        for (const { index, text } of findPageMatches(read, { zoom: 1 }, query, options))
-          matches.push({ pageIndex, index, text });
-      }
-      signal.throwIfAborted();
-      searchOptions = options;
-      update({ query, matches, pageCount: count });
-      await select(options.activeIndex ?? 0);
-      return matches;
-    };
-    return scan().catch((error: unknown) => (signal.aborted ? [] : Promise.reject(error)));
+    const generation = searchGeneration;
+    const handle = await (searches ??= runtime.runPromise(
+      FiberHandle.make<void, LocalError>().pipe(Scope.provide(searchScope)),
+    ));
+    if (generation !== searchGeneration) return [];
+    const matches: ViewerMatch[] = [];
+    let pageCount = state.pageCount;
+    const scan = LocalClient.use((client) =>
+      client
+        .findText({
+          handle: revision.handle,
+          query,
+          caseInsensitive: options.caseInsensitive ?? true,
+          accentInsensitive: options.accentInsensitive ?? true,
+        })
+        .pipe(
+          Stream.runForEach((page) =>
+            Effect.sync(() => {
+              pageCount = page.pageCount;
+              for (const [index, text] of page.matches.entries())
+                matches.push({ pageIndex: page.pageIndex, index, text });
+            }),
+          ),
+        ),
+    );
+    const result = await runtime.runPromise(
+      FiberHandle.run(handle, scan).pipe(Effect.flatMap(Fiber.await)),
+    );
+    if (generation !== searchGeneration) return [];
+    if (Exit.isFailure(result)) return runtime.runPromise(Effect.failCause(result.cause));
+    searchOptions = options;
+    update({ query, matches, pageCount });
+    await select(options.activeIndex ?? 0);
+    return matches;
   };
   const validate = async (options: ValidationOptions = { mode: "offline" }) => {
     if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
@@ -727,14 +748,17 @@ export const createViewerController = ({
   const release = async (closed: boolean) => {
     if (state.closed) return;
     painting?.controller.abort();
-    searching?.abort();
+    cancelSearch();
     validating?.abort();
     painting = undefined;
     const closing = page?.close();
     page = undefined;
     update({ mounted: false, rendering: false, diagnostics: null, closed });
     await closing;
-    if (closed) listeners.clear();
+    if (closed) {
+      listeners.clear();
+      if (searches !== undefined) await runtime.runPromise(Scope.close(searchScope, Exit.void));
+    }
   };
   const close = () => release(true);
   return {
@@ -776,13 +800,14 @@ export const paintThumbnail = Effect.fn(function* (
     pageIndex = 0,
     scale = 1,
     rotation,
-  }: { readonly source: Uint8Array } & Omit<PageRenderOptions, "signal">,
+  }: { readonly source: Uint8Array | Blob } & Omit<PageRenderOptions, "signal">,
 ) {
   const client = yield* LocalClient;
-  const { handle } = yield* Effect.acquireRelease(client.openDocument(source), ({ handle }) =>
-    client.releaseDocument(handle).pipe(Effect.orDie),
+  const { handle } = yield* Effect.acquireRelease(
+    client.openDocument(source, { transfer: false }),
+    ({ handle }) => client.releaseDocument(handle).pipe(Effect.orDie),
   );
-  return yield* paintPage(canvas, { handle, pageIndex, scale, rotation });
+  return yield* paintPage(canvas, { handle, pageIndex, scale, rotation, priority: "thumbnail" });
 }, Effect.scoped);
 
 export const openViewer = async ({
@@ -792,13 +817,13 @@ export const openViewer = async ({
   onStateChange,
   ...options
 }: Omit<Parameters<typeof createViewerController>[0], "revision"> & {
-  readonly source: Uint8Array;
+  readonly source: Uint8Array | Blob;
   readonly signal?: AbortSignal;
   readonly onStateChange?: (state: ViewerState) => void;
 }) => {
   signal?.throwIfAborted();
   const revision = await runtime.runPromise(
-    LocalClient.use((client) => client.openDocument(source)),
+    LocalClient.use((client) => client.openDocument(source, { transfer: false })),
   );
   const viewer = createViewerController({ ...options, runtime, revision });
   let closing: Promise<void> | undefined;
