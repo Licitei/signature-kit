@@ -38,7 +38,6 @@ import {
   PdfCoreSignatureReportSchema,
   ZipErrorCodeSchema,
 } from "./config.js";
-import { isWasmTrap } from "./instance.js";
 import { maxUint32 } from "./integers.js";
 import type { PdfCoreExports, PdfSigningExports } from "./abi.js";
 import type {
@@ -294,6 +293,7 @@ export type BlockReader = <A>(
 export type PooledPdfCoreInstance<S> = {
   readonly core: S;
   readonly trapped: MutableRef.MutableRef<boolean>;
+  readonly retired: MutableRef.MutableRef<boolean>;
 };
 
 export const pooledPdfCoreInstance = <S>(
@@ -301,7 +301,11 @@ export const pooledPdfCoreInstance = <S>(
 ): Effect.Effect<PooledPdfCoreInstance<S>, PdfCoreError> =>
   Effect.suspend(() => {
     const trapped = MutableRef.make(false);
-    return Effect.map(make(trapped), (core) => ({ core, trapped }));
+    return Effect.map(make(trapped), (core) => ({
+      core,
+      trapped,
+      retired: MutableRef.make(false),
+    }));
   });
 
 export const livePdfCoreInstance = <S>(
@@ -309,9 +313,15 @@ export const livePdfCoreInstance = <S>(
 ): Effect.Effect<S, PdfCoreError, Scope.Scope> =>
   Effect.gen(function* () {
     const scope = yield* Scope.fork(yield* Effect.scope);
-    const { core, trapped } = yield* RcRef.get(ref).pipe(Scope.provide(scope));
+    const { core, trapped, retired } = yield* RcRef.get(ref).pipe(Scope.provide(scope));
     if (!MutableRef.get(trapped)) return core;
-    yield* RcRef.invalidate(ref);
+    yield* Effect.uninterruptible(
+      Effect.suspend(() => {
+        if (MutableRef.get(retired)) return Effect.yieldNow;
+        MutableRef.set(retired, true);
+        return RcRef.invalidate(ref);
+      }),
+    );
     yield* Scope.close(scope, Exit.void);
     return yield* livePdfCoreInstance(ref);
   });
@@ -383,19 +393,32 @@ export const makeSigningBindings = <
             )
           : Effect.void,
       );
-    const markTrapped = (defect: unknown) =>
-      Effect.sync(() => {
-        if (isWasmTrap(defect)) MutableRef.set(trapped, true);
-      });
     const wasmCall = <A>(
       operation: PdfCoreOperation,
       call: () => A,
     ): Effect.Effect<A, PdfCoreError> =>
-      Effect.andThen(ensureLive(operation), Effect.sync(call)).pipe(Effect.tapDefect(markTrapped));
+      Effect.suspend(() => {
+        if (MutableRef.get(trapped)) {
+          return Effect.fail(
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.documentClosed,
+              operation,
+              reason: "The PDF core instance trapped and was discarded.",
+            }),
+          );
+        }
+        MutableRef.set(trapped, true);
+        const value = call();
+        MutableRef.set(trapped, false);
+        return Effect.succeed(value);
+      });
     const wasmRelease = (release: () => void): Effect.Effect<void> =>
-      Effect.suspend(() => (MutableRef.get(trapped) ? Effect.void : Effect.sync(release))).pipe(
-        Effect.tapDefect(markTrapped),
-      );
+      Effect.sync(() => {
+        if (MutableRef.get(trapped)) return;
+        MutableRef.set(trapped, true);
+        release();
+        MutableRef.set(trapped, false);
+      });
 
     const allocate = (
       operation: PdfCoreOperation,

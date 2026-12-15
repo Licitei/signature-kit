@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
-import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, References } from "effect";
 import { describe } from "vitest";
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import type { PdfCoreError } from "../../dist/wasm/config.js";
@@ -65,11 +65,18 @@ const countedLoad = () => {
   };
 };
 
-const traps = <A, E>(exit: Exit.Exit<A, E>) =>
+const traps = (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit)
     ? exit.cause.reasons.filter((reason) => Cause.isDieReason(reason) && isWasmTrap(reason.defect))
         .length
     : 0;
+
+const interleaved = <A, E>(scenario: Effect.Effect<A, E>) =>
+  Effect.forEach(
+    Array.from({ length: 64 }, (_, index) => index + 1),
+    (budget) => Effect.provideService(scenario, References.MaxOpsBeforeYield, budget),
+    { discard: true },
+  );
 
 const closed = (error: PdfCoreError) => error.code === PdfCoreErrorCodeValue.documentClosed;
 
@@ -189,6 +196,62 @@ describe("PDF core traps", () => {
       expect(loads()).toBe(2);
     }).pipe(Effect.scoped),
   );
+
+  const pools = [
+    { name: "PDF core pool", make: pooledPdfCore },
+    {
+      name: "browser signing pool",
+      make: (load: Effect.Effect<WebAssembly.Module>) =>
+        Effect.map(
+          pooledSigningPdfCore(load, () => Effect.die("ZIP creation is not part of this test.")),
+          ({ service }) => service,
+        ),
+    },
+  ];
+
+  for (const { name, make } of pools) {
+    it.live(`lets only one concurrent call trap an instance in the ${name}`, () =>
+      Effect.gen(function* () {
+        const core = yield* make(countedLoad().load);
+        const session = yield* core.openSigningDocument([pdf], 16);
+        const exits: ReadonlyArray<Exit.Exit<unknown, PdfCoreError>> = yield* Effect.all(
+          [
+            Effect.exit(session.signatures("dictionaries")),
+            ...Array.from({ length: 8 }, () =>
+              Effect.exit(core.revisionComplete(pdf, pdf.byteLength)),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(exits.reduce((total, exit) => total + traps(exit), 0)).toBe(1);
+        for (const exit of exits) {
+          if (Exit.isFailure(exit) && traps(exit) === 0) {
+            const error = Cause.findErrorOption(exit.cause);
+            expect(error._tag === "Some" && closed(error.value)).toBe(true);
+          }
+        }
+      }).pipe(Effect.scoped, interleaved),
+    );
+
+    it.live(`replaces a trapped instance once under concurrent calls in the ${name}`, () =>
+      Effect.gen(function* () {
+        const { load, loads } = countedLoad();
+        const core = yield* make(load);
+        yield* Effect.gen(function* () {
+          const session = yield* core.openSigningDocument([pdf], 16);
+          expect(traps(yield* Effect.exit(session.signatures("dictionaries")))).toBe(1);
+        }).pipe(Effect.scoped);
+        const fresh = core.revisionComplete(pdf, pdf.byteLength);
+        expect(
+          yield* Effect.all(
+            Array.from({ length: 8 }, () => fresh),
+            { concurrency: "unbounded" },
+          ),
+        ).toEqual(Array.from({ length: 8 }, () => true));
+        expect(loads()).toBe(2);
+      }).pipe(Effect.scoped, interleaved),
+    );
+  }
 
   it.effect("applies the same trap policy to the browser signing pool", () =>
     Effect.gen(function* () {
