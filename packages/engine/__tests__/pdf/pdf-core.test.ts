@@ -507,6 +507,10 @@ layer(testLayer)("PdfCore", (it) => {
       expect(error.operation).toBe(PdfCoreOperationValue.optimize);
 
       const exportNames = WebAssembly.Module.exports(module).map((item) => item.name);
+      expect(exportNames.filter((name) => /_(alloc|free)$/.test(name)).sort()).toEqual([
+        "sk_alloc",
+        "sk_free",
+      ]);
       for (const toolsOnlyExport of [
         "pdf_core_overlay",
         "pdf_core_redact",

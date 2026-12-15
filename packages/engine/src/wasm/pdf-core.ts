@@ -1,3 +1,4 @@
+import { byteParts, inputLength } from "./input.js";
 import { decodeZipCreate, decodeZipExtract, zipCreateRequest, zipExtractRequest } from "./zip.js";
 import type { ZipCreateInputEntry } from "./zip.js";
 import {
@@ -692,6 +693,8 @@ export const makePdfCore = (
       readBlock,
       decodeResult,
       copyIn,
+      copyPages,
+      writeInput,
       resultBlock,
       payloadBytes,
       copyOut,
@@ -848,7 +851,7 @@ export const makePdfCore = (
         Effect.gen(function* () {
           const input = yield* copyIn(operation, pdf);
           const result = yield* resultBlock(operation, () =>
-            entry(input.pointer, pdf.byteLength, start, end),
+            entry(input.pointer, input.length, start, end),
           );
           return yield* decodeResult(result, decodeBookBlock);
         }),
@@ -1177,25 +1180,21 @@ export const makePdfCore = (
       ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.documentOptions)));
       const pageIndexes = options.annotationPages ?? [];
       const prefix = utf8Encoder.encode(options.fieldNamePrefix ?? "");
-      yield* Effect.annotateCurrentSpan("signature_kit.pdf.bytes", pdf.byteLength);
+      yield* Effect.annotateCurrentSpan("signature_kit.pdf.bytes", inputLength(pdf));
       const description = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, pdf);
-          const pages = yield* allocate(
-            operation,
-            pageIndexes.length * Uint32Array.BYTES_PER_ELEMENT,
-          );
-          new Uint32Array(core.memory.buffer, pages.pointer, pageIndexes.length).set(pageIndexes);
+          const pages = yield* copyPages(operation, pageIndexes);
           const prefixInput = yield* copyIn(operation, prefix);
           const block = yield* resultBlock(operation, () =>
             documentEntry(
               input.pointer,
-              pdf.byteLength,
+              input.length,
               options.annotationPages === undefined ? 0 : FLAG_PAGE_INDEXES,
               pages.pointer,
-              pageIndexes.length,
+              pages.count,
               prefixInput.pointer,
-              prefix.byteLength,
+              prefixInput.length,
             ),
           );
           return yield* decodeResult(block, decodeDocument);
@@ -1234,7 +1233,7 @@ export const makePdfCore = (
       for (const value of operations) writeOperation(writer, value);
       const payload = writer.finish();
       yield* Effect.annotateCurrentSpan({
-        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.bytes": inputLength(pdf),
         "signature_kit.pdf.edit_operations": operations.length,
         "signature_kit.pdf.edit_mode": options.mode ?? "auto",
       });
@@ -1248,7 +1247,7 @@ export const makePdfCore = (
           const input = yield* copyIn(operation, pdf);
           const ops = yield* copyIn(operation, payload);
           const block = yield* resultBlock(operation, () =>
-            editEntry(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
+            editEntry(input.pointer, input.length, ops.pointer, ops.length),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -1272,7 +1271,7 @@ export const makePdfCore = (
           const input = yield* copyIn(operation, pdf);
           const req = yield* copyIn(operation, request);
           const block = yield* resultBlock(operation, () =>
-            entry(input.pointer, pdf.byteLength, req.pointer, request.byteLength),
+            entry(input.pointer, input.length, req.pointer, req.length),
           );
           const header = new DataView(block.memory, block.pointer, RESULT_HEADER_BYTES);
           if (header.getUint32(4, true) !== STATUS_OK) return yield* failStatus(operation, block);
@@ -1301,7 +1300,7 @@ export const makePdfCore = (
       ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.optimizeOptions)));
       const { request, flags } = optimizeRequest(options);
       yield* Effect.annotateCurrentSpan({
-        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.bytes": inputLength(pdf),
         "signature_kit.pdf.optimize_flags": flags,
       });
       const optimizeEntry = yield* requireExport(
@@ -1469,7 +1468,7 @@ export const makePdfCore = (
           const input = yield* copyIn(operation, pdf);
           const req = yield* copyIn(operation, payload);
           const block = yield* resultBlock(operation, () =>
-            entry(input.pointer, pdf.byteLength, req.pointer, payload.byteLength),
+            entry(input.pointer, input.length, req.pointer, req.length),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -1575,7 +1574,7 @@ export const makePdfCore = (
           const input = yield* copyIn(operation, pdf);
           const req = yield* copyIn(operation, payload);
           const block = yield* resultBlock(operation, () =>
-            entry(input.pointer, pdf.byteLength, req.pointer, payload.byteLength),
+            entry(input.pointer, input.length, req.pointer, req.length),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -1598,7 +1597,7 @@ export const makePdfCore = (
           const input = yield* copyIn(operation, pdf);
           const passInput = yield* copyIn(operation, passwordBytes);
           const block = yield* resultBlock(operation, () =>
-            entry(input.pointer, pdf.byteLength, passInput.pointer, passwordBytes.byteLength),
+            entry(input.pointer, input.length, passInput.pointer, passInput.length),
           ).pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -1641,11 +1640,11 @@ export const makePdfCore = (
           const block = yield* resultBlock(operation, () =>
             entry(
               leftInput.pointer,
-              left.byteLength,
+              leftInput.length,
               rightInput.pointer,
-              right.byteLength,
+              rightInput.length,
               req.pointer,
-              payload.byteLength,
+              req.length,
             ),
           );
           return yield* payloadBytes(operation, block);
@@ -1807,13 +1806,16 @@ export const makePdfCore = (
       const writer = payloadWriter();
       writer.u32(sources.length);
       for (const source of sources) {
-        writer.u32(source.pdf.byteLength);
+        writer.u32(inputLength(source.pdf));
         const pages = source.pageIndexes;
         writer.u32(pages === undefined ? ALL_PAGES : pages.length);
         for (const page of pages ?? []) writer.u32(page);
       }
       const header = writer.finish();
-      const total = sources.reduce((sum, source) => sum + source.pdf.byteLength, header.byteLength);
+      const { totalLength: total, write } = byteParts([
+        header,
+        ...sources.map((source) => source.pdf),
+      ]);
       const flags =
         (options.dropWidgets === true ? MERGE_DROP_WIDGETS : 0) |
         (options.invalidateSignatures === true ? MERGE_INVALIDATE_SIGNATURES : 0) |
@@ -1830,13 +1832,9 @@ export const makePdfCore = (
       const merged = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* allocate(operation, total);
-          const view = new Uint8Array(core.memory.buffer, input.pointer, total);
-          view.set(header);
-          let offset = header.byteLength;
-          for (const source of sources) {
-            view.set(source.pdf, offset);
-            offset += source.pdf.byteLength;
-          }
+          yield* writeInput(operation, () =>
+            write(new Uint8Array(core.memory.buffer, input.pointer, total)),
+          );
           const block = yield* resultBlock(operation, () =>
             mergeEntry(input.pointer, total, flags),
           );
@@ -1865,7 +1863,7 @@ export const makePdfCore = (
       for (const step of steps) writeStep(writer, step);
       const payload = writer.finish();
       yield* Effect.annotateCurrentSpan({
-        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.bytes": inputLength(pdf),
         "signature_kit.pdf.transform_steps": steps.length,
       });
       const transformEntry = yield* requireExport(
@@ -1878,7 +1876,7 @@ export const makePdfCore = (
           const input = yield* copyIn(operation, pdf);
           const ops = yield* copyIn(operation, payload);
           const block = yield* resultBlock(operation, () =>
-            transformEntry(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
+            transformEntry(input.pointer, input.length, ops.pointer, ops.length),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -1904,7 +1902,7 @@ export const makePdfCore = (
       writeSplitPlan(writer, plan);
       const payload = writer.finish();
       yield* Effect.annotateCurrentSpan({
-        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.bytes": inputLength(pdf),
         "signature_kit.pdf.split_kind": plan.kind,
       });
       const splitEntry = yield* requireExport(
@@ -1917,7 +1915,7 @@ export const makePdfCore = (
           const input = yield* copyIn(operation, pdf);
           const ops = yield* copyIn(operation, payload);
           const block = yield* resultBlock(operation, () =>
-            splitEntry(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
+            splitEntry(input.pointer, input.length, ops.pointer, ops.length),
           );
           const header = new DataView(block.memory, block.pointer, RESULT_HEADER_BYTES);
           if (header.getUint32(4, true) !== STATUS_OK) {
@@ -1951,7 +1949,7 @@ export const makePdfCore = (
         Effect.gen(function* () {
           const input = yield* copyIn(operation, data);
           const block = yield* resultBlock(operation, () =>
-            deflateEntry(input.pointer, data.byteLength),
+            deflateEntry(input.pointer, input.length),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -1974,11 +1972,10 @@ export const makePdfCore = (
       yield* Effect.annotateCurrentSpan("signature_kit.pdf.page_count", options.pages.length);
       return yield* Effect.scoped(
         Effect.gen(function* () {
-          const input = yield* allocate(operation, sizes.byteLength);
-          new Float64Array(core.memory.buffer, input.pointer, sizes.length).set(sizes);
-          const block = yield* resultBlock(operation, () =>
-            createEntry(input.pointer, sizes.length),
-          );
+          const input = yield* allocate(operation, inputLength(sizes));
+          const count = input.length / Float64Array.BYTES_PER_ELEMENT;
+          new Float64Array(core.memory.buffer, input.pointer, count).set(sizes);
+          const block = yield* resultBlock(operation, () => createEntry(input.pointer, count));
           return yield* payloadBytes(operation, block);
         }),
       );
@@ -2001,7 +1998,7 @@ export const makePdfCore = (
         Effect.gen(function* () {
           const input = yield* copyIn(operation, name);
           const block = yield* resultBlock(operation, () =>
-            metricsEntry(input.pointer, name.byteLength),
+            metricsEntry(input.pointer, input.length),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -2037,9 +2034,7 @@ export const makePdfCore = (
       const payload = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, png);
-          const block = yield* resultBlock(operation, () =>
-            pngEntry(input.pointer, png.byteLength),
-          );
+          const block = yield* resultBlock(operation, () => pngEntry(input.pointer, input.length));
           return yield* payloadBytes(operation, block);
         }),
       );
@@ -2352,14 +2347,14 @@ export const makePdfCore = (
         const bytes = yield* source.read(offset, length);
         yield* Ref.update(state, (current) => ({
           ...current,
-          bytesRead: current.bytesRead + bytes.byteLength,
+          bytesRead: current.bytesRead + inputLength(bytes),
         }));
         yield* ensureOpen;
-        if (bytes.byteLength !== length) {
+        if (inputLength(bytes) !== length) {
           return yield* new PdfCoreError({
             code: PdfCoreErrorCodeValue.rangeReadFailed,
             operation: PdfCoreOperationValue.readRange,
-            reason: `Expected ${length} bytes at offset ${offset}, received ${bytes.byteLength}.`,
+            reason: `Expected ${length} bytes at offset ${offset}, received ${inputLength(bytes)}.`,
           });
         }
         return bytes;
@@ -2391,7 +2386,14 @@ export const makePdfCore = (
                 Effect.gen(function* () {
                   const input = yield* copyIn(PdfCoreOperationValue.readRange, bytes);
                   yield* ensureOpen;
-                  if (lazyFeed(handle, offset, input.pointer, length) !== 1) {
+                  if (input.length !== length) {
+                    return yield* new PdfCoreError({
+                      code: PdfCoreErrorCodeValue.rangeReadFailed,
+                      operation: PdfCoreOperationValue.readRange,
+                      reason: "The byte range changed before it could be loaded.",
+                    });
+                  }
+                  if (lazyFeed(handle, offset, input.pointer, input.length) !== 1) {
                     return yield* Effect.die("The PDF core rejected its own planned byte range.");
                   }
                 }),
@@ -2501,11 +2503,7 @@ export const makePdfCore = (
               const selection = limit === undefined ? indexes : [limit];
               const readFlags =
                 limit === undefined ? flags : flags | FLAG_PAGE_INDEXES | FLAG_PAGE_LIMIT;
-              const pages = yield* allocate(
-                operation,
-                selection.length * Uint32Array.BYTES_PER_ELEMENT,
-              );
-              new Uint32Array(core.memory.buffer, pages.pointer, selection.length).set(selection);
+              const pages = yield* copyPages(operation, selection);
               yield* Effect.annotateCurrentSpan({
                 "signature_kit.pdf.bytes": size,
                 "signature_kit.pdf.lazy": true,
@@ -2558,7 +2556,7 @@ export const makePdfCore = (
                       operation,
                       () =>
                         fallback
-                          ? entry(pointer, size, readFlags, pages.pointer, selection.length)
+                          ? entry(pointer, size, readFlags, pages.pointer, pages.count)
                           : (runLazy?.(handle) ?? lazyRun(handle, profile, readFlags, scale ?? 1)),
                       closed,
                     );

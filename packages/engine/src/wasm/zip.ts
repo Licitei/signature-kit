@@ -8,6 +8,7 @@ import {
 import type { ZipLimits, ZipCreateOptions, ZipCompressionMode } from "./config.js";
 import { ZipCreateDataEntry } from "../contracts/zip.js";
 import type { ZipCreateEntry, ZipCreateInputEntry } from "../contracts/zip.js";
+import { byteParts, inputDataView, inputLength, inputView } from "./input.js";
 import { writeU64 } from "./integers.js";
 import { PayloadReader } from "./signing-payload.js";
 
@@ -52,23 +53,22 @@ export const zipCreateRequest = (
 ) => {
   const prepared = entries.map((entry) => {
     const nameBytes = utf8Encoder.encode(entry.name);
-    const dataLength = entry.parts.reduce((sum, part) => sum + part.byteLength, 0);
     return {
       nameBytes,
-      dataLength,
-      parts: entry.parts,
+      nameLength: inputLength(nameBytes),
+      data: byteParts(entry.parts),
       compression: entry.compression === undefined ? 3 : ZIP_COMPRESSION_MODES[entry.compression],
     };
   });
   const totalLength = prepared.reduce(
-    (sum, item) => sum + 12 + item.nameBytes.byteLength + item.dataLength,
+    (sum, item) => sum + 12 + item.nameLength + item.data.totalLength,
     28,
   );
 
   return {
     totalLength,
     write: (memoryBytes: Uint8Array) => {
-      const view = new DataView(memoryBytes.buffer, memoryBytes.byteOffset, memoryBytes.byteLength);
+      const view = inputDataView(memoryBytes);
       const flags =
         (options.timestamp === undefined ? 0 : CREATE_FLAG_TIMESTAMP) |
         (options.forceZip64 === true ? CREATE_FLAG_FORCE_ZIP64 : 0);
@@ -82,17 +82,17 @@ export const zipCreateRequest = (
       for (const item of prepared) {
         view.setUint32(offset, item.compression, true);
         offset += 4;
-        view.setUint32(offset, item.nameBytes.byteLength, true);
+        view.setUint32(offset, item.nameLength, true);
         offset += 4;
         memoryBytes.set(item.nameBytes, offset);
-        offset += item.nameBytes.byteLength;
-        view.setUint32(offset, item.dataLength, true);
+        offset += item.nameLength;
+        view.setUint32(offset, item.data.totalLength, true);
         offset += 4;
-        for (const part of item.parts) {
-          memoryBytes.set(part, offset);
-          offset += part.byteLength;
-        }
+        const end = offset + item.data.totalLength;
+        if (!item.data.write(memoryBytes.subarray(offset, end))) return false;
+        offset = end;
       }
+      return offset === inputLength(memoryBytes);
     },
   };
 };
@@ -123,14 +123,18 @@ export const writeZipLimits = (view: DataView, limits: ZipLimits) => {
 };
 
 export const zipExtractRequest = (zip: Uint8Array, limits: ZipLimits) => ({
-  totalLength: ZIP_EXTRACT_HEADER_BYTES + zip.byteLength,
+  totalLength: ZIP_EXTRACT_HEADER_BYTES + inputLength(zip),
   write: (memoryBytes: Uint8Array) => {
-    const view = new DataView(memoryBytes.buffer, memoryBytes.byteOffset, memoryBytes.byteLength);
+    const view = inputDataView(memoryBytes);
     view.setUint32(0, ZIP_EXTRACT_MAGIC, true);
     view.setUint32(4, ZIP_EXTRACT_VERSION, true);
-    writeZipLimits(new DataView(memoryBytes.buffer, memoryBytes.byteOffset + 8, 44), limits);
-    view.setUint32(52, zip.byteLength, true);
-    memoryBytes.set(zip, ZIP_EXTRACT_HEADER_BYTES);
+    writeZipLimits(inputDataView(memoryBytes, 8), limits);
+    const length = inputLength(zip);
+    const end = ZIP_EXTRACT_HEADER_BYTES + length;
+    if (end !== inputLength(memoryBytes)) return false;
+    view.setUint32(52, length, true);
+    memoryBytes.set(inputView(zip), ZIP_EXTRACT_HEADER_BYTES);
+    return true;
   },
 });
 

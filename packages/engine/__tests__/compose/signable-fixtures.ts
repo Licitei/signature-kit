@@ -1,13 +1,9 @@
 import { Schema } from "effect";
 import { Brand } from "../../dist/letterheads.js";
-import { LetterheadDesign } from "../../dist/pdf-letterheads.js";
-import { Contract, Declaration, Minutes, Proposal } from "../../dist/pdf-models.js";
-import type {
-  ContractProps,
-  DeclarationProps,
-  MinutesProps,
-  ProposalProps,
-} from "../../dist/pdf-models.js";
+import { Facts } from "../../dist/compose.js";
+import { DocumentHeader, ProposalItems } from "../../dist/pdf-blocks.js";
+import { Letterhead, LetterheadDesign } from "../../dist/pdf-letterheads.js";
+import { SignaturePanel } from "../../dist/pdf-stamps.js";
 import { component } from "../../dist/pdf-ui.js";
 import { Signatories } from "../../dist/signatories.js";
 import type { Signatory } from "../../dist/signatories.js";
@@ -44,146 +40,6 @@ const place = "São José dos Campos, 8 de dezembro de 2026";
 const sentence =
   "A contratada executará os serviços com pessoal próprio, devidamente uniformizado e identificado, observando as normas técnicas aplicáveis, as instruções da fiscalização e os prazos definidos no cronograma físico-financeiro aprovado.";
 
-export const proposalProps = (count: number, rows = 9): ProposalProps => ({
-  title: "Proposta de preços",
-  reference: "PREGÃO ELETRÔNICO Nº 90.042/2026 · PROCESSO 18.774/2026",
-  summary:
-    "Contratação de serviços continuados de manutenção predial preventiva e corretiva, com fornecimento de materiais e mão de obra.",
-  meta: [
-    { label: "Órgão", value: "Prefeitura de São José dos Campos" },
-    { label: "Sessão pública", value: "12/12/2026, 9h30" },
-    { label: "Validade da proposta", value: "90 dias" },
-    { label: "Critério", value: "Menor preço global" },
-  ],
-  addressee: "À Comissão Permanente de Licitação",
-  opening: [
-    "Apresentamos nossa proposta para o objeto do edital em referência, declarando pleno conhecimento e aceitação de todas as suas condições e de seus anexos.",
-  ],
-  items: {
-    items: Array.from({ length: rows }, (_, row) => ({
-      code: `1.${row + 1}`,
-      description: `Manutenção preventiva e corretiva — lote ${row + 1}`,
-      detail: "Inclui materiais, ferramental, deslocamento e relatório fotográfico mensal.",
-      unit: "mês",
-      quantity: 12,
-      unitPrice: 12_480 + row * 1_215.5,
-    })),
-    discount: 4_200,
-    totalNote: "Preços em reais, com todos os tributos e encargos incluídos.",
-  },
-  conditions: [
-    { label: "Prazo de execução", value: "12 meses, prorrogáveis" },
-    { label: "Pagamento", value: "30 dias após o atesto" },
-    { label: "Garantia", value: "5% do valor contratado" },
-    { label: "Reajuste", value: "IPCA, após 12 meses" },
-  ],
-  closing: [
-    "Declaramos que nos preços propostos estão incluídos todos os custos diretos e indiretos necessários ao cumprimento integral do objeto.",
-  ],
-  signatories: signers(count),
-  place,
-});
-
-export const declarationProps = (count: number): DeclarationProps => ({
-  title: "Declaração de inexistência de fato impeditivo",
-  reference: "PREGÃO ELETRÔNICO Nº 90.042/2026",
-  declarant: {
-    role: "Declarante",
-    name: "Axen Engenharia e Construções Ltda.",
-    document: "11.222.333/0001-81",
-    address: "Av. Paulista, 1000, 12º andar — São Paulo/SP",
-    representative: "Maria Aparecida de Souza, sócia-administradora",
-  },
-  paragraphs: [
-    "A empresa acima qualificada, por intermédio de seu representante legal, declara, sob as penas da lei, que até a presente data inexistem fatos impeditivos para sua habilitação no presente processo licitatório, ciente da obrigatoriedade de declarar ocorrências posteriores.",
-    "Declara, ainda, que não emprega menor de dezoito anos em trabalho noturno, perigoso ou insalubre e não emprega menor de dezesseis anos, salvo na condição de aprendiz, a partir de quatorze anos, nos termos do art. 7º, XXXIII, da Constituição Federal.",
-    "Por ser expressão da verdade, firma a presente declaração para que produza seus efeitos legais.",
-  ],
-  signatories: signers(count),
-  place,
-});
-
-export const contractProps = (count: number, clauses = 9, depth = 2): ContractProps => ({
-  title: "Contrato de prestação de serviços",
-  reference: "CONTRATO Nº 118/2026 · PREGÃO ELETRÔNICO Nº 90.042/2026",
-  meta: [
-    { label: "Vigência", value: "12 meses" },
-    { label: "Valor global", value: "R$ 1.842.360,00" },
-  ],
-  parties: [
-    {
-      role: "Contratante",
-      name: "Município de São José dos Campos",
-      document: "46.643.466/0001-06",
-      address: "Rua José de Alencar, 123 — São José dos Campos/SP",
-      representative: "Maria Aparecida de Souza, Secretária de Gestão",
-    },
-    {
-      role: "Contratada",
-      name: "Axen Engenharia e Construções Ltda.",
-      document: "11.222.333/0001-81",
-      address: "Av. Paulista, 1000, 12º andar — São Paulo/SP",
-      representative: "João Batista Ferreira, sócio-administrador",
-    },
-  ],
-  preamble: [
-    "As partes acima qualificadas celebram o presente contrato, que se regerá pela Lei nº 14.133/2021, pelo edital e pelas cláusulas a seguir.",
-  ],
-  clauses: Array.from({ length: clauses }, (_, index) => ({
-    title:
-      [
-        "Do objeto",
-        "Do prazo de vigência",
-        "Do preço e do pagamento",
-        "Das obrigações da contratada",
-        "Das obrigações da contratante",
-        "Da fiscalização",
-        "Das sanções",
-        "Da rescisão",
-        "Do foro",
-      ][index % 9] ?? "Das disposições gerais",
-    paragraphs: Array.from({ length: depth }, () => sentence),
-  })),
-  signatories: signers(count),
-  place,
-});
-
-export const minutesProps = (count: number, sections = 4): MinutesProps => ({
-  title: "Ata da sessão pública",
-  reference: "PREGÃO ELETRÔNICO Nº 90.042/2026 · SESSÃO DE 12/12/2026",
-  summary: "Registro da abertura, da fase de lances, da habilitação e da adjudicação do objeto.",
-  meta: [
-    { label: "Abertura", value: "12/12/2026, 9h30" },
-    { label: "Encerramento", value: "12/12/2026, 11h48" },
-    { label: "Pregoeira", value: "Ana Luíza Prado" },
-    { label: "Plataforma", value: "Compras.gov.br" },
-  ],
-  attendees: [
-    { name: "Ana Luíza Prado", role: "Pregoeira", detail: "Prefeitura" },
-    { name: "Carlos Eduardo Nogueira", role: "Equipe de apoio", detail: "Prefeitura" },
-    { name: "João Batista Ferreira", role: "Representante legal", detail: "Axen Engenharia" },
-    { name: "Beatriz Helena Azevedo", role: "Representante legal", detail: "Horizonte Serviços" },
-  ],
-  sections: Array.from({ length: sections }, (_, index) => ({
-    title: ["Abertura", "Fase de lances", "Habilitação", "Recursos e adjudicação"][index % 4] ?? "",
-    paragraphs: [
-      "Aberta a sessão, a pregoeira verificou a conformidade das propostas com os requisitos do edital, registrando no sistema as ocorrências e as manifestações dos licitantes presentes.",
-      sentence,
-    ],
-  })),
-  outcomes: Array.from({ length: 5 }, (_, index) => ({
-    label: `Lote ${index + 1} — manutenção predial`,
-    detail: "Axen Engenharia e Construções Ltda.",
-    value: `R$ ${(148_600 + index * 12_350).toLocaleString("pt-BR")},00`,
-    status: index === 3 ? "Fracassado" : "Adjudicado",
-  })),
-  closing: [
-    "Nada mais havendo a tratar, a sessão foi encerrada e lavrada a presente ata, que segue assinada digitalmente pelos presentes.",
-  ],
-  signatories: signers(count),
-  place,
-});
-
 export const SignableKind = Schema.Literals(["proposal", "declaration", "contract", "minutes"]);
 export type SignableKind = typeof SignableKind.Type;
 
@@ -202,15 +58,138 @@ export const Signable = component({
   init: () => ({}),
   update: ($) => $.model,
   view: (h) => {
-    const { kind, design, brand, size } = h.props;
-    const count = h.props.signatories.length;
-    const letterhead = { design, brand };
+    const { kind, design, brand, size, signatories } = h.props;
+    const page = Letterhead(h, { design, brand, signatories });
+    const panel = SignaturePanel(h, { signatories, place });
+    const header = (title: string) =>
+      DocumentHeader(h, {
+        title,
+        reference: "PREGÃO ELETRÔNICO Nº 90.042/2026 · PROCESSO 18.774/2026",
+        meta: [
+          { label: "Órgão", value: "Prefeitura de São José dos Campos" },
+          { label: "Vigência", value: "12 meses" },
+        ],
+      });
+    const paragraph = (text: string) =>
+      h.text
+        .style({
+          fontSize: 10.5,
+          lineHeight: 1.42,
+          lang: "pt-BR",
+          textAlign: "justify",
+          widowsOrphans: true,
+          margin: [0, 0, 8, 0],
+        })
+        .children(text);
     if (kind === "proposal")
-      return h.document(Proposal(h, { ...proposalProps(count, size), letterhead }));
+      return h.document(
+        page.children(
+          DocumentHeader(h, {
+            title: "Proposta de preços",
+            reference: "PREGÃO ELETRÔNICO Nº 90.042/2026 · PROCESSO 18.774/2026",
+            summary:
+              "Contratação de serviços continuados de manutenção predial preventiva e corretiva, com fornecimento de materiais e mão de obra.",
+            meta: [
+              { label: "Órgão", value: "Prefeitura de São José dos Campos" },
+              { label: "Sessão pública", value: "12/12/2026, 9h30" },
+              { label: "Validade da proposta", value: "90 dias" },
+              { label: "Critério", value: "Menor preço global" },
+            ],
+          }),
+          paragraph("À Comissão Permanente de Licitação"),
+          paragraph(
+            "Apresentamos nossa proposta para o objeto do edital em referência, declarando pleno conhecimento e aceitação de todas as suas condições e de seus anexos.",
+          ),
+          ProposalItems(h, {
+            items: Array.from({ length: size }, (_, row) => ({
+              code: `1.${row + 1}`,
+              description: `Manutenção preventiva e corretiva — lote ${row + 1}`,
+              detail: "Inclui materiais, ferramental, deslocamento e relatório fotográfico mensal.",
+              unit: "mês",
+              quantity: 12,
+              unitPrice: 12_480 + row * 1_215.5,
+            })),
+            discount: 4_200,
+            totalNote: "Preços em reais, com todos os tributos e encargos incluídos.",
+          }),
+          h.text
+            .style({ fontSize: 11.5, fontWeight: 700, margin: [14, 0, 10, 0], keepWithNext: true })
+            .children("Condições comerciais"),
+          h.fragment.nodes([
+            Facts([
+              { label: "Prazo de execução", value: "12 meses, prorrogáveis" },
+              { label: "Pagamento", value: "30 dias após o atesto" },
+              { label: "Garantia", value: "5% do valor contratado" },
+              { label: "Reajuste", value: "IPCA, após 12 meses" },
+            ]),
+          ]),
+          paragraph(
+            "Declaramos que nos preços propostos estão incluídos todos os custos diretos e indiretos necessários ao cumprimento integral do objeto.",
+          ),
+          panel,
+        ),
+      );
     if (kind === "declaration")
-      return h.document(Declaration(h, { ...declarationProps(count), letterhead }));
-    if (kind === "contract")
-      return h.document(Contract(h, { ...contractProps(count, size), letterhead }));
-    return h.document(Minutes(h, { ...minutesProps(count, size), letterhead }));
+      return h.document(
+        page.children(
+          header("Declaração de inexistência de fato impeditivo"),
+          paragraph(
+            "A empresa declara, sob as penas da lei, que até a presente data inexistem fatos impeditivos para sua habilitação no presente processo licitatório.",
+          ),
+          paragraph(
+            "Por ser expressão da verdade, firma a presente declaração para que produza seus efeitos legais.",
+          ),
+          panel,
+        ),
+      );
+    const minutes = kind === "minutes";
+    return h.document(
+      page.children(
+        header(minutes ? "Ata da sessão pública" : "Contrato de prestação de serviços"),
+        h.fragment.nodes([
+          Facts(
+            signatories.map(({ name, role }) => ({ label: role ?? "Participante", value: name })),
+          ),
+        ]),
+        paragraph(
+          minutes
+            ? "Aberta a sessão, a pregoeira verificou a conformidade das propostas."
+            : "As partes celebram o presente contrato, que se regerá pelo edital e pelas cláusulas a seguir.",
+        ),
+        ...Array.from({ length: size }, (_, index) =>
+          h.view.children(
+            h.text
+              .style({
+                fontSize: 11.5,
+                fontWeight: 700,
+                margin: [14, 0, 10, 0],
+                keepWithNext: true,
+              })
+              .children(
+                `${minutes ? "Deliberação" : "Cláusula"} ${index + 1} — Da execução dos serviços`,
+              ),
+            paragraph(sentence),
+            paragraph(sentence),
+          ),
+        ),
+        minutes
+          ? h.view.children(
+              h.fragment.nodes([
+                Facts(
+                  Array.from({ length: 5 }, (_, index) => ({
+                    label: `Lote ${index + 1}`,
+                    value: index === 3 ? "Fracassado" : "Adjudicado",
+                  })),
+                  { columns: 1 },
+                ),
+              ]),
+              paragraph(
+                "Nada mais havendo a tratar, a sessão foi encerrada e lavrada a presente ata, que segue assinada digitalmente pelos presentes.",
+              ),
+            )
+          : undefined,
+        panel,
+      ),
+    );
   },
 });

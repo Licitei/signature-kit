@@ -6,25 +6,26 @@ description: "Declare os signatários e receba campos de assinatura, zonas de ru
 Um documento assinável declara quem assina. A partir dessa lista o motor gera um campo de assinatura (`/Sig`) por signatário no bloco final, uma zona de rubrica por signatário em todas as outras páginas e a aparência visível do selo. O fluxo de assinatura encontra tudo pelo nome do campo, sem procurar texto.
 
 ```ts
-import { Contract } from "@signature-kit/engine/pdf-models";
+import { DocumentHeader } from "@signature-kit/engine/pdf-blocks";
+import { Letterhead } from "@signature-kit/engine/pdf-letterheads";
+import { SignaturePanel } from "@signature-kit/engine/pdf-stamps";
+
+const signatories = [
+  { id: "contratante", name: "Maria Aparecida de Souza", role: "Contratante", document: "123.456.789-09" },
+  { id: "contratada", name: "Axen Engenharia Ltda.", role: "Contratada", document: "11.222.333/0001-81" },
+];
 
 const view = (h) =>
   h.document(
-    Contract(h, {
-      letterhead: { design: "chapada", brand },
-      title: "Contrato de prestação de serviços",
-      parties,
-      clauses,
-      signatories: [
-        { id: "contratante", name: "Maria Aparecida de Souza", role: "Contratante", document: "123.456.789-09" },
-        { id: "contratada", name: "Axen Engenharia Ltda.", role: "Contratada", document: "11.222.333/0001-81" },
-      ],
-      place: "São José dos Campos, 8 de dezembro de 2026",
-    }),
+    Letterhead(h, { design: "chapada", brand, signatories }).children(
+      DocumentHeader(h, { title: "Contrato de prestação de serviços" }),
+      h.text.children("A contratada executará os serviços conforme o cronograma aprovado."),
+      SignaturePanel(h, { signatories, place: "São José dos Campos, 8 de dezembro de 2026" }),
+    ),
   );
 ```
 
-`@signature-kit/engine/pdf-models` traz `Proposal`, `Declaration`, `Contract` e `Minutes`, montados com os blocos públicos `Parties`, `Clauses`, `Facts`, `Roster`, `Outcomes`, `SectionTitle` e `Prose`. Para um documento próprio, use `Letterhead(h, { design, brand, signatories })` e termine o corpo com `SignaturePanel(h, { signatories })`, de `@signature-kit/engine/pdf-stamps`.
+Passe a mesma lista de signatários para `Letterhead` e `SignaturePanel`. Para montar uma proposta, inclua `ProposalItems` de `@signature-kit/engine/pdf-blocks` entre o cabeçalho e as assinaturas.
 
 ## Campos e rubricas
 
@@ -102,4 +103,4 @@ O selo mostra o que o certificado comprova. Você escolhe o estilo; a identidade
 
 ## English
 
-A signable document declares its signatories. `Letterhead(h, { design, brand, signatories })` reserves one rubric slot per signatory on every page without the signature block, and `SignaturePanel` lays out one `/Sig` field per signatory (`signature-<id>`, `rubric-<id>`). `@signature-kit/engine/pdf-models` ships `Proposal`, `Declaration`, `Contract` and `Minutes`. `letterheadZones` publishes each letterhead's safe area, art bands, rubric slots and preferred signature zone in PDF points. Stamps and rubrics are Effect UI components (`StampView`); `StampConfig` is the data form, `Stamp(config)` builds the component, `letterheadStamp` derives one from the letterhead, `stampSize(config)` is its declared size, and `signatoryAppearance` renders both into the options `PdfSignatures.prepare` expects. The identity on the stamp comes from the certificate: `PdfSignatures.stampFacts(session)` returns the holder name, masked CPF or CNPJ, issuer, legal level and signing time, `prepare` rejects a stamp whose text disagrees (`stampIdentityMismatch`) or a certificate that is not the declared `signatory` (`signatoryMismatch`), and the same signing time is used in the stamp, the signature dictionary and the CMS.
+A signable document declares its signatories. `Letterhead(h, { design, brand, signatories })` reserves one rubric slot per signatory on every page without the signature block, and `SignaturePanel` lays out one `/Sig` field per signatory (`signature-<id>`, `rubric-<id>`). `letterheadZones` publishes each letterhead's safe area, art bands, rubric slots and preferred signature zone in PDF points. Stamps and rubrics are Effect UI components (`StampView`); `StampConfig` is the data form, `Stamp(config)` builds the component, `letterheadStamp` derives one from the letterhead, `stampSize(config)` is its declared size, and `signatoryAppearance` renders both into the options `PdfSignatures.prepare` expects. The identity on the stamp comes from the certificate: `PdfSignatures.stampFacts(session)` returns the holder name, masked CPF or CNPJ, issuer, legal level and signing time, `prepare` rejects a stamp whose text disagrees (`stampIdentityMismatch`) or a certificate that is not the declared `signatory` (`signatoryMismatch`), and the same signing time is used in the stamp, the signature dictionary and the CMS.

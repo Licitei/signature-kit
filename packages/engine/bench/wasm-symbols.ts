@@ -217,8 +217,8 @@ function classify(name: string): string {
     n.includes("8dlmalloc") ||
     n.includes("6malloc") ||
     n.includes("5alloc") ||
-    n.includes("pdf_core_alloc") ||
-    n.includes("pdf_core_free")
+    n.includes("sk_alloc") ||
+    n.includes("sk_free")
   )
     return "alloc";
   if (n.includes("3abi") || n.includes("pdf_core_")) return "abi";

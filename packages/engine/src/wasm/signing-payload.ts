@@ -1,3 +1,4 @@
+import { inputDataView, inputLength, inputView } from "./input.js";
 import { readU64, writeU64 } from "./integers.js";
 import { PdfCoreRevisionChangeKindSchema } from "./config.js";
 import type {
@@ -20,17 +21,17 @@ export type PayloadWriter = {
 
 export const payloadWriter = (): PayloadWriter => {
   let buffer = new Uint8Array(256);
-  let view = new DataView(buffer.buffer);
+  let view = inputDataView(buffer);
   let length = 0;
   const ensure = (extra: number): void => {
     const needed = length + extra;
-    if (needed <= buffer.byteLength) return;
-    let capacity = buffer.byteLength;
+    let capacity = inputLength(buffer);
+    if (needed <= capacity) return;
     while (capacity < needed) capacity *= 2;
     const next = new Uint8Array(capacity);
     next.set(buffer.subarray(0, length));
     buffer = next;
-    view = new DataView(buffer.buffer);
+    view = inputDataView(buffer);
   };
   const u32 = (value: number): void => {
     ensure(4);
@@ -50,10 +51,11 @@ export const payloadWriter = (): PayloadWriter => {
       length += 8;
     },
     bytes: (value) => {
-      ensure(4 + value.byteLength);
-      view.setUint32(length, value.byteLength >>> 0, true);
-      buffer.set(value, length + 4);
-      length += 4 + value.byteLength;
+      const size = inputLength(value);
+      ensure(4 + size);
+      view.setUint32(length, size >>> 0, true);
+      buffer.set(inputView(value), length + 4);
+      length += 4 + size;
     },
     text: (value) => {
       ensure(4 + value.length * 3);

@@ -57,6 +57,7 @@ import {
   wasmInstanceRef,
   withWasmInstance,
 } from "./instance.js";
+import { inputDataView, inputLength, inputView } from "./input.js";
 import { maxUint32 } from "./integers.js";
 import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
@@ -395,17 +396,21 @@ const encodeWorkbook = (input: typeof XlsxWriteWorkbook.Type) => {
   return writer.finish();
 };
 const binaryRequest = (payload: Uint8Array) => ({
-  totalLength: payload.byteLength,
-  write: (target: Uint8Array) => target.set(payload),
+  totalLength: inputLength(payload),
+  write: (target: Uint8Array) => {
+    if (inputLength(payload) !== inputLength(target)) return false;
+    target.set(payload);
+    return true;
+  },
 });
 const copyOutput = (payload: Uint8Array<ArrayBuffer>) => Effect.succeed(payload.slice());
 
 const ParsersExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
-  parsers_alloc: Schema.declare(
+  sk_alloc: Schema.declare(
     (fn): fn is (length: number) => number => typeof fn === "function" && fn.length === 1,
   ),
-  parsers_free: Schema.declare(
+  sk_free: Schema.declare(
     (fn): fn is (pointer: number, length: number) => void =>
       typeof fn === "function" && fn.length === 2,
   ),
@@ -426,17 +431,16 @@ const documentRequest = (
   const start = zip === undefined ? 0 : 44;
   const offset = start + 4 * options.length;
   return {
-    totalLength: offset + 4 + bytes.byteLength,
+    totalLength: offset + 4 + inputLength(bytes),
     write: (target: Uint8Array) => {
-      const view = new DataView(target.buffer, target.byteOffset, target.byteLength);
-      if (zip !== undefined)
-        writeZipLimits(
-          new DataView(target.buffer, target.byteOffset + 4 * options.length, 44),
-          zip,
-        );
+      const view = inputDataView(target);
+      if (zip !== undefined) writeZipLimits(inputDataView(target, 4 * options.length), zip);
       options.forEach((value, index) => view.setUint32(4 * index, value ?? maxUint32, true));
-      view.setUint32(offset, bytes.byteLength, true);
-      target.set(bytes, offset + 4);
+      const length = inputLength(bytes);
+      if (offset + 4 + length !== inputLength(target)) return false;
+      view.setUint32(offset, length, true);
+      target.set(inputView(bytes), offset + 4);
+      return true;
     },
   };
 };
@@ -470,28 +474,34 @@ const execute = <A>(
   const length = request.totalLength;
   return Effect.acquireUseRelease(
     Effect.acquireUseRelease(
-      Effect.try({ try: () => core.parsers_alloc(length) >>> 0, catch: invalidResult }),
+      Effect.try({ try: () => core.sk_alloc(length) >>> 0, catch: invalidResult }),
       (pointer) =>
-        Effect.try({
-          try: () => {
-            if (pointer === 0) return undefined;
-            request.write(new Uint8Array(core.memory.buffer, pointer, length));
-            const result = core.parsers_run(operation, pointer, length) >>> 0;
-            if (result === 0) return undefined;
-            const header = new DataView(core.memory.buffer, result, HEADER_LEN);
-            const total = header.getUint32(0, true);
-            return {
-              result,
-              total,
-              status: header.getUint32(4, true),
-              bytes: new Uint8Array(core.memory.buffer, result + HEADER_LEN, total - HEADER_LEN),
-            };
-          },
-          catch: invalidResult,
+        Effect.gen(function* () {
+          if (pointer === 0) return undefined;
+          const complete = yield* Effect.try({
+            try: () => request.write(new Uint8Array(core.memory.buffer, pointer, length)),
+            catch: invalidOptions,
+          });
+          if (!complete) return yield* invalidOptions();
+          return yield* Effect.try({
+            try: () => {
+              const result = core.parsers_run(operation, pointer, length) >>> 0;
+              if (result === 0) return undefined;
+              const header = new DataView(core.memory.buffer, result, HEADER_LEN);
+              const total = header.getUint32(0, true);
+              return {
+                result,
+                total,
+                status: header.getUint32(4, true),
+                bytes: new Uint8Array(core.memory.buffer, result + HEADER_LEN, total - HEADER_LEN),
+              };
+            },
+            catch: invalidResult,
+          });
         }),
       (pointer) =>
         Effect.sync(() => {
-          if (pointer !== 0) core.parsers_free(pointer, length);
+          if (pointer !== 0) core.sk_free(pointer, length);
         }),
     ),
     (block) => {
@@ -508,7 +518,7 @@ const execute = <A>(
     },
     (block) =>
       Effect.sync(() => {
-        if (block !== undefined) core.parsers_free(block.result, block.total);
+        if (block !== undefined) core.sk_free(block.result, block.total);
       }),
   );
 };
@@ -612,14 +622,15 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
         const writer = payloadWriter();
         writer.text(name);
         const prefix = writer.finish();
+        const prefixLength = inputLength(prefix);
         const archive = documentRequest(bytes, [], validated);
         return yield* run(
           ZIP_READ_ENTRY,
           {
-            totalLength: prefix.byteLength + archive.totalLength,
+            totalLength: prefixLength + archive.totalLength,
             write: (target) => {
               target.set(prefix);
-              archive.write(target.subarray(prefix.byteLength));
+              return archive.write(target.subarray(prefixLength));
             },
           },
           copyOutput,

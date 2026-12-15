@@ -1,3 +1,4 @@
+import { byteParts, inputLength, inputView } from "./input.js";
 import type { zipCreateRequest, ZipCreateInputEntry } from "./zip.js";
 import { Effect, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";
@@ -336,7 +337,7 @@ export const makeSigningBindings = <
     ): Effect.Effect<Allocation, PdfCoreError, Scope.Scope> =>
       Effect.acquireRelease(
         Effect.suspend(() => {
-          const pointer = length > maxUint32 ? 0 : core.pdf_core_alloc(length) >>> 0;
+          const pointer = length > maxUint32 ? 0 : core.sk_alloc(length) >>> 0;
           return pointer === 0
             ? Effect.fail(
                 new PdfCoreError({
@@ -347,9 +348,39 @@ export const makeSigningBindings = <
               )
             : Effect.succeed({ pointer, length });
         }),
-        (allocation) =>
-          Effect.sync(() => core.pdf_core_free(allocation.pointer, allocation.length)),
+        (allocation) => Effect.sync(() => core.sk_free(allocation.pointer, allocation.length)),
       );
+
+    const inputChanged = (operation: PdfCoreOperation) =>
+      new PdfCoreError({
+        code: PdfCoreErrorCodeValue.invalidOptions,
+        operation,
+        reason: "The input size changed during serialization.",
+      });
+
+    const writeInput = (operation: PdfCoreOperation, write: () => boolean) =>
+      Effect.try({ try: write, catch: () => inputChanged(operation) }).pipe(
+        Effect.filterOrFail(
+          (complete) => complete,
+          () => inputChanged(operation),
+        ),
+      );
+
+    const copyPages = Effect.fnUntraced(function* (
+      operation: PdfCoreOperation,
+      indexes: readonly number[],
+    ) {
+      const count = indexes.length;
+      const pages = yield* allocate(operation, count * Uint32Array.BYTES_PER_ELEMENT);
+      if (indexes.length !== count) return yield* inputChanged(operation);
+      const target = new Uint32Array(core.memory.buffer, pages.pointer, count);
+      for (let index = 0; index < count; index++) {
+        const page = indexes[index];
+        if (page === undefined) return yield* inputChanged(operation);
+        target[index] = page;
+      }
+      return { ...pages, count };
+    });
 
     const readBlock = <A>(
       operation: PdfCoreOperation,
@@ -362,7 +393,7 @@ export const makeSigningBindings = <
       Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.annotateCurrentSpan({
-            "signature_kit.pdf.bytes": pdf.byteLength,
+            "signature_kit.pdf.bytes": inputLength(pdf),
             "signature_kit.pdf.requested_pages": pageIndexes.length,
             ...(collectCopySizes
               ? {
@@ -372,13 +403,9 @@ export const makeSigningBindings = <
               : {}),
           });
           const input = yield* copyIn(operation, pdf);
-          const pages = yield* allocate(
-            operation,
-            pageIndexes.length * Uint32Array.BYTES_PER_ELEMENT,
-          );
-          new Uint32Array(core.memory.buffer, pages.pointer, pageIndexes.length).set(pageIndexes);
+          const pages = yield* copyPages(operation, pageIndexes);
           const result = yield* resultBlock(operation, () =>
-            entry(input.pointer, pdf.byteLength, flags, pages.pointer, pageIndexes.length),
+            entry(input.pointer, input.length, flags, pages.pointer, pages.count),
           );
           return yield* decodeResult(result, decode);
         }),
@@ -400,17 +427,21 @@ export const makeSigningBindings = <
       operation: PdfCoreOperation,
       bytes: Uint8Array,
     ): Effect.Effect<Allocation, PdfCoreError, Scope.Scope> =>
-      allocate(operation, bytes.byteLength).pipe(
+      allocate(operation, inputLength(bytes)).pipe(
         Effect.tap((allocation) =>
-          Effect.sync(() =>
-            new Uint8Array(core.memory.buffer, allocation.pointer, bytes.byteLength).set(bytes),
-          ),
+          writeInput(operation, () => {
+            if (inputLength(bytes) !== allocation.length) return false;
+            new Uint8Array(core.memory.buffer, allocation.pointer, allocation.length).set(
+              inputView(bytes),
+            );
+            return true;
+          }),
         ),
         Effect.withSpan(
           "pdfCore.wasm.copyIn",
           {
             attributes: {
-              "signature_kit.wasm.input_bytes": bytes.byteLength,
+              "signature_kit.wasm.input_bytes": inputLength(bytes),
               "signature_kit.pdf_core.operation": operation,
             },
           },
@@ -460,7 +491,7 @@ export const makeSigningBindings = <
             { captureStackTrace: false },
           ),
         ),
-        (block) => Effect.sync(() => core.pdf_core_free(block.pointer, block.length)),
+        (block) => Effect.sync(() => core.sk_free(block.pointer, block.length)),
       ).pipe(
         Effect.map((block) => ({
           memory: core.memory.buffer,
@@ -515,7 +546,7 @@ export const makeSigningBindings = <
             const plan = yield* sha2Plan(hash, checkpoint, before, after, finalize);
             const { pointer, length } = yield* allocate(operation, plan.allocationBytes);
             const buffer = new Uint8Array(core.memory.buffer, pointer, length);
-            plan.write(buffer);
+            yield* writeInput(operation, () => plan.write(buffer));
             const success = core.pdf_core_sha2(
               plan.wide,
               pointer,
@@ -1377,7 +1408,7 @@ export const makeSigningBindings = <
         Effect.mapError(invalidOptions(operation)),
       );
       const size = [evidence.certificates, evidence.ocsp, evidence.crls].reduce(
-        (total, entries) => total + entries.reduce((sum, entry) => sum + entry.byteLength + 4, 4),
+        (total, entries) => total + entries.reduce((sum, entry) => sum + inputLength(entry) + 4, 4),
         0,
       );
       if (size > 16 * 1024 * 1024)
@@ -1400,7 +1431,7 @@ export const makeSigningBindings = <
       spareBytes = 0,
     ) {
       const operation = PdfCoreOperationValue.openSigningDocument;
-      const length = parts.reduce((sum, part) => sum + part.byteLength, 0);
+      const { totalLength: length, write } = byteParts(parts);
       const spare = Number.isSafeInteger(spareBytes) && spareBytes > 0 ? spareBytes : 0;
       const allocation = yield* exclusive.withPermit(
         Effect.acquireRelease(
@@ -1415,13 +1446,9 @@ export const makeSigningBindings = <
           ),
           Effect.map((handle) => ({ handle, pointer: core.pdf_core_signing_buffer(handle) >>> 0 })),
           Effect.tap((allocated) =>
-            Effect.sync(() => {
-              let offset = allocated.pointer;
-              for (const part of parts) {
-                new Uint8Array(core.memory.buffer, offset, part.byteLength).set(part);
-                offset += part.byteLength;
-              }
-            }),
+            writeInput(operation, () =>
+              write(new Uint8Array(core.memory.buffer, allocated.pointer, length)),
+            ),
           ),
           Effect.withSpan(
             "pdfCore.wasm.copyIn",
@@ -1456,13 +1483,9 @@ export const makeSigningBindings = <
       const residentRead: BlockReader = (operation, entry, flags, indexes, decode) =>
         Effect.scoped(
           Effect.gen(function* () {
-            const pages = yield* allocate(
-              operation,
-              indexes.length * Uint32Array.BYTES_PER_ELEMENT,
-            );
-            new Uint32Array(core.memory.buffer, pages.pointer, indexes.length).set(indexes);
+            const pages = yield* copyPages(operation, indexes);
             const block = yield* resultBlock(operation, () =>
-              entry(input.pointer, length, flags, pages.pointer, indexes.length),
+              entry(input.pointer, length, flags, pages.pointer, pages.count),
             );
             return yield* decodeResult(block, decode);
           }),
@@ -1472,19 +1495,16 @@ export const makeSigningBindings = <
       const digestUpdate = (hash: A1Hash, before: Uint8Array, after: Uint8Array) =>
         live(
           Effect.gen(function* () {
-            const appendixBytes = before.byteLength + after.byteLength;
-            if (appendixBytes > spare) return Option.none<Uint8Array>();
-            const bytes = yield* Effect.sync(() => {
-              const memory = new Uint8Array(core.memory.buffer);
-              const appendixStart = input.pointer + input.length;
-              memory.set(before, appendixStart);
-              memory.set(after, appendixStart + before.byteLength);
-              return new Uint8Array(
-                core.memory.buffer,
-                input.pointer,
-                input.length + appendixBytes,
-              );
-            });
+            const { totalLength, write } = byteParts([before, after]);
+            if (totalLength > spare) return Option.none<Uint8Array>();
+            yield* writeInput(operation, () =>
+              write(new Uint8Array(core.memory.buffer, input.pointer + input.length, totalLength)),
+            );
+            const bytes = new Uint8Array(
+              core.memory.buffer,
+              input.pointer,
+              input.length + totalLength,
+            );
             return yield* Effect.tryPromise({
               try: () => crypto.subtle.digest(digestAlgorithm(hash).name, bytes),
               catch: () =>
@@ -1500,7 +1520,8 @@ export const makeSigningBindings = <
         appendix: Uint8Array,
         use: (session: PdfCoreSigningVerificationSession) => Effect.Effect<A, E>,
       ): Effect.Effect<Option.Option<A>, PdfCoreError | E> => {
-        if (appendix.byteLength > spare) return Effect.succeedNone;
+        const { totalLength, write } = byteParts([appendix]);
+        if (totalLength > spare) return Effect.succeedNone;
         return exclusive.withPermit(
           lock.withPermit(
             Effect.suspend((): Effect.Effect<Option.Option<A>, PdfCoreError | E> => {
@@ -1510,17 +1531,14 @@ export const makeSigningBindings = <
                 );
               }
               return Effect.gen(function* () {
-                yield* Effect.sync(() =>
-                  new Uint8Array(
-                    core.memory.buffer,
-                    input.pointer + input.length,
-                    appendix.byteLength,
-                  ).set(appendix),
+                yield* writeInput(operation, () =>
+                  write(
+                    new Uint8Array(core.memory.buffer, input.pointer + input.length, totalLength),
+                  ),
                 );
                 return yield* Effect.acquireUseRelease(
                   Effect.sync(
-                    () =>
-                      core.pdf_core_signing_extend(allocation.handle, appendix.byteLength) >>> 0,
+                    () => core.pdf_core_signing_extend(allocation.handle, totalLength) >>> 0,
                   ),
                   (handle) => {
                     if (handle === 0) return Effect.succeedNone;
@@ -1569,13 +1587,13 @@ export const makeSigningBindings = <
       pdf: Uint8Array,
       end: number,
     ) {
-      if (!Number.isSafeInteger(end) || end <= 0 || end > pdf.byteLength || end > maxUint32) {
+      if (!Number.isSafeInteger(end) || end <= 0 || end > inputLength(pdf) || end > maxUint32) {
         return false;
       }
       return yield* Effect.scoped(
         copyIn(PdfCoreOperationValue.revision, pdf).pipe(
           Effect.map(
-            (input) => core.pdf_core_revision_complete(input.pointer, pdf.byteLength, end) === 1,
+            (input) => core.pdf_core_revision_complete(input.pointer, input.length, end) === 1,
           ),
         ),
       );
@@ -1591,7 +1609,9 @@ export const makeSigningBindings = <
         Effect.scoped(
           Effect.gen(function* () {
             const input = yield* allocate(operation, totalLength);
-            write(new Uint8Array(core.memory.buffer, input.pointer, totalLength));
+            yield* writeInput(operation, () =>
+              write(new Uint8Array(core.memory.buffer, input.pointer, totalLength)),
+            );
             const block = yield* resultBlock(operation, () => entry(input.pointer, totalLength));
             return yield* decodeResult(block, (result) => {
               const resultView = new DataView(result.memory, result.pointer, result.length);
@@ -1635,6 +1655,8 @@ export const makeSigningBindings = <
       readBlock,
       decodeResult,
       copyIn,
+      copyPages,
+      writeInput,
       resultBlock,
       payloadBytes,
       copyOut,

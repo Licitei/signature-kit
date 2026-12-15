@@ -15,7 +15,7 @@ Use [ManagedRuntime](#managed-runtime) to run operations from an async function.
 
 ## Public surface
 
-- `@signature-kit/engine/wasm/parsers` — the `Parsers` service and layers for CSV, XLSX, DOCX, RTF, XML and ZIP. Bundlers can resolve `@signature-kit/engine/parsers.wasm` directly.
+- `@signature-kit/engine/parsers` — the `Parsers` service and layers for CSV, XLSX, DOCX, RTF, XML and ZIP. Bundlers can resolve `@signature-kit/engine/parsers.wasm` directly.
 - `@signature-kit/engine/extract-text` — `extractText` returns plain text and ordered sections.
 - `@signature-kit/engine/cades` — `ExternalSigner`, `signDetachedCms` and `verifyDetachedCms` for detached binary CMS files.
 - `@signature-kit/engine/icp-brasil` — `signIcpBrasilPdf` and `collectValidationData` for PDF profiles.
@@ -27,7 +27,6 @@ Use [ManagedRuntime](#managed-runtime) to run operations from an async function.
 - `@signature-kit/engine/signatories` — the `Signatory` schema, signature and rubric field names, field sizes and signing progress.
 - `@signature-kit/engine/stamp` — `StampConfigSchema`, the stamp presets and `stampSize(config)`.
 - `@signature-kit/engine/pdf-stamps` — stamp and rubric components, `SignaturePanel`, `RubricStrip`, `composeStamp` and `signatoryAppearance`.
-- `@signature-kit/engine/pdf-models` — proposal, declaration, contract and minutes documents.
 - `@signature-kit/engine/placement` — the pure signature placement model: viewer↔PDF conversion, drag, resize, snap, typed collision warnings, best-guess suggestions and rubric placements.
 - `@signature-kit/engine/signature-placement` — `signatureFieldsFor`, which validates named placements before `addPdfSignatureFields`.
 - `@signature-kit/engine/document-validation` — `validateDocument`, the versioned `ValidationReport` (ETSI EN 319 102-1 indications, Lei 14.063 level, ICP-Brasil policy, revocation, LTV and changes after signing), pt-BR/en-US messages, the ICP-Brasil trust store and `signedRevision`. `documentValidationLayer` requires an `EvidenceFetcher`; `evidenceFetcherHttpLayer` and `httpResourceLoaderLayer` require an explicit `NetworkPolicy` (`defaultNetworkPolicyLayer`, `networkPolicyLayer(options)` or `nodeNetworkPolicyLayer(options)`). Use `offlineDocumentValidationLayer` for offline-only validation. `defaultNetworkPolicyLayer` checks hostnames and literal IPs only; `nodeNetworkPolicyLayer` also checks resolved addresses. Online validation also requires an explicit `network.hosts` allowlist. Configure it from trusted application settings. The default Fetch transport rejects redirects. Custom transports must also disable automatic redirects.
@@ -43,7 +42,7 @@ Use [ManagedRuntime](#managed-runtime) to run operations from an async function.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
 - `@signature-kit/engine/node` provides Node and Bun layers including `nodeEngineLayer`, `nodePdfSigningLayer` and `nodePdfCoreLayer`. `nodeParsersLayer` loads only `parsers.wasm`. `nodePdfEngineLayer` loads the PDF core and codecs and runs `fitPdf`. `nodeValidationLayer({ trustStore, network })` runs offline and online `validateDocument`; pass `network: false` to turn off evidence fetching.
 - `@signature-kit/engine/events` provides the optional `eventsLayer({ onEvent })`. Merge it with the runtime layer to receive schema-validated events with bucketed sizes.
-- `@signature-kit/engine/errors` — `SignatureKitErrorSchema` unions six families: `CertificateError`, `PdfError`, `SigningError`, `ComposeError`, `ParserError` and `RuntimeError`. Each family also accepts the matching `LocalError`, `PdfCoreError`, `ParsersError` and `ValidationError` codes. `formatSignatureKitError(error, locale)` returns pt-BR (default) or en-US text from `signatureKitErrorMessages`.
+- `@signature-kit/engine/errors` — `SignatureKitErrorSchema` classifies `CertificateError`, `CmsError`, `ComposeError`, `LocalError`, `PdfCoreError`, `ParsersError`, `ValidationError`, `VisionError` and `EvidenceFetchError` into six families. Use `isSignatureKitError` to narrow an unknown value and `formatSignatureKitError(error, locale)` for pt-BR (default) or en-US text from `signatureKitErrorMessages`.
 - `@signature-kit/engine` — the root entrypoint. It exports the errors, the RPC contracts, `compose`, the `effect/ui` PDF host, letterheads, stamps, document validation and events.
 - `@signature-kit/engine/wasm/display-list` — `displayListViewport`: the page size and device transform of a render display list. The Canvas 2D painter lives in `@signature-kit/browser/canvas`.
 - `@signature-kit/engine/signature-kit.wasm` — the tools engine for bundlers and custom loaders. `@signature-kit/engine/signature-kit-signing.wasm` is the signing engine.
@@ -52,13 +51,13 @@ Use [ManagedRuntime](#managed-runtime) to run operations from an async function.
 
 ## Parse documents and ZIP archives
 
-For precompiled WebAssembly modules, import `parsersModuleLayer`, `codecsModuleLayer` and `composeModuleLayer` from the corresponding `@signature-kit/engine/wasm/parsers`, `/wasm/codecs` and `/wasm/compose` entry points. Each accepts a single `WebAssembly.Module`. Composition uses the supplied engine for all features, so use the full or art module when needed and supply the regular font in `options.fonts` with the theme's family name (default `Plex Sans`). These layers perform no file or network reads.
+For precompiled WebAssembly modules, import `parsersModuleLayer`, `codecsModuleLayer` and `composeModuleLayer` from the corresponding `@signature-kit/engine/parsers`, `/wasm/codecs` and `/wasm/compose` entry points. Each accepts a single `WebAssembly.Module`. Composition uses the supplied engine for all features, so use the full or art module when needed and supply the regular font in `options.fonts` with the theme's family name (default `Plex Sans`). These layers perform no file or network reads.
 
 Use `parsersBrowserLayer` in a worker, `parsersFileLayer` with the Effect file system and path services, or `parsersBytesLayer(bytes)` with a bundled module. The parser methods use only `parsers.wasm`. They return Effects with typed `ParsersError` failures.
 
 ```ts
 import { Effect } from "effect";
-import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/wasm/parsers";
+import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/parsers";
 
 const readReport = (bytes: Uint8Array) =>
   Effect.gen(function* () {
@@ -295,9 +294,9 @@ Set `page.book` to a `BookMaster` with `inside` and `outside` margins. Choose `b
 
 `@signature-kit/engine/pdf-ui` is an Effect UI vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine.
 
-`pdf-ui`, `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models` use `effect/ui`, included in the `effect` peer dependency. No additional UI package is required. The view helpers in `pdf-blocks` use only the UI types.
+`pdf-ui`, `pdf-stamps`, `pdf-validation-report` and `pdf-letterheads` use `effect/ui`, included in the `effect` peer dependency. No additional UI package is required. The view helpers in `pdf-blocks` use only the UI types.
 
-`@signature-kit/engine/pdf-blocks` adds view functions for common documents: `DocumentHeader`, `SignatureBlock` (a signature field or an invisible anchor for v2 text placement), `ProposalItems` (repeated table header, totals and discount), and `CatalogGrid`.
+`@signature-kit/engine/pdf-blocks` adds view functions for common documents: `DocumentHeader`, `SignatureBlock` (a signature field or an invisible anchor for v2 text placement) and `ProposalItems` (repeated table header, totals and discount).
 
 ### Charts, SVG and codes
 
@@ -364,7 +363,7 @@ For Vite production builds, set `worker.format` to `"es"` to keep the bundled fo
 
 ### Signable documents
 
-A signable document declares its signatories (`Signatories` from `@signature-kit/engine/signatories`: one to six, unique ids). `Letterhead(h, { design, brand, signatories })` reserves one rubric slot per signatory (`h.rubric`, a push-button form field named `rubric-<id>` with one widget per page) on every page that does not carry a signature field, and `SignaturePanel` from `@signature-kit/engine/pdf-stamps` lays out one `/Sig` field per signatory (`signature-<id>`) in one or two columns that never split across pages. `@signature-kit/engine/pdf-models` ships `Proposal`, `Declaration`, `Contract` and `Minutes`, built from the public `Parties`, `Clauses`, `Facts`, `Roster`, `Outcomes`, `SectionTitle` and `Prose` blocks.
+A signable document declares its signatories (`Signatories` from `@signature-kit/engine/signatories`: one to six, unique ids). `Letterhead(h, { design, brand, signatories })` reserves one rubric slot per signatory (`h.rubric`, a push-button form field named `rubric-<id>` with one widget per page) on every page that does not carry a signature field, and `SignaturePanel` from `@signature-kit/engine/pdf-stamps` lays out one `/Sig` field per signatory (`signature-<id>`) in one or two columns that never split across pages. Compose the body with `DocumentHeader` and `ProposalItems` from `@signature-kit/engine/pdf-blocks`. Use `h.fragment.nodes([Facts(items)])` to embed facts from `@signature-kit/engine/compose`.
 
 `letterheadZones({ design, brand, page, signatories })` returns each letterhead's zones in PDF points (`[left, bottom, right, top]`): `safe` (free of art and bands), `art`, `rubrics` (one slot per signatory, exactly where the composed document puts them) and `signature` (the preferred block zone).
 
@@ -905,12 +904,12 @@ The pdf-core Wasm binary was 1,144,864 bytes. The PDF Inspector Wasm binary was 
 
 ## Wasm ABI
 
-The module exports `memory` and the functions below. The caller owns input and result buffers and releases them with `pdf_core_free`. Each Wasm instance owns its lazy handles until `pdf_core_lazy_close`.
+All six modules export `memory`, `sk_alloc` and `sk_free`. Initialize every input byte before calling the engine. Release each owned block once in the same instance, using its original request length or its complete result length including the header. Use `codecs_wipe` to erase and release sensitive codec blocks. The PDF module also exports the PDF functions below. Each Wasm instance owns its lazy handles until `pdf_core_lazy_close`.
 
 | Export                                                                                                   | Contract                                                                                                         |
 | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `pdf_core_alloc(len) -> ptr`                                                                             | 8-byte aligned block of `len` bytes, or `0` when out of memory.                                                  |
-| `pdf_core_free(ptr, len)`                                                                                | Releases a block returned by `pdf_core_alloc` or any result-returning export.                                    |
+| `sk_alloc(len) -> ptr`                                                                                   | Uninitialized, 8-byte aligned block or `0` for invalid sizes or allocation failure.                              |
+| `sk_free(ptr, len)`                                                                                      | Releases a block returned by `sk_alloc` or any result-returning export.                                          |
 | `pdf_core_inspect(pdf_ptr, pdf_len, flags, pages_ptr, pages_len) -> result_ptr`                          | Returns a result block, or `0` when out of memory.                                                               |
 | `pdf_core_text(pdf_ptr, pdf_len, flags, pages_ptr, pages_len) -> result_ptr`                             | Returns a text result block, or `0` when out of memory.                                                          |
 | `pdf_core_tables(pdf_ptr, pdf_len, flags, pages_ptr, pages_len) -> result_ptr`                           | Returns a tables result block, or `0` when out of memory.                                                        |
@@ -947,7 +946,7 @@ The profiles are `0` for text, `1` for tables, `2` for rendering, and `3` for pa
 
 ### Result block
 
-All integers are little-endian. The block is 8-byte aligned and `total_len` is the length to pass to `pdf_core_free`.
+All integers are little-endian. The block is 8-byte aligned and `total_len` is the length to pass to `sk_free`.
 
 | Offset | Type  | Field                                                                                                       |
 | ------ | ----- | ----------------------------------------------------------------------------------------------------------- |

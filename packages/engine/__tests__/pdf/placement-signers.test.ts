@@ -1,5 +1,4 @@
 import { describe, expect, it } from "@effect/vitest";
-import { numbers } from "../../../../tooling/formal/arith.js";
 import {
   defaultSafeMargin,
   fromVisible,
@@ -16,16 +15,14 @@ import type {
   PlacementSuggestion,
   PlacementZone,
 } from "../../src/placement.js";
-import { placementModel, quarterTurnCatalog } from "./placement-model.js";
+import { exact, quarterTurnCatalog } from "./placement-model.js";
 import type { Box } from "./placement-model.js";
 
-const exact = placementModel(numbers);
-
-const overlap = (left: Box<number>, right: Box<number>) =>
+const overlap = (left: Box, right: Box) =>
   Math.max(0, Math.min(left[2], right[2]) - Math.max(left[0], right[0])) *
   Math.max(0, Math.min(left[3], right[3]) - Math.max(left[1], right[1]));
 
-const inside = (outer: Box<number>, inner: Box<number>) =>
+const inside = (outer: Box, inner: Box) =>
   inner[0] >= outer[0] - 1e-9 &&
   inner[1] >= outer[1] - 1e-9 &&
   inner[2] <= outer[2] + 1e-9 &&
@@ -64,7 +61,7 @@ const pageOf = (
 };
 
 const visibleLines = (layout: TextLayout, width: number, height: number) => {
-  const lines: Array<{ readonly rect: Box<number>; readonly text: string }> = [];
+  const lines: Array<{ readonly rect: Box; readonly text: string }> = [];
   const row = (top: number, x0: number, x1: number, text: string) =>
     lines.push({ rect: [x0, top, x1, top + 11], text });
   if (layout === "paragraphs")
@@ -86,7 +83,7 @@ const visibleLines = (layout: TextLayout, width: number, height: number) => {
   return lines;
 };
 
-const artRects = (layout: string, width: number, height: number): ReadonlyArray<Box<number>> =>
+const artRects = (layout: string, width: number, height: number): ReadonlyArray<Box> =>
   layout === "topBand"
     ? [[0, 0, width, 70]]
     : layout === "sideStripe"
@@ -118,13 +115,13 @@ const contextOf = (
       page: page.pageIndex,
       rect: fromVisible(page, rect),
     }));
-    const signature = (name: string, rect: Box<number>): PlacementZone => ({
+    const signature = (name: string, rect: Box): PlacementZone => ({
       kind: "signature",
       name,
       page: page.pageIndex,
       rect: fromVisible(page, rect),
     });
-    const rubric = (rect: Box<number>): PlacementZone => ({
+    const rubric = (rect: Box): PlacementZone => ({
       kind: "rubric",
       page: page.pageIndex,
       rect: fromVisible(page, rect),

@@ -17,6 +17,16 @@ import { codecsTestLayer } from "./fixtures/codecs.js";
 const password = Redacted.make("changeit");
 const content = new TextEncoder().encode("<SignedInfo/>");
 layer(Layer.merge(webCryptoLayer, codecsTestLayer))("raw A1 signatures", (it) => {
+  it.effect("rejects an oversized encoded PKCS#12 request as a typed limit failure", () =>
+    Effect.gen(function* () {
+      const codecs = yield* Codecs;
+      const pfx = new Uint8Array(64 * 1024 * 1024);
+      pfx[0] = 42;
+      const failure = yield* Effect.flip(codecs.pkcs12(pfx, password));
+      expect(failure.code).toBe("pdfCore.LIMIT_EXCEEDED");
+      expect(pfx[0]).toBe(42);
+    }),
+  );
   it.effect("verifies RSA signatures independently across hashes while PAdES rejects SHA-1", () =>
     Effect.gen(function* () {
       const pfx = yield* readSigningFixture;

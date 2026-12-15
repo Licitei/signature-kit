@@ -1,3 +1,4 @@
+import { inputLength, inputView } from "./input.js";
 import { Effect } from "effect";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 export type PdfCoreRangeSource = {
@@ -6,8 +7,8 @@ export type PdfCoreRangeSource = {
 };
 
 export const pdfCoreBytesSource = (bytes: Uint8Array): PdfCoreRangeSource => ({
-  size: bytes.byteLength,
-  read: (offset, length) => Effect.sync(() => bytes.subarray(offset, offset + length)),
+  size: inputLength(bytes),
+  read: (offset, length) => Effect.sync(() => inputView(bytes).subarray(offset, offset + length)),
 });
 
 export const pdfCoreBlobSource = (blob: Blob): PdfCoreRangeSource => ({

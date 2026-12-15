@@ -8,21 +8,19 @@ import {
   ComposeErrorFamily,
   formatSignatureKitError,
   isSignatureKitError,
-  ParserError,
   ParserErrorCode,
   ParserErrorFamily,
-  PdfError,
   PdfErrorCode,
   PdfErrorFamily,
-  RuntimeError,
   RuntimeErrorCode,
   RuntimeErrorFamily,
   signatureKitErrorMessages,
   SignatureKitErrorLocale,
-  SigningError,
   SigningErrorCode,
   SigningErrorFamily,
 } from "../dist/errors.js";
+import { certificateErrorMessages } from "../dist/certificates/config.js";
+import { CmsError, CmsErrorCodeSchema, cmsErrorMessages } from "../dist/cms/config.js";
 import { ComposeErrorCode, composeErrorMessages } from "../dist/composition/config.js";
 import { LocalError, LocalErrorCode, localErrorMessages } from "../dist/rpc-signing.js";
 import {
@@ -59,8 +57,8 @@ const familyCount = (error: unknown) => families.filter((is) => is(error)).lengt
 
 describe("SignatureKit error families", () => {
   for (const locale of SignatureKitErrorLocale.literals) {
-    it(`classifies every legacy code into exactly one family (${locale})`, () => {
-      const legacy = [
+    it(`classifies every engine code into exactly one family (${locale})`, () => {
+      const instances = [
         ...LocalErrorCode.literals.map((code) => ({
           error: new LocalError({ code }),
           message: localErrorMessages[locale][code],
@@ -77,6 +75,10 @@ describe("SignatureKit error families", () => {
           error: new ParsersError({ code }),
           message: parsersErrorMessages[locale][code],
         })),
+        ...CmsErrorCodeSchema.literals.map((code) => ({
+          error: new CmsError({ code, reason: "detail" }),
+          message: cmsErrorMessages[locale][code],
+        })),
         ...ValidationErrorCode.literals.map((code) => ({
           error: new ValidationError({ code }),
           message: validationErrorMessages[locale][code],
@@ -90,13 +92,17 @@ describe("SignatureKit error families", () => {
           message: evidenceFetchErrorMessages[locale][code],
         })),
       ];
-      for (const { error, message } of legacy) {
+      for (const { error, message } of instances) {
         expect(isSignatureKitError(error)).toBe(true);
         expect(familyCount(error), `${error._tag}:${error.code}`).toBe(1);
         expect(formatSignatureKitError(error, locale)).toBe(message);
       }
       const certificate = new CertificateError({ code: "certificates.X509_PARSE_FAILED" });
       expect(familyCount(certificate)).toBe(1);
+      expect(certificate.message).toBe(certificateErrorMessages["en-US"][certificate.code]);
+      expect(formatSignatureKitError(certificate, locale)).toBe(
+        certificateErrorMessages[locale][certificate.code],
+      );
       expect(formatSignatureKitError(certificate, locale)).toBe(
         signatureKitErrorMessages[locale].CertificateError["certificates.X509_PARSE_FAILED"],
       );
@@ -106,19 +112,19 @@ describe("SignatureKit error families", () => {
       const messages = signatureKitErrorMessages[locale];
       const unified = [
         ...PdfErrorCode.literals.map((code) => ({
-          error: new PdfError({ code }),
+          error: { _tag: "PdfError", code },
           message: messages.PdfError[code],
         })),
         ...SigningErrorCode.literals.map((code) => ({
-          error: new SigningError({ code }),
+          error: { _tag: "SigningError", code },
           message: messages.SigningError[code],
         })),
         ...ParserErrorCode.literals.map((code) => ({
-          error: new ParserError({ code }),
+          error: { _tag: "ParserError", code },
           message: messages.ParserError[code],
         })),
         ...RuntimeErrorCode.literals.map((code) => ({
-          error: new RuntimeError({ code }),
+          error: { _tag: "RuntimeError", code },
           message: messages.RuntimeError[code],
         })),
       ];
@@ -148,11 +154,11 @@ describe("SignatureKit error families", () => {
     expect(Object.keys(enUS.RuntimeError).sort()).toEqual([...RuntimeErrorCode.literals].sort());
   });
 
-  it("uses en-US catalog messages on unified error instances", () => {
-    expect(new RuntimeError({ code: "workerTimeout" }).message).toBe(
+  it("uses en-US defaults and preserves a supplied compose reason", () => {
+    expect(new LocalError({ code: "workerTimeout" }).message).toBe(
       localErrorMessages["en-US"].workerTimeout,
     );
-    expect(new PdfError({ code: "pdfRenderFailed", reason: "custom" }).message).toBe("custom");
+    expect(new ComposeError({ code: "wasmFailed", reason: "custom" }).message).toBe("custom");
   });
 
   it("reports password-protected PDFs and unknown failures", () => {

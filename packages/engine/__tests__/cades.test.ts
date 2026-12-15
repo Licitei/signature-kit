@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { openA1RawSigner } from "@signature-kit/engine/a1-raw";
 import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
+import { formatSignatureKitError, isSignatureKitError } from "@signature-kit/engine/errors";
 import { webCryptoLayer } from "@signature-kit/engine/engine";
 import {
   evidenceFetcherHttpLayer,
@@ -86,9 +87,13 @@ it.live(
             expect(new Uint8Array(await readFile(join(cwd, "output")))).toEqual(content);
           });
         }
-        expect(yield* Effect.flip(verifyDetachedCms(content, Uint8Array.of(0)))).toMatchObject({
-          _tag: "CmsError",
-        });
+        const failure = yield* Effect.flip(verifyDetachedCms(content, Uint8Array.of(0)));
+        expect(failure).toMatchObject({ _tag: "CmsError", code: "cms.DECODE_ERROR" });
+        expect(isSignatureKitError(failure)).toBe(true);
+        expect(formatSignatureKitError(failure)).toBe(
+          "Não foi possível decodificar os dados CMS/DER.",
+        );
+        expect(formatSignatureKitError(failure, "en-US")).toBe("Failed to decode CMS/DER input.");
       }).pipe(Effect.provide(layer)),
     ),
 );

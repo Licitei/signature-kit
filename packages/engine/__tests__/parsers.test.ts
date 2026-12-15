@@ -5,8 +5,8 @@ import {
   parsersBytesLayer,
   parsersFileLayer,
   parsersModuleLayer,
-} from "@signature-kit/engine/wasm/parsers";
-import { Effect, Layer } from "effect";
+} from "@signature-kit/engine/parsers";
+import { Effect, Fiber, Layer } from "effect";
 import { readFile } from "node:fs/promises";
 
 const bytes = (value: string) => new TextEncoder().encode(value);
@@ -27,7 +27,7 @@ it.effect("loads an independent parser module within the size budget", () =>
         .filter((item) => item.kind === "function")
         .map((item) => item.name)
         .sort(),
-    ).toEqual(["parsers_alloc", "parsers_free", "parsers_run"]);
+    ).toEqual(["parsers_run", "sk_alloc", "sk_free"]);
     const csv = yield* Parsers.use((service) => service.parseCsv(bytes("one,two"))).pipe(
       Effect.provide(parsersBytesLayer(wasm)),
     );
@@ -42,6 +42,25 @@ it.effect("loads an independent parser module within the size budget", () =>
     expect(error.code).toBe("wasmLoadFailed");
   }),
 );
+
+for (const size of [4, 16]) {
+  it.effect(`rejects a ZIP part resized from 12 to ${size} bytes during instantiation`, () =>
+    Effect.gen(function* () {
+      const parsers = yield* Parsers;
+      const buffer = new ArrayBuffer(12, { maxByteLength: 16 });
+      const part = new Uint8Array(buffer);
+      part.fill(42);
+      const fiber = yield* Effect.forkChild(parsers.zipCreate([{ name: "data", parts: [part] }]), {
+        startImmediately: true,
+      });
+      buffer.resize(size);
+      const failure = yield* Effect.flip(Fiber.join(fiber));
+      expect(failure.code).toBe("invalidOptions");
+      const archive = yield* parsers.zipCreate([{ name: "data", parts: [part] }]);
+      expect(yield* parsers.zipReadEntry(archive, "data")).toEqual(part);
+    }).pipe(Effect.provide(parsersFileLayer), Effect.provide(NodeServices.layer)),
+  );
+}
 
 layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
   "standalone document parsers",

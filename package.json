@@ -15,11 +15,10 @@
     "typecheck:affected": "nx affected --target=typecheck",
     "typecheck:test": "tsc -p tsconfig.test.json",
     "typecheck:docs": "nx run @signature-kit/docs:types:check --excludeTaskDependencies",
-    "test:rust": "cargo test --workspace --all-features --locked && cargo test --package signature-kit-pdf-core --no-default-features --locked",
+    "test:rust": "cargo test --workspace --all-features --locked && cargo test --package signature-kit-pdf-core --no-default-features --locked && cargo test --package signature-kit-wasm --no-default-features --features signing --locked && cargo test --package signature-kit-wasm --no-default-features --features tools --locked && cargo test --package signature-kit-wasm --no-default-features --features compose --locked && cargo test --package signature-kit-wasm --no-default-features --features art --locked && cargo test --package signature-kit-wasm --no-default-features --features parsers --locked && cargo test --package signature-kit-wasm --no-default-features --features codecs --locked",
     "test": "bun run test:rust && bun run test:unit",
-    "test:unit": "vitest run --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*' --exclude '**/*.performance.test.*' --exclude '**/*.formal.test.*'",
-    "test:formal": "bun run test:formal:ts && bun run test:formal:rust",
-    "test:formal:ts": "vitest run --config tooling/vitest/formal.config.ts",
+    "test:unit": "vitest run --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*' --exclude '**/*.performance.test.*'",
+    "test:formal": "bun run test:formal:rust",
     "test:formal:rust": "sh tooling/formal/kani.sh",
     "test:integration:docs": "vitest run --dir apps/docs .integration.test.",
     "test:integration:browser": "bun run test:integration:browser:packages && bun run test:integration:browser:docs",
@@ -72,8 +71,7 @@
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "vite": "8.3.5",
     "vitest": "^5.0.5",
-    "yaml": "2.9.1",
-    "z3-solver": "5.4.1"
+    "yaml": "2.9.1"
   },
   "overrides": {
     "esbuild": "0.28.2",

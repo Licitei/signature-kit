@@ -32,7 +32,7 @@ const contract = composeView(Signable, {
   design: "classic",
   brand: brands.logo,
   signatories: [person],
-  size: 1,
+  size: 5,
 });
 
 const stampTemplate = (revision: RevisionRef, session: A1SessionBinding) =>
@@ -52,6 +52,8 @@ it.effect("renders batch stamp and rubric configurations with the local signing 
     const documents = yield* Documents;
     const batches = yield* Batches;
     const revision = yield* documents.open(yield* contract);
+    const fields = yield* (yield* PdfSignatures).fields(revision);
+    expect(fields.rubrics.map(({ name }) => name)).toEqual(["rubric-" + person.id]);
     const snapshot = yield* batches.prepare({
       session: yield* openSession("ecpf"),
       documents: [{ itemId: "contract", revision }],

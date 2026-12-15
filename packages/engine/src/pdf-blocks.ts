@@ -61,23 +61,6 @@ export const ProposalItemsProps = Schema.Struct({
 });
 export type ProposalItemsProps = typeof ProposalItemsProps.Type;
 
-export const CatalogEntry = Schema.Struct({
-  title: Schema.NonEmptyString,
-  description: Schema.optional(Schema.String),
-  caption: Schema.optional(Schema.String),
-  image: Schema.optional(Schema.Uint8Array),
-});
-export type CatalogEntry = typeof CatalogEntry.Type;
-
-export const CatalogGridProps = Schema.Struct({
-  entries: Schema.Array(CatalogEntry),
-  columns: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }))),
-  imageHeight: Schema.optional(
-    Schema.Finite.check(Schema.isBetween({ minimum: 24, maximum: 400 })),
-  ),
-});
-export type CatalogGridProps = typeof CatalogGridProps.Type;
-
 const QUANTITY_DIGITS = 6;
 
 const roundTo = (amount: BigDecimal.BigDecimal, scale: number) =>
@@ -358,55 +341,5 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
       }),
     ),
     props.items.length === 0 ? summary : undefined,
-  );
-};
-
-export const CatalogGrid = <M>(h: H<M>, props: CatalogGridProps) => {
-  const columns = props.columns ?? 3;
-  const imageHeight = props.imageHeight ?? 120;
-  const rows = Array.from({ length: Math.ceil(props.entries.length / columns) }, (_, index) =>
-    props.entries.slice(index * columns, index * columns + columns),
-  );
-  return h.view.style({ gap: 14 }).children(
-    ...rows.map((row) =>
-      h.row.style({ gap: 14, keepTogether: true, align: "stretch" }).children(
-        ...row.map((entry) =>
-          h.view
-            .style({
-              basis: 1,
-              grow: 1,
-              gap: 4,
-              borderWidth: 0.6,
-              borderColor: "line",
-              borderRadius: 3,
-              padding: 8,
-            })
-            .children(
-              h.view.style({ height: imageHeight, background: "paper", padding: 4 }).children(
-                entry.image === undefined
-                  ? undefined
-                  : h.image
-                      .src(entry.image)
-                      .fit("contain")
-                      .style({ width: "100%", height: imageHeight - 8 }),
-              ),
-              h.text
-                .style({ fontSize: 9.5, fontWeight: 600, color: "ink", margin: [4, 0, 0, 0] })
-                .children(entry.title),
-              entry.description === undefined
-                ? undefined
-                : h.text
-                    .style({ fontSize: 8, color: "muted", lineHeight: 1.4 })
-                    .children(entry.description),
-              entry.caption === undefined
-                ? undefined
-                : h.text
-                    .style({ fontSize: 8.5, fontWeight: 600, color: "accent" })
-                    .children(entry.caption),
-            ),
-        ),
-        ...Array.from({ length: columns - row.length }, () => h.view.style({ basis: 1, grow: 1 })),
-      ),
-    ),
   );
 };

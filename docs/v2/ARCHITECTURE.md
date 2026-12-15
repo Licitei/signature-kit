@@ -61,7 +61,7 @@ Delivery order is fixed:
   `fonts`, `letterheads` and `graphics` (charts, SVG, codes) are UI-free
   helpers on that IR. `pdf-ui` lowers a prerendered Effect UI element tree to
   the IR. Effect provides the `effect/ui` runtime used by `pdf-ui`,
-  `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models`.
+  `pdf-stamps`, `pdf-validation-report` and `pdf-letterheads`.
   The view helpers in `pdf-blocks` use its types only. Bundled fonts beyond
   Plex Sans load through the `FontLibrary` service when a document uses them.
   The tools worker renders configured stamps and rubrics using public signer facts.

@@ -3,11 +3,9 @@
     reason = "the C ABI boundary hands raw pointers across the WebAssembly import surface"
 )]
 
+use crate::alloc_abi::{ALIGNMENT, Writer};
 use crate::slab::{DocumentHandle, Slab};
-use alloc::alloc::{alloc, dealloc, realloc};
-use core::alloc::Layout;
 use core::cell::RefCell;
-use core::mem;
 use core::ptr;
 use core::slice;
 use core::str::from_utf8;
@@ -95,7 +93,6 @@ const MAGIC: u32 = 0x4346_4450;
 const VERSION: u32 = 4;
 const HEADER_LEN: usize = 32;
 const PAGE_RECORD_LEN: usize = 80;
-const RESULT_HEADER_LEN: usize = 8;
 const FLAG_TEXT: u32 = 1;
 const FLAG_LINKS: u32 = 2;
 const FLAG_PAGE_INDEXES: u32 = 4;
@@ -140,7 +137,6 @@ const RENDER_VERSION: u32 = 2;
 const RENDER_HEADER_LEN: usize = 16;
 #[cfg(feature = "tools")]
 const RENDER_PAGE_HEADER_LEN: usize = 64;
-const ALIGNMENT: usize = 8;
 const SIGNATURES_MAGIC: u32 = 0x4753_4450;
 const SIGNATURES_VERSION: u32 = 2;
 const SIGNATURE_FIELDS_MAGIC: u32 = 0x4643_5350;
@@ -268,169 +264,6 @@ impl Resident {
             Self::Signing(document) => Some(document),
             #[cfg(feature = "tools")]
             Self::Lazy(_) => None,
-        }
-    }
-}
-
-struct Writer {
-    capacity: usize,
-    data: *mut u8,
-    failed: bool,
-    len: usize,
-}
-
-impl Writer {
-    fn align(&mut self) {
-        let remainder = self.payload_len() & (ALIGNMENT - 1);
-        if remainder != 0 {
-            let zeros = [0_u8; ALIGNMENT];
-            self.bytes(zeros.get(remainder..).unwrap_or_default());
-        }
-    }
-
-    fn boxed(&mut self, rect: &[f64; 4]) {
-        for value in rect {
-            self.f64(*value);
-        }
-    }
-
-    fn bytes(&mut self, bytes: &[u8]) {
-        if self.failed {
-            return;
-        }
-        let Some(needed) = self.len.checked_add(bytes.len()) else {
-            self.failed = true;
-            return;
-        };
-        if needed > self.capacity && !self.grow(needed) {
-            return;
-        }
-        let tail = self.data.wrapping_add(self.len);
-        // SAFETY: the block holds `capacity >= needed` bytes, so `bytes` fits at `len`, and Rust-owned `bytes` cannot overlap it.
-        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), tail, bytes.len()) };
-        self.len = needed;
-    }
-
-    fn done(self) -> Outcome<Self> {
-        if self.failed {
-            return Err(Failure::limit("result allocation failed"));
-        }
-        let _: u32 = len32(self.len)?;
-        Ok(self)
-    }
-
-    fn f64(&mut self, value: f64) {
-        self.bytes(&value.to_le_bytes());
-    }
-
-    fn grow(&mut self, needed: usize) -> bool {
-        let target = needed.max(self.capacity.saturating_mul(2));
-        let (Some(current), Some(_)) = (block_layout(self.capacity), block_layout(target)) else {
-            self.failed = true;
-            return false;
-        };
-        // SAFETY: `data` was allocated with `current`, and `target` is a valid non-zero size for the same alignment.
-        let grown = unsafe { realloc(self.data, current, target) };
-        if grown.is_null() {
-            self.failed = true;
-            return false;
-        }
-        self.data = grown;
-        self.capacity = target;
-        true
-    }
-
-    fn i32(&mut self, value: i32) {
-        self.bytes(&value.to_le_bytes());
-    }
-
-    fn patch_u32(&mut self, at: usize, value: u32) {
-        if let Some(slot) = at
-            .checked_add(4)
-            .and_then(|end| self.payload_mut().get_mut(at..end))
-        {
-            slot.copy_from_slice(&value.to_le_bytes());
-        }
-    }
-
-    #[cfg(test)]
-    fn payload(mut self) -> Vec<u8> {
-        self.payload_mut().to_vec()
-    }
-
-    const fn payload_len(&self) -> usize {
-        self.len.saturating_sub(RESULT_HEADER_LEN)
-    }
-
-    const fn payload_mut(&mut self) -> &mut [u8] {
-        if self.failed || self.data.is_null() {
-            return &mut [];
-        }
-        let start = self.data.wrapping_add(RESULT_HEADER_LEN);
-        // SAFETY: the block holds `len` initialised bytes owned by this writer, and the payload follows the header.
-        unsafe { slice::from_raw_parts_mut(start, self.payload_len()) }
-    }
-
-    fn publish(mut self, status: u32) -> *mut u8 {
-        let Ok(total) = u32::try_from(self.len) else {
-            return ptr::null_mut();
-        };
-        if self.failed {
-            return ptr::null_mut();
-        }
-        if self.capacity != self.len {
-            let Some(current) = block_layout(self.capacity) else {
-                return ptr::null_mut();
-            };
-            // SAFETY: `data` was allocated with `current`, and `len >= RESULT_HEADER_LEN` is non-zero.
-            let shrunk = unsafe { realloc(self.data, current, self.len) };
-            if shrunk.is_null() {
-                return ptr::null_mut();
-            }
-            self.data = shrunk;
-            self.capacity = self.len;
-        }
-        let mut header = [0_u8; RESULT_HEADER_LEN];
-        let (total_field, status_field) = header.split_at_mut(4);
-        total_field.copy_from_slice(&total.to_le_bytes());
-        status_field.copy_from_slice(&status.to_le_bytes());
-        // SAFETY: the block holds at least `RESULT_HEADER_LEN` bytes, and `header` is a distinct local array.
-        unsafe { ptr::copy_nonoverlapping(header.as_ptr(), self.data, RESULT_HEADER_LEN) };
-        mem::replace(&mut self.data, ptr::null_mut())
-    }
-
-    fn u32(&mut self, value: u32) {
-        self.bytes(&value.to_le_bytes());
-    }
-
-    #[cfg(feature = "tools")]
-    fn u64(&mut self, value: u64) {
-        self.bytes(&value.to_le_bytes());
-    }
-
-    fn with_capacity(payload: usize) -> Self {
-        let capacity = payload.saturating_add(RESULT_HEADER_LEN);
-        let data = block_layout(capacity).map_or(ptr::null_mut(), |layout| {
-            // SAFETY: `block_layout` never yields a zero-sized layout.
-            unsafe { alloc(layout) }
-        });
-        Self {
-            data,
-            len: RESULT_HEADER_LEN,
-            capacity,
-            failed: data.is_null(),
-        }
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        if self.data.is_null() {
-            return;
-        }
-        if let Some(layout) = block_layout(self.capacity) {
-            // SAFETY: `data` is still owned by this writer and was allocated with this layout.
-            unsafe { dealloc(self.data, layout) };
         }
     }
 }
@@ -566,8 +399,12 @@ fn page_request(flags: u32, indexes: Option<&[u32]>) -> Outcome<PageRequest<&[u3
     Ok(PageRequest::Indexes(indexes))
 }
 
-fn block_layout(len: usize) -> Option<Layout> {
-    Layout::from_size_align(len.max(1), ALIGNMENT).ok()
+fn done(out: Writer) -> Outcome<Writer> {
+    if out.failed() {
+        return Err(Failure::limit("result allocation failed"));
+    }
+    let _: u32 = len32(out.len())?;
+    Ok(out)
 }
 
 fn len32(value: usize) -> Outcome<u32> {
@@ -681,7 +518,7 @@ fn encode(inspection: &Inspection) -> Outcome<Writer> {
     }
 
     let _: usize = padded(out.payload_len())?;
-    out.done()
+    done(out)
 }
 
 fn encode_find_text(search: &TextSearch) -> Outcome<Writer> {
@@ -729,7 +566,7 @@ fn encode_find_text(search: &TextSearch) -> Outcome<Writer> {
         out.bytes(found.text.as_bytes());
         out.align();
     }
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -771,7 +608,7 @@ fn encode_text(pages: &[String]) -> Outcome<Writer> {
         out.bytes(page.as_bytes());
     }
     out.align();
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -793,7 +630,7 @@ fn encode_diagnostics(pages: &[PageDiagnostics]) -> Outcome<Writer> {
         out.u32(page.unmapped);
         out.u32(page.image_count);
     }
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -859,7 +696,7 @@ fn encode_tables(tables: &[Table]) -> Outcome<Writer> {
         }
     }
     out.align();
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -905,7 +742,7 @@ fn encode_render(pages: &[RenderedPage]) -> Outcome<Writer> {
         let section = len32(out.payload_len().saturating_sub(start))?;
         out.patch_u32(start.saturating_add(48), section);
     }
-    out.done()
+    done(out)
 }
 
 fn finish(outcome: Outcome<Writer>) -> *mut u8 {
@@ -997,28 +834,6 @@ pub(crate) extern "C" fn pdf_core_signing_close(handle: u32) {
             drop(documents.remove(handle));
         }
     });
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn pdf_core_alloc(len: usize) -> *mut u8 {
-    block_layout(len).map_or(ptr::null_mut(), |layout| {
-        // SAFETY: `block_layout` never yields a zero-sized layout.
-        unsafe { alloc(layout) }
-    })
-}
-
-/// # Safety
-///
-/// `data` must be null or a block returned by this module with exactly `len` as the length it was requested or published with.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn pdf_core_free(data: *mut u8, len: usize) {
-    if data.is_null() {
-        return;
-    }
-    if let Some(layout) = block_layout(len) {
-        // SAFETY: `data` came from `alloc` with the same layout by the caller contract.
-        unsafe { dealloc(data, layout) };
-    }
 }
 
 /// # Safety
@@ -1144,14 +959,14 @@ where
     out.u32(0);
     let (pages, nonempty) = run(&mut |markdown| {
         out.bytes(markdown.as_bytes());
-        if out.failed {
+        if out.failed() {
             return Err(Failure::limit("book result allocation failed"));
         }
         Ok(())
     })?;
     out.patch_u32(0, len32(pages)?);
     out.patch_u32(4, len32(nonempty)?);
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -1334,7 +1149,7 @@ fn encode_target_size(result: &TargetSizeResult) -> Outcome<Writer> {
     out.u64(result.original_bytes);
     out.u64(result.final_bytes);
     out.bytes(&result.bytes);
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -1376,13 +1191,13 @@ fn encode_optimize(stats: &OptimizeStats, bytes: &[u8]) -> Outcome<Writer> {
         out.u64(value);
     }
     out.bytes(bytes);
-    out.done()
+    done(out)
 }
 
 fn bytes_result(bytes: &[u8]) -> Outcome<Writer> {
     let mut out = Writer::with_capacity(bytes.len());
     out.bytes(bytes);
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -1398,7 +1213,7 @@ fn encode_split(parts: &[SplitDocument]) -> Outcome<Writer> {
         sized_bytes(&mut out, &part.bytes)?;
         out.u32(u32::from(part.over_budget));
     }
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -1486,7 +1301,7 @@ fn encode_document(info: &DocumentInfo) -> Outcome<Writer> {
     }
     out.bytes(name);
     out.align();
-    out.done()
+    done(out)
 }
 
 fn encode_signatures(report: &Report) -> Outcome<Writer> {
@@ -1543,7 +1358,7 @@ fn encode_signatures(report: &Report) -> Outcome<Writer> {
         out.bytes(name.as_bytes());
     }
     out.align();
-    out.done()
+    done(out)
 }
 
 fn sized_bytes(out: &mut Writer, bytes: &[u8]) -> Outcome<()> {
@@ -1632,7 +1447,7 @@ fn encode_signature_fields(report: &SignatureFields) -> Outcome<Writer> {
     for name in &report.other_names {
         sized_bytes(&mut out, name.as_bytes())?;
     }
-    out.done()
+    done(out)
 }
 
 fn encode_preparation(
@@ -1656,7 +1471,7 @@ fn encode_preparation(
     out.u32(len32(pdf_len)?);
     out.bytes(pdf);
     out.bytes(&result.appendix);
-    out.done()
+    done(out)
 }
 
 fn encode_preparation_update(result: &PreparedUpdate) -> Outcome<Writer> {
@@ -1669,7 +1484,7 @@ fn encode_preparation_update(result: &PreparedUpdate) -> Outcome<Writer> {
     out.u32(len32(result.contents_start)?);
     out.u32(len32(result.contents_end)?);
     sized_bytes(&mut out, &result.appendix)?;
-    out.done()
+    done(out)
 }
 
 fn encode_revision_changes(report: &RevisionChanges) -> Outcome<Writer> {
@@ -1702,7 +1517,7 @@ fn encode_revision_changes(report: &RevisionChanges) -> Outcome<Writer> {
             encode_lock(&mut out, lock)?;
         }
     }
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -1806,7 +1621,7 @@ pub(crate) unsafe extern "C" fn pdf_core_font_metrics(
             out.bytes(&unicode.to_le_bytes());
             out.bytes(&if unicode == 0 { 0 } else { *width }.to_le_bytes());
         }
-        out.done()
+        done(out)
     }))
 }
 
@@ -1823,7 +1638,7 @@ pub(crate) unsafe extern "C" fn pdf_core_png_size(png_ptr: *const u8, png_len: u
         let mut out = Writer::with_capacity(8);
         out.u32(image.width);
         out.u32(image.height);
-        out.done()
+        done(out)
     }))
 }
 
@@ -2066,7 +1881,7 @@ fn encode_redact(report: &RedactionReport) -> Outcome<Writer> {
     out.u64(report.redacted_text_ops);
     out.u64(report.redacted_image_ops);
     out.bytes(&report.bytes);
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -2233,7 +2048,7 @@ fn encode_diff(report: &PdfDiffReport) -> Outcome<Writer> {
             }
         }
     }
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -2294,7 +2109,7 @@ fn encode_sanitize(result: &SanitizedPdf) -> Outcome<Writer> {
     out.u64(result.stats.metadata_removed);
     out.u64(result.stats.hidden_text_ops_removed);
     out.bytes(&result.bytes);
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -2471,7 +2286,7 @@ pub(crate) unsafe extern "C" fn pdf_core_read_validation_data(
                 sized_bytes(&mut out, &der)?;
             }
         }
-        out.done()
+        done(out)
     }))
 }
 
@@ -2774,7 +2589,7 @@ fn encode_plan(plan: Plan) -> Outcome<Writer> {
         out.u32(len32(range.start)?);
         out.u32(len32(range.end.saturating_sub(range.start))?);
     }
-    out.done()
+    done(out)
 }
 
 #[cfg(feature = "tools")]
@@ -3008,6 +2823,7 @@ pub(crate) unsafe extern "C" fn pdf_core_zip_extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alloc_abi::{RESULT_HEADER_LEN, sk_alloc, sk_free};
     #[cfg(feature = "tools")]
     use crate::test_pdf::assert_exact;
     use crate::test_pdf::document;
@@ -3361,7 +3177,7 @@ mod tests {
 
     fn release(block: &Block) {
         // SAFETY: the block was published by this module with exactly `total` bytes.
-        unsafe { pdf_core_free(block.ptr, block.total) };
+        unsafe { sk_free(block.ptr, block.total) };
     }
 
     #[cfg(feature = "tools")]
@@ -3376,24 +3192,24 @@ mod tests {
 
     #[expect(
         clippy::cast_ptr_alignment,
-        reason = "pdf_core_alloc returns 8-byte aligned blocks, which satisfies u32"
+        reason = "sk_alloc returns 8-byte aligned blocks, which satisfies u32"
     )]
     fn call_entry(entry: Entry, bytes: &[u8], flags: u32, pages: &[u32]) -> Block {
-        let input = pdf_core_alloc(bytes.len());
+        let input = sk_alloc(bytes.len());
         assert!(!input.is_null());
         // SAFETY: `input` holds `bytes.len()` writable bytes and does not overlap `bytes`.
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), input, bytes.len()) };
         let page_bytes = pages.len().saturating_mul(4);
-        let indexes = pdf_core_alloc(page_bytes).cast::<u32>();
+        let indexes = sk_alloc(page_bytes).cast::<u32>();
         assert!(!indexes.is_null());
         // SAFETY: `indexes` holds `page_bytes` writable bytes and does not overlap `pages`.
         unsafe { ptr::copy_nonoverlapping(pages.as_ptr(), indexes, pages.len()) };
         // SAFETY: both buffers were allocated above with the lengths passed here.
         let result = unsafe { entry(input, bytes.len(), flags, indexes, pages.len()) };
-        // SAFETY: both blocks came from `pdf_core_alloc` with these exact lengths and are no longer used.
-        unsafe { pdf_core_free(input, bytes.len()) };
+        // SAFETY: both blocks came from `sk_alloc` with these exact lengths and are no longer used.
+        unsafe { sk_free(input, bytes.len()) };
         // SAFETY: as above.
-        unsafe { pdf_core_free(indexes.cast::<u8>(), page_bytes) };
+        unsafe { sk_free(indexes.cast::<u8>(), page_bytes) };
         adopt(result)
     }
 
@@ -3863,7 +3679,7 @@ mod tests {
         reason = "the test hands the ABI a deliberately misaligned page index pointer"
     )]
     fn misaligned_page_indexes_are_rejected() {
-        let backing = pdf_core_alloc(16);
+        let backing = sk_alloc(16);
         let skewed = backing.wrapping_add(1).cast::<u32>();
         let input = b"%PDF-1.7\n";
         // SAFETY: the PDF pointer is valid; the page pointer is checked for alignment before it is read.
@@ -3872,26 +3688,8 @@ mod tests {
         let block = adopt(result);
         assert_eq!(block.status, u32::from(FailureCode::InvalidPdf));
         release(&block);
-        // SAFETY: `backing` came from `pdf_core_alloc(16)`.
-        unsafe { pdf_core_free(backing, 16) };
-    }
-
-    #[test]
-    fn alloc_is_eight_byte_aligned_and_zero_len_safe() {
-        for len in [0_usize, 1, 7, 8, 9, 1000] {
-            let block = pdf_core_alloc(len);
-            assert!(!block.is_null());
-            assert_eq!(block.addr() & 7, 0);
-            // SAFETY: `block` came from `pdf_core_alloc(len)`.
-            unsafe { pdf_core_free(block, len) };
-        }
-        // SAFETY: freeing a null pointer is a documented no-op.
-        unsafe { pdf_core_free(ptr::null_mut(), 0) };
-    }
-
-    #[test]
-    fn alloc_rejects_impossible_sizes() {
-        assert!(pdf_core_alloc(usize::MAX).is_null());
+        // SAFETY: `backing` came from `sk_alloc(16)`.
+        unsafe { sk_free(backing, 16) };
     }
 
     #[test]
@@ -3983,14 +3781,14 @@ mod tests {
         entry: unsafe extern "C" fn(*const u8, usize) -> *mut u8,
         bytes: &[u8],
     ) -> Block {
-        let input = pdf_core_alloc(bytes.len());
+        let input = sk_alloc(bytes.len());
         assert!(!input.is_null());
         // SAFETY: `input` holds `bytes.len()` writable bytes and does not overlap `bytes`.
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), input, bytes.len()) };
         // SAFETY: `input` was allocated above with `bytes.len()` bytes.
         let result = unsafe { entry(input, bytes.len()) };
-        // SAFETY: `input` came from `pdf_core_alloc` with `bytes.len()` bytes.
-        unsafe { pdf_core_free(input, bytes.len()) };
+        // SAFETY: `input` came from `sk_alloc` with `bytes.len()` bytes.
+        unsafe { sk_free(input, bytes.len()) };
         adopt(result)
     }
 
@@ -4304,6 +4102,7 @@ mod tests {
         assert!(pdf_core_signing_buffer(second).is_null());
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn stale_signing_and_lazy_handles_cannot_alias() {
         let signing = pdf_core_signing_open(64, 0);
@@ -4323,7 +4122,7 @@ mod tests {
 
     #[test]
     fn with_revision_interleaving_timestamp_validation_data_and_corrupt_updates() {
-        let base = create(&[[612.0_f64, 792.0_f64]]).unwrap();
+        let base = document(&[page(String::new())], &[]);
         let alloc_len = base.len().saturating_add(4096);
         let handle = pdf_core_signing_open(base.len(), 4096);
         let ptr = pdf_core_signing_buffer(handle);

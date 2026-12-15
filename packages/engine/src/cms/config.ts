@@ -31,19 +31,35 @@ export const CmsErrorCodeValue = {
   unknown: "cms.UNKNOWN",
 } satisfies Record<string, CmsErrorCode>;
 
-const cmsErrorMessagesEnUs = {
-  "cms.ENCODE_ERROR": "Failed to encode CMS SignedData.",
-  "cms.DECODE_ERROR": "Failed to decode CMS/DER input.",
-  "cms.SIGN_ERROR": "Failed to produce the CMS signature.",
-  "cms.VERIFY_ERROR": "Failed to verify the CMS SignedData.",
-  "cms.DIGEST_MISMATCH": "CMS message digest does not match the content.",
-  "cms.CHAIN_ERROR": "Certificate chain validation failed.",
-  "cms.UNSUPPORTED_ALGORITHM": "Unsupported CMS algorithm.",
-  "cms.TIMESTAMP_ERROR": "RFC 3161 timestamp request failed.",
-  "cms.POLICY_ERROR": "ICP-Brasil policy resolution failed.",
-  "cms.UNSUPPORTED_SIGNER_COUNT": "CMS SignedData must contain exactly one SignerInfo.",
-  "cms.UNKNOWN": "Unknown CMS failure.",
-} satisfies Record<CmsErrorCode, string>;
+export const cmsErrorMessages = {
+  "en-US": {
+    "cms.ENCODE_ERROR": "Failed to encode CMS SignedData.",
+    "cms.DECODE_ERROR": "Failed to decode CMS/DER input.",
+    "cms.SIGN_ERROR": "Failed to produce the CMS signature.",
+    "cms.VERIFY_ERROR": "Failed to verify the CMS SignedData.",
+    "cms.DIGEST_MISMATCH": "CMS message digest does not match the content.",
+    "cms.CHAIN_ERROR": "Certificate chain validation failed.",
+    "cms.UNSUPPORTED_ALGORITHM": "Unsupported CMS algorithm.",
+    "cms.TIMESTAMP_ERROR": "RFC 3161 timestamp request failed.",
+    "cms.POLICY_ERROR": "ICP-Brasil policy resolution failed.",
+    "cms.UNSUPPORTED_SIGNER_COUNT": "CMS SignedData must contain exactly one SignerInfo.",
+    "cms.UNKNOWN": "Unknown CMS failure.",
+  },
+  "pt-BR": {
+    "cms.ENCODE_ERROR": "Não foi possível codificar a estrutura SignedData do CMS.",
+    "cms.DECODE_ERROR": "Não foi possível decodificar os dados CMS/DER.",
+    "cms.SIGN_ERROR": "Não foi possível gerar a assinatura CMS.",
+    "cms.VERIFY_ERROR": "Não foi possível verificar a assinatura CMS.",
+    "cms.DIGEST_MISMATCH": "O resumo criptográfico do CMS não corresponde ao conteúdo.",
+    "cms.CHAIN_ERROR": "Não foi possível validar a cadeia de certificados.",
+    "cms.UNSUPPORTED_ALGORITHM": "O algoritmo CMS não é compatível.",
+    "cms.TIMESTAMP_ERROR": "Não foi possível obter o carimbo do tempo RFC 3161.",
+    "cms.POLICY_ERROR": "Não foi possível determinar a política da ICP-Brasil.",
+    "cms.UNSUPPORTED_SIGNER_COUNT":
+      "A estrutura SignedData do CMS deve conter exatamente um SignerInfo.",
+    "cms.UNKNOWN": "Falha desconhecida no CMS.",
+  },
+} satisfies Record<"en-US" | "pt-BR", Record<CmsErrorCode, string>>;
 
 const cmsErrorReasonOverridableByCode = {
   "cms.ENCODE_ERROR": true,
@@ -171,7 +187,7 @@ export class CmsError extends Schema.TaggedError<CmsError, { readonly brand: uni
   },
 ) {
   get message(): string {
-    const defaultMessage = cmsErrorMessagesEnUs[this.code];
+    const defaultMessage = cmsErrorMessages["en-US"][this.code];
     return cmsErrorReasonOverridableByCode[this.code]
       ? (this.reason ?? defaultMessage)
       : defaultMessage;
