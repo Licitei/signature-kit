@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../../src/engine.js";
 import {
-  documentValidationLayer,
+  offlineDocumentValidationLayer,
   trustStoreLayer,
   validateDocument,
 } from "../../src/document-validation.js";
@@ -39,7 +39,7 @@ const anchors = await Promise.all(
     }),
 );
 
-const layer = documentValidationLayer.pipe(
+const layer = offlineDocumentValidationLayer.pipe(
   Layer.provide(
     trustStoreLayer({
       id: "corpus",

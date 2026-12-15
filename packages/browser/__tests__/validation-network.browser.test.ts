@@ -1,0 +1,52 @@
+import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import { Effect, ManagedRuntime } from "effect";
+import { expect, it } from "vitest";
+import cosignedUrl from "../../../tooling/testing/fixtures/cosign/cosigned.pdf?url";
+
+const fixtureBytes = async (url: string) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+const online = {
+  mode: "online",
+  network: { hosts: ["signature-kit.invalid"], maxFetches: 0 },
+} as const;
+
+const validateBoth = (client: LocalClient["Service"], pdf: Uint8Array<ArrayBuffer>) =>
+  Effect.gen(function* () {
+    const signed = yield* client.openDocument(pdf);
+    const invalid = yield* client.openDocument(new TextEncoder().encode("%PDF-1.7\n%%EOF"));
+    return {
+      signed: yield* Effect.result(client.validatePdf(signed, online)),
+      unreadable: yield* client.validatePdf(invalid, { mode: "offline" }),
+    };
+  });
+
+it("wires online validation only into the worker built with validationNetwork", async () => {
+  const pdf = await fixtureBytes(cosignedUrl);
+  await using connected = ManagedRuntime.make(
+    localClientLayer(
+      () =>
+        new Worker(new URL("./validation-network.worker.ts", import.meta.url), { type: "module" }),
+    ),
+  );
+  const networked = await connected.runPromise(Effect.service(LocalClient));
+  expect(networked.onlineValidation).toBe(true);
+  const withNetwork = await connected.runPromise(validateBoth(networked, pdf.slice()));
+  expect(withNetwork.signed._tag).toBe("Success");
+  expect(
+    withNetwork.signed._tag === "Success" && withNetwork.signed.success.signatures,
+  ).toHaveLength(2);
+  expect(withNetwork.unreadable.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
+
+  await using isolated = ManagedRuntime.make(
+    localClientLayer(
+      () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" }),
+    ),
+  );
+  const offline = await isolated.runPromise(Effect.service(LocalClient));
+  expect(offline.onlineValidation).toBe(false);
+  const withoutNetwork = await isolated.runPromise(validateBoth(offline, pdf.slice()));
+  expect(withoutNetwork.signed._tag === "Failure" && withoutNetwork.signed.failure).toMatchObject({
+    _tag: "ValidationError",
+    code: "networkUnavailable",
+  });
+  expect(withoutNetwork.unreadable.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
+});

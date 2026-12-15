@@ -12,7 +12,7 @@ import { loadBytes } from "./composition/sources.js";
 import type { ByteSource } from "./composition/sources.js";
 export { httpResourceLoaderLayer, ResourceLoader } from "./composition/sources.js";
 export type { HttpResourceLoaderOptions, ResourceLoaderService } from "./composition/sources.js";
-export { NetworkPolicy, networkPolicyLayer } from "./network-policy.js";
+export { defaultNetworkPolicyLayer, NetworkPolicy, networkPolicyLayer } from "./network-policy.js";
 import type { FontFace } from "./contracts/fonts.js";
 export { FontFace, FontFamily, FontFamilyName, ScriptFamily } from "./contracts/fonts.js";
 

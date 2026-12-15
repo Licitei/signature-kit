@@ -24,7 +24,7 @@ const revision = yield* client.openDocument(pdfBytes);
 const report = yield* client.validatePdf(revision, { mode: "offline" });
 ```
 
-`validateDocument` precisa do serviço `DocumentValidation` (`documentValidationLayer`), que depende de `Documents`, `PdfEngine`, `Codecs`, `Digest`, `Signature` e de uma lista de confiança (`TrustStore`). Um PDF que não abre gera um relatório `invalid` com o motivo `unreadableDocument`, nunca uma exceção.
+`validateDocument` precisa do serviço `DocumentValidation`. `documentValidationLayer` depende de `Documents`, `PdfEngine`, `Codecs`, `Digest`, `Signature`, de uma lista de confiança (`TrustStore`) e de um `EvidenceFetcher`; `offlineDocumentValidationLayer` dispensa o `EvidenceFetcher`. Um PDF inválido, cifrado, danificado ou acima dos limites gera um relatório `invalid` com o motivo `unreadableDocument` ou `encryptedDocument`. Falhas técnicas, como um módulo WebAssembly que não carrega ou é incompatível, um runtime fechado ou uma âncora da lista de confiança que não é um certificado (`invalidTrustAnchor`), falham a validação com um erro tipado em vez de gerar relatório.
 
 ## Veredito [#verdict]
 
@@ -89,7 +89,7 @@ Cada resumo traz um `tone` (`success`, `warning`, `danger`, `neutral`) para a co
 `mode` é obrigatório e nada acessa a rede sem `mode: "online"`.
 
 - `offline` usa só o que está no PDF: certificados, respostas OCSP e CRLs da assinatura e do DSS.
-- `online` também busca certificados de emissor (AIA), OCSP e CRL. Precisa de um `EvidenceFetcher` no ambiente (`evidenceFetcherHttpLayer`). Sem ele, a validação falha com `networkUnavailable`. Defina em `network.hosts` uma lista não vazia de destinos confiáveis, como `ocsp.exemplo.br` ou `*.exemplo.br`. O transporte padrão com `FetchHttpClient` rejeita redirecionamentos. Se fornecer outro cliente HTTP, desative o seguimento automático de redirecionamentos. Endereços de loopback, privados, link-local e `localhost` falham com `blockedHost`. Para um servidor local de testes, forneça `networkPolicyLayer({ allowPrivateHosts: true })`.
+- `online` também busca certificados de emissor (AIA), OCSP e CRL. `documentValidationLayer` exige um `EvidenceFetcher` no ambiente (`evidenceFetcherHttpLayer`), e `evidenceFetcherHttpLayer` exige um `HttpClient` e uma `NetworkPolicy` explícita (`defaultNetworkPolicyLayer`, `networkPolicyLayer(options)` ou `nodeNetworkPolicyLayer(options)` no Node). Para validar só offline, use `offlineDocumentValidationLayer`: com ela, `mode: "online"` falha com `networkUnavailable`. Defina em `network.hosts` uma lista não vazia de destinos confiáveis, como `ocsp.exemplo.br` ou `*.exemplo.br`. O transporte padrão com `FetchHttpClient` rejeita redirecionamentos. Se fornecer outro cliente HTTP, desative o seguimento automático de redirecionamentos. Endereços de loopback, privados, link-local e `localhost` falham com `blockedHost`. `defaultNetworkPolicyLayer` e `networkPolicyLayer` conferem só o nome do servidor e IPs literais, sem resolver DNS; no Node, `nodeNetworkPolicyLayer` também confere cada endereço resolvido e fixa a conexão nele. Para um servidor local de testes, forneça `networkPolicyLayer({ allowPrivateHosts: true })`.
 
 ```ts
 import { Duration } from "effect";

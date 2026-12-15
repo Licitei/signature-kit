@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schema } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
 
 export const NetworkPolicyErrorCode = Schema.Literals(["blockedHost", "resolveFailed"]);
 export type NetworkPolicyErrorCode = typeof NetworkPolicyErrorCode.Type;
@@ -28,10 +28,7 @@ const unresolved = () => Effect.succeed([]);
 export const networkPolicyLayer = ({ allowPrivateHosts = false }: NetworkPolicyOptions) =>
   Layer.succeed(NetworkPolicy, { allowPrivateHosts, resolveHost: unresolved });
 
-export const currentNetworkPolicy = Effect.map(
-  Effect.serviceOption(NetworkPolicy),
-  Option.getOrElse(() => ({ allowPrivateHosts: false, resolveHost: unresolved })),
-);
+export const defaultNetworkPolicyLayer = networkPolicyLayer({});
 
 const ipv4Octets = (host: string): ReadonlyArray<number> | undefined => {
   const parts = host.split(".");

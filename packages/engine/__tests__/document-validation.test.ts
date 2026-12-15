@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { Effect, Layer, Redacted, Ref, Schema } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { createHash } from "node:crypto";
@@ -18,13 +18,16 @@ import {
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { recordSpans } from "../../../tooling/testing/tracing.js";
 import { reportPolicy } from "../src/verification-evidence.js";
-import { Codecs } from "../src/wasm/codecs.js";
+import { Codecs, codecsLayer } from "../src/wasm/codecs.js";
+import { PdfCoreError, PdfCoreErrorCodeValue } from "../src/wasm/config.js";
 import type { PdfCoreRevisionChanges } from "../src/wasm/config.js";
+import { makeLazyPdfCore } from "../src/wasm/pdf-core.js";
+import { PdfCoreLoader } from "../src/wasm/pdf-signing-core.js";
 import {
   DocumentValidation,
   ValidationReport,
   decodeValidationReport,
-  documentValidationLayer,
+  offlineDocumentValidationLayer,
   encodeValidationReport,
   icpBrasilTrustStoreLayer,
   signedRevision,
@@ -64,7 +67,7 @@ const runtime = Layer.mergeAll(
 );
 
 const withStore = (store: Layer.Layer<TrustStore>) =>
-  documentValidationLayer.pipe(Layer.provideMerge(Layer.merge(runtime, store)));
+  offlineDocumentValidationLayer.pipe(Layer.provideMerge(Layer.merge(runtime, store)));
 
 const customStore = (root: Uint8Array) =>
   trustStoreLayer({
@@ -74,6 +77,72 @@ const customStore = (root: Uint8Array) =>
     retrievedAt: "2026-12-08",
     anchors: [anchor("test-root", root)],
   }).pipe(Layer.provide(webCryptoLayer));
+
+const compileModule = (bytes: Uint8Array<ArrayBuffer>) =>
+  Effect.tryPromise({
+    try: () => WebAssembly.compile(bytes),
+    catch: () => new PdfCoreError({ code: PdfCoreErrorCodeValue.wasmLoadFailed }),
+  });
+const notWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0xff]);
+const wasmFile = (name: string) =>
+  Effect.promise(
+    async () => new Uint8Array(await readFile(new URL(`../dist/wasm/${name}`, import.meta.url))),
+  );
+
+const unloadablePdfCoreRuntime = pdfEngineLayer.pipe(
+  Layer.provideMerge(
+    localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+  ),
+  Layer.provideMerge(Layer.effect(PdfCoreLoader, makeLazyPdfCore(compileModule(notWasm)))),
+);
+
+const withoutExport = (bytes: Uint8Array<ArrayBuffer>, name: string) => {
+  const needle = new TextEncoder().encode(name);
+  const copy = bytes.slice();
+  for (let start = 1; start + needle.length <= copy.length; start += 1) {
+    if (copy[start - 1] === needle.length && needle.every((byte, at) => copy[start + at] === byte))
+      copy[start + needle.length - 1] = 0x58;
+  }
+  return copy;
+};
+
+const incompatiblePdfCoreRuntime = (missing: string) =>
+  pdfEngineLayer.pipe(
+    Layer.provideMerge(
+      localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+    ),
+    Layer.provideMerge(
+      Layer.effect(
+        PdfCoreLoader,
+        makeLazyPdfCore(
+          Effect.flatMap(wasmFile("signature-kit.wasm"), (bytes) =>
+            compileModule(withoutExport(bytes, missing)),
+          ),
+        ),
+      ),
+    ),
+  );
+
+const recoveringCodecsRuntime = (loaded: Ref.Ref<boolean>) =>
+  pdfEngineLayer.pipe(
+    Layer.provideMerge(
+      localRuntimeLayer().pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            webCryptoLayer,
+            codecsLayer(
+              Effect.flatMap(Ref.get(loaded), (ready) =>
+                ready
+                  ? Effect.flatMap(wasmFile("codecs.wasm"), compileModule)
+                  : compileModule(notWasm),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+    Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  );
 
 const root = await readFixture("cosign/root.der");
 const forged = await readFixture("cosign/forged-root.der");
@@ -118,6 +187,137 @@ describe("validateDocument", () => {
       expect(report.verdict.status).toBe("invalid");
       expect(report.signatures[0]?.verdict.reason).toBe("forgedTrustAnchor");
     }).pipe(Effect.provide(withStore(customStore(forged)))),
+  );
+
+  it.effect("reports an invalid PDF as unreadable when the PDF backend works", () =>
+    Effect.gen(function* () {
+      const report = yield* validateDocument(new TextEncoder().encode("%PDF-1.7\n%%EOF"), offline);
+      expect(report.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
+      expect(report.verdict.status).toBe("invalid");
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.effect("fails with the backend error when the PDF core WebAssembly cannot load", () =>
+    Effect.gen(function* () {
+      const pdf = yield* fixture("cosign/cosigned.pdf");
+      const failure = yield* Effect.flip(validateDocument(pdf, offline));
+      expect(failure).toMatchObject({
+        _tag: "LocalError",
+        pdfCode: PdfCoreErrorCodeValue.wasmLoadFailed,
+      });
+      const validation = yield* DocumentValidation;
+      const documents = yield* Documents;
+      const revision = yield* documents.open(pdf);
+      expect(yield* Effect.flip(validation.validate(revision, offline))).toMatchObject({
+        _tag: "LocalError",
+        pdfCode: PdfCoreErrorCodeValue.wasmLoadFailed,
+      });
+    }).pipe(
+      Effect.provide(
+        offlineDocumentValidationLayer.pipe(
+          Layer.provideMerge(Layer.merge(unloadablePdfCoreRuntime, customStore(root))),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("retries the trust index after a codecs load failure and keeps forged anchors", () =>
+    Effect.gen(function* () {
+      const loaded = yield* Ref.make(false);
+      const pdf = yield* fixture("cosign/cosigned.pdf");
+      yield* Effect.gen(function* () {
+        const failure = yield* Effect.flip(validateDocument(pdf, offline));
+        expect(failure).toMatchObject({
+          _tag: "LocalError",
+          pdfCode: PdfCoreErrorCodeValue.wasmLoadFailed,
+        });
+        yield* Ref.set(loaded, true);
+        const report = yield* validateDocument(pdf, offline);
+        expect(report.verdict.status).toBe("invalid");
+        expect(report.signatures[0]?.verdict.reason).toBe("forgedTrustAnchor");
+      }).pipe(
+        Effect.provide(
+          offlineDocumentValidationLayer.pipe(
+            Layer.provideMerge(Layer.merge(recoveringCodecsRuntime(loaded), customStore(forged))),
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.effect.each(["pdf_core_signature_fields", "pdf_core_revision_changes"])(
+    "fails with the backend error when the PDF core module does not export %s",
+    (missing) =>
+      Effect.gen(function* () {
+        const failure = yield* Effect.flip(
+          validateDocument(yield* fixture("cosign/cosigned.pdf"), offline),
+        );
+        expect(failure).toMatchObject({
+          _tag: "LocalError",
+          pdfCode: PdfCoreErrorCodeValue.wasmLoadFailed,
+        });
+      }).pipe(
+        Effect.provide(
+          offlineDocumentValidationLayer.pipe(
+            Layer.provideMerge(Layer.merge(incompatiblePdfCoreRuntime(missing), customStore(root))),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "fails instead of breaking signatures when codecs cannot load and the trust store is empty",
+    () =>
+      Effect.gen(function* () {
+        const loaded = yield* Ref.make(false);
+        const pdf = yield* fixture("cosign/cosigned.pdf");
+        const empty = trustStoreLayer({
+          id: "empty",
+          version: "1",
+          source: "fixtures",
+          retrievedAt: "2026-12-08",
+          anchors: [],
+        }).pipe(Layer.provide(webCryptoLayer));
+        yield* Effect.gen(function* () {
+          expect(yield* Effect.flip(validateDocument(pdf, offline))).toMatchObject({
+            _tag: "LocalError",
+            pdfCode: PdfCoreErrorCodeValue.wasmLoadFailed,
+          });
+          yield* Ref.set(loaded, true);
+          const report = yield* validateDocument(pdf, offline);
+          expect(report.signatures.map(({ integrity }) => integrity.status)).toEqual([
+            "intact",
+            "intact",
+          ]);
+        }).pipe(
+          Effect.provide(
+            offlineDocumentValidationLayer.pipe(
+              Layer.provideMerge(Layer.merge(recoveringCodecsRuntime(loaded), empty)),
+            ),
+          ),
+        );
+      }),
+  );
+
+  it.effect("fails with invalidTrustAnchor for a consumer anchor that is not a certificate", () =>
+    Effect.gen(function* () {
+      const failure = yield* Effect.flip(
+        validateDocument(yield* fixture("cosign/cosigned.pdf"), offline),
+      );
+      expect(failure).toMatchObject({ _tag: "ValidationError", code: "invalidTrustAnchor" });
+    }).pipe(
+      Effect.provide(
+        withStore(
+          trustStoreLayer({
+            id: "external",
+            version: "1",
+            source: "fixtures",
+            retrievedAt: "2026-12-08",
+            anchors: [anchor("external", new Uint8Array([0x30, 0x03, 0x02, 0x01, 0x00]))],
+          }).pipe(Layer.provide(webCryptoLayer)),
+        ),
+      ),
+    ),
   );
 
   it.effect.each([

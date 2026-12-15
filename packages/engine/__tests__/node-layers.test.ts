@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Effect, Exit, Layer, ManagedRuntime, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -80,6 +81,10 @@ describe("nodeValidationLayer", () => {
       }),
     );
     expect(online.signatures).toHaveLength(2);
+    const unreadable = await connected.runPromise(
+      validateDocument(new TextEncoder().encode("%PDF-1.7\n%%EOF"), { mode: "offline" }),
+    );
+    expect(unreadable.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
 
     await using isolated = ManagedRuntime.make(nodeValidationLayer({ network: false }));
     const failure = await isolated.runPromise(
@@ -88,6 +93,36 @@ describe("nodeValidationLayer", () => {
       ),
     );
     expect(failure).toMatchObject({ _tag: "ValidationError", code: "networkUnavailable" });
+  });
+
+  it("fails with invalidTrustAnchor for a custom trust anchor that is not a certificate", async () => {
+    const pdf = await fixture("tooling/testing/fixtures/cosign/cosigned.pdf");
+    const der = new Uint8Array([0x30, 0x03, 0x02, 0x01, 0x00]);
+    await using runtime = ManagedRuntime.make(
+      nodeValidationLayer({
+        network: false,
+        trustStore: {
+          id: "external",
+          version: "1",
+          source: "fixtures",
+          retrievedAt: "2026-12-08",
+          anchors: [
+            {
+              id: "external",
+              name: "External",
+              kind: "custom",
+              certificate: Buffer.from(der).toString("base64"),
+              sha256: createHash("sha256").update(der).digest("hex"),
+              notAfter: "2036-11-22T00:00:00.000Z",
+            },
+          ],
+        },
+      }),
+    );
+    const failure = await runtime.runPromise(
+      Effect.flip(validateDocument(pdf, { mode: "offline" })),
+    );
+    expect(failure).toMatchObject({ _tag: "ValidationError", code: "invalidTrustAnchor" });
   });
 
   it("stays offline with network: false even when an outer EvidenceFetcher is provided", async () => {
