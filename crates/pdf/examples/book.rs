@@ -5,7 +5,7 @@
 
 use core::time::Duration;
 use signature_kit_pdf_core::book::{Phase, write_markdown};
-use signature_kit_pdf_core::layout::text_limits;
+use signature_kit_pdf_core::inspection::text_limits;
 use std::env;
 use std::fs;
 use std::io::{self, Write as _};

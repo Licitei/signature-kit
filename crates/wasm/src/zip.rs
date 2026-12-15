@@ -4,17 +4,14 @@ use core::str::from_utf8;
 
 #[cfg(feature = "pdf-abi")]
 use signature_kit_pdf_core::failure::{Failure, Outcome};
-#[cfg(any(feature = "tools", feature = "parsers"))]
-use signature_kit_zip::{CompressionMethod, ZipLimits, read_zip_with_limits};
 use signature_kit_zip::{
-    CompressionMode, DEFAULT_MAX_SANITIZED_NAME_BYTES, DosDateTime, ZipError, ZipWriteOptions,
-    write_zip_borrowed,
+    CompressionMethod, CompressionMode, DEFAULT_MAX_SANITIZED_NAME_BYTES, DosDateTime, ZipError,
+    ZipLimits, ZipWriteOptions, read_zip_with_limits, write_zip_borrowed,
 };
 
 #[cfg(not(feature = "pdf-abi"))]
 use crate::parsers::{Failure, Outcome};
 
-#[cfg(any(feature = "tools", feature = "parsers"))]
 macro_rules! archive_request {
     ($cursor:ident, $zip_bytes:ident, $limits:ident) => {
         let flags = $cursor.u32()?;
@@ -60,32 +57,21 @@ macro_rules! archive_request {
 
 pub(crate) const ZIP_CREATE_MAGIC: u32 = 0x5A43_4450;
 pub(crate) const ZIP_CREATE_VERSION: u32 = 1;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 pub(crate) const ZIP_EXTRACT_MAGIC: u32 = 0x5A58_4450;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 pub(crate) const ZIP_EXTRACT_VERSION: u32 = 1;
 
 const CREATE_FLAG_TIMESTAMP: u32 = 1 << 0;
 const CREATE_FLAG_FORCE_ZIP64: u32 = 1 << 1;
 const CREATE_ALLOWED_FLAGS: u32 = CREATE_FLAG_TIMESTAMP | CREATE_FLAG_FORCE_ZIP64;
 
-#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_ENTRIES: u32 = 1 << 0;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_ENTRY_BYTES: u32 = 1 << 1;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_TOTAL_BYTES: u32 = 1 << 2;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_RATIO: u32 = 1 << 3;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_RATIO_THRESHOLD: u32 = 1 << 4;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_PATH_BYTES: u32 = 1 << 5;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_REJECT_DUPLICATES: u32 = 1 << 6;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_REJECT_DUPLICATES_VALUE: u32 = 1 << 7;
-#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_ALLOWED_FLAGS: u32 = EXTRACT_FLAG_MAX_ENTRIES
     | EXTRACT_FLAG_MAX_ENTRY_BYTES
     | EXTRACT_FLAG_MAX_TOTAL_BYTES
@@ -101,7 +87,6 @@ pub(crate) enum ZipCreateOutput {
     ZipError(ZipError),
 }
 
-#[cfg(any(feature = "tools", feature = "parsers"))]
 #[derive(Debug)]
 pub(crate) struct ZipExtractedItem {
     pub(crate) bytes: Vec<u8>,
@@ -111,7 +96,6 @@ pub(crate) struct ZipExtractedItem {
     pub(crate) uncompressed_size: u64,
 }
 
-#[cfg(any(feature = "tools", feature = "parsers"))]
 #[derive(Debug)]
 pub(crate) enum ZipExtractOutput {
     Ok(Vec<ZipExtractedItem>),
@@ -154,7 +138,6 @@ impl<'data> Cursor<'data> {
         crate::read_le(&mut self.rest, u32::from_le_bytes).ok_or_else(bad_request)
     }
 
-    #[cfg(any(feature = "tools", feature = "parsers"))]
     fn u64(&mut self) -> Outcome<u64> {
         crate::read_le(&mut self.rest, u64::from_le_bytes).ok_or_else(bad_request)
     }
@@ -228,7 +211,6 @@ pub(crate) fn archive_request(mut cursor: Cursor<'_>) -> Outcome<(&[u8], ZipLimi
     Ok((bytes, limits))
 }
 
-#[cfg(any(feature = "tools", feature = "parsers"))]
 pub(crate) fn extract(request: &[u8]) -> Outcome<ZipExtractOutput> {
     let mut cursor = Cursor::new(request);
     if cursor.u32()? != ZIP_EXTRACT_MAGIC || cursor.u32()? != ZIP_EXTRACT_VERSION {

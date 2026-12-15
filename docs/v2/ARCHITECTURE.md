@@ -46,11 +46,16 @@ Delivery order is fixed:
   and completion, signature appearance and badge composition, DSS, DocTimeStamp,
   and validation data).
   The Cargo workspace builds both from the `crates/wasm` cdylib using the `tools`
-  and `signing` features. `tools` is the default and has a `pdf` alias.
-  `crates/pdf` is an rlib. The signing engine exposes the operations needed by
-  the signing-only worker. Book extraction, render, JPEG
-  recompression, transforms, and splitting are tools operations.
-  The tools worker uses the separate `compose.wasm` module for letterheads.
+  and `signing` features. `tools` is the default.
+  `crates/pdf` is an rlib whose `tools` feature compiles book extraction,
+  text layout, tables, markdown, triage, diff, overlay, redaction and OCR layers; the signing
+  engine builds it without that feature. Only the tools engine links
+  `crates/zip`: the signing-only worker creates ZIP archives with `parsers.wasm`,
+  loaded on the first export. Book extraction, render, JPEG recompression,
+  transforms, and splitting are tools operations.
+  Composition ships two engines: `compose.wasm` for plain documents and badges,
+  and `compose-art.wasm` (the `art` feature) for graphics, typography features,
+  photos, dither, glyph art and the print-safe guard, loaded on demand.
 - Document generation has three layers. The compose IR (`compose`) is a Schema
   contract that `crates/compose` lays out in `compose.wasm`. `rich-text`,
   `fonts`, `letterheads` and `graphics` (charts, SVG, codes) are UI-free

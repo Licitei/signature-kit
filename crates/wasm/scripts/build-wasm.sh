@@ -32,10 +32,6 @@ while [[ $# -gt 0 ]]; do
       OUT="$OUT_DIR/compose.wasm"
       FEATURES=(--no-default-features --features compose)
       ;;
-    --compose-full)
-      OUT="$OUT_DIR/compose-full.wasm"
-      FEATURES=(--no-default-features --features full)
-      ;;
     --compose-art)
       OUT="$OUT_DIR/compose-art.wasm"
       FEATURES=(--no-default-features --features art)

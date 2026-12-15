@@ -2104,6 +2104,7 @@ fn same_rect(left: [f64; 4], right: [f64; 4]) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tools")]
 mod tests {
     use core::time::Duration;
     use std::fs;

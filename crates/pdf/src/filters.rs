@@ -1198,6 +1198,29 @@ mod properties {
         }
 
         #[test]
+        fn unfilter_row_matches_scalar_reconstruction(
+            filter in 0_u8..5,
+            pixel in 1_usize..9,
+            row in prop::collection::vec(any::<u8>(), 0..40),
+            above in prop::option::of(prop::collection::vec(any::<u8>(), 40)),
+        ) {
+            let prior = above.as_ref().map(|up_row| &up_row[..row.len()]);
+            let mut expected = row.clone();
+            for index in 0..expected.len() {
+                let left = index.checked_sub(pixel).map_or(0, |at| expected[at]);
+                let up = prior.map_or(0, |up_row| up_row[index]);
+                let up_left = index
+                    .checked_sub(pixel)
+                    .and_then(|at| prior.map(|up_row| up_row[at]))
+                    .unwrap_or(0);
+                expected[index] = paeth_filter(filter, expected[index], left, up, up_left);
+            }
+            let mut actual = row;
+            unfilter_row(filter, &mut actual, prior, pixel);
+            prop_assert_eq!(actual, expected);
+        }
+
+        #[test]
         fn png_predictors_invert_png_filtering(
             colors in 1_usize..5,
             columns in 1_usize..9,

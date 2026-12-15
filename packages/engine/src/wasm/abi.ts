@@ -40,7 +40,6 @@ export const PdfSigningExportsSchema = Schema.Struct({
   pdf_core_signing_extend: wasmFn<Fn2>(2, "pdf_core_signing_extend"),
   pdf_core_signing_buffer: wasmFn<Fn1>(1, "pdf_core_signing_buffer"),
   pdf_core_signing_close: wasmFn<Fn1Void>(1, "pdf_core_signing_close"),
-  pdf_core_add_rubric_fields: optionalWasmFn<Fn4>(4, "pdf_core_add_rubric_fields"),
   pdf_core_signature_fields: optionalWasmFn<Fn2>(2, "pdf_core_signature_fields"),
   pdf_core_add_signature_fields: optionalWasmFn<Fn4>(4, "pdf_core_add_signature_fields"),
   pdf_core_prepare_signature_update: optionalWasmFn<Fn4>(4, "pdf_core_prepare_signature_update"),
@@ -54,12 +53,12 @@ export const PdfSigningExportsSchema = Schema.Struct({
   pdf_core_add_validation_data: optionalWasmFn<Fn4>(4, "pdf_core_add_validation_data"),
   pdf_core_read_validation_data: optionalWasmFn<Fn2>(2, "pdf_core_read_validation_data"),
   pdf_core_revision_complete: wasmFn<Fn3>(3, "pdf_core_revision_complete"),
-  pdf_core_zip_create: optionalWasmFn<Fn2>(2, "pdf_core_zip_create"),
 });
 export type PdfSigningExports = typeof PdfSigningExportsSchema.Type;
 
 export const PdfCoreExportsSchema = Schema.Struct({
   ...PdfSigningExportsSchema.fields,
+  pdf_core_add_rubric_fields: optionalWasmFn<Fn4>(4, "pdf_core_add_rubric_fields"),
   pdf_core_text: optionalWasmFn<Fn5>(5, "pdf_core_text"),
   pdf_core_book: optionalWasmFn<Fn4>(4, "pdf_core_book"),
   pdf_core_book_plan: optionalWasmFn<Fn2>(2, "pdf_core_book_plan"),
@@ -92,6 +91,7 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_lazy_book: optionalWasmFn<Fn3>(3, "pdf_core_lazy_book"),
   pdf_core_lazy_run: optionalWasmFn<Fn4>(4, "pdf_core_lazy_run"),
   pdf_core_lazy_trim: optionalWasmFn<Fn2>(2, "pdf_core_lazy_trim"),
+  pdf_core_zip_create: optionalWasmFn<Fn2>(2, "pdf_core_zip_create"),
   pdf_core_zip_extract: optionalWasmFn<Fn2>(2, "pdf_core_zip_extract"),
 });
 export type PdfCoreExports = (typeof PdfCoreExportsSchema)["Type"];

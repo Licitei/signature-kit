@@ -241,8 +241,8 @@ layer(testLayer)("PDF/A-3b composition", (it) => {
     Effect.gen(function* () {
       const runtime = yield* ComposeRuntime;
       const input = yield* encodeComposition(document, yield* runtime.fonts, options);
-      expect(input.full).toBe(true);
-      const error = yield* Effect.flip(runtime.render({ ...input, art: false, full: false }));
+      expect(input.art).toBe(true);
+      const error = yield* Effect.flip(runtime.render({ ...input, art: false }));
       expect(error.code).toBe("composeFailed");
     }),
   );

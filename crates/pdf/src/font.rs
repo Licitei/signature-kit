@@ -68,6 +68,7 @@ struct SimpleFont {
     cache: Vec<OnceCell<Box<[u32]>>>,
     encoding: EncodingState,
     font_scale: Option<f64>,
+    #[cfg(feature = "tools")]
     is_type3: bool,
     program: Option<FontProgram>,
     symbolic: bool,
@@ -161,6 +162,7 @@ impl Font {
         }
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn decode_counting(
         &self,
         bytes: &[u8],
@@ -179,6 +181,7 @@ impl Font {
         }
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn lacks_unicode_mapping(&self) -> bool {
         match &self.inner {
             FontKind::Simple(simple) => {
@@ -261,6 +264,7 @@ impl Font {
         }
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn unmapped_glyphs(&self) -> u32 {
         match &self.inner {
             FontKind::Simple(simple) => simple.unmapped_glyphs.get(),
@@ -913,6 +917,7 @@ fn load_simple(
         .and_then(|dict| read_font_program(dict, resolver, limits));
     let mut simple = SimpleFont {
         encoding,
+        #[cfg(feature = "tools")]
         is_type3: subtype == Some(b"Type3"),
         to_unicode,
         program,

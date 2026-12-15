@@ -769,6 +769,7 @@ fn ct_eq(left: &[u8], right: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tools")]
 mod tests {
     use super::*;
     use crate::document::{Document, borrow_pages, decrypt_pdf};

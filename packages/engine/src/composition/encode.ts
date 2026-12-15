@@ -272,7 +272,6 @@ class Encoder {
   readonly fonts: Uint8Array[] = [];
   readonly images: Uint8Array[] = [];
   art = false;
-  full = false;
   readonly photos: Uint8Array[] = [];
   private readonly fontIndexes = new Map<string, number>();
   private readonly imageIndexes = new Map<Uint8Array, number>();
@@ -301,7 +300,7 @@ class Encoder {
 
   private style(value: Style, inheritedLineHeight?: number): void {
     if (writeStyle(this.wire, value, this.colors, this.scales, inheritedLineHeight))
-      this.full = true;
+      this.art = true;
   }
 
   face(font: Pick<ComposeFont, "family" | "style" | "weight">): number | undefined {
@@ -472,7 +471,7 @@ class Encoder {
                 ? (value.character ?? ".")
                 : "";
     if (bits !== 0 || rise !== 0 || note !== 0 || kind > 4 || text.includes("\u00ad")) {
-      this.full = true;
+      this.art = true;
     }
     wire.byte(
       kind | (extended ? 32 : 0) | (decoration === 0 ? 0 : 128) | (href === undefined ? 0 : 64),
@@ -631,7 +630,7 @@ class Encoder {
         } else wire.byte(node.field ? 1 : 0);
         return;
       case "rubric":
-        this.full = true;
+        this.art = true;
         wire.byte(4);
         this.style(node.style);
         wire.text(node.name);
@@ -641,7 +640,7 @@ class Encoder {
         wire.byte(node.style.breakBefore === undefined ? 5 : 51);
         this.style(node.style);
         if (node.style.breakBefore !== undefined) {
-          this.full = true;
+          this.art = true;
           wire.byte(node.style.breakBefore === "odd" ? 1 : 2);
         }
         return;
@@ -732,7 +731,7 @@ class Encoder {
         yield* this.children(node.children, appearance, depth + 1);
         return;
       case "columns":
-        this.full = true;
+        this.art = true;
         wire.byte(48);
         this.style(node.style);
         wire.byte(node.count);
@@ -741,7 +740,7 @@ class Encoder {
         yield* this.children(node.children, appearance, depth + 1);
         return;
       case "mark":
-        this.full = true;
+        this.art = true;
         wire.byte(49);
         this.style(node.style);
         wire.text(node.id);
@@ -749,7 +748,7 @@ class Encoder {
         wire.text(node.title ?? "");
         return;
       case "field":
-        this.full = true;
+        this.art = true;
         wire.byte(50);
         this.style(node.style);
         wire.byte(node.fieldType === "checkbox" ? 1 : 0);
@@ -800,7 +799,7 @@ class Encoder {
       case "svg":
       case "code":
       case "plot":
-        this.full = true;
+        this.art = true;
         wire.byte(20);
         this.style(node.style);
         wire.blob(yield* this.graphic(node, appearance));
@@ -996,7 +995,7 @@ const extension = Effect.fnUntraced(function* (
     metadata.language !== undefined;
   if (!extended) return;
   if (encoder.notes.length > 0 || attachments.length > 0 || conformance !== undefined) {
-    encoder.full = true;
+    encoder.art = true;
   }
   const { wire } = encoder;
   wire.bytes(utf8.encode("SKX1"));
@@ -1094,7 +1093,7 @@ export const encodeComposition = Effect.fn(function* (
     }
     const book = page.book;
     if (book !== undefined) {
-      encoder.full = true;
+      encoder.art = true;
       wire.byte(book.binding === "right" ? 1 : 0);
       wire.byte(book.pageBreak === "odd" ? 1 : book.pageBreak === "even" ? 2 : 0);
       wire.number(book.inside);
@@ -1127,6 +1126,5 @@ export const encodeComposition = Effect.fn(function* (
     request: result.finish(),
     assets,
     art: encoder.art || encoder.photos.length > 0,
-    full: encoder.full,
   };
 });

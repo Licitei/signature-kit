@@ -1292,6 +1292,7 @@ fn standard_font(name: &[u8]) -> Outcome<Object> {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tools")]
 #[expect(
     unused_results,
     reason = "payload builder calls return the builder for chaining"
@@ -1299,7 +1300,8 @@ fn standard_font(name: &[u8]) -> Outcome<Object> {
 mod tests {
     use super::*;
     use crate::document::PageRequest;
-    use crate::layout::{TextOptions, document_text, text_limits};
+    use crate::inspection::text_limits;
+    use crate::layout::{TextOptions, document_text};
     use crate::object::Resolver;
     use crate::revision::{Analysis, analyze};
     use crate::test_pdf::{build, document, page, stream_object, text};

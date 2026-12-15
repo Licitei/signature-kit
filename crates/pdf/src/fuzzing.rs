@@ -12,7 +12,7 @@ use crate::fontprog::{GlyphMetrics, parse_font_program};
 use crate::function::Function;
 use crate::glyph::parse_type1;
 use crate::inflate::{inflate, inflate_prefix};
-use crate::inspection::{Graphics, InspectOptions, Limits};
+use crate::inspection::{Graphics, InspectOptions, Limits, text_limits};
 use crate::jpeg_decode::{ColorTransform, Decoder};
 use crate::jpeg_transcode::transcode;
 use crate::layout::{self, TextOptions};
@@ -73,7 +73,7 @@ pub fn markdown(data: &[u8]) {
     drop(layout::document_text(
         data,
         PageRequest::Indexes(None),
-        &layout::text_limits(),
+        &text_limits(),
         options,
     ));
 }
@@ -92,11 +92,11 @@ pub fn inspect(data: &[u8]) {
         runs: bits & 2 == 2,
         text: bits & 4 == 4,
     };
-    drop(document::inspect(data, &options, &layout::text_limits()));
+    drop(document::inspect(data, &options, &text_limits()));
     drop(diagnostics::document_diagnostics(
         data,
         PageRequest::First(2),
-        &layout::text_limits(),
+        &text_limits(),
     ));
     drop(document_info(data, None, b"Sig", &Limits::default()));
 }
@@ -107,7 +107,7 @@ pub fn tables(data: &[u8]) {
     drop(layout::document_tables(
         data,
         PageRequest::Indexes(None),
-        &layout::text_limits(),
+        &text_limits(),
         if bits & 1 == 1 {
             layout::TableMerge::AcrossPages
         } else {
@@ -199,7 +199,7 @@ pub fn lazy(data: &[u8]) {
 
 fn lazy_matches_eager(data: &[u8]) {
     let bits = selector(data);
-    let limits = layout::text_limits();
+    let limits = text_limits();
     let options = text_options(bits);
     let mut lazy = Lazy::new(
         data.len(),

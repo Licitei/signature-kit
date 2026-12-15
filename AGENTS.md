@@ -116,9 +116,10 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
   ciphers, `crates/x509` certificates, CRLs, OCSP and path building,
   `crates/cms` detached SignedData and RFC 3161, `crates/pkcs12` PFX opening,
   and `crates/zip` ZIP archiving. `crates/wasm` owns the C ABI and assembles the
-  enabled engines (`tools`, `signing`, `compose`, `full`, `art`, `codecs`) into
-  `signature-kit.wasm`, `signature-kit-signing.wasm`, `compose.wasm`,
-  `compose-full.wasm`, `compose-art.wasm`, and `codecs.wasm`.
+  enabled engines (`tools`, `signing`, `compose`, `art`, `parsers`, `codecs`)
+  into `signature-kit.wasm`, `signature-kit-signing.wasm`, `compose.wasm`,
+  `compose-art.wasm`, `parsers.wasm`, and `codecs.wasm`. Only `tools` and
+  `parsers` link `crates/zip`.
 - `packages/engine` owns the RPC contract, document revisions, A1 sessions,
   batches, product events, the `Codecs` service over `codecs.wasm`, and WASM bindings.
   Public-key signature checks stay in TypeScript through `effect/crypto`. Private

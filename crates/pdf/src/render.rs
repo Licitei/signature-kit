@@ -123,6 +123,7 @@ impl RenderSession {
     }
 
     #[cfg(test)]
+    #[cfg(feature = "tools")]
     pub(crate) fn counts(&self) -> (usize, usize, usize, usize, usize) {
         (
             self.fonts.len(),

@@ -33,7 +33,7 @@ const Allocate = Schema.declare(
 const Release = Schema.declare(
   (value): value is (address: number, length: number) => void => typeof value === "function",
 );
-const CodecExports = Schema.Struct({
+const CodecsExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
   codecs_alloc: Allocate,
   codecs_free: Release,
@@ -51,9 +51,9 @@ const CodecExports = Schema.Struct({
   codecs_crl: Entry,
   codecs_ocsp_request: Entry,
 });
-type CodecExports = typeof CodecExports.Type;
+type CodecsExports = typeof CodecsExportsSchema.Type;
 type CodecEntry = Exclude<
-  keyof CodecExports,
+  keyof CodecsExports,
   "memory" | "codecs_alloc" | "codecs_free" | "codecs_wipe"
 >;
 
@@ -186,13 +186,13 @@ const instantiate = (module: WebAssembly.Module) =>
     catch: () => loadFailed("The codecs WebAssembly module could not be instantiated."),
   }).pipe(
     Effect.flatMap((instance) =>
-      Schema.decodeUnknownEffect(CodecExports)(instance.exports).pipe(
+      Schema.decodeUnknownEffect(CodecsExportsSchema)(instance.exports).pipe(
         Effect.mapError(() => loadFailed("The codecs WebAssembly exports are invalid.")),
       ),
     ),
   );
 
-const run = (exports: CodecExports, entry: CodecEntry, request: Uint8Array, secret: boolean) =>
+const run = (exports: CodecsExports, entry: CodecEntry, request: Uint8Array, secret: boolean) =>
   Effect.suspend(() => {
     const release = secret ? exports.codecs_wipe : exports.codecs_free;
     const input = exports.codecs_alloc(request.byteLength) >>> 0;
@@ -668,7 +668,7 @@ const readCertificate = Effect.fnUntraced(function* (read: Reader) {
 });
 
 const call = <A, E>(
-  exports: CodecExports,
+  exports: CodecsExports,
   entry: CodecEntry,
   fields: ReadonlyArray<Field>,
   decode: (read: Reader) => Effect.Effect<A>,
@@ -684,7 +684,7 @@ const call = <A, E>(
     );
   });
 
-const pkcs12Open = (exports: CodecExports, pfx: Uint8Array, phrase: Uint8Array) =>
+const pkcs12Open = (exports: CodecsExports, pfx: Uint8Array, phrase: Uint8Array) =>
   call(
     exports,
     "codecs_pkcs12_open",
@@ -700,7 +700,7 @@ const pkcs12Open = (exports: CodecExports, pfx: Uint8Array, phrase: Uint8Array) 
     true,
   );
 
-const wipeMemory = (exports: CodecExports) =>
+const wipeMemory = (exports: CodecsExports) =>
   Effect.sync(() => new Uint8Array(exports.memory.buffer).fill(0));
 
 export const makeCodecs = Effect.fnUntraced(function* (

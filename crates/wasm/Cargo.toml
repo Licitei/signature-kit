@@ -16,12 +16,12 @@ crate-type = ["cdylib"]
 
 [features]
 default = ["tools"]
-pdf-abi = ["dep:signature-kit-crypto", "dep:signature-kit-pdf-core", "dep:signature-kit-zip"]
+pdf-abi = ["dep:signature-kit-crypto", "dep:signature-kit-pdf-core"]
+zip-abi = ["pdf-abi", "dep:signature-kit-zip"]
 signing = ["pdf-abi", "compose"]
-tools = ["pdf-abi", "signature-kit-pdf-core/tools"]
+tools = ["zip-abi", "signature-kit-pdf-core/tools"]
 compose = ["dep:signature-kit-compose"]
-full = ["compose", "signature-kit-compose/graphics", "signature-kit-compose/typography"]
-art = ["full", "signature-kit-compose/art", "signature-kit-compose/photo"]
+art = ["compose", "signature-kit-compose/art", "signature-kit-compose/photo"]
 parsers = ["dep:signature-kit-csv", "dep:signature-kit-xlsx", "dep:signature-kit-xml", "dep:signature-kit-docx", "dep:signature-kit-rtf", "dep:signature-kit-zip"]
 codecs = [
     "dep:signature-kit-cms",

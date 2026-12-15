@@ -73,7 +73,7 @@ const runtime = localClientLayer(() => new SigningWorker());
 ```
 
 <Callout type="info" title="Sem servidor">
-  Para uso offline, hospede e mantenha em cache o worker e os arquivos estáticos usados pela aplicação. O motor completo usa `signature-kit.wasm`, a assinatura usa `signature-kit-signing.wasm` e os codecs criptográficos usam `codecs.wasm`. Para composição, inclua `compose.wasm`, `compose-full.wasm` e `compose-art.wasm`.
+  Para uso offline, hospede e mantenha em cache o worker e os arquivos estáticos usados pela aplicação. O motor completo usa `signature-kit.wasm`, a assinatura usa `signature-kit-signing.wasm` e os codecs criptográficos usam `codecs.wasm`. Para composição, inclua `compose.wasm` e `compose-art.wasm`. O worker só de assinatura carrega `parsers.wasm` para exportar ZIP.
 
   Preserve também as fontes `.ttf` e `.otf` de `@signature-kit/engine/dist/wasm/` (IBM Plex Sans, Serif e Mono, Geist, Sacramento e Mr Dafoe), os arquivos de licença `*-OFL.txt` e `HYPHENATION-NOTICE`.
 </Callout>

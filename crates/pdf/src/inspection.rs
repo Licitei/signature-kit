@@ -129,3 +129,13 @@ pub(crate) const fn visual_frame(visible_box: [f64; 4], rotate: i32) -> (f64, f6
         _ => (width, height, [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, x0, y0]),
     }
 }
+
+#[must_use]
+pub fn text_limits() -> Limits {
+    Limits {
+        max_items_per_page: 250_000,
+        max_items: usize::MAX,
+        max_text_bytes: 1 << 30,
+        ..Limits::default()
+    }
+}

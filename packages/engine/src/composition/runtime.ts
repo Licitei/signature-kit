@@ -46,7 +46,7 @@ const Run = Schema.declare(
 const Free = Schema.declare(
   (value): value is (address: number, length: number) => void => typeof value === "function",
 );
-const WasmExports = Schema.Struct({
+const ComposeExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
   pdf_compose_alloc: Allocate,
   pdf_compose_free: Free,
@@ -89,7 +89,7 @@ const instantiate = (module: WebAssembly.Module) =>
   });
 
 const decodeExports = (instance: WebAssembly.Instance) =>
-  Schema.decodeUnknownEffect(WasmExports)(instance.exports).pipe(
+  Schema.decodeUnknownEffect(ComposeExportsSchema)(instance.exports).pipe(
     Effect.mapError(
       () => new ComposeError({ code: "assetLoadFailed", reason: "Invalid compose engine exports" }),
     ),
@@ -105,7 +105,7 @@ const printSafeCodes = new Map<number, ComposeErrorCode>([
 ]);
 
 type Engine = {
-  readonly exports: typeof WasmExports.Type;
+  readonly exports: typeof ComposeExportsSchema.Type;
   readonly registry: Map<Uint8Array | string, { id: number; size: number }>;
   resident: number;
 };
@@ -309,7 +309,6 @@ const run = Effect.fnUntraced(function* (
 
 export const makeComposeRuntime = (
   load: Effect.Effect<WebAssembly.Module, ComposeError>,
-  loadFull: Effect.Effect<WebAssembly.Module, ComposeError>,
   loadArt: Effect.Effect<WebAssembly.Module, ComposeError>,
   ...source:
     | [
@@ -354,7 +353,6 @@ export const makeComposeRuntime = (
               );
       }
       const base = yield* engineOf(load);
-      const full = loadFull === load ? base : yield* engineOf(loadFull);
       const art = loadArt === load ? base : yield* engineOf(loadArt);
       const permit = yield* Semaphore.make(1);
       return ComposeRuntime.of({
@@ -364,10 +362,10 @@ export const makeComposeRuntime = (
           concurrency: 2,
           discard: true,
         }),
-        render: ({ request, assets, full: needsFull, art: needsArt }) =>
+        render: ({ request, assets, art: needsArt }) =>
           permit.withPermit(
             withWasmInstance(
-              needsArt ? art : needsFull ? full : base,
+              needsArt ? art : base,
               (engine) => run(engine, request, assets, defaultBytes, assetHashes, digest),
               ({ code }) => code === "wasmFailed",
             ),

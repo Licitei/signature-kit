@@ -20,15 +20,13 @@ import {
   type CorpusFixtureName,
 } from "./corpus.ts";
 
-const MAX_SIGNING_WASM_BYTES = 1_072_000;
+const MAX_SIGNING_WASM_BYTES = 1_058_000;
 const MAX_TOOLS_WASM_BYTES = 2_000_000;
 const MAX_COMPOSE_WASM_BYTES = 372_000;
-const MAX_COMPOSE_FULL_WASM_BYTES = 620_000;
 const MAX_COMPOSE_ART_WASM_BYTES = 941_000;
 const MAX_CODECS_WASM_BYTES = 234_000;
 const codecsWasmUrl = new URL("../../dist/wasm/codecs.wasm", import.meta.url);
 const composeWasmUrl = new URL("../../dist/wasm/compose.wasm", import.meta.url);
-const composeFullWasmUrl = new URL("../../dist/wasm/compose-full.wasm", import.meta.url);
 const composeArtWasmUrl = new URL("../../dist/wasm/compose-art.wasm", import.meta.url);
 const signingWasmUrl = new URL("../../dist/wasm/signature-kit-signing.wasm", import.meta.url);
 const wasmUrl = new URL("../../dist/wasm/signature-kit.wasm", import.meta.url);
@@ -469,11 +467,8 @@ layer(testLayer)("PdfCore", (it) => {
       }
       const compose = yield* fileSystem.readFile(composeWasmUrl.pathname);
       expect(compose.byteLength).toBeLessThanOrEqual(MAX_COMPOSE_WASM_BYTES);
-      const full = yield* fileSystem.readFile(composeFullWasmUrl.pathname);
-      expect(full.byteLength).toBeGreaterThan(compose.byteLength);
-      expect(full.byteLength).toBeLessThanOrEqual(MAX_COMPOSE_FULL_WASM_BYTES);
       const art = yield* fileSystem.readFile(composeArtWasmUrl.pathname);
-      expect(art.byteLength).toBeGreaterThan(full.byteLength);
+      expect(art.byteLength).toBeGreaterThan(compose.byteLength);
       expect(art.byteLength).toBeLessThanOrEqual(MAX_COMPOSE_ART_WASM_BYTES);
       const codecs = yield* fileSystem.readFile(codecsWasmUrl.pathname);
       expect(codecs.byteLength).toBeLessThanOrEqual(MAX_CODECS_WASM_BYTES);

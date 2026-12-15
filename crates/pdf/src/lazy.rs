@@ -1017,6 +1017,7 @@ impl Lazy {
     }
 
     #[cfg(test)]
+    #[cfg(feature = "tools")]
     const fn session(&self) -> &RenderSession {
         &self.session
     }
@@ -1204,12 +1205,14 @@ fn collect(object: &Object, refs: &mut Vec<ObjRef>, purpose: Purpose) {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tools")]
 mod tests {
     use super::{Lazy, Plan, Purpose, Recovery, Tuning, invoked_names};
     use crate::document::PageRequest;
     use crate::failure::FailureCode;
     use crate::inspection::Limits;
-    use crate::layout::{TextOptions, document_text, opened_text, text_limits};
+    use crate::inspection::text_limits;
+    use crate::layout::{TextOptions, document_text, opened_text};
     use crate::num::widen;
     use crate::render::render_pages;
     use crate::test_pdf::{build, stream_object};
