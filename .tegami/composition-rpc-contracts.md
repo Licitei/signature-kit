@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Complete printable views, bounded composition memory and tighter worker contracts

@@ -1,3 +1,128 @@
+## @signature-kit/browser@2.0.0-rc.8 (rc)
+
+### Lazy workers on the native Effect RPC worker protocol
+
+`localClientLayer` no longer starts a worker while the layer is built. The tools worker starts on the first document or tool call, and the signer worker only for A1, signing or `prewarm()`. Worker creation failures now surface on that first call as `workerUnavailable`. Each worker runs in its own Effect RPC worker protocol session, with no second client-side supervisor. A session is cached only after its worker answers `Hello`, so a worker that never completes the handshake is replaced on the next call. Calls admitted to a session never reach that session's replacement: when a worker crashes, its in-flight and queued calls fail with `workerUnavailable`, and its handles become stale. An idle tools worker is reclaimed only when no call is running and no document is open, without heartbeat requests. Registered fonts reach every new tools worker as the protocol's initial message. `client.instanceId`, `client.capabilities`, `client.offscreenCanvas` and `client.onlineValidation` are now effects. Client options are validated when the layer is built.
+
+### Complete printable views, bounded composition memory and tighter worker contracts
+
+- `renderDocument`, `renderView` and `composeView` print only views that finished loading. They wait until every provided Layer and enabled query settles, for up to 2 s, and then fail with `ComposeError` (`invalidDocument`) if anything is still loading, failed (including a query or `queryMany` entry that ended in a typed failure), kept off the server (`{ server: false }`) or deferred because its state cannot be serialized (such as a `Schema.Redacted` Model). Disabled queries and empty `queryMany` lists do not block printing.
+- Composition checks the 128 MiB request budget before it copies attachments. `ComposeOptionsSchema` rejects attachments over 128 MiB in total, the encoder accounts for fonts, images, photos, the request header and attachment metadata before it reserves attachment space, and a graphic whose payload exceeds the budget fails with `invalidDocument` instead of reaching the engine. The aggregate check reads lengths through the intrinsic typed-array getters, so an overridden `byteLength` cannot bypass it.
+- `compose` and `composeDocument` always validate the document, and the worker composes through them. Validation no longer depends on object identity, and `composeDecoded` is no longer exported.
+- The browser client validates `composeDocument` input before sending it. Invalid or over-budget input fails with `LocalError` (`pdfComposeFailed`, `composeCode: "invalidDocument"`) instead of a defect.
+- Composition, stamp and appearance bytes (including the options `PdfResolveStamp` returns) cross the worker as binary through structured clone instead of Base64, as dedicated exact copies: subarrays send only their bytes and `SharedArrayBuffer` views are copied. Caller buffers are never transferred. The public JSON codecs of the domain schemas still use Base64.
+- `Hello` declares only the `protocolMismatch` error and parser methods declare only `ParsersError`; `ParserExtractText` keeps `LocalError | ParsersError`.
+- Upgrade the browser client and worker together for RPC protocol 22.
+
+### Signature verification errors and secret cleanup
+
+- `verifySignatureCheck` (`@signature-kit/engine/wasm/codecs`) now returns `Effect<boolean, CryptoError>`. `false` only means the signature does not match its data. A public key that cannot be imported or used fails with the `CryptoError` from `effect/crypto`, and an unsupported curve or hash fails with an `Unsupported` reason.
+- CMS verification fails with `cms.VERIFY_ERROR` when a key cannot be used and with `cms.UNSUPPORTED_ALGORITHM` for an unsupported signature or message digest algorithm (such as SHA-224), instead of reporting `signatureMismatch` or `digestMismatch`.
+- PDF verification reports `integrity: "unsupported"` for unsupported CMS algorithms and fails with `LocalError` `pdfReadFailed` carrying `cmsCode` or `pdfCode` when a signature or timestamp cannot be verified for technical reasons, instead of reporting it as invalid.
+- RFC 3161 timestamp checks fail with `cms.VERIFY_ERROR` or `cms.UNSUPPORTED_ALGORITHM` when the TSA key cannot be used and no other token verifies, instead of `invalidToken`. OCSP and CRL evidence reports the new `unverifiableSignature` revocation reason.
+- The ECDSA self-check of detached CMS signatures reports codec load failures as `PdfCoreError` instead of returning `false`.
+- PDF decryption passwords, PKCS#12 requests and decoded private keys are wiped on failure and interruption paths. The browser worker wipes the PFX it receives for `A1Open` and `A1Read`. Opening a PKCS#12 file can be interrupted while the codecs module loads.
+
+### Released documents stop serving reads, Node signing takes custom fonts, one parser event per extraction
+
+- Releasing a document now drops its cached page views right away, even if a signature in progress still holds the revision. `readPage`, `renderPage`, `inspect` and `findText` on a released handle fail with `unknownHandle`, so a worker can no longer rebuild an image cache after it has been told about the release. The parsed signing session stays open until the running callback ends.
+- **Breaking:** `nodePdfSigningLayer` is now a function. Call `nodePdfSigningLayer()` for the default assembly, or `nodePdfSigningLayer({ fonts })` to register custom font faces before the stamp resolver is built, so `StampConfig.fontFamily` can use them. Composing `withRegisteredFonts` around the layer is no longer needed, and it no longer type-checks.
+- `extractText` and `extractTextWithPdf` emit exactly one `parser.parsed` or `parser.failed` event per call. Format detection and the nested CSV, ZIP and XLSX parsers no longer emit their own events.
+- Browser WebAssembly loads close the connection when they are interrupted while the response body is being read.
+
+### Explicit PDF backends, reliable release notifications and safer revision lifetimes
+
+- The PDF engine and document store now require their backend explicitly. `localRuntimeLayer` and `pdfEngineLayer` need `SigningPdfCore` and `PdfTools` from `@signature-kit/engine/wasm/pdf-signing-core`; a missing backend is a type error instead of a runtime defect. In Node, wrap `PdfCore` with `pdfCoreBackendLayer`. The `node*Layer` assemblies already do this. A signing-only runtime provides `pdfToolsUnavailableLayer`, and its tool operations fail with `operationUnavailable`. `PdfCoreLoader` is removed.
+- `Documents.onRelease` registers an invalidation callback for the lifetime of a scope. Every release runs the callback, including releases made by `PdfSignatures`, batches and fitting. The browser worker no longer re-provides `Documents`, so releasing a signed or preview revision also clears its rendered-image cache.
+- A revision stays open while the code using it is still running. If the revision is released or the caller is interrupted during that time, its parsed signing session closes only after the callback ends.
+- **Breaking:** `PdfEngine.withRevision`, `A1Sessions.sessionLock`, `A1Sessions.certificate`, `A1Sessions.sign` and the symbol-keyed `Documents` store methods are no longer public. `A1Sessions` exposes `open`, `close`, `validate` and `details`. Rubric fields are added with `PdfSignatures.addRubricFields`.
+- **Breaking:** `StampResolver` moves to `@signature-kit/engine/pdf-signatures`, and the engine no longer looks for it at runtime. `stampResolverLayer` (from `@signature-kit/engine/pdf-stamps`) renders stamp and rubric configurations. `stampResolverUnavailableLayer` accepts only pre-rendered appearances. `batchRuntimeLayer(config)` and `withA1` require a `StampResolver`. `withA1` gives callbacks an `A1Signer` that has no extra requirements. `batchesLayer` and `makePrepareOptions` are removed.
+- **Breaking:** `pdfSignaturesLayer` requires `ComposeRuntime`. `extractText` no longer reads `PdfCore` from the context. Use `extractTextWithPdf` for PDFs; it emits the same parser events.
+- Scoped releases (`withA1`, `fitPdf`, batches) no longer turn a failed release into a defect. A handle or session that is already gone is ignored. Any other release failure is logged, and the operation keeps its original result.
+- Worker WebAssembly downloads cancel the response body when a request fails or is interrupted. Failed parser module loads are retried on the next request instead of being cached.
+
+### Explicit validation dependencies and technical-fault classification
+
+
+
+### Breaking changes
+
+- `documentValidationLayer` requires an `EvidenceFetcher` in its environment and no longer falls back to offline validation when it is missing. Use `offlineDocumentValidationLayer` for offline-only validation.
+- `evidenceFetcherHttpLayer`, `httpResourceLoaderLayer` and `collectValidationData` require an explicit `NetworkPolicy`. Provide the new `defaultNetworkPolicyLayer` (checks hostnames and literal IPs, no DNS resolution), `networkPolicyLayer(options)` or, in Node, `nodeNetworkPolicyLayer(options)`, which also checks and pins every resolved address. `nodeValidationLayer` and the browser worker provide one.
+- `ByteSource` (font faces and `loadImage`) accepts `Effect.Effect<Uint8Array, ComposeError>` instead of `() => Promise<Uint8Array>`.
+- A custom trust anchor whose certificate cannot be decoded fails validation with `ValidationError` code `invalidTrustAnchor` instead of being skipped.
+
+### Fixes
+
+- Document validation reports `unreadableDocument` or `encryptedDocument` only for document faults (invalid, encrypted, damaged, incomplete or over-limit PDFs). A PDF core or codecs WebAssembly module that fails to load or does not export a required signing operation, a closed document and a closed runtime fail validation with `LocalError` and keep the `pdfCode`. A missing signing export now reports `pdfCore.WASM_LOAD_FAILED` instead of `pdfCore.UNSUPPORTED_FEATURE`.
+- Signature contents, revision changes, DSS data, certificates, CMS bodies and RFC 3161 tokens that are malformed still count as missing or invalid evidence, but a backend failure while reading them fails validation instead of marking signatures as broken or timestamps as invalid.
+- The trust-anchor index used to detect `forgedTrustAnchor` is cached only after it builds successfully. A codecs load failure fails validation with `LocalError` code `operationUnavailable`, and the next validation retries.
+- The browser worker provides `defaultNetworkPolicyLayer` to online validation explicitly.
+
+### Product events and lifecycle as Streams; OpenTelemetry instrumentation replaces the PostHog sink
+
+**Breaking:** listener callbacks are replaced by Effect Streams, and the PostHog sink is removed. SignatureKit is now instrumentation only: spans, metrics and logs go to whatever tracer, metrics exporter and logger the application provides. The zero-PII event schema is unchanged.
+
+- `@signature-kit/engine/events`: `SignatureKitEvents` stays optional: services read it with `currentEvents`, which falls back to a disabled service. `eventsLayer(config)` owns a sliding `PubSub` and exposes `events: Stream<SignatureKitEvent>` and a scoped `subscribe` Effect. Sampling, dedupe and per-minute limits keep their state in a `Ref` and use `Clock`. `TelemetryConfig` no longer has `onEvent`. Invalid configuration fails the layer build instead of being clamped or dropped. The optional `bufferSize` sets how many events a slow subscriber keeps. `createEventEmitter` and `EventListener` are removed.
+- Services capture the events service when their layer is built: the browser `localClientLayer`, `Parsers` and A1 sessions. `observe` takes an `Operation` literal first and no browser version. The RPC subpath exports `makeObserver` and `currentEvents` in place of `observe` and `observeParser`.
+- Each public operation runs in a `signatureKit.<operation>` span and records the `signatureKit.operations` counter and the `signatureKit.operation.duration` timer. Metric attributes are `operation`, `status` and `code` only. Operations log at Debug, and the library never logs above Debug. Failed SignatureKit spans, including RPC client spans and all worker spans, end with a sanitized cause (error tag and code, no message or stack). Callers still receive the original typed error. The library installs no tracer, metrics exporter or logger in the application runtime, so nothing is exported or printed unless the application provides them.
+- `@signature-kit/browser`: `onLifecycle` is replaced by the optional `Lifecycle` service and `lifecycleLayer`, with a `changes` Stream and a scoped `subscribe` Effect. A new subscriber first receives the 16 most recent lifecycle events. On `SignatureKit`, `lifecycle` exposes `changes` and `telemetry` exposes `events` (product events only), and `lifecycle.subscribe` / `telemetry.subscribe` now return a scoped `Stream` instead of registering a listener. `SignatureKitSettings` no longer accepts `onLifecycle` or `telemetry.onEvent`.
+- `createAnonymousPostHogSink` is removed with no replacement in the library. Export through OTLP instead: provide `OtlpTracer.layer` / `OtlpMetrics.layer` with `OtlpSerialization.layerJson`, an `HttpClient` and `Logger.layer([])` under the exporters at your edge, and point them at your own relay or any OTLP-compatible collector.
+- RPC tracing is enabled: page calls create `signatureKit.rpc.<Method>` spans, and the worker continues the trace in `signatureKit.worker.<Method>` spans.
+- **Protocol 22.** `Hello` takes an optional `init: WorkerInit` (`@signature-kit/engine/rpc`) that carries the registered `fonts` and the worker's `observability` (`ObservabilityConfig`: `traces`, `metrics`, `logs` URLs, plain `headers`, `resource`, `exportIntervalMs`, `console: { level, format }`). The client sends it on the `Hello` that opens each worker session, and the worker installs it before answering. Registered fonts no longer travel as the RPC worker protocol's initial message. Clients and workers on different protocol versions fail with a typed `protocolMismatch`. The worker builds OTLP exporters over `fetch` with `credentials: "omit"`, `referrerPolicy: "no-referrer"` and `redirect: "error"`, plus a console logger, in its own isolated runtime. Without the option, the worker exports and prints nothing. Upgrade the browser client and worker together.
+
+### `toVisibleRect` exports against the page geometry
+
+- `toVisibleRect(placement, page)` takes the `PlacementPage` geometry (`{ pageIndex, ...page }` from `client.readPage`, or a page of `pdfPlacementContext`) and no longer accepts a rendered viewport. A viewport carries only the combined page and viewer rotation, so with viewer rotation it produced a rectangle in the rotated frame, and `signPdf` signed at a different position. The result now matches the `placement.toVisibleRect` Effect and the rectangle drawn on screen for every combination of `/Rotate` and viewer rotation.
+
+### Layer-only, Effect-native browser API
+
+- **Breaking:** `createSignatureKit()` is removed, together with the kit-owned `runtime`, `runPromise`, `layer` and `dispose`. Provide `SignatureKit.layer(settings)` to your app, or build a `ManagedRuntime` from it at your application edge. The layer also provides `LocalClient` and `SignatureKitEvents`; the `client` field on `SignatureKit` is removed in favor of `yield* LocalClient`.
+- `SignatureKit` adds `documents.open`, `documents.inspect`, `documents.fit` and `documents.release`, and a `parsers` namespace with `parseCsv`, `writeCsv`, `parseXlsx`, `writeXlsx`, `parseDocx`, `parseRtf`, `scanXml`, `zipList`, `zipReadEntry`, `zipCreate`, `zipExtract` and `extractText`. Every method returns an `Effect`; **breaking:** `lifecycle.subscribe` and `telemetry.subscribe` return a scoped `Effect` instead of an unsubscribe function.
+- **Breaking:** `createViewerController`, `openViewer`, `createThumbnailCache`, `createPlacementController` and `mountPage` return scoped Effects. Controllers expose `state` and `changes` instead of `getState`, `subscribe` and `close`, and their operations are Effects. Closing the scope releases documents, DOM nodes and fibers; later operations fail with `LocalError` code `runtimeClosed`. Thumbnail leases and placement attachments last for the caller's scope, and `AbortSignal` options are replaced by Effect interruption.
+- **Breaking:** `mountPage` needs the `PageMounts` service (provided by `SignatureKit.layer`); the latest mount on an element wins. `paintPage` no longer arbitrates concurrent paints on one canvas; interrupt the previous paint instead. Thumbnail URLs on loan stay valid after the cache closes.
+- Viewer, thumbnail and composition cleanup ignores `staleHandle` and `runtimeClosed` release failures and logs other release failures at debug level.
+
+### Browser worker supervision and controller fixes
+
+- Interrupting a call no longer terminates a busy tools worker. The health check after an interruption runs only when no other call is in flight and uses the `control` deadline, so open viewer and document handles survive rapid page changes, closing a viewer during validation and aborted thumbnails.
+- Thumbnail renders use their own `thumbnail` timeout class (30 s by default, configurable through `timeouts.thumbnail`). A thumbnail timeout no longer replaces the tools worker, and the worker drops queued render tickets whose callers were interrupted before they started.
+- The signing worker starts on the first signing, A1 or prewarm request instead of when the client layer is built. Parsing, composing and rendering start only the tools worker.
+- Documents opened or composed through the client keep an idle tools worker alive until they are released, so `idleTimeoutMs` no longer invalidates live handles.
+- `releaseDocument` is a no-op for handles from a replaced, evicted or closed worker and for handles that were already released. Viewer, thumbnail, `fitPdf` and `documents.compose` cleanups no longer die on stale handles.
+- Viewers opened from `source` and thumbnail caches reopen their document after a `staleHandle` error, and a thumbnail cache retries a document whose first open failed.
+- `createThumbnailCache` accepts several sources through `acquireFor(key, source, pageIndex, { scale })` and `releaseSource(key)`. `source` is optional when only keyed sources are used.
+- `toVisibleRect(placement, viewportOrPage)` and the `placementController.toVisibleRect` Effect produce the `visibleRect` field accepted by `signPdf`.
+- `SignatureKit` is an Effect service with `signer`, `documents`, `lifecycle` and `telemetry`, and controllers no longer create their own runtimes.
+- Controllers created on a disposed runtime start closed and reject their operations with `LocalError` code `runtimeClosed`. Attaching a closed placement controller also fails with `runtimeClosed`.
+- `createAnonymousPostHogSink` requires an HTTPS host. `allowInsecureLocalhost: true` permits `http:` only for `localhost`, `127.0.0.1` and `[::1]`.
+- `RegisteredFont` is the engine `ComposeFont` type.
+
+### Placement controller click-to-place, keyboard nudge, fixed size and label
+
+- `createPlacementController` requires `page` (the `PlacementPage` geometry of the rendered page). Drag, resize, click and keyboard moves clamp to its exact CropBox in PDF points, so placements on pages rendered at fractional scales no longer fail with `placementRectOutsidePage`. Movement uses the rendered orientation (`viewport.rotation`), and `toVisibleRect` exports against the original `page`, so viewer rotation no longer signs a different rectangle. The initial rectangle is fitted inside the page with `clampPlacement` and no safe margin; a `resizable: false` rectangle larger than the CropBox fails a schema assertion at construction.
+- `createPlacementController` accepts `resizable` (default `true`). With `resizable: false` the controller renders no resize handle and the placement keeps its size.
+- `clickToPlace: true` centers the placement on the clicked or tapped point of the page, clamped to the page bounds. It commits on release of a primary pointer that never moved more than 8 CSS pixels from where it went down; cancelled touches, page drags and gestures on the placement do not move it.
+- The placement element is focusable with `role="button"` and an `aria-label` taken from `label` (default `"Signature placement"`). Arrow keys move the focused placement 1 PDF point, `Shift` + arrow 10 points, clamped to the page, and publish to `changes` like a drag.
+
+### Shared WASM allocation and simpler engine imports
+
+All six engines now use `sk_alloc` and `sk_free` for 8-byte aligned buffers. Raw WASM callers must initialize input bytes before use. The browser worker imports parsers from `@signature-kit/engine/parsers`. Use that path and `@signature-kit/engine/node` in place of the former `/wasm/parsers` and `/wasm/node` aliases.
+
+The engine removes the entire `@signature-kit/engine/pdf-models` subpath, including its schemas and types. It also removes `CatalogEntry`, `CatalogGrid` and `CatalogGridProps` from `@signature-kit/engine/pdf-blocks`. Compose signable documents with `Letterhead`, `DocumentHeader`, `ProposalItems`, `Facts` and `SignaturePanel`. The six error families still classify and localize engine failures. The unused `PdfError`, `SigningError`, `ParserError` and `RuntimeError` constructors have been removed.
+
+### Signature stamps show only what the certificate proves
+
+- Breaking: `PdfSignatureBadgeContentSchema` keeps only `verificationUrl`; the badge derives the "Verifique em" label from it and rejects an address that claims an identity, time or level. The badge's signer name, CPF/CNPJ, organization and issuer always come from the signing certificate, and the time from the preparation clock. `signerName`, `documentId`, `organization`, `issuerName`, `signingTime` and `legalBasis` were removed, and `prepare` fails with `stampIdentityMismatch` when `content` carries any of them. `BadgeSigningTimeSchema` and `verificationLabel` were removed.
+- Breaking: the `visible` appearance no longer accepts `lines`; it always shows the certificate holder, holder kind and preparation time. Composed stamps and rubrics take only `role`, `reason` and `location` from `fields`.
+- The browser client rejects removed badge keys and `visible.lines` with `stampIdentityMismatch` before sending `preparePdf` or `prepareBatch` to the worker, matching the engine.
+- The ICP-Brasil level (`StampFacts.level: "icpBrasil"`, the qualified legal copy on the badge and the ICP-Brasil line on stamps) now requires the certificate chain to reach a bundled ICP-Brasil root offline at the signing time, in addition to the e-CPF/e-CNPJ holder profile. Other certificates get the `electronic` level and the neutral "Assinatura eletrônica" wording. No network request is made.
+- `prepare` also rejects composed stamps that name another issuer after "emitido por" or claim a "qualificada" signature without the `icpBrasil` level.
+
+### Keep returned revisions open and reject stale handles locally
+
+Revisions returned by `optimizePdf`, `optimizePdfToTarget`, `transformPdf`, `splitPdf`, `redactPdf` and `sanitizePdf` now keep an idle tools worker alive until they are released, like documents from `openDocument`. Calls that take a handle (inspect, read, render, find text, export, merge, compare, verify, validate and the PDF tools) now fail with `staleHandle` on the client, without sending the request, when the handle belongs to a worker that has since been replaced.
+
 ## @signature-kit/browser@2.0.0-rc.7 (rc)
 
 ### Custom registered fonts in signature stamps

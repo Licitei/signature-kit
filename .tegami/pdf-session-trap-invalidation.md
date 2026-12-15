@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Discard PDF core instances that trap inside open documents

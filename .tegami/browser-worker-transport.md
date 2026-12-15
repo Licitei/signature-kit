@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/browser":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Lazy workers on the native Effect RPC worker protocol
