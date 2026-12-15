@@ -87,9 +87,10 @@ Remove the `temp` dist-tag once the real version is out:
 
 ## 5. Publish from CI
 
-Run the Release workflow on `main` (Actions → Release → Run workflow). It runs
-`checks.yml`, builds, then `release check-publish`, `release publish --dry-run`, and
-`release publish` with OIDC. Confirm on npm:
+Run the Release workflow on `main` (Actions → Release → Run workflow). By default it
+builds, runs `check:ts` and `pack:npm`, then `release check-publish`,
+`release publish --dry-run`, and `release publish` with OIDC (enable `full_checks` to
+re-run `checks.yml` first). Confirm on npm:
 
 ```sh
 npm view @signature-kit/engine dist-tags

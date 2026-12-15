@@ -5,6 +5,9 @@ inputs:
   wasm:
     description: Restore signature-kit.wasm from the content-addressed cache so `bun run build` skips the Rust build.
     default: "false"
+  registry-url:
+    description: Optional npm registry URL for actions/setup-node (used by trusted publishing).
+    default: ""
 
 runs:
   using: composite
@@ -13,6 +16,7 @@ runs:
       uses: actions/setup-node@v6
       with:
         node-version: 24
+        registry-url: ${{ inputs.registry-url }}
         package-manager-cache: false
 
     - name: Set up Bun
@@ -45,14 +49,16 @@ runs:
       with:
         path: ~/.cache/signature-kit-wasm
         key: signature-kit-wasm-${{ steps.wasm-key.outputs.key }}
-
-    - name: Set up Rust for the wasm build
-      if: inputs.wasm == 'true' && steps.wasm-cache.outputs.cache-hit != 'true'
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: wasm32-unknown-unknown
+        restore-keys: signature-kit-wasm-
 
     - name: Install the pinned Rust toolchain
-      if: inputs.wasm == 'true'
+      if: inputs.wasm == 'true' && steps.wasm-cache.outputs.cache-hit != 'true'
       shell: bash
       run: rustup toolchain install --no-self-update
+
+    - name: Cache Rust build
+      if: inputs.wasm == 'true' && steps.wasm-cache.outputs.cache-hit != 'true'
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: .
+        key: wasm

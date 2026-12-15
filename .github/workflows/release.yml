@@ -2,6 +2,11 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      full_checks:
+        description: Re-run the full checks workflow before publishing (off by default because release PRs already pass Checks).
+        type: boolean
+        default: false
 
 concurrency:
   group: release-main
@@ -15,10 +20,16 @@ permissions:
 
 jobs:
   validate:
+    if: ${{ inputs.full_checks }}
     uses: ./.github/workflows/checks.yml
+
   release:
     needs: validate
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: >-
+      !cancelled() &&
+      (needs.validate.result == 'success' || needs.validate.result == 'skipped') &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -26,59 +37,34 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+
+      - name: Set up workspace
+        uses: ./.github/actions/setup
         with:
-          bun-version: 1.4.3
-      - name: Setup Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
+          wasm: "true"
           registry-url: https://registry.npmjs.org
-          package-manager-cache: false
-      - name: Restore Bun install cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-install-${{ runner.os }}-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-      - name: Compute SignatureKit WASM key
-        id: wasm-key
-        run: echo "key=$(bash crates/wasm/scripts/build-wasm-cached.sh --key)" >> "$GITHUB_OUTPUT"
-      - name: Restore SignatureKit WASM
-        id: wasm-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/signature-kit-wasm
-          key: signature-kit-wasm-${{ steps.wasm-key.outputs.key }}
-      - name: Set up Rust
-        if: steps.wasm-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
-
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install --no-self-update
-
-      - name: Cache Rust build
-        if: steps.wasm-cache.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .
 
       - name: Build packages
         run: bun run build
+
+      - name: Run static and type checks
+        if: ${{ !inputs.full_checks }}
+        run: bun run check:ts
+
+      - name: Pack, lint and import the public npm tarballs
+        if: ${{ !inputs.full_checks }}
+        run: bun run pack:npm
+
       - name: Check publish plan
         run: bun run release check-publish
         env:
           GITHUB_TOKEN: ${{ github.token }}
+
       - name: Validate publish plan
         run: bun run release publish --dry-run
         env:
           GITHUB_TOKEN: ${{ github.token }}
+
       - name: Publish packages
         run: bun run release publish
         env:

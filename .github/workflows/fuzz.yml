@@ -1,13 +1,14 @@
 name: Fuzz
 
 on:
-  schedule:
-    - cron: "23 4 * * *"
   workflow_dispatch:
     inputs:
       seconds:
         description: Fuzzing time per target, in seconds.
         default: "600"
+      target:
+        description: Optional single fuzz target name to run. Empty runs all targets.
+        default: ""
 
 permissions:
   contents: read
@@ -23,36 +24,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      run: ${{ steps.list.outputs.run }}
       targets: ${{ steps.list.outputs.targets }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: List fuzz targets
         id: list
         env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          REF_NAME: ${{ github.ref_name }}
+          FILTER_TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
-
-          should_run=true
-          if [[ "$EVENT" == "schedule" ]]; then
-            last_sha="$(git log -n 1 --format=%H -- crates Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/fuzz.yml)"
-            if [[ -n "$last_sha" ]]; then
-              last_ts="$(git show -s --format=%ct "$last_sha")"
-              if completed="$(gh api "repos/$REPO/actions/workflows/fuzz.yml/runs?branch=$REF_NAME&status=completed&per_page=10" --jq "[.workflow_runs[] | select((.conclusion == \"success\" or .conclusion == \"failure\") and (.created_at | fromdateiso8601) >= $last_ts)] | length")"; then
-                if [[ "$completed" -ge 1 ]]; then
-                  should_run=false
-                fi
-              fi
-            fi
-          fi
 
           list() {
             find "$1/fuzz_targets" -name '*.rs' -printf '%f\n' | sed 's/\.rs$//' | sort |
@@ -62,19 +44,18 @@ jobs:
             {
               list crates/pdf/fuzz "crates/pdf/tests/fixtures/pdf/*.pdf" | jq -c 'if .target == "photos" then .seed = "crates/pdf/tests/fixtures/jpeg/**/*.jpg crates/pdf/tests/fixtures/photo/**/*.{jpg,png,webp} crates/compose/tests/fixtures/**/*.{jpg,png,webp}" else . end'
               list crates/cms/fuzz "packages/engine/__tests__/certificates/fixtures/*.pfx tooling/testing/fixtures/**/*.p12 tooling/testing/fixtures/**/*.der crates/cms/tests/fixtures/*.der crates/x509/tests/fixtures/*.der"
-            } | jq -sc .
+            } | jq -sc --arg filter "$FILTER_TARGET" 'if $filter == "" then . else map(select(.target == $filter)) end'
           )"
-          echo "run=$should_run"
+          if [[ "$targets" == "[]" ]]; then
+            echo "No fuzz target matched: $FILTER_TARGET" >&2
+            exit 1
+          fi
           echo "$targets"
-          {
-            echo "run=$should_run"
-            echo "targets=$targets"
-          } >> "$GITHUB_OUTPUT"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
   fuzz:
     name: Fuzz ${{ matrix.target }}
     needs: targets
-    if: needs.targets.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
