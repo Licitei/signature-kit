@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { A1Signer, A1SignDocument, PdfSignaturePlacementSpec } from "../dist/rpc.js";
 import { signingOptions } from "../dist/rpc.js";
 import { toVisible } from "../dist/placement.js";
@@ -10,11 +10,22 @@ import { DocumentHeader } from "../dist/pdf-blocks.js";
 import type { H } from "../dist/pdf-ui.js";
 import { stampConfig } from "../dist/stamp.js";
 import type { StampConfig } from "../dist/stamp.js";
-import { Schema, Effect, ManagedRuntime, Layer, Redacted, Deferred, Fiber } from "effect";
+import {
+  Schema,
+  Effect,
+  ManagedRuntime,
+  Layer,
+  Redacted,
+  Deferred,
+  Fiber,
+  Exit,
+  Scope,
+  Stream,
+} from "effect";
 import { nodePdfSigningLayer, nodeParsersLayer } from "../dist/wasm/node.js";
 import { PdfCore } from "../dist/wasm/pdf-core.js";
 import { Parsers } from "../dist/wasm/parsers.js";
-import { eventsLayer } from "../dist/events.js";
+import { eventsLayer, SignatureKitEvents } from "../dist/events.js";
 import { withA1 } from "../dist/pdf-signatures.js";
 import { readA1Certificate, openA1RawSigner, a1Details } from "../dist/a1-raw.js";
 import { signDetachedCms, verifyDetachedCms } from "../dist/cades.js";
@@ -29,9 +40,23 @@ const credentials = (pfx: Uint8Array<ArrayBuffer>) => ({
   validateValidity: true,
 });
 const observed = (events: SignatureKitEvent[]) =>
-  Layer.merge(
-    nodePdfSigningLayer(),
-    eventsLayer({ onEvent: (event) => events.push(event), sampleRate: 1 }),
+  nodePdfSigningLayer().pipe(
+    Layer.provide(
+      Layer.effectDiscard(
+        Effect.gen(function* () {
+          const scope = yield* Scope.make();
+          const stream = yield* Scope.provide(
+            SignatureKitEvents.use(({ subscribe }) => subscribe),
+            scope,
+          );
+          yield* Stream.runForEach(stream, (event) => Effect.sync(() => events.push(event))).pipe(
+            Effect.ensuring(Scope.close(scope, Exit.void)),
+            Effect.forkDetach,
+          );
+        }),
+      ),
+    ),
+    Layer.provideMerge(eventsLayer({ sampleRate: 1 })),
   );
 const fixture = (path: string) =>
   readFile(new URL(`../../../${path}`, import.meta.url)).then((bytes) => new Uint8Array(bytes));
@@ -218,7 +243,9 @@ describe("Managed Node runtime", () => {
     expect(
       (await runtime.runPromise(core.signatures(signed.pdf, "verification"))).dictionaries,
     ).toHaveLength(1);
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(events.filter((event) => event.type === "pdf.signed")).toHaveLength(2),
+    );
     expect(events.find((event) => event.type === "pdf.signed")).toMatchObject({
       type: "pdf.signed",
       format: "pades",
@@ -603,7 +630,7 @@ describe("Managed Node runtime", () => {
     );
     const cms = await runtime.runPromise(signDetachedCms(content, { signer }));
     await runtime.runPromise(verifyDetachedCms(content, cms, {}));
-    await Promise.resolve();
+    await vi.waitFor(() => expect(events).toHaveLength(9));
     expect(events.map(({ type }) => type)).toEqual([
       "pdf.composed",
       "pdf.composed",

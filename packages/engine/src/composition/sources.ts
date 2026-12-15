@@ -4,6 +4,7 @@ import { Base64 } from "effect/encoding";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { checkUrl, NetworkPolicy, NetworkPolicyError } from "../network-policy.js";
 import { ComposeError } from "./config.js";
+import * as Traced from "../tracing.js";
 
 export type ByteSource = Uint8Array | Blob | string | URL | Effect.Effect<Uint8Array, ComposeError>;
 
@@ -47,48 +48,52 @@ export const httpResourceLoaderLayer = (options: HttpResourceLoaderOptions) =>
       ).pipe(Effect.orDie);
       const client = HttpClient.withScope(yield* HttpClient.HttpClient);
       const policy = yield* NetworkPolicy;
-      const load = Effect.fn("ResourceLoader.http")(function* (url: URL) {
-        if (url.protocol !== "http:" && url.protocol !== "https:")
-          return yield* failed(`Asset URLs must use http or https, not ${url.protocol}`);
-        if (url.username !== "" || url.password !== "")
-          return yield* failed("Asset URLs must not carry credentials");
-        yield* checkUrl(policy, url).pipe(Effect.mapError(networkFailure));
-        const response = yield* client.get(url).pipe(
-          Effect.updateContext((context: Context.Context<Scope.Scope>) =>
-            Context.add(context, FetchHttpClient.RequestInit, {
-              ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
-              redirect: "manual",
-            }),
-          ),
-          Effect.mapError(({ reason }) =>
-            reason._tag === "TransportError" && Schema.is(NetworkPolicyError)(reason.cause)
-              ? networkFailure(reason.cause)
-              : failed(`Asset request to ${url.protocol} failed with ${reason._tag}`),
-          ),
-        );
-        if (response.status < 200 || response.status >= 300)
-          return yield* failed(`Asset request returned HTTP ${response.status}`, response.status);
-        const parts: Uint8Array[] = [];
-        const length = yield* response.stream.pipe(
-          Stream.mapError(() => failed("Asset response body could not be read", response.status)),
-          Stream.runFoldEffect(
-            () => 0,
-            (total, part) => {
-              const next = total + part.length;
-              if (next > maxBytes)
-                return Effect.fail(failed(`Asset response exceeds ${maxBytes} bytes`));
-              parts.push(part);
-              return Effect.succeed(next);
-            },
-          ),
-        );
-        const body = new Uint8Array(length);
-        parts.reduce((offset, part) => {
-          body.set(part, offset);
-          return offset + part.length;
-        }, 0);
-        return body;
-      }, Effect.scoped);
+      const load = Effect.fn(
+        function* (url: URL) {
+          if (url.protocol !== "http:" && url.protocol !== "https:")
+            return yield* failed(`Asset URLs must use http or https, not ${url.protocol}`);
+          if (url.username !== "" || url.password !== "")
+            return yield* failed("Asset URLs must not carry credentials");
+          yield* checkUrl(policy, url).pipe(Effect.mapError(networkFailure));
+          const response = yield* client.get(url).pipe(
+            Effect.updateContext((context: Context.Context<Scope.Scope>) =>
+              Context.add(context, FetchHttpClient.RequestInit, {
+                ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
+                redirect: "manual",
+              }),
+            ),
+            Effect.mapError(({ reason }) =>
+              reason._tag === "TransportError" && Schema.is(NetworkPolicyError)(reason.cause)
+                ? networkFailure(reason.cause)
+                : failed(`Asset request to ${url.protocol} failed with ${reason._tag}`),
+            ),
+          );
+          if (response.status < 200 || response.status >= 300)
+            return yield* failed(`Asset request returned HTTP ${response.status}`, response.status);
+          const parts: Uint8Array[] = [];
+          const length = yield* response.stream.pipe(
+            Stream.mapError(() => failed("Asset response body could not be read", response.status)),
+            Stream.runFoldEffect(
+              () => 0,
+              (total, part) => {
+                const next = total + part.length;
+                if (next > maxBytes)
+                  return Effect.fail(failed(`Asset response exceeds ${maxBytes} bytes`));
+                parts.push(part);
+                return Effect.succeed(next);
+              },
+            ),
+          );
+          const body = new Uint8Array(length);
+          parts.reduce((offset, part) => {
+            body.set(part, offset);
+            return offset + part.length;
+          }, 0);
+          return body;
+        },
+        Effect.scoped,
+        Traced.withSpan("ResourceLoader.http"),
+      );
       return { load };
     }),
   );
@@ -129,7 +134,7 @@ const dataUrlBytes = (url: URL) => {
     : Effect.fail(failed("Data URL base64 payload is malformed"));
 };
 
-const urlBytes = Effect.fn("urlBytes")(function* (address: string | URL) {
+const urlBytes = Effect.fn(function* (address: string | URL) {
   const href = String(address);
   if (!URL.canParse(href)) return yield* failed("Asset sources must be bytes, a Blob or a URL");
   const url = new URL(href);
@@ -142,9 +147,9 @@ const urlBytes = Effect.fn("urlBytes")(function* (address: string | URL) {
       ),
     onSome: ({ load }) => load(url),
   });
-});
+}, Traced.withSpan("urlBytes"));
 
-export const loadBytes = Effect.fn("loadBytes")(function* (source: ByteSource) {
+export const loadBytes = Effect.fn(function* (source: ByteSource) {
   if (isBytes(source)) return source;
   if (isBlob(source))
     return new Uint8Array(
@@ -155,7 +160,7 @@ export const loadBytes = Effect.fn("loadBytes")(function* (source: ByteSource) {
     );
   if (typeof source === "string" || isUrl(source)) return yield* urlBytes(source);
   return yield* source;
-});
+}, Traced.withSpan("loadBytes"));
 
 export type ImageBatchResolver = (
   sources: ReadonlyArray<string>,
@@ -163,7 +168,7 @@ export type ImageBatchResolver = (
 
 const ResolvedImages = Schema.Record(Schema.String, Schema.Uint8Array);
 
-export const resolveImageBatch = Effect.fn("resolveImageBatch")(function* (
+export const resolveImageBatch = Effect.fn(function* (
   sources: Iterable<string>,
   known: Readonly<Record<string, Uint8Array>>,
   resolve: ImageBatchResolver,
@@ -182,4 +187,4 @@ export const resolveImageBatch = Effect.fn("resolveImageBatch")(function* (
     ),
   );
   return { ...resolved, ...known };
-});
+}, Traced.withSpan("resolveImageBatch"));

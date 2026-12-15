@@ -25,6 +25,7 @@ import type {
 import { ComposeError } from "./composition/config.js";
 import type { ErrorCorrection, Symbology } from "./composition/schemas.js";
 import { withFonts } from "./fonts.js";
+import * as Traced from "./tracing.js";
 
 export class PdfVoid<
   out Msg,
@@ -894,7 +895,7 @@ const settle = (value: unknown, toc: boolean): unknown => {
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
-export const lowerTree = Effect.fn("lowerTree")(function* (nodes: ReadonlyArray<Tree>) {
+export const lowerTree = Effect.fn(function* (nodes: ReadonlyArray<Tree>) {
   const pages: unknown[] = [];
   const roots = flatten(nodes).flatMap((node) =>
     node._tag === "Element" && node.tag === "document" ? flatten(node.children) : [node],
@@ -914,7 +915,7 @@ export const lowerTree = Effect.fn("lowerTree")(function* (nodes: ReadonlyArray<
       return { ...value, body: fillToc(value.body, entries) };
     }),
   }).pipe(Effect.mapError(({ issue }) => invalid(formatIssue(issue))));
-});
+}, Traced.withSpan("lowerTree"));
 
 const printBudget = Duration.seconds(2);
 const LayerStatuses = Schema.Record(Schema.String, Schema.String);
@@ -964,7 +965,7 @@ const failedQuery = (state: Renderer.State): string | undefined => {
   return undefined;
 };
 
-export const renderDocument = Effect.fn("renderDocument")(function* <
+export const renderDocument = Effect.fn(function* <
   Name extends string,
   Props,
   Model,
@@ -1012,7 +1013,7 @@ export const renderDocument = Effect.fn("renderDocument")(function* <
     });
   }
   return yield* lowerTree(rendered.nodes);
-});
+}, Traced.withSpan("renderDocument"));
 
 const composeRendered = Effect.fn(
   function* (document: ComposeDocument, options: ComposeOptions) {
@@ -1025,21 +1026,14 @@ const composeRendered = Effect.fn(
   (effect, _document, options) => observeCompose(effect, "view", options.conformance),
 );
 
-export const composeView = Effect.fn("composeView")(function* <
-  Name extends string,
-  Props,
-  Model,
-  Msg,
-  Events,
-  R,
->(
+export const composeView = Effect.fn(function* <Name extends string, Props, Model, Msg, Events, R>(
   view: Component.Members<Name, Props, Model, Msg, Events, R, Elements, unknown>,
   props: Component.PropsInput<Props>,
   options: ComposeOptions = {},
 ) {
   const document = yield* renderDocument(view, props);
   return yield* composeRendered(document, yield* withFonts(document, options));
-});
+}, Traced.withSpan("composeView"));
 
 const StaticModel = Schema.Struct({});
 

@@ -87,6 +87,7 @@ import type {
 } from "./wasm/config.js";
 
 export * from "./validation/report.js";
+import * as Traced from "./tracing.js";
 export { TrustStore, trustStoreLayer, loadTrustStore };
 export type { TrustAnchor, TrustStoreData, TrustStoreSource } from "./validation/trust-store.js";
 export { icpBrasilTrustStoreSource };
@@ -333,7 +334,7 @@ const pathFailureCode = (
   return "chainConstraintsFailure";
 };
 
-const fetchOnline = Effect.fn("validation.fetch")(function* (
+const fetchOnline = Effect.fn(function* (
   network: Network,
   services: VerificationServices,
   signatures: ReadonlyArray<SignatureEvidence | undefined>,
@@ -444,7 +445,7 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
     fetchedAt: new Date(yield* Clock.currentTimeMillis),
     remaining,
   } satisfies FetchedEvidence;
-});
+}, Traced.withSpan("validation.fetch"));
 
 type SignatureContext = {
   readonly index: number;
@@ -465,7 +466,7 @@ type SignatureContext = {
   readonly fetched: FetchedEvidence | undefined;
 };
 
-const signatureReport = Effect.fn("validation.signature")(function* (
+const signatureReport = Effect.fn(function* (
   context: SignatureContext,
   services: VerificationServices,
 ) {
@@ -956,7 +957,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
     },
     issues: unique,
   } satisfies SignatureValidation;
-});
+}, Traced.withSpan("validation.signature"));
 
 const revisionTimeline = (
   revisions: ReadonlyArray<number>,
@@ -1044,7 +1045,7 @@ const unreadableReport = (
   };
 };
 
-const validatePdf = Effect.fn("validation.validate")(function* (
+const validatePdf = Effect.fn(function* (
   document: Uint8Array | RevisionBytes,
   source: Effect.Effect<Parameters<typeof readVerification>[0], LocalError>,
   input: unknown,
@@ -1208,7 +1209,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     revisions: revisionTimeline(revisions, allChanges, signatures),
     issues,
   } satisfies ValidationReport;
-});
+}, Traced.withSpan("validation.validate"));
 
 export class DocumentValidation extends Context.Service<
   DocumentValidation,
@@ -1283,10 +1284,7 @@ const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined)
               },
             ),
           };
-    const validate = Effect.fn("validation.document")(function* (
-      revision: RevisionRef,
-      options: ValidationOptions,
-    ) {
+    const validate = Effect.fn(function* (revision: RevisionRef, options: ValidationOptions) {
       const bytes = yield* documentStore.loadRevision(revision.handle);
       const inspect = (source: Parameters<typeof validatePdf>[1]) =>
         validatePdf(bytes, source, options, services, trustIndex, store, network);
@@ -1298,7 +1296,7 @@ const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined)
             (error) => inspect(Effect.fail(error)),
           ),
         );
-    });
+    }, Traced.withSpan("validation.document"));
     return DocumentValidation.of({
       validate,
       validateBytes: (pdf, options) =>
@@ -1336,14 +1334,11 @@ export const offlineDocumentValidationLayer = Layer.effect(
   makeDocumentValidation(undefined),
 );
 
-export const validateDocument = Effect.fn("validation.validateDocument")(function* (
-  pdf: Uint8Array,
-  options: ValidationOptions,
-) {
+export const validateDocument = Effect.fn(function* (pdf: Uint8Array, options: ValidationOptions) {
   return yield* (yield* DocumentValidation).validateBytes(pdf, options);
-});
+}, Traced.withSpan("validation.validateDocument"));
 
-export const signedRevision = Effect.fn("validation.signedRevision")(function* (
+export const signedRevision = Effect.fn(function* (
   pdf: Uint8Array,
   report: ValidationReport,
   signatureIndex: number,
@@ -1359,9 +1354,9 @@ export const signedRevision = Effect.fn("validation.signedRevision")(function* (
     return yield* new ValidationError({ code: "signatureNotFound" });
   }
   return pdf.slice(0, end);
-});
+}, Traced.withSpan("validation.signedRevision"));
 
-export const resolveVerificationLink = Effect.fn("validation.resolveVerificationLink")(function* (
+export const resolveVerificationLink = Effect.fn(function* (
   content: string,
   pdf: Uint8Array,
   options: ValidationOptions,
@@ -1369,4 +1364,4 @@ export const resolveVerificationLink = Effect.fn("validation.resolveVerification
   const link = yield* parseVerificationLink(content);
   const report = yield* validateDocument(pdf, options);
   return { link, report, match: matchVerificationLink(link, report) };
-});
+}, Traced.withSpan("validation.resolveVerificationLink"));

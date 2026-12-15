@@ -10,8 +10,9 @@ import {
   paintPage,
 } from "@signature-kit/browser/viewer";
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import { SignatureKitEvents } from "@signature-kit/engine/events";
+import { observed } from "./record.js";
 import { observe, scoped } from "./scoped.js";
-import { eventsLayer, SignatureKitEvents } from "@signature-kit/engine/events";
 import type { SignatureKitEvent } from "@signature-kit/engine/events";
 import { signingOptions, LocalError } from "@signature-kit/engine/rpc";
 import type {
@@ -79,22 +80,23 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
   const subscribed: SignatureKitEvent[] = [];
   const lifecycle: string[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(createWorker, {
-      prewarmOnIdle: true,
-      onLifecycle: (event) => lifecycle.push(event.type),
-    }).pipe(
-      Layer.provideMerge(
-        eventsLayer({ onEvent: (event) => events.push(event), sampleRate: 1, appVersion: "1.2.3" }),
-      ),
-      Layer.merge(PageMounts.layer),
-    ),
+    observed(localClientLayer(createWorker, { prewarmOnIdle: true }), {
+      events,
+      config: { sampleRate: 1, appVersion: "1.2.3" },
+      lifecycle: (event) => lifecycle.push(event.type),
+    }).pipe(Layer.merge(PageMounts.layer)),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   expect(await runtime.runPromise(client.offscreenCanvas)).toBe(true);
   expect(await runtime.runPromise(client.onlineValidation)).toBe(false);
   const subscription = await runtime.runPromise(Scope.fork(runtime.scope));
   await runtime.runPromise(
-    SignatureKitEvents.use((api) => api.subscribe((event) => subscribed.push(event))).pipe(
+    SignatureKitEvents.use((api) => api.subscribe).pipe(
+      Effect.flatMap((stream) =>
+        Stream.runForEach(stream, (event) => Effect.sync(() => subscribed.push(event))).pipe(
+          Effect.forkIn(subscription),
+        ),
+      ),
       Scope.provide(subscription),
     ),
   );
@@ -184,9 +186,9 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
   expect((await runtime.runPromise(client.inspectPdf(reportPdf.handle))).pageCount).toBeGreaterThan(
     0,
   );
+  await expect.poll(() => subscribed.length).toBeGreaterThan(0);
   await runtime.runPromise(Scope.close(subscription, Exit.void));
   const count = subscribed.length;
-  expect(count).toBeGreaterThan(0);
   expect(
     (
       await runtime.runPromise(
@@ -196,18 +198,20 @@ it("composes, mounts, signs, co-signs and validates on the default worker withou
   ).toContain("Licitação");
   expect(subscribed).toHaveLength(count);
   expect(lifecycle).toContain("worker.ready");
+  await expect
+    .poll(() => events.map((e) => e.type))
+    .toEqual(
+      expect.arrayContaining([
+        "a1.failed",
+        "a1.opened",
+        "pdf.composed",
+        "pdf.rendered",
+        "pdf.signed",
+        "pdf.validated",
+        "parser.parsed",
+      ]),
+    );
   expect(events.map((e) => e.type)).not.toContain("worker.ready");
-  expect(events.map((e) => e.type)).toEqual(
-    expect.arrayContaining([
-      "a1.failed",
-      "a1.opened",
-      "pdf.composed",
-      "pdf.rendered",
-      "pdf.signed",
-      "pdf.validated",
-      "parser.parsed",
-    ]),
-  );
   expect(
     events.every(
       (e) =>
@@ -244,15 +248,10 @@ it("loads parsers only on demand, shares their instance and transfers dedicated 
     );
   const events: SignatureKitEvent[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(createWorker).pipe(
-      Layer.provideMerge(
-        eventsLayer({
-          onEvent: (event) => events.push(event),
-          sampleRate: 1,
-          maxEventsPerMinute: 2,
-        }),
-      ),
-    ),
+    observed(localClientLayer(createWorker), {
+      events,
+      config: { sampleRate: 1, maxEventsPerMinute: 2 },
+    }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   await runtime.runPromise(client.prewarm());
@@ -307,7 +306,7 @@ it("loads parsers only on demand, shares their instance and transfers dedicated 
   expect((await runtime.runPromise(client.zipExtract(zip.slice())))[0]?.bytes).toEqual(xml);
   expect((await runtime.runPromise(client.parseDocx(zip))).blocks).toHaveLength(1);
   expect(await parserLoads()).toHaveLength(1);
-  expect(events).toHaveLength(2);
+  await expect.poll(() => events).toHaveLength(2);
   expect(JSON.stringify(events)).not.toContain("private");
 }, 20000);
 
@@ -392,10 +391,11 @@ it("adds external rubric widgets and releases aborted or superseded viewer mount
 it("streams real review events and releases a signing-only worker", async () => {
   const events: SignatureKitEvent[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(
-      () => new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" }),
-    ).pipe(
-      Layer.provideMerge(eventsLayer({ sampleRate: 0, onEvent: (event) => events.push(event) })),
+    observed(
+      localClientLayer(
+        () => new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" }),
+      ),
+      { events, config: { sampleRate: 0 } },
     ),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
@@ -625,9 +625,7 @@ it("shares startup and supports retry and disposal at the runtime boundary", asy
 it("uses a single worker A1 session for multiple signatures and honors disabled rubrics", async () => {
   const events: SignatureKitEvent[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(createWorker).pipe(
-      Layer.provideMerge(eventsLayer({ onEvent: (event) => events.push(event), sampleRate: 1 })),
-    ),
+    observed(localClientLayer(createWorker), { events, config: { sampleRate: 1 } }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const bytes = await fixtureBytes(personUrl);
@@ -670,7 +668,7 @@ it("uses a single worker A1 session for multiple signatures and honors disabled 
       }),
     ),
   );
-  expect(events.filter((event) => event.type === "a1.opened")).toHaveLength(3);
+  await expect.poll(() => events.filter((event) => event.type === "a1.opened")).toHaveLength(3);
   for (const [index, result] of results.entries()) {
     expect(result.receipt.fieldName).toBe("signature-one");
     await expect(
@@ -1088,17 +1086,20 @@ it("replaces a crashed idle worker before the next request", async () => {
   let starts = 0;
   const lifecycle: string[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(() => (starts++ === 0 ? crashing() : createWorker()), {
-      onLifecycle: (event) => lifecycle.push(event.type),
-    }),
+    observed(
+      localClientLayer(() => (starts++ === 0 ? crashing() : createWorker())),
+      {
+        lifecycle: (event) => lifecycle.push(event.type),
+      },
+    ),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const id = await runtime.runPromise(client.instanceId);
   first?.postMessage("crash");
   await expect.poll(() => runtime.runPromise(client.instanceId), { timeout: 8000 }).not.toBe(id);
   expect(starts).toBe(2);
+  await expect.poll(() => lifecycle).toContain("worker.respawned");
   expect(lifecycle).toContain("worker.crashed");
-  expect(lifecycle).toContain("worker.respawned");
   const pdf = await runtime.runPromise(client.openDocument(await fixtureBytes(contractUrl)));
   expect((await runtime.runPromise(client.inspectPdf(pdf.handle))).pageCount).toBeGreaterThan(0);
   await runtime.runPromise(client.releaseDocument(pdf.handle));

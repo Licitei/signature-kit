@@ -17,6 +17,7 @@ import { verifySignedData } from "./cms/verify.js";
 import { digestAlgorithm } from "./crypto/config.js";
 import { TrustStore } from "./validation/trust-store.js";
 import { Codecs } from "./wasm/codecs.js";
+import * as Traced from "./tracing.js";
 
 export { CmsError };
 export type { ExternalSigner, SignatureTimestamp };
@@ -35,7 +36,7 @@ const DetachedCmsOptionsSchema = Schema.Union([
 ]);
 export type DetachedCmsOptions = typeof DetachedCmsOptionsSchema.Type;
 
-export const signDetachedCms = Effect.fn("cades.sign")(
+export const signDetachedCms = Effect.fn(
   function* (content: Uint8Array, options: DetachedCmsOptions) {
     if (!Schema.is(DetachedCmsOptionsSchema)(options))
       return yield* new CmsError({
@@ -75,6 +76,7 @@ export const signDetachedCms = Effect.fn("cades.sign")(
   },
   (effect, content, options) =>
     observe(
+      "cms.sign",
       effect,
       () => ({
         type: "pdf.signed",
@@ -84,6 +86,7 @@ export const signDetachedCms = Effect.fn("cades.sign")(
       }),
       signFailed("cades"),
     ),
+  Traced.withSpan("cades.sign"),
 );
 
 const DetachedCmsVerificationOptionsSchema = Schema.Struct({
@@ -94,7 +97,7 @@ const DetachedCmsVerificationOptionsSchema = Schema.Struct({
 });
 export type DetachedCmsVerificationOptions = typeof DetachedCmsVerificationOptionsSchema.Type;
 
-export const verifyDetachedCms = Effect.fn("cades.verify")(
+export const verifyDetachedCms = Effect.fn(
   function* (content: Uint8Array, cms: Uint8Array, options: DetachedCmsVerificationOptions = {}) {
     if (!Schema.is(DetachedCmsVerificationOptionsSchema)(options))
       return yield* new CmsError({
@@ -159,10 +162,12 @@ export const verifyDetachedCms = Effect.fn("cades.verify")(
       byteBucket: toByteBucket(content.byteLength),
     });
     return observe(
+      "cms.verify",
       effect,
       ({ valid }) => validated(valid ? "valid" : "invalid"),
       () => validated("indeterminate"),
     );
   },
+  Traced.withSpan("cades.verify"),
 );
 export type DetachedCmsVerification = Effect.Success<ReturnType<typeof verifyDetachedCms>>;

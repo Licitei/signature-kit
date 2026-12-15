@@ -7,6 +7,7 @@ import { digestAlgorithm } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
 import type { PdfCoreError } from "./wasm/config.js";
 import type { SigningPdfCoreService } from "./wasm/pdf-bindings.js";
+import * as Traced from "./tracing.js";
 type HashBackend = Effect.Effect<Pick<SigningPdfCoreService, "sha2">, PdfCoreError>;
 
 const checkpointMinBytes = 128 * 1024;
@@ -72,7 +73,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
           }
         }
         return state;
-      }).pipe(Effect.withSpan("local.crypto.digestPrefix", { attributes: { byteLength, hash } })),
+      }).pipe(Traced.withSpan("local.crypto.digestPrefix", { attributes: { byteLength, hash } })),
     { capacity: A1Hash.literals.length },
   );
   const state = (hash: A1Hash) =>
@@ -121,7 +122,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       const joined = joinBytes([...parts, before, after]);
       yield* recordCopy("documentJoin", joined.byteLength);
       return yield* digest.digest(digestAlgorithm(hash), joined);
-    }).pipe(Effect.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }));
+    }).pipe(Traced.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }));
   const documentDigest = yield* Effect.cached(
     Effect.gen(function* () {
       const cached = yield* checkpoint("sha256", byteLength);
@@ -132,7 +133,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       if (direct === undefined) yield* recordCopy("documentJoin", payload.byteLength);
       return yield* digest.digestHex(Digest.sha256, payload);
     }).pipe(
-      Effect.withSpan("local.crypto.documentDigest", undefined, { captureStackTrace: false }),
+      Traced.withSpan("local.crypto.documentDigest", undefined, { captureStackTrace: false }),
     ),
   );
   return {

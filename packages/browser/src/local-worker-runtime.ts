@@ -1,7 +1,7 @@
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { a1Details, readA1Certificate } from "@signature-kit/engine/a1-raw";
 import type { ToolMethod } from "@signature-kit/engine/rpc-signing";
-import { Effect, Layer, Redacted, References, Schema } from "effect";
+import { Context, Effect, Layer, Redacted, Ref, Schema } from "effect";
 import type { Digest } from "effect/crypto";
 import * as RpcServer from "effect/rpc/RpcServer";
 import type { WorkerError } from "effect/workers";
@@ -35,6 +35,19 @@ import {
 import type { ParsersLoader } from "@signature-kit/engine/wasm/signing-browser";
 import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
 import type { PdfTools, SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
+import { WorkerObservability, workerObservabilityLayer } from "./observability.js";
+import { Traced } from "@signature-kit/engine/rpc";
+import { fontKey, type RegisteredFont } from "./font-rpc.js";
+
+export class RegisteredFonts extends Context.Service<
+  RegisteredFonts,
+  Ref.Ref<ReadonlyMap<string, RegisteredFont>>
+>()("@signature-kit/browser/RegisteredFonts") {}
+
+const registeredFontsLayer = Layer.effect(
+  RegisteredFonts,
+  Ref.make<ReadonlyMap<string, RegisteredFont>>(new Map()),
+);
 
 const wipePfx = (pfx: Redacted.Redacted<Uint8Array>) =>
   Effect.sync(() => Redacted.value(pfx).fill(0));
@@ -52,9 +65,14 @@ const signingHandlersLayer = (
       const pdf = yield* PdfEngine;
       const signatures = yield* PdfSignatures;
       const batches = yield* Batches;
+      const observability = yield* WorkerObservability;
+      const fonts = yield* RegisteredFonts;
       return SigningRpcs.of({
-        Hello: Effect.fn("local.hello")(function* ({ version }) {
+        Hello: Effect.fn(function* ({ version, init }) {
           if (version !== PROTOCOL_VERSION) return yield* protocolMismatchError();
+          if (init?.fonts !== undefined)
+            yield* Ref.set(fonts, new Map(init.fonts.map((font) => [fontKey(font), font])));
+          if (init !== undefined) yield* observability.install(init.observability ?? {});
           return {
             instanceId,
             capabilities,
@@ -66,7 +84,7 @@ const signingHandlersLayer = (
               capabilities.includes("PdfValidate") && options.validationNetwork === true,
             version: PROTOCOL_VERSION,
           };
-        }),
+        }, Traced.withSpan("local.hello")),
         Prewarm: () => signatures.prewarm,
         DocumentsOpenBlob: ({ blob }) => documents.openBlob(blob),
         DocumentsOpen: ({ bytes }) => documents.open(bytes, { transfer: true }),
@@ -147,7 +165,7 @@ export const localWorkerRuntime = <E, R, Services, Caches>(
     | PdfSignatures
     | ComposeRuntime
     | PdfTools
-    | RpcServer.Protocol
+    | RegisteredFonts
   >,
   capabilities: ReadonlyArray<ToolMethod> = [],
   composeLayer: Layer.Layer<
@@ -175,7 +193,8 @@ export const localWorkerRuntime = <E, R, Services, Caches>(
         Layer.provide(
           RpcServer.layerProtocolWorkerRunner.pipe(Layer.provide(BrowserWorkerRunner.layer)),
         ),
-        Layer.provide(Layer.succeed(References.TracerEnabled, false)),
+        Layer.provide(workerObservabilityLayer),
+        Layer.provide(registeredFontsLayer),
       ),
     );
   });

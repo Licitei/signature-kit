@@ -45,7 +45,7 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   ],
   "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
-  "packages/browser/src/index.ts": ["Layer.provideMerge(clientLayer)"],
+  "packages/browser/src/index.ts": ["Layer.provideMerge(clientLayer)", "lifecycleLayer"],
   "packages/browser/src/worker-server.ts": [
     "pdfVerificationLayer",
     "composeBrowserLayer",
@@ -54,8 +54,9 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "Parsers,",
   ],
   "packages/engine/src/pdf-stamps.ts": ["PdfCore,", "ComposeRuntime,", "FontLibrary,"],
+  "packages/browser/src/observability.ts": ["exporterTransport"],
   "packages/browser/src/local-worker-runtime.ts": [
-    "Layer.succeed",
+    "workerObservabilityLayer",
     "RpcServer.layerProtocolWorkerRunner",
     "BrowserWorkerRunner.layer",
     "webCryptoLayer",

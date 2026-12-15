@@ -1,17 +1,20 @@
-import { describe, expect, it } from "vitest";
-import { Effect, Schema } from "effect";
+import { describe, expect, it } from "@effect/vitest";
+import { Context, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import {
   classifyUnsupportedFeature,
-  createEventEmitter,
+  currentEvents,
   ENGINE_VERSION,
   eventsLayer,
+  makeObserver,
   observeParser,
+  SignatureKitEvents,
   SignatureKitEventSchema,
   toByteBucket,
   toEventErrorCode,
   toPageBucket,
 } from "../src/events.js";
-import type { SignatureKitEvent, SignatureKitEventInput } from "../src/events.js";
+import type { SignatureKitEventInput, TelemetryConfig } from "../src/events.js";
 
 type Input<Type extends SignatureKitEventInput["type"]> = Extract<
   SignatureKitEventInput,
@@ -37,29 +40,86 @@ const failed = (operationId: string, timestamp = 1_000): Input<"pdf.signFailed">
   code: "wrongPassword",
 });
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const withEvents =
+  (config: TelemetryConfig) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.scoped(Effect.provide(effect, eventsLayer(config)));
 
-const collect = (config: Omit<Parameters<typeof createEventEmitter>[0], "onEvent"> = {}) => {
-  const events: SignatureKitEvent[] = [];
-  const emitter = createEventEmitter({ ...config, onEvent: (event) => events.push(event) });
-  return { events, emitter };
-};
+const emitter = Effect.gen(function* () {
+  const events = yield* SignatureKitEvents;
+  const stream = yield* events.subscribe;
+  return {
+    emit: events.emit,
+    take: (count: number) => Stream.take(stream, count).pipe(Stream.runCollect),
+  };
+});
+
+const at = (millis: number) => TestClock.setTime(millis);
 
 describe("privacy-preserving events", () => {
-  it("buckets parser input before the worker transfer detaches it", async () => {
-    const bytes = new Uint8Array(256 * 1024);
-    const events: SignatureKitEvent[] = [];
-    const transfer = Effect.sync(() => {
-      structuredClone(bytes, { transfer: [bytes.buffer] });
-    });
-    await Effect.runPromise(
-      observeParser(transfer, "pdf", bytes).pipe(
-        Effect.provide(eventsLayer({ sampleRate: 1, onEvent: (event) => events.push(event) })),
-      ),
-    );
-    expect(bytes.byteLength).toBe(0);
-    expect(events).toMatchObject([{ type: "parser.parsed", byteBucket: "100KB-1MB" }]);
-  });
+  it.effect("is disabled unless an events layer is provided", () =>
+    Effect.gen(function* () {
+      const events = yield* currentEvents;
+      expect(events.enabled).toBe(false);
+      expect(yield* events.emit(parsed("op-1"))).toBe(false);
+      expect(yield* observeParser(Effect.succeed(1), "pdf")).toBe(1);
+      expect(yield* Stream.runCollect(events.events)).toEqual([]);
+    }),
+  );
+
+  it.effect("buckets parser input before the worker transfer detaches it", () =>
+    Effect.gen(function* () {
+      const bytes = new Uint8Array(256 * 1024);
+      const { take } = yield* emitter;
+      yield* observeParser(
+        Effect.sync(() => {
+          structuredClone(bytes, { transfer: [bytes.buffer] });
+        }),
+        "pdf",
+        bytes,
+      );
+      expect(bytes.byteLength).toBe(0);
+      expect(yield* take(1)).toMatchObject([{ type: "parser.parsed", byteBucket: "100KB-1MB" }]);
+    }).pipe(withEvents({ sampleRate: 1 })),
+  );
+
+  it.effect("services capture the events layer they were built with", () =>
+    Effect.gen(function* () {
+      class Probe extends Context.Service<Probe, { readonly run: Effect.Effect<number> }>()(
+        "test/Probe",
+      ) {}
+      const probeLayer = Layer.effect(
+        Probe,
+        Effect.gen(function* () {
+          const { observeParser } = makeObserver(yield* currentEvents, {
+            browserVersion: "9.9.9",
+          });
+          return Probe.of({ run: observeParser(Effect.succeed(7), "csv") });
+        }),
+      );
+      const events = eventsLayer({ sampleRate: 1 });
+      const context = yield* Layer.build(probeLayer.pipe(Layer.provideMerge(events)));
+      const service = Context.get(context, Probe);
+      const stream = yield* Context.get(context, SignatureKitEvents).subscribe;
+      expect(yield* service.run).toBe(7);
+      expect(yield* Stream.take(stream, 1).pipe(Stream.runCollect)).toMatchObject([
+        { type: "parser.parsed", format: "csv", browserVersion: "9.9.9" },
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("rejects invalid telemetry configuration at layer build", () =>
+    Effect.gen(function* () {
+      for (const config of [
+        { appVersion: "joao@example.com" },
+        { sampleRate: 2 },
+        { maxEventsPerMinute: -1 },
+      ]) {
+        const exit = yield* Effect.exit(Effect.scoped(Layer.build(eventsLayer(config))));
+        expect(Exit.hasDies(exit), JSON.stringify(config)).toBe(true);
+      }
+    }),
+  );
 
   it("rejects events that carry anything outside the closed contract", () => {
     const decode = Schema.decodeUnknownOption(SignatureKitEventSchema, {
@@ -133,90 +193,140 @@ describe("privacy-preserving events", () => {
     expect(toEventErrorCode(new Error("boom"))).toBe("unexpected");
   });
 
-  it("injects versions, drops invalid events and samples successes by operation", async () => {
-    const all = collect({ sampleRate: 1, appVersion: "4.2.0" });
-    expect(all.emitter.emit(parsed("op-a"))).toBe(true);
-    await tick();
-    expect(all.events[0]).toMatchObject({
-      schemaVersion: 1,
-      engineVersion: ENGINE_VERSION,
-      appVersion: "4.2.0",
-      type: "parser.parsed",
-    });
-    expect(
-      Reflect.apply(all.emitter.emit, all.emitter, [{ ...parsed("op-b"), format: "contrato.pdf" }]),
-    ).toBe(false);
+  it.effect("injects versions, drops invalid events and samples successes by operation", () =>
+    Effect.gen(function* () {
+      const all = yield* Effect.gen(function* () {
+        const { emit, take } = yield* emitter;
+        expect(yield* emit(parsed("op-a"))).toBe(true);
+        const leaked = { ...parsed("op-b"), fileName: "contrato.pdf" };
+        expect(yield* emit(leaked)).toBe(false);
+        return yield* take(1);
+      }).pipe(withEvents({ sampleRate: 1, appVersion: "4.2.0" }));
+      expect(all[0]).toMatchObject({
+        schemaVersion: 1,
+        engineVersion: ENGINE_VERSION,
+        appVersion: "4.2.0",
+        type: "parser.parsed",
+      });
 
-    const unsafeApp = collect({ sampleRate: 1, appVersion: "joao@example.com" });
-    unsafeApp.emitter.emit(parsed("op-c"));
-    await tick();
-    expect(unsafeApp.events).toHaveLength(1);
-    expect(unsafeApp.events[0]?.appVersion).toBeUndefined();
+      yield* Effect.gen(function* () {
+        const { emit } = yield* emitter;
+        expect(yield* emit(parsed("op-d"))).toBe(false);
+        expect(yield* emit(failed("op-d"))).toBe(true);
+      }).pipe(withEvents({ sampleRate: 0 }));
 
-    const none = collect({ sampleRate: 0 });
-    expect(none.emitter.emit(parsed("op-d"))).toBe(false);
-    expect(none.emitter.emit(failed("op-d"))).toBe(true);
+      const ids = Array.from({ length: 2000 }, (_, index) => `op-${index}`);
+      const keep = (config: TelemetryConfig) =>
+        Effect.gen(function* () {
+          const { emit } = yield* emitter;
+          return yield* Effect.filter(ids, (id) => emit(parsed(id)));
+        }).pipe(withEvents(config));
+      const kept = yield* keep({ sampleRate: 0.5, maxEventsPerMinute: 10_000 });
+      expect(kept.length).toBeGreaterThan(850);
+      expect(kept.length).toBeLessThan(1150);
+      expect(yield* keep({ sampleRate: 0.5, maxEventsPerMinute: 10_000 })).toEqual(kept);
+      const sampled = yield* keep({ maxEventsPerMinute: 10_000 });
+      expect(sampled.length).toBeGreaterThan(50);
+      expect(sampled.length).toBeLessThan(160);
 
-    const ids = Array.from({ length: 2000 }, (_, index) => `op-${index}`);
-    const half = collect({ sampleRate: 0.5, maxEventsPerMinute: 10_000 });
-    const kept = ids.filter((id, index) => half.emitter.emit(parsed(id, index * 10)));
-    expect(kept.length).toBeGreaterThan(850);
-    expect(kept.length).toBeLessThan(1150);
-    const again = collect({ sampleRate: 0.5, maxEventsPerMinute: 10_000 });
-    expect(ids.filter((id, index) => again.emitter.emit(parsed(id, index * 10)))).toEqual(kept);
+      yield* Effect.gen(function* () {
+        const { emit } = yield* emitter;
+        const accepted = yield* Effect.forEach(ids.slice(0, 200), (id) =>
+          TestClock.adjust("10 seconds").pipe(Effect.andThen(emit(failed(id)))),
+        );
+        expect(accepted.every(Boolean)).toBe(true);
+      }).pipe(withEvents({ maxEventsPerMinute: 10_000 }));
+    }),
+  );
 
-    const defaults = collect({ maxEventsPerMinute: 10_000 });
-    const sampled = ids.filter((id, index) => defaults.emitter.emit(parsed(id, index * 10)));
-    expect(sampled.length).toBeGreaterThan(50);
-    expect(sampled.length).toBeLessThan(160);
-    expect(
-      ids.slice(0, 200).every((id, index) => defaults.emitter.emit(failed(id, index * 10_000))),
-    ).toBe(true);
-  });
+  it.effect("deduplicates repeated failures within the window on the service clock", () =>
+    Effect.gen(function* () {
+      const { emit, take } = yield* emitter;
+      yield* at(1_000);
+      expect(yield* emit(failed("op-1"))).toBe(true);
+      yield* at(3_000);
+      expect(yield* emit(failed("op-2"))).toBe(false);
+      yield* at(3_500);
+      expect(yield* emit({ ...failed("op-3"), code: "invalidPkcs12" })).toBe(true);
+      yield* at(6_500);
+      expect(yield* emit(failed("op-4"))).toBe(true);
+      expect(yield* emit(parsed("op-5"))).toBe(true);
+      yield* at(6_600);
+      expect(yield* emit(parsed("op-5"))).toBe(false);
+      expect(yield* emit(parsed("op-6"))).toBe(true);
+      expect((yield* take(5)).map(({ operationId }) => operationId)).toEqual([
+        "op-1",
+        "op-3",
+        "op-4",
+        "op-5",
+        "op-6",
+      ]);
+    }).pipe(withEvents({ sampleRate: 1, dedupeWindowMs: 5_000 })),
+  );
 
-  it("deduplicates repeated failures within the window", async () => {
-    const { events, emitter } = collect({ dedupeWindowMs: 5_000 });
-    expect(emitter.emit(failed("op-1", 1_000))).toBe(true);
-    expect(emitter.emit(failed("op-2", 3_000))).toBe(false);
-    expect(emitter.emit({ ...failed("op-3", 3_500), code: "invalidPkcs12" })).toBe(true);
-    expect(emitter.emit(failed("op-4", 6_500))).toBe(true);
-    const success = collect({ sampleRate: 1, dedupeWindowMs: 5_000 });
-    expect(success.emitter.emit(parsed("op-5", 1_000))).toBe(true);
-    expect(success.emitter.emit(parsed("op-5", 1_100))).toBe(false);
-    expect(success.emitter.emit(parsed("op-6", 1_200))).toBe(true);
-    await tick();
-    expect(events.map(({ operationId }) => operationId)).toEqual(["op-1", "op-3", "op-4"]);
-  });
+  it.effect("limits events per minute and keeps headroom for failures", () =>
+    Effect.gen(function* () {
+      const { emit, take } = yield* emitter;
+      yield* at(1_000);
+      const successes = yield* Effect.forEach(
+        Array.from({ length: 12 }, (_, index) => index),
+        (index) => emit(parsed(`ok-${index}`)),
+      );
+      expect(successes.filter(Boolean)).toHaveLength(8);
+      yield* at(2_000);
+      const failures = yield* Effect.forEach(
+        Array.from({ length: 4 }, (_, index) => index),
+        (index) => emit({ ...failed(`ko-${index}`), code: "invalidPkcs12" }),
+      );
+      expect(failures).toEqual([true, false, false, false]);
+      expect(yield* emit({ ...failed("ko-x"), code: "sessionClosed" })).toBe(true);
+      expect(yield* emit({ ...failed("ko-y"), code: "signFailed" })).toBe(false);
+      yield* at(60_999);
+      expect(yield* emit(parsed("ok-late"))).toBe(false);
+      yield* at(61_000);
+      expect(yield* emit(parsed("ok-later"))).toBe(true);
+      expect(yield* take(11)).toHaveLength(11);
+    }).pipe(withEvents({ sampleRate: 1, maxEventsPerMinute: 10 })),
+  );
 
-  it("limits events per minute and keeps headroom for failures", async () => {
-    const { events, emitter } = collect({ sampleRate: 1, maxEventsPerMinute: 10 });
-    const successes = Array.from({ length: 12 }, (_, index) =>
-      emitter.emit(parsed(`ok-${index}`, 1_000 + index)),
-    );
-    expect(successes.filter(Boolean)).toHaveLength(8);
-    const failures = Array.from({ length: 4 }, (_, index) =>
-      emitter.emit({ ...failed(`ko-${index}`, 2_000 + index), code: "invalidPkcs12" }),
-    );
-    expect(failures).toEqual([true, false, false, false]);
-    expect(emitter.emit({ ...failed("ko-x", 2_100), code: "sessionClosed" })).toBe(true);
-    expect(emitter.emit({ ...failed("ko-y", 2_200), code: "signFailed" })).toBe(false);
-    expect(emitter.emit(parsed("ok-later", 61_000))).toBe(true);
-    await tick();
-    expect(events).toHaveLength(11);
-  });
+  it.effect("isolates subscribers and keeps only the newest events for a slow consumer", () =>
+    Effect.gen(function* () {
+      const events = yield* SignatureKitEvents;
+      const slow = yield* events.subscribe;
+      const failing = yield* events.subscribe;
+      const crashed = yield* failing.pipe(
+        Stream.runForEach(() => Effect.die("subscriber defect")),
+        Effect.exit,
+        Effect.forkScoped,
+      );
+      const accepted = yield* Effect.forEach(
+        Array.from({ length: 6 }, (_, index) => index),
+        (index) => events.emit(parsed(`op-${index}`)),
+      );
+      expect(accepted.every(Boolean)).toBe(true);
+      expect(Exit.hasDies(yield* Fiber.join(crashed))).toBe(true);
+      expect(
+        (yield* Stream.take(slow, 4).pipe(Stream.runCollect)).map(({ operationId }) => operationId),
+      ).toEqual(["op-2", "op-3", "op-4", "op-5"]);
+    }).pipe(withEvents({ sampleRate: 1, bufferSize: 4 })),
+  );
 
-  it("isolates listener failures", async () => {
-    const thrown = createEventEmitter({
-      sampleRate: 1,
-      onEvent: () => {
-        throw new Error("listener");
-      },
-    });
-    expect(thrown.emit(parsed("op-1"))).toBe(true);
-    const later: SignatureKitEvent[] = [];
-    const steady = createEventEmitter({ sampleRate: 1, onEvent: (event) => later.push(event) });
-    expect(steady.emit(parsed("op-2"))).toBe(true);
-    await tick();
-    expect(later.map(({ operationId }) => operationId)).toEqual(["op-2"]);
-  });
+  it.effect("drains buffered events and ends subscriber streams when the events layer closes", () =>
+    Effect.gen(function* () {
+      const outer = yield* Scope.make();
+      const fiber = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const events = yield* SignatureKitEvents;
+          const stream = yield* Scope.provide(events.subscribe, outer);
+          const fiber = yield* Effect.forkDetach(Stream.runCollect(stream));
+          yield* events.emit(parsed("op-1"));
+          yield* events.emit(parsed("op-2"));
+          return fiber;
+        }).pipe(Effect.provide(eventsLayer({ sampleRate: 1 }))),
+      );
+      const collected = yield* Fiber.join(fiber);
+      expect(collected.map(({ operationId }) => operationId)).toEqual(["op-1", "op-2"]);
+      yield* Scope.close(outer, Exit.void);
+    }),
+  );
 });

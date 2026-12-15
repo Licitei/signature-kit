@@ -28,6 +28,7 @@ const pure = new Set([
   "parser-schemas.ts",
   "signatories.ts",
   "stamp-facts.ts",
+  "tracing.ts",
   "validation/config.ts",
   "validation/report-options.ts",
   "validation/report.ts",

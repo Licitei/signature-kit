@@ -32,6 +32,7 @@ import type { ComposeNode, Inline, Style, TextStyle } from "./compose.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
 import { resolveImageBatch } from "./composition/sources.js";
 import type { ImageBatchResolver } from "./composition/sources.js";
+import * as Traced from "./tracing.js";
 
 const InlineLeaf = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(["text", "code", "math"]), value: Schema.String }),
@@ -1510,7 +1511,7 @@ export const markdownImageSources = (document: MarkdownDocument): ReadonlyArray<
   return [...found];
 };
 
-export const markdownNodes = Effect.fn("markdownNodes")(function* (
+export const markdownNodes = Effect.fn(function* (
   source: string,
   options: MarkdownComposeOptions = {},
   resolveImages?: ImageBatchResolver,
@@ -1533,7 +1534,7 @@ export const markdownNodes = Effect.fn("markdownNodes")(function* (
     10,
   );
   return nodes;
-});
+}, Traced.withSpan("markdownNodes"));
 
 export const MarkdownPdfOptionsSchema = Schema.Struct({
   ...MarkdownComposeOptionsSchema.fields,

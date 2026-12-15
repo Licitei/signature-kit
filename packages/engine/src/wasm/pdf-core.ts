@@ -148,6 +148,7 @@ import { wasmInstanceRef } from "./instance.js";
 import { maxUint32, readU64 } from "./integers.js";
 import { PdfCore } from "./pdf-signing-core.js";
 import type { PdfCoreRangeSource } from "./pdf-range.js";
+import * as Traced from "../tracing.js";
 
 export { PdfCore, SigningModuleLoader } from "./pdf-signing-core.js";
 export type { PdfCoreSigningSession, PdfCoreSigningVerificationSession } from "./pdf-bindings.js";
@@ -864,7 +865,7 @@ export const makePdfCore = (
       );
     });
 
-    const bookPlan = Effect.fn("PdfCore.bookPlan")(function* (pdf: Uint8Array) {
+    const bookPlan = Effect.fn(function* (pdf: Uint8Array) {
       const operation = PdfCoreOperationValue.book;
       const entry = core.pdf_core_book_plan;
       if (entry === undefined) {
@@ -901,9 +902,9 @@ export const makePdfCore = (
           };
         }),
       );
-    });
+    }, Traced.withSpan("PdfCore.bookPlan"));
 
-    const bookPlanned = Effect.fn("PdfCore.bookPlanned")(function* (
+    const bookPlanned = Effect.fn(function* (
       pdf: Uint8Array,
       index: Uint8Array,
       range: PdfCoreBookRange,
@@ -928,7 +929,7 @@ export const makePdfCore = (
           return yield* decodeResult(result, decodeBookBlock);
         }),
       );
-    });
+    }, Traced.withSpan("PdfCore.bookPlanned"));
 
     const decodeTablesBlock = (block: ResultBlock): Effect.Effect<PdfCoreTables, PdfCoreError> =>
       Effect.gen(function* () {
@@ -2373,7 +2374,7 @@ export const makePdfCore = (
         ...current,
         rounds: current.rounds + 1,
       }));
-      const supply = Effect.fn("pdfCore.lazy.supply")(function* (
+      const supply = Effect.fn(function* (
         ranges: ReadonlyArray<{ offset: number; length: number }>,
       ) {
         yield* Effect.annotateCurrentSpan({
@@ -2413,9 +2414,9 @@ export const makePdfCore = (
             { discard: true },
           ),
         );
-      });
+      }, Traced.withSpan("pdfCore.lazy.supply"));
 
-      const plan = Effect.fn("pdfCore.lazy.plan")(function* (
+      const plan = Effect.fn(function* (
         operation: PdfCoreOperation,
         profile: number,
         flags: number,
@@ -2481,7 +2482,7 @@ export const makePdfCore = (
             return { status, ranges };
           }),
         );
-      });
+      }, Traced.withSpan("pdfCore.lazy.plan"));
 
       const trim = Effect.suspend(() =>
         Ref.getUnsafe(state).closed

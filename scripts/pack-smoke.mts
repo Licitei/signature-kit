@@ -147,7 +147,7 @@ import { composeDocument, Document, Page, Text } from "@signature-kit/engine/com
 import { formatSignatureKitError, isSignatureKitError } from "@signature-kit/engine/errors";
 import * as root from "@signature-kit/engine";
 import { validateDocument } from "@signature-kit/engine/document-validation";
-import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { Effect, Layer, ManagedRuntime, Redacted, Scope, Stream } from "effect";
 import { nodeEngineLayer, nodeValidationLayer } from "@signature-kit/engine/node";
 import { readA1Certificate, openA1RawSigner } from "@signature-kit/engine/a1-raw";
 import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
@@ -155,10 +155,16 @@ import { markdownNodes, markdownToPdf } from "@signature-kit/engine/markdown";
 import { renderView } from "@signature-kit/engine/pdf-ui";
 import { extractTextWithPdf } from "@signature-kit/engine/extract-text";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
-import { eventsLayer, toByteBucket } from "@signature-kit/engine/events";
+import { eventsLayer, SignatureKitEvents, toByteBucket } from "@signature-kit/engine/events";
 const events = [];
 await using runtime = ManagedRuntime.make(
-  Layer.merge(nodeEngineLayer, eventsLayer({ onEvent: (event) => events.push(event), sampleRate: 1 })),
+  nodeEngineLayer.pipe(Layer.provideMerge(eventsLayer({ sampleRate: 1 }))),
+);
+await runtime.runPromise(
+  Effect.gen(function* () {
+    const stream = yield* SignatureKitEvents.use(({ subscribe }) => subscribe);
+    yield* Effect.forkScoped(Stream.runForEach(stream, (event) => Effect.sync(() => events.push(event))));
+  }).pipe(Scope.provide(runtime.scope)),
 );
 const pdfHeader = (bytes) => new TextDecoder().decode(bytes.subarray(0, 5));
 const markdown = await runtime.runPromise(markdownToPdf(${JSON.stringify("# Edital\n\nDesconto de R$-100,00 até R$-200,00.")}));
@@ -176,6 +182,8 @@ const cms = await runtime.runPromise(signDetachedCms(content, { signer }));
 assert.equal((await runtime.runPromise(verifyDetachedCms(content,cms))).valid, true);
 await assert.rejects(runtime.runPromise(readA1Certificate({ pfx, password: Redacted.make("errada") })), (error) =>
   formatSignatureKitError(error) === "Senha do certificado incorreta.");
+for (let attempt = 0; attempt < 100 && !events.some((event) => event.type === "parser.parsed"); attempt++)
+  await new Promise((resolve) => setTimeout(resolve, 10));
 const parsed = events.find((event) => event.type === "parser.parsed");
 assert.equal(parsed?.type, "parser.parsed");
 assert.equal(parsed?.byteBucket, toByteBucket(markdown.byteLength));

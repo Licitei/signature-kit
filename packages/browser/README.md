@@ -58,7 +58,7 @@ const count = await runtime.runPromise(pageCount(bytes));
 - `documents` has `registerFonts`, `compose`, `open`, `inspect`, `fit` and `release`. `documents.registerFonts([{ family: "Brand", weight: 400, style: "normal", bytes }])` transfers the font buffer once. Later `documents.compose({ document, options: { theme: { fontFamily: "Brand" } } })` calls use it. Inline faces override matching registrations for that request. Register faces again after a tools worker restart.
 - `parsers` has `parseCsv`, `writeCsv`, `parseXlsx`, `writeXlsx`, `parseDocx`, `parseRtf`, `scanXml`, `zipList`, `zipReadEntry`, `zipCreate`, `zipExtract` and `extractText`. They run in the tools worker, which loads `parsers.wasm` on the first parser call.
 - `yield* LocalClient` gives the full client for revisions, validation and batches.
-- `lifecycle.subscribe(listener)` receives local worker events regardless of sampling, and `telemetry.subscribe(listener)` receives sampled product events. Both return an `Effect` that needs a `Scope`; the listener stays registered until that scope closes. Network delivery requires explicit configuration such as `SignatureKit.layer({ telemetry: { onEvent: createAnonymousPostHogSink({ apiKey, host }) } })`. The host must use HTTPS; `allowInsecureLocalhost: true` permits `http:` loopback hosts for local development. The sink uses a new random ID per event and omits cookies, referrers, operation IDs and arbitrary properties.
+- `lifecycle.changes` streams local worker events regardless of sampling, and `telemetry.events` streams sampled product events. Use the scoped `subscribe` Effect on either one when the subscription must be in place before work starts; it returns a `Stream` that stays subscribed until the scope closes. A new lifecycle subscriber first receives the 16 most recent lifecycle events, so it can observe a worker that started while the layer was being built. When the runtime closes, buffered events are delivered and the streams then complete. Nothing leaves the page; see [Observability](#observability) for exporting spans and metrics.
 
 - `createThumbnailCache({ source: file, maxBytes })` opens the document once. `cache.acquire(pageIndex, { scale })` returns an image URL and dimensions that stay valid until the caller's scope closes, even if the cache closes first. Leased images can temporarily exceed the encoded byte budget. For several documents, use `cache.acquireFor(key, source, pageIndex, { scale })` and `cache.releaseSource(key)` when a document leaves the page.
 - `createPlacementController({ viewport, page, initial })` accepts the rendered viewport, the page geometry (`{ pageIndex, ...page }` from `client.readPage`, or a page of `pdfPlacementContext`) and a placement such as `{ name: "Owner", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) }`. `placement.attach(element)` adds the overlay to an element covering the visible page for the lifetime of its scope; a later `attach` or `placement.detach` removes the previous overlay, and `attach` fails with `runtimeClosed` after the controller's scope closes. Pass `yield* placement.state` to `toSignatureField` to get the engine field, or use the `placement.toVisibleRect` Effect (or `toVisibleRect(snapshot, page)`) to get a `visibleRect` field for `signer.signPdf`.
@@ -66,18 +66,65 @@ const count = await runtime.runPromise(pageCount(bytes));
   - `resizable: false` renders no resize handle, so the stamp keeps its size (for example a fixed ICP-Brasil stamp). The default is `true`.
   - `clickToPlace: true` centers the placement on the point where the user clicks or taps the page, clamped to the page bounds. The move happens on release, only for a primary pointer that never moved more than 8 CSS pixels from where it went down. Cancelled touches (for example a scroll), drags across the page and gestures on the placement or its resize handle do not move it.
 
+## Observability
+
+SignatureKit is instrumentation only. Each public operation (A1 open and read, prepare, sign, render, validate, compose, parse, batch progress) runs in a `signatureKit.<operation>` span, for example `signatureKit.pdf.sign`. It records the `signatureKit.operations` counter and the `signatureKit.operation.duration` timer, with only `operation`, `status` (`success`, `error`, `interrupted`) and `code` (an error-code literal) as attributes. Worker start runs in `signatureKit.worker.start`. RPC calls create `signatureKit.rpc.<Method>` client spans and `signatureKit.worker.<Method>` spans in the worker, and the worker span is a child of the page span. Operations log `SignatureKit operation` at Debug. Spans, metrics and logs never carry file names, certificate subjects, CPF/CNPJ, document bytes or URLs. Failed SignatureKit spans end with a sanitized cause: the error tag and code, never the error message or stack. Your code still receives the original typed error.
+
+The library installs no tracer, metrics exporter or logger in your runtime, and it never logs above Debug, so nothing is exported or printed by default. Provide exporters and a logger at your application edge:
+
+```ts
+import { Layer, Logger, References } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { OtlpMetrics, OtlpSerialization, OtlpTracer } from "effect/observability";
+import { SignatureKit } from "@signature-kit/browser";
+
+const telemetry = Layer.mergeAll(
+  OtlpTracer.layer({ url: "/relay/v1/traces", resource: { serviceName: "contracts-web" } }),
+  OtlpMetrics.layer({ url: "/relay/v1/metrics", resource: { serviceName: "contracts-web" } }),
+).pipe(
+  Layer.provide(
+    Layer.mergeAll(OtlpSerialization.layerJson, FetchHttpClient.layer, Logger.layer([])),
+  ),
+);
+
+const app = SignatureKit.layer({
+  observability: { traces: "/relay/v1/traces", metrics: "/relay/v1/metrics" },
+}).pipe(
+  Layer.provideMerge(telemetry),
+  Layer.provideMerge(Logger.layer([Logger.consolePrettyBrowser()])),
+  Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, "Debug")),
+);
+```
+
+`Logger.layer([])` under the exporters keeps their own failures off the console. In Node, provide the same layers with `Logger.consolePretty()` or `Logger.consoleJson` and any `HttpClient`. Point the URLs at your own relay, which adds credentials and forwards to the OpenTelemetry Collector, or to PostHog or any other vendor endpoint that accepts OTLP/HTTP JSON. `OtlpMetrics` exports every metric in the runtime's registry, including your own.
+
+Workers run in their own runtime. The `observability` option configures it and nothing else:
+
+```ts
+const app = SignatureKit.layer({
+  observability: {
+    traces: "https://telemetry.example.com/v1/traces",
+    metrics: "https://telemetry.example.com/v1/metrics",
+    logs: "https://telemetry.example.com/v1/logs",
+    headers: { "x-app": "contracts" },
+    resource: { serviceName: "contracts-worker", serviceVersion: "1.4.0" },
+    exportIntervalMs: 5000,
+    console: { level: "Debug", format: "pretty" },
+  },
+});
+```
+
+Every field is optional. The client sends this `ObservabilityConfig` to each worker inside `WorkerInit` on the `Hello` handshake, so a client and a worker with different protocol versions fail with a typed `protocolMismatch` instead of waiting. Without `traces`, `metrics` or `logs`, the worker exports nothing. Without `console`, it prints nothing. `console.level` is `Debug`, `Info`, `Warning` or `Error` and filters only the console; `logs` receives every operation log, including Debug. `format` is `pretty` (`Logger.consolePrettyBrowser()`) or `json` (`Logger.consoleJson`). Resource attributes gain `signatureKit.runtime: "worker"`. Exporter requests use `fetch` with `credentials: "omit"`, `referrerPolicy: "no-referrer"` and `redirect: "error"`, never `sendBeacon`. Exporter internals log to an empty logger, so they never print, even when console logging is on. The configuration crosses `postMessage` as plain data, so do not put secrets in `headers`.
+
 ## Managed runtime
 
 ```ts
 import LocalWorker from "@signature-kit/browser/worker?worker";
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
-import { eventsLayer } from "@signature-kit/engine/events";
-import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { Effect, ManagedRuntime, Redacted } from "effect";
 
 async function sign(pdf: Uint8Array, pfx: File, password: string) {
-  const layer = localClientLayer(() => new LocalWorker()).pipe(
-    Layer.provideMerge(eventsLayer({ onEvent: (event) => console.info(event.type) })),
-  );
+  const layer = localClientLayer(() => new LocalWorker());
   await using runtime = ManagedRuntime.make(layer);
   const input = {
     pfx: Redacted.make(new Uint8Array(await pfx.arrayBuffer())),
@@ -95,7 +142,7 @@ async function sign(pdf: Uint8Array, pfx: File, password: string) {
 
 The callback can sign multiple documents with one session. It returns PDF bytes and a receipt. Temporary revisions and the session are released automatically.
 
-The optional events layer validates events, samples them and limits their rate. Inside a scope, use `yield* SignatureKitEvents.use((events) => events.subscribe(listener))` for additional listeners. Keep certificate details and document contents out of logs. Use the default worker for configurable stamps, composition, the viewer, validation and file parsers. It loads `parsers.wasm` on the first parser call.
+Events are disabled unless you provide `eventsLayer(config)` from `@signature-kit/engine/events`. The client reads it once, when its layer is built, so provide it to the client with `localClientLayer(worker).pipe(Layer.provideMerge(eventsLayer({ sampleRate: 1 })))`. Provide `lifecycleLayer` in the same way to receive worker lifecycle events. Without these layers, the client uses disabled services. The events layer validates events, samples them and limits their rate. Read them with `yield* SignatureKitEvents` and its `events` Stream, or with the scoped `subscribe` Effect. Keep certificate details and document contents out of logs. Use the default worker for configurable stamps, composition, the viewer, validation and file parsers. It loads `parsers.wasm` on the first parser call.
 
 ## Effect client
 
@@ -132,7 +179,7 @@ const runtime = localClientLayer({
 });
 ```
 
-Workers start on first use, not when the layer is built: the tools worker on the first document or tool call, the signer worker only for A1, signing or `prewarm()`. After a crash, the next call starts a new worker. Calls that were running or queued on the crashed worker fail with `workerUnavailable` instead of moving to the new worker. Every new worker receives the registered fonts as its initial message. Each factory must create a fresh worker. After a crash, reopen the affected worker's documents or A1 session. The client never replays signing requests. Setting `idleTimeoutMs` reclaims an idle tools worker once no call is running and every document opened, composed, decrypted or merged through the client has been released. Releasing a handle from a replaced or reclaimed worker is a no-op. In single-worker mode that also closes the A1 session.
+Workers start on first use, not when the layer is built: the tools worker on the first document or tool call, the signer worker only for A1, signing or `prewarm()`. After a crash, the next call starts a new worker. Calls that were running or queued on the crashed worker fail with `workerUnavailable` instead of moving to the new worker. Every new worker receives the registered fonts in `WorkerInit` on its `Hello` handshake. Each factory must create a fresh worker. After a crash, reopen the affected worker's documents or A1 session. The client never replays signing requests. Setting `idleTimeoutMs` reclaims an idle tools worker once no call is running and every document opened, composed, decrypted or merged through the client has been released. Releasing a handle from a replaced or reclaimed worker is a no-op. In single-worker mode that also closes the A1 session.
 
 `prewarm()` explicitly warms the PDF core and the signing path before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Browsers without the idle callback pair use a one-millisecond timer. Idle prewarm is never enabled by default.
 

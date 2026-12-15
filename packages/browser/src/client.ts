@@ -1,5 +1,7 @@
-import { RegisterFonts, type RegisteredFont, type RegisteredFontsSchema } from "./font-rpc.js";
+import { fontKey, RegisterFonts, type RegisteredFont } from "./font-rpc.js";
 import { BROWSER_VERSION } from "./version.js";
+import { currentLifecycle, type LifecycleEvent } from "./lifecycle.js";
+export { Lifecycle, lifecycleLayer, type LifecycleEvent } from "./lifecycle.js";
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import {
   Cause,
@@ -19,15 +21,17 @@ import {
   ScopedCache,
   Semaphore,
   Stream,
+  Tracer,
 } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
-import * as RpcWorker from "effect/rpc/RpcWorker";
 import * as EffectWorker from "effect/workers/Worker";
 import { WorkerError, WorkerSpawnError } from "effect/workers/WorkerError";
 import { RpcClientError } from "effect/rpc/RpcClientError";
 import {
-  observe,
-  observeParser,
+  makeObserver,
+  Traced,
+  ObservabilityConfigSchema,
+  currentEvents,
   signFailed,
   a1Failed,
   classifyUnsupportedFeature,
@@ -47,6 +51,7 @@ import {
 } from "@signature-kit/engine/rpc";
 import type {
   A1OpenInput,
+  WorkerInit,
   A1SessionBinding,
   DocumentOpenOptions,
   DocumentsExportZipOptions,
@@ -275,23 +280,7 @@ const deadlines = {
   stream: Duration.seconds(120),
 };
 type OperationClass = keyof typeof deadlines;
-const LifecycleEventSchema = Schema.Struct({
-  worker: Schema.Literals(["tools", "signer"]),
-  type: Schema.Literals([
-    "worker.starting",
-    "worker.ready",
-    "worker.crashed",
-    "worker.respawned",
-    "worker.disposed",
-  ]),
-});
-export type LifecycleEvent = typeof LifecycleEventSchema.Type;
 const LocalClientOptionsSchema = Schema.Struct({
-  onLifecycle: Schema.optional(
-    Schema.declare(
-      (value): value is (event: LifecycleEvent) => void => typeof value === "function",
-    ),
-  ),
   requestTimeout: Schema.optional(Schema.Duration),
   timeouts: Schema.optional(
     Schema.Struct({
@@ -305,6 +294,7 @@ const LocalClientOptionsSchema = Schema.Struct({
   ),
   idleTimeoutMs: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   prewarmOnIdle: Schema.optional(Schema.Boolean),
+  observability: Schema.optional(ObservabilityConfigSchema),
 });
 export type LocalClientOptions = (typeof LocalClientOptionsSchema)["Type"];
 export type WorkerFactories = {
@@ -324,7 +314,9 @@ const transferA1 = (input: A1OpenInput): A1OpenInput => ({
   ...input,
   pfx: Redacted.make(transferBytes(Redacted.value(input.pfx))),
 });
-const rpcClient = RpcClient.make(LocalRpcs.add(RegisterFonts), { disableTracing: true });
+const rpcClient = RpcClient.make(LocalRpcs.add(RegisterFonts), {
+  spanPrefix: "signatureKit.rpc",
+});
 type Rpc = Effect.Success<typeof rpcClient>;
 const timeout = (kind: OperationClass) =>
   new LocalError({ code: "workerTimeout", workerReason: "requestDeadline", detail: kind });
@@ -346,16 +338,17 @@ const supervise = Effect.fn(function* (
   lane: Lane,
   createWorker: () => Worker,
   options: LocalClientOptions,
-  initialMessage: Layer.Layer<RpcWorker.InitialMessage> | Layer.Layer<never>,
+  init: Effect.Effect<WorkerInit>,
 ) {
   const scope = yield* Effect.scope;
+  const lifecycle = yield* currentLifecycle;
   const duration = (kind: OperationClass) =>
     options.timeouts?.[kind] ?? options.requestTimeout ?? deadlines[kind];
   const idle =
     lane === "tools" && options.idleTimeoutMs !== undefined
       ? Duration.millis(options.idleTimeoutMs)
       : undefined;
-  const notify = (type: LifecycleEvent["type"]) => options.onLifecycle?.({ type, worker: lane });
+  const notify = (type: LifecycleEvent["type"]) => lifecycle.publishUnsafe({ type, worker: lane });
   const unavailable = (workerReason: LocalError["workerReason"]) =>
     new LocalError({ code: "workerUnavailable", workerReason });
   const generations = yield* Ref.make(0);
@@ -389,6 +382,9 @@ const supervise = Effect.fn(function* (
         if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
           yield* Ref.set(recovering, true);
           notify("worker.crashed");
+          yield* Effect.logDebug("SignatureKit worker crashed; respawning").pipe(
+            Effect.annotateLogs("signatureKit.worker", lane),
+          );
           yield* expire(generation).pipe(Effect.forkIn(scope));
         }
         notify("worker.disposed");
@@ -447,11 +443,11 @@ const supervise = Effect.fn(function* (
               maxSize: 1,
               concurrency: 16,
               timeToLive: Duration.infinity,
-            }).pipe(Layer.provide([transport(generation), initialMessage])),
+            }).pipe(Layer.provide(transport(generation))),
             owner,
           ).pipe(Effect.mapError(({ reason }) => unavailable(reason._tag)));
           const rpc = yield* rpcClient.pipe(Effect.provideContext(context), Scope.provide(owner));
-          const hello = yield* rpc.Hello({ version: PROTOCOL_VERSION }).pipe(
+          const hello = yield* rpc.Hello({ version: PROTOCOL_VERSION, init: yield* init }).pipe(
             Effect.mapError(rpcUnavailable),
             Effect.timeoutOrElse({
               duration: duration("control"),
@@ -461,7 +457,12 @@ const supervise = Effect.fn(function* (
           if (hello.version !== PROTOCOL_VERSION)
             return yield* new LocalError({ code: "protocolMismatch" });
           return { generation, rpc, hello };
-        }).pipe(Effect.onError((cause) => Scope.close(owner, Exit.failCause(cause))));
+        }).pipe(
+          Effect.onError((cause) => Scope.close(owner, Exit.failCause(cause))),
+          Traced.withSpan("signatureKit.worker.start", {
+            attributes: { "signatureKit.worker": lane },
+          }),
+        );
         yield* Ref.set(current, Option.some(session));
         if (yield* Ref.getAndSet(recovering, false)) notify("worker.respawned");
         notify("worker.ready");
@@ -541,7 +542,7 @@ const supervise = Effect.fn(function* (
       enter,
       () => Effect.flatMap(live, request),
       (_, exit) => leave(exit),
-    );
+    ).pipe(Traced.withSanitizedSpans);
   const retain = (kept: ReadonlyArray<Handle>) =>
     idle === undefined
       ? Effect.void
@@ -589,7 +590,9 @@ const supervise = Effect.fn(function* (
         yield* Effect.acquireRelease(enter, (_, exit) => leave(exit));
         const session = yield* live;
         if (stale(session, handles)) return yield* new LocalError({ code: "staleHandle" });
+        const tracer = Traced.sanitizingTracer(yield* Effect.tracer);
         return request(session.rpc).pipe(
+          Stream.provideService(Tracer.Tracer, tracer),
           Stream.mapError(rpcUnavailable),
           Stream.catchCauseIf(Cause.hasInterruptsOnly, () =>
             Stream.fail(unavailable("WorkerReceiveError")),
@@ -630,8 +633,10 @@ export const localClientLayer = (
       const options = yield* Schema.decodeUnknownEffect(LocalClientOptionsSchema)(input).pipe(
         Effect.orDie,
       );
-      const fontKey = ({ family, weight, style }: RegisteredFont) =>
-        JSON.stringify([family, weight, style]);
+      const observer = makeObserver(yield* currentEvents, { browserVersion: BROWSER_VERSION });
+      const { observe, observeParser } = observer;
+      const observability =
+        options.observability === undefined ? {} : { observability: options.observability };
       const registeredFonts = yield* Ref.make<ReadonlyMap<string, RegisteredFont>>(new Map());
       const sendFonts = (rpc: Rpc, fonts: readonly RegisteredFont[]) =>
         rpc
@@ -650,20 +655,23 @@ export const localClientLayer = (
         "tools",
         typeof createWorker === "function" ? createWorker : createWorker.createToolsWorker,
         options,
-        Layer.succeed(RpcWorker.InitialMessage)(
-          Effect.map(Ref.get(registeredFonts), (saved) => {
-            const fonts: typeof RegisteredFontsSchema.Encoded = Array.from(
-              saved.values(),
-              (font) => ({ ...font, bytes: new Uint8Array(font.bytes) }),
-            );
-            return [fonts, fonts.map(({ bytes }) => bytes.buffer)] as const;
-          }),
-        ),
+        Effect.map(Ref.get(registeredFonts), (saved) => ({
+          ...observability,
+          fonts: Array.from(saved.values(), (font) => ({
+            ...font,
+            bytes: new Uint8Array(font.bytes),
+          })),
+        })),
       );
       const signer =
         typeof createWorker === "function"
           ? tools
-          : yield* supervise("signer", createWorker.createSignerWorker, options, Layer.empty);
+          : yield* supervise(
+              "signer",
+              createWorker.createSignerWorker,
+              options,
+              Effect.succeed(observability),
+            );
       const owner = (handle: Handle) =>
         signer === tools
           ? Effect.succeed(tools)
@@ -861,6 +869,7 @@ export const localClientLayer = (
             : Effect.void;
       const progress = (effect: Effect.Effect<BatchSnapshot, LocalError>) =>
         observe(
+          "batch.progress",
           effect.pipe(Effect.tap((snapshot) => trackBatch(snapshot.batchId, snapshot.items))),
           (snapshot) => ({
             type: "batch.progress",
@@ -870,7 +879,6 @@ export const localClientLayer = (
               snapshot.progress.signed > 0 ? toPageBucket(snapshot.progress.signed) : undefined,
           }),
           undefined,
-          BROWSER_VERSION,
         );
       const client: Omit<LocalClient["Service"], "fitPdf" | "withA1"> = {
         instanceId: Effect.map(hello, ({ instanceId }) => instanceId),
@@ -892,6 +900,7 @@ export const localClientLayer = (
           }),
         composeDocument: (input) =>
           observe(
+            "pdf.compose",
             Schema.decodeUnknownEffect(PdfComposeDocumentInputSchema, {
               onExcessProperty: "error",
             })(input).pipe(
@@ -926,7 +935,6 @@ export const localClientLayer = (
                 ? (cause.composeCode ?? "unexpected")
                 : "unexpected",
             }),
-            BROWSER_VERSION,
           ),
         addPdfRubricFields: (revision, fields) =>
           localRevision(tools, revision).pipe(
@@ -948,14 +956,12 @@ export const localClientLayer = (
             ),
             "csv",
             bytes,
-            BROWSER_VERSION,
           ),
         writeCsv: (rows, options) =>
           observeParser(
             tool("ParserWriteCsv", (rpc) => rpc.ParserWriteCsv({ rows, options })),
             "csv",
             undefined,
-            BROWSER_VERSION,
           ),
         parseXlsx: (bytes, options) =>
           observeParser(
@@ -964,14 +970,12 @@ export const localClientLayer = (
             ),
             "xlsx",
             bytes,
-            BROWSER_VERSION,
           ),
         writeXlsx: (workbook) =>
           observeParser(
             tool("ParserWriteXlsx", (rpc) => rpc.ParserWriteXlsx({ workbook })),
             "xlsx",
             undefined,
-            BROWSER_VERSION,
           ),
         parseDocx: (bytes, options) =>
           observeParser(
@@ -980,7 +984,6 @@ export const localClientLayer = (
             ),
             "docx",
             bytes,
-            BROWSER_VERSION,
           ),
         parseRtf: (bytes, options) =>
           observeParser(
@@ -989,7 +992,6 @@ export const localClientLayer = (
             ),
             "rtf",
             bytes,
-            BROWSER_VERSION,
           ),
         scanXml: (bytes, options) =>
           observeParser(
@@ -998,7 +1000,6 @@ export const localClientLayer = (
             ),
             "xml",
             bytes,
-            BROWSER_VERSION,
           ),
         zipList: (bytes, options) =>
           observeParser(
@@ -1007,7 +1008,6 @@ export const localClientLayer = (
             ),
             "zip",
             bytes,
-            BROWSER_VERSION,
           ),
         zipReadEntry: (bytes, name, options) =>
           observeParser(
@@ -1016,14 +1016,12 @@ export const localClientLayer = (
             ),
             "zip",
             bytes,
-            BROWSER_VERSION,
           ),
         zipCreate: (entries, options) =>
           observeParser(
             tool("ParserZipCreate", (rpc) => rpc.ParserZipCreate({ entries, options })),
             "zip",
             undefined,
-            BROWSER_VERSION,
           ),
         extractText: (bytes, options) =>
           observeParser(
@@ -1032,7 +1030,6 @@ export const localClientLayer = (
             ),
             options?.format,
             bytes,
-            BROWSER_VERSION,
             (value) => value,
           ),
         prewarm: () => call(signer, "sign", (rpc) => rpc.Prewarm(undefined)),
@@ -1078,7 +1075,6 @@ export const localClientLayer = (
             tool("ZipExtract", (rpc) => rpc.ZipExtract({ bytes: transferBytes(bytes), limits })),
             "zip",
             bytes,
-            BROWSER_VERSION,
           ),
         releaseDocument: (handle) =>
           Effect.flatMap(owner(handle), (lane) =>
@@ -1241,6 +1237,7 @@ export const localClientLayer = (
           ),
         renderPage: (input) =>
           observe(
+            "pdf.render",
             localHandle(tools, input.handle).pipe(
               Effect.flatMap((handle) =>
                 tool(
@@ -1259,21 +1256,20 @@ export const localClientLayer = (
               ].slice(0, 32),
             }),
             undefined,
-            BROWSER_VERSION,
           ),
         openA1: (input) =>
           observe(
+            "a1.open",
             call(signer, "sign", (rpc) => rpc.A1Open(transferA1(input))),
             (info) => ({ type: "a1.opened", holderKind: info.profile.holderKind }),
             a1Failed,
-            BROWSER_VERSION,
           ),
         readA1: (input) =>
           observe(
+            "a1.read",
             call(signer, "sign", (rpc) => rpc.A1Read(transferA1(input))),
             (info) => ({ type: "a1.opened", holderKind: info.holderKind }),
             a1Failed,
-            BROWSER_VERSION,
           ),
         closeA1: (generation) => call(signer, "control", (rpc) => rpc.A1Close({ generation })),
         a1Details: (session) => call(signer, "control", (rpc) => rpc.A1Details({ session })),
@@ -1315,9 +1311,10 @@ export const localClientLayer = (
             ),
           ),
         preparePdf: (revision, options) =>
-          observe(prepare(revision, options), undefined, signFailed("pades"), BROWSER_VERSION),
+          observe("pdf.prepare", prepare(revision, options), undefined, signFailed("pades")),
         confirmPdf: (preparationId) =>
           observe(
+            "pdf.sign",
             confirm(preparationId),
             (receipt) => ({
               type: "pdf.signed",
@@ -1325,7 +1322,6 @@ export const localClientLayer = (
               byteBucket: toByteBucket(receipt.signedRevision.byteLength),
             }),
             signFailed("pades"),
-            BROWSER_VERSION,
           ),
         releasePdf: (preparationId) =>
           call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId })),
@@ -1388,6 +1384,7 @@ export const localClientLayer = (
           ),
         validatePdf: (revision, options) =>
           observe(
+            "pdf.validate",
             localRevision(tools, revision).pipe(
               Effect.flatMap((local) =>
                 tool(
@@ -1410,7 +1407,6 @@ export const localClientLayer = (
                 .slice(0, 64),
             }),
             undefined,
-            BROWSER_VERSION,
           ),
       };
       const documents = {
@@ -1446,7 +1442,6 @@ export const localClientLayer = (
           },
           { open: client.openA1, close: client.closeA1, details: client.a1Details },
           { prepare, confirm, release: client.releasePdf },
-          BROWSER_VERSION,
         ),
       });
     }),

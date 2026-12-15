@@ -7,6 +7,7 @@ import { CryptoErrorCodeValue, digestAlgorithm, HashAlgorithmSchema } from "./cr
 import type { A1Details } from "./rpc-signing.js";
 import { A1Profile, LocalError } from "./rpc-signing.js";
 import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
+import * as Traced from "./tracing.js";
 
 export const A1SigningProfile = Schema.Struct({
   ...A1Profile.fields,
@@ -71,7 +72,7 @@ export const openA1Pkcs12 = <A, E, R>(
             }),
       ),
       Effect.tap(({ chain }) => Effect.annotateCurrentSpan("certificateCount", chain.length + 1)),
-      Effect.withSpan("local.a1.parsePkcs12"),
+      Traced.withSpan("local.a1.parsePkcs12"),
       Effect.flatMap((opened) =>
         restore(use(opened)).pipe(Effect.ensuring(Effect.sync(() => opened.privateKey.fill(0)))),
       ),

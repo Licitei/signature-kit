@@ -51,6 +51,7 @@ import type {
   StampPreset,
   StampSize,
 } from "./stamp.js";
+import * as Traced from "./tracing.js";
 
 export type StampProps = {
   readonly data: StampData;
@@ -755,7 +756,7 @@ const sheet = (source: StampSource, props: StampProps) =>
     },
   });
 
-export const composeStamp = Effect.fn("composeStamp")(function* (
+export const composeStamp = Effect.fn(function* (
   view: StampSource,
   props: StampProps,
   fit: StampFit = "strict",
@@ -787,7 +788,7 @@ export const composeStamp = Effect.fn("composeStamp")(function* (
     code: "invalidDocument",
     reason: "The stamp does not fit its rectangle",
   });
-});
+}, Traced.withSpan("composeStamp"));
 
 export const renderStamp = ({
   kind = "stamp",
@@ -869,9 +870,7 @@ const composeRubric = Effect.fnUntraced(function* (
 const signatorySize = (report: PdfSignatureFields, name: string) =>
   extent(report, report.fields.find((candidate) => candidate.name === name)?.widgets[0] ?? {});
 
-export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
-  input: SignatoryStampProps,
-) {
+export const signatoryAppearance = Effect.fn(function* (input: SignatoryStampProps) {
   const { report, id, facts, fit, signatory } = input;
   const timeZone = input.timeZone ?? DEFAULT_STAMP_TIME_ZONE;
   const data = { ...facts, ...freeStampFields(input.fields), timeZone };
@@ -897,9 +896,9 @@ export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
     ...(rubric === undefined ? {} : { rubric }),
     ...(signatory === undefined ? {} : { signatory }),
   } satisfies Pick<PdfPrepareOptions, "field" | "appearance" | "rubric" | "signatory">;
-});
+}, Traced.withSpan("signatoryAppearance"));
 
-export const resolveStampOptions = Effect.fn("resolveStampOptions")(
+export const resolveStampOptions = Effect.fn(
   function* (
     signatures: Pick<Context.Service.Shape<typeof PdfSignatures>, "stampFacts" | "fields">,
     revision: RevisionRef,
@@ -1001,6 +1000,7 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
   Effect.catchTag("ComposeError", ({ code, reason }) =>
     Effect.fail(new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason })),
   ),
+  Traced.withSpan("resolveStampOptions"),
 );
 
 export type SignaturePreview = {

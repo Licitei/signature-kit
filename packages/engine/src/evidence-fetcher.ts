@@ -8,6 +8,7 @@ import { EvidenceFetchError } from "./validation/config.js";
 import type { EvidenceOperation } from "./validation/config.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
 import { Codecs } from "./wasm/codecs.js";
+import * as Traced from "./tracing.js";
 
 export { EvidenceFetcher, EvidenceFetchError };
 export {
@@ -141,7 +142,7 @@ export const evidenceFetcherHttpLayer = Layer.effect(
           duration: Duration.millis(timeout),
           orElse: () => Effect.fail(new EvidenceFetchError({ code: "timeout", operation })),
         }),
-        Effect.withSpan(httpRequest.method, {
+        Traced.withSpan(httpRequest.method, {
           kind: "client",
           attributes: { "http.request.method": httpRequest.method, "server.address": url.hostname },
         }),
@@ -166,7 +167,7 @@ const OcspEvidenceRequestSchema = Schema.Struct({
 });
 export type OcspEvidenceRequest = (typeof OcspEvidenceRequestSchema)["Type"];
 
-export const requestOcsp = Effect.fn("evidence.ocsp")(function* (input: OcspEvidenceRequest) {
+export const requestOcsp = Effect.fn(function* (input: OcspEvidenceRequest) {
   const { certificate, issuer, url, timeoutMillis } = yield* Schema.decodeUnknownEffect(
     OcspEvidenceRequestSchema,
   )(input).pipe(
@@ -182,4 +183,4 @@ export const requestOcsp = Effect.fn("evidence.ocsp")(function* (input: OcspEvid
     );
   const fetcher = yield* EvidenceFetcher;
   return yield* fetcher.ocsp(url, request, timeoutMillis);
-});
+}, Traced.withSpan("evidence.ocsp"));

@@ -38,6 +38,7 @@ export type {
   ZipLimits,
 } from "../wasm/config.js";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
+import { FontFace } from "./fonts.js";
 import { PlacementContext, PlacementCorner } from "./placement.js";
 import { DeclaredSignatorySchema, StampFactsSchema, StampTimeZone } from "../stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
@@ -91,7 +92,7 @@ export const PdfPreparationPolicy = Schema.Literals([
 ]);
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-export const PROTOCOL_VERSION = 21;
+export const PROTOCOL_VERSION = 22;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -822,9 +823,47 @@ export const OperationalCapabilities = Schema.Struct({
 });
 export type OperationalCapabilities = typeof OperationalCapabilities.Type;
 
+export const ObservabilityConfigSchema = Schema.Struct({
+  traces: Schema.optional(Schema.String),
+  metrics: Schema.optional(Schema.String),
+  logs: Schema.optional(Schema.String),
+  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  resource: Schema.optional(
+    Schema.Struct({
+      serviceName: Schema.optional(Schema.String),
+      serviceVersion: Schema.optional(Schema.String),
+      attributes: Schema.optional(
+        Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Finite, Schema.Boolean])),
+      ),
+    }),
+  ),
+  exportIntervalMs: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  console: Schema.optional(
+    Schema.Struct({
+      level: Schema.Literals(["Debug", "Info", "Warning", "Error"]),
+      format: Schema.optional(Schema.Literals(["pretty", "json"])),
+    }),
+  ),
+});
+export type ObservabilityConfig = typeof ObservabilityConfigSchema.Type;
+
+export const RegisteredFontsSchema = Transferable.schema(
+  Schema.Array(Schema.Struct({ ...FontFace.fields, bytes: Schema.Uint8Array })).check(
+    Schema.isMaxLength(60),
+  ),
+  (fonts) =>
+    new Set(fonts.flatMap(({ bytes }) => (isDedicatedBuffer(bytes) ? [bytes.buffer] : []))),
+);
+
+export const WorkerInitSchema = Schema.Struct({
+  fonts: Schema.optional(RegisteredFontsSchema),
+  observability: Schema.optional(ObservabilityConfigSchema),
+});
+export type WorkerInit = typeof WorkerInitSchema.Type;
+
 export const SigningRpcs = RpcGroup.make(
   Rpc.make("Hello", {
-    payload: { version: Version },
+    payload: { version: Version, init: Schema.optional(WorkerInitSchema) },
     success: Schema.Struct({
       instanceId: InstanceId,
       version: Version,

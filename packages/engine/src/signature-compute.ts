@@ -35,6 +35,7 @@ import type {
   PdfCoreSignatureFields,
 } from "./wasm/config.js";
 import type { PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
+import * as Traced from "./tracing.js";
 
 export const ResolvedPdfPrepareOptionsSchema = Schema.Struct({
   ...PdfPrepareOptionsSchema.fields,
@@ -186,7 +187,7 @@ export const prepareErrorCode = (code: PdfCoreErrorCode): LocalError["code"] =>
     Match.orElse(() => "pdfPrepareFailed"),
   );
 
-const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
+const selfVerify = Effect.fn(function* (
   prepared: SignComputeInput["prepared"],
   sourceLength: number,
   sourceRevisionEnd: number,
@@ -212,13 +213,13 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
     return yield* new LocalError({ code: "selfVerificationFailed", check: "contentsDelimiters" });
   }
   const verify = decodeSignatureContents(signed.subarray(holeStart, holeEnd)).pipe(
-    Effect.withSpan("local.pdf.decodeContents"),
+    Traced.withSpan("local.pdf.decodeContents"),
     Effect.mapError(
       () => new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" }),
     ),
     Effect.flatMap((cms) =>
       verifyCms(cms).pipe(
-        Effect.withSpan("local.pdf.checkCms"),
+        Traced.withSpan("local.pdf.checkCms"),
         Effect.mapError(
           (error) =>
             new LocalError({
@@ -291,7 +292,7 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
     }),
   );
   yield* Effect.all([wasmChecks, verify], { concurrency: 2, discard: true });
-});
+}, Traced.withSpan("local.pdf.selfVerify"));
 
 export const padesPolicy = (policy: PdfPreparation["binding"]["policy"]) =>
   policy === "icpBrasilAdRbV11"
@@ -329,7 +330,7 @@ export const signPrepared = Effect.fnUntraced(function* (
   });
   const base = yield* detached
     .sign(sign)
-    .pipe(Effect.withSpan("local.pdf.cms", { attributes: { policy } }));
+    .pipe(Traced.withSpan("local.pdf.cms", { attributes: { policy } }));
   if (timestamp !== undefined && !(yield* detached.verify(base)))
     return yield* new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" });
   const cms = timestamp === undefined ? base : yield* timestamp(base);
@@ -349,7 +350,7 @@ export const signPrepared = Effect.fnUntraced(function* (
       contentsEnd: prepared.contentsEnd - sourceLength,
     },
     cms,
-  ).pipe(Effect.withSpan("local.pdf.embed"));
+  ).pipe(Traced.withSpan("local.pdf.embed"));
   const sourceRevisionEnd = (yield* revision.fields).revisions.at(-1);
   if (sourceRevisionEnd === undefined || sourceRevisionEnd > sourceLength)
     return yield* new LocalError({ code: "selfVerificationFailed", check: "revisionChanges" });

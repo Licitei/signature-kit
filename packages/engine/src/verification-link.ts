@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { ValidationError } from "./validation/report.js";
 import type { ValidationReport } from "./validation/report.js";
+import * as Traced from "./tracing.js";
 
 const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 
@@ -64,9 +65,7 @@ export const VerificationMatch = Schema.Union([
 ]);
 export type VerificationMatch = (typeof VerificationMatch)["Type"];
 
-export const verificationLinkUrl = Effect.fn("verificationLink.encode")(function* (
-  input: VerificationLinkInput,
-) {
+export const verificationLinkUrl = Effect.fn(function* (input: VerificationLinkInput) {
   const { url, documentSha256, signatureIndex } = yield* Schema.decodeUnknownEffect(
     VerificationLinkInputSchema,
   )(input).pipe(
@@ -81,11 +80,9 @@ export const verificationLinkUrl = Effect.fn("verificationLink.encode")(function
   });
   if (signatureIndex !== undefined) fragment.set("s", String(signatureIndex));
   return `${url}#${fragment.toString()}`;
-});
+}, Traced.withSpan("verificationLink.encode"));
 
-export const parseVerificationLink = Effect.fn("verificationLink.parse")(function* (
-  content: string,
-) {
+export const parseVerificationLink = Effect.fn(function* (content: string) {
   const trimmed = content.trim();
   if (!httpsUrl(trimmed, true))
     return yield* new ValidationError({ code: "invalidVerificationLink" });
@@ -122,7 +119,7 @@ export const parseVerificationLink = Effect.fn("verificationLink.parse")(functio
         new ValidationError({ code: "invalidVerificationLink", issueMessage: String(cause) }),
     ),
   );
-});
+}, Traced.withSpan("verificationLink.parse"));
 
 export const matchVerificationLink = (
   link: VerificationLink,

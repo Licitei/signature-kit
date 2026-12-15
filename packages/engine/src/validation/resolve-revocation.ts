@@ -4,6 +4,7 @@ import type { EvidenceFetcher } from "./evidence-fetcher.js";
 import { evaluateRevocation } from "./revocation.js";
 import type { RevocationServices } from "./revocation.js";
 import { conclusiveRevocation } from "./decisions.js";
+import * as Traced from "../tracing.js";
 
 type OcspKey = {
   readonly url: string;
@@ -33,7 +34,7 @@ export const makeRevocationCaches = Effect.fn(function* (fetcher: EvidenceFetche
   return { crls, ocsp };
 });
 
-export const resolveRevocation = Effect.fn("validation.resolveRevocation")(function* (
+export const resolveRevocation = Effect.fn(function* (
   services: RevocationServices,
   caches: Effect.Success<ReturnType<typeof makeRevocationCaches>>,
   certificate: Uint8Array,
@@ -89,4 +90,4 @@ export const resolveRevocation = Effect.fn("validation.resolveRevocation")(funct
     }
   }
   return undefined;
-});
+}, Traced.withSpan("validation.resolveRevocation"));

@@ -12,6 +12,7 @@ import { digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
 import { isBrowserMainThread } from "./main-thread.js";
 import { LocalError } from "./rpc-signing.js";
 import { Codecs } from "./wasm/codecs.js";
+import * as Traced from "./tracing.js";
 
 export const RawA1Hash = HashAlgorithmSchema;
 export type RawA1Hash = typeof RawA1Hash.Type;
@@ -155,7 +156,7 @@ export const openA1RawSigner = ({
 
 export { a1Details } from "./a1-certificate.js";
 
-export const readA1Certificate = Effect.fn("a1.readCertificate")(
+export const readA1Certificate = Effect.fn(
   function* ({
     pfx,
     password,
@@ -184,8 +185,10 @@ export const readA1Certificate = Effect.fn("a1.readCertificate")(
   },
   (effect, _input) =>
     observe(
+      "a1.read",
       effect,
       ({ profile }) => ({ type: "a1.opened", holderKind: profile.holderKind }),
       a1Failed,
     ),
+  Traced.withSpan("a1.readCertificate"),
 );

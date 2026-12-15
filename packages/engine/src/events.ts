@@ -1,4 +1,4 @@
-import type { Scope } from "effect";
+import type { Scope, Take } from "effect";
 import {
   Cause,
   Clock,
@@ -7,29 +7,29 @@ import {
   Effect,
   Exit,
   Layer,
+  Metric,
   Option,
+  PubSub,
   Random,
+  Ref,
   Schema,
+  Stream,
 } from "effect";
-import { CertificateErrorCodeSchema } from "./certificates/config.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
 import { ComposeErrorCode } from "./composition/config.js";
 import { Conformance } from "./composition/schemas.js";
-import { CryptoErrorCodeSchema } from "./crypto/config.js";
 import { CustomImageLetterhead, LetterheadDesign } from "./letterheads.js";
-import { BatchState, LocalErrorCode, PdfPreparationPolicy } from "./rpc-signing.js";
+import { BatchState, PdfPreparationPolicy } from "./rpc-signing.js";
 import { StampPreset } from "./stamp.js";
 import { PdfLtvLevel } from "./validation/config.js";
-import {
-  ValidationCode,
-  ValidationErrorCode,
-  ValidationMode,
-  ValidationStatus,
-} from "./validation/report.js";
+import { ValidationCode, ValidationMode, ValidationStatus } from "./validation/report.js";
+import { type Operation, operationCount, operationDuration } from "./observability.js";
 import { ENGINE_VERSION } from "./version.js";
-import { ParsersErrorCode, PdfCoreErrorCodeSchema } from "./wasm/config.js";
+import { PdfCoreErrorCodeSchema } from "./wasm/config.js";
+import * as Traced from "./tracing.js";
 
 export { ENGINE_VERSION };
+export { Operation, operationCount, operationDuration } from "./observability.js";
 
 export const EVENT_SCHEMA_VERSION = 1;
 
@@ -118,23 +118,8 @@ export const DiagnosticCode = Schema.Literals([
 ]);
 export type DiagnosticCode = typeof DiagnosticCode.Type;
 
-export const EventErrorCode = Schema.Union([
-  LocalErrorCode,
-  PdfCoreErrorCodeSchema,
-  ComposeErrorCode,
-  ParsersErrorCode,
-  ValidationErrorCode,
-  CmsErrorCodeSchema,
-  CryptoErrorCodeSchema,
-  CertificateErrorCodeSchema,
-  Schema.Literal("unexpected"),
-]);
-export type EventErrorCode = typeof EventErrorCode.Type;
-
-const CodedCause = Schema.Struct({ code: EventErrorCode });
-
-export const toEventErrorCode = (cause: unknown): EventErrorCode =>
-  Schema.is(CodedCause)(cause) ? cause.code : "unexpected";
+import { EventErrorCode, toEventErrorCode } from "./tracing.js";
+export { EventErrorCode, toEventErrorCode };
 
 export const ParserFormat = Schema.Literals([
   "csv",
@@ -321,34 +306,21 @@ export const errorEventTypes: ReadonlySet<SignatureKitEventType> = new Set([
   "parser.failed",
 ]);
 
-export type EventListener = (event: SignatureKitEvent) => void;
-
-export const EventListenerSchema = Schema.declare(
-  (value): value is EventListener => typeof value === "function",
-);
-
 const UnitRate = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
 
 export const TelemetryConfigSchema = Schema.Struct({
-  onEvent: EventListenerSchema,
   sampleRate: Schema.optional(UnitRate),
   errorSampleRate: Schema.optional(UnitRate),
   maxEventsPerMinute: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   dedupeWindowMs: Schema.optional(Milliseconds),
   appVersion: Schema.optional(VersionTag),
+  bufferSize: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 export type TelemetryConfig = typeof TelemetryConfigSchema.Type;
-
-export type EventEmitter = {
-  readonly emit: (event: SignatureKitEventInput) => boolean;
-};
 
 const decodeEvent = Schema.decodeUnknownOption(SignatureKitEventSchema, {
   onExcessProperty: "error",
 });
-
-const unitRate = (rate: number | undefined, fallback: number) =>
-  rate === undefined || !Number.isFinite(rate) ? fallback : Math.min(1, Math.max(0, rate));
 
 const sampleUnit = (operationId: string) => {
   let hash = 0x811c9dc5;
@@ -367,56 +339,116 @@ const dedupeKey = (event: SignatureKitEvent) => {
   );
 };
 
-const MINUTE = 60_000;
 const MAX_DEDUPE_KEYS = 256;
 
-export const createEventEmitter = (config: TelemetryConfig): EventEmitter => {
-  const sampleRate = unitRate(config.sampleRate, 0.05);
-  const errorSampleRate = unitRate(config.errorSampleRate, 1);
-  const maxEvents = Math.max(0, Math.floor(config.maxEventsPerMinute ?? 120));
-  const errorReserve = Math.floor(maxEvents / 5);
-  const dedupeWindow = Math.max(0, config.dedupeWindowMs ?? 5000);
-  const appVersion = Schema.is(VersionTag)(config.appVersion) ? config.appVersion : undefined;
-  const seen = new Map<string, number>();
-  let windowStart = Number.NEGATIVE_INFINITY;
-  let windowCount = 0;
-  const deliver = (event: SignatureKitEvent) => {
-    Promise.resolve(event)
-      .then(config.onEvent)
-      .catch(() => undefined);
-    return true;
-  };
-  return {
-    emit: (input) => {
-      const decoded = decodeEvent({
-        ...input,
-        schemaVersion: EVENT_SCHEMA_VERSION,
-        engineVersion: ENGINE_VERSION,
-        ...(appVersion === undefined ? {} : { appVersion }),
-      });
-      if (Option.isNone(decoded)) return false;
-      const event = decoded.value;
-      const error = errorEventTypes.has(event.type);
-      if (sampleUnit(event.operationId) >= (error ? errorSampleRate : sampleRate)) return false;
-      const key = dedupeKey(event);
-      const last = seen.get(key);
-      if (last !== undefined && event.timestamp - last < dedupeWindow) return false;
-      if (event.timestamp - windowStart >= MINUTE || event.timestamp < windowStart) {
-        windowStart = event.timestamp;
-        windowCount = 0;
-      }
-      if (windowCount >= (error ? maxEvents : maxEvents - errorReserve)) return false;
-      windowCount += 1;
-      seen.delete(key);
-      seen.set(key, event.timestamp);
-      for (const [entry, at] of seen) {
-        if (seen.size <= MAX_DEDUPE_KEYS && event.timestamp - at < dedupeWindow) break;
-        seen.delete(entry);
-      }
-      return deliver(event);
-    },
-  };
+type AdmissionState = {
+  readonly windowStart: number;
+  readonly windowCount: number;
+  readonly seen: ReadonlyMap<string, number>;
 };
+
+const admit = (
+  state: AdmissionState,
+  key: string,
+  limit: number,
+  dedupeWindow: number,
+  now: number,
+): [boolean, AdmissionState] => {
+  const last = state.seen.get(key);
+  if (last !== undefined && now - last < dedupeWindow) return [false, state];
+  const fresh = now - state.windowStart >= 60_000 || now < state.windowStart;
+  const windowStart = fresh ? now : state.windowStart;
+  const windowCount = fresh ? 0 : state.windowCount;
+  if (windowCount >= limit) return [false, { ...state, windowStart, windowCount }];
+  const seen = new Map(state.seen);
+  seen.delete(key);
+  seen.set(key, now);
+  for (const [entry, at] of seen) {
+    if (seen.size <= MAX_DEDUPE_KEYS && now - at < dedupeWindow) break;
+    seen.delete(entry);
+  }
+  return [true, { windowStart, windowCount: windowCount + 1, seen }];
+};
+
+export type SignatureKitEventsService = {
+  readonly enabled: boolean;
+  readonly emit: (input: SignatureKitEventInput) => Effect.Effect<boolean>;
+  readonly events: Stream.Stream<SignatureKitEvent>;
+  readonly subscribe: Effect.Effect<Stream.Stream<SignatureKitEvent>, never, Scope.Scope>;
+};
+
+export const disabledEvents: SignatureKitEventsService = {
+  enabled: false,
+  emit: () => Effect.succeed(false),
+  events: Stream.empty,
+  subscribe: Effect.succeed(Stream.empty),
+};
+
+export class SignatureKitEvents extends Context.Service<
+  SignatureKitEvents,
+  SignatureKitEventsService
+>()("@signature-kit/engine/SignatureKitEvents") {}
+
+export const currentEvents: Effect.Effect<SignatureKitEventsService> = Effect.map(
+  Effect.serviceOption(SignatureKitEvents),
+  Option.getOrElse(() => disabledEvents),
+);
+
+export const eventsLayer = (config: TelemetryConfig = {}) =>
+  Layer.effect(
+    SignatureKitEvents,
+    Effect.gen(function* () {
+      const settings = yield* Schema.decodeUnknownEffect(TelemetryConfigSchema)(config).pipe(
+        Effect.orDie,
+      );
+      const sampleRate = settings.sampleRate ?? 0.05;
+      const errorSampleRate = settings.errorSampleRate ?? 1;
+      const maxEvents = settings.maxEventsPerMinute ?? 120;
+      const errorReserve = Math.floor(maxEvents / 5);
+      const dedupeWindow = settings.dedupeWindowMs ?? 5000;
+      const pubsub = yield* PubSub.sliding<Take.Take<SignatureKitEvent>>(
+        settings.bufferSize ?? 256,
+      );
+      yield* Effect.addFinalizer(() => PubSub.end(pubsub, Exit.void));
+      const state = yield* Ref.make<AdmissionState>({
+        windowStart: Number.NEGATIVE_INFINITY,
+        windowCount: 0,
+        seen: new Map(),
+      });
+      return SignatureKitEvents.of({
+        enabled: true,
+        emit: (input) =>
+          Effect.gen(function* () {
+            const decoded = decodeEvent({
+              ...input,
+              schemaVersion: EVENT_SCHEMA_VERSION,
+              engineVersion: ENGINE_VERSION,
+              ...(settings.appVersion === undefined ? {} : { appVersion: settings.appVersion }),
+            });
+            if (Option.isNone(decoded)) return false;
+            const event = decoded.value;
+            const error = errorEventTypes.has(event.type);
+            if (sampleUnit(event.operationId) >= (error ? errorSampleRate : sampleRate))
+              return false;
+            const now = yield* Clock.currentTimeMillis;
+            const admitted = yield* Ref.modify(state, (current) =>
+              admit(
+                current,
+                dedupeKey(event),
+                error ? maxEvents : maxEvents - errorReserve,
+                dedupeWindow,
+                now,
+              ),
+            );
+            return admitted && (yield* PubSub.publish(pubsub, [event]));
+          }),
+        events: Stream.fromPubSubTake(pubsub),
+        subscribe: Effect.map(PubSub.subscribe(pubsub), (subscription) =>
+          Stream.flattenTake(Stream.fromSubscription(subscription)),
+        ),
+      });
+    }),
+  );
 
 export type EventDetails = SignatureKitEventInput extends infer Event
   ? Event extends SignatureKitEventInput
@@ -444,109 +476,6 @@ const Diagnostics = Schema.Struct({
 const diagnosticCodes = (value: unknown) =>
   Schema.is(Diagnostics)(value) ? [...new Set(value.diagnostics.map(({ code }) => code))] : [];
 
-export class SignatureKitEvents extends Context.Service<
-  SignatureKitEvents,
-  {
-    readonly emit: (input: SignatureKitEventInput) => Effect.Effect<boolean>;
-    readonly subscribe: (listener: EventListener) => Effect.Effect<void, never, Scope.Scope>;
-  }
->()("@signature-kit/engine/SignatureKitEvents") {}
-
-export const eventsLayer = (config: TelemetryConfig) =>
-  Layer.sync(SignatureKitEvents, () => {
-    const listeners = new Set<EventListener>();
-    const emitter = createEventEmitter({
-      ...config,
-      onEvent: (event) => {
-        for (const listener of listeners)
-          Promise.resolve(event)
-            .then(listener)
-            .catch(() => undefined);
-        return config.onEvent(event);
-      },
-    });
-    return SignatureKitEvents.of({
-      emit: (input) => Effect.sync(() => emitter.emit(input)),
-      subscribe: (listener) =>
-        Effect.acquireRelease(
-          Effect.sync(() => {
-            const subscription: EventListener = (event) => listener(event);
-            listeners.add(subscription);
-            return subscription;
-          }),
-          (subscription) =>
-            Effect.sync(() => {
-              listeners.delete(subscription);
-            }),
-        ).pipe(Effect.asVoid),
-    });
-  });
-
-export const observe = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  success: ((value: A) => EventDetails) | undefined,
-  failure: (cause: unknown) => EventDetails = (cause) => ({
-    type: "worker.error",
-    code: toEventErrorCode(cause),
-  }),
-  browserVersion?: string,
-): Effect.Effect<A, E, R> =>
-  Effect.flatMap(Effect.serviceOption(SignatureKitEvents), (events) =>
-    Option.isNone(events)
-      ? effect
-      : Effect.gen(function* () {
-          const [duration, exit] = yield* Effect.timed(Effect.exit(effect));
-          const details = Exit.isSuccess(exit)
-            ? success?.(exit.value)
-            : Cause.hasInterruptsOnly(exit.cause)
-              ? undefined
-              : failure(Cause.squash(exit.cause));
-          if (details !== undefined) {
-            const timestamp = yield* Clock.currentTimeMillis;
-            const nonce = yield* Random.nextIntBetween(0, 2 ** 31);
-            yield* events.value.emit({
-              ...details,
-              timestamp,
-              operationId: timestamp.toString(36) + "-" + nonce.toString(36),
-              durationMs: Duration.toMillis(duration),
-              ...(browserVersion === undefined ? {} : { browserVersion }),
-            });
-          }
-          return yield* exit;
-        }),
-  );
-
-export const observeParser = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  format: ParserFormat | undefined,
-  bytes?: Uint8Array,
-  browserVersion?: string,
-  describe?: (value: A) => {
-    readonly format: ParserFormat;
-    readonly sections: ReadonlyArray<{ readonly kind: string }>;
-  },
-) => {
-  const initialByteLength = bytes?.byteLength;
-  return observe(
-    effect,
-    (value) => {
-      const text = describe?.(value);
-      const pages = text?.sections.filter(({ kind }) => kind === "page").length;
-      return {
-        type: "parser.parsed",
-        format: text?.format ?? format ?? "txt",
-        byteBucket: toByteBucket(
-          initialByteLength ?? (Schema.is(Schema.Uint8Array)(value) ? value.byteLength : 0),
-        ),
-        diagnosticCodes: diagnosticCodes(value).slice(0, 16),
-        ...(pages !== undefined && pages > 0 ? { pageBucket: toPageBucket(pages) } : {}),
-      };
-    },
-    (error) => ({ type: "parser.failed", format, code: toEventErrorCode(error) }),
-    browserVersion,
-  );
-};
-
 export const signFailed =
   (format: "cades" | "pades") =>
   (cause: unknown): EventDetails => ({
@@ -566,18 +495,150 @@ const composeFailed = (cause: unknown): typeof ComposeErrorCode.Type | "unexpect
   return Schema.is(ComposeErrorCode)(code) ? code : "unexpected";
 };
 
+type ParsedText = {
+  readonly format: ParserFormat;
+  readonly sections: ReadonlyArray<{ readonly kind: string }>;
+};
+
+export type EventAnnotations = {
+  readonly browserVersion?: string;
+};
+
+const defaultFailure = (cause: unknown): EventDetails => ({
+  type: "worker.error",
+  code: toEventErrorCode(cause),
+});
+
+export const makeObserver = (
+  events: SignatureKitEventsService,
+  annotations: EventAnnotations = {},
+) => {
+  const observe = <A, E, R>(
+    operation: Operation,
+    effect: Effect.Effect<A, E, R>,
+    success: ((value: A) => EventDetails) | undefined,
+    failure: (cause: unknown) => EventDetails = defaultFailure,
+  ): Effect.Effect<A, E, R> =>
+    Effect.gen(function* () {
+      const [duration, exit] = yield* Effect.timed(Effect.exit(effect));
+      const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+      const error =
+        Exit.isFailure(exit) && !interrupted
+          ? Option.some(Cause.squash(exit.cause))
+          : Option.none();
+      const status = Exit.isSuccess(exit) ? "success" : interrupted ? "interrupted" : "error";
+      const attributes = {
+        operation,
+        status,
+        ...Option.match(error, {
+          onNone: () => ({}),
+          onSome: (cause) => ({ code: toEventErrorCode(cause) }),
+        }),
+      };
+      yield* Metric.update(Metric.withAttributes(operationCount, attributes), 1);
+      yield* Metric.update(Metric.withAttributes(operationDuration, attributes), duration);
+      yield* Effect.annotateCurrentSpan({
+        "signatureKit.status": attributes.status,
+        ...("code" in attributes ? { "signatureKit.code": attributes.code } : {}),
+      });
+      yield* Effect.logDebug("SignatureKit operation").pipe(
+        Effect.annotateLogs({ ...attributes, durationMs: Duration.toMillis(duration) }),
+      );
+      const details = !events.enabled
+        ? undefined
+        : Exit.isSuccess(exit)
+          ? success?.(exit.value)
+          : Option.match(error, { onNone: () => undefined, onSome: failure });
+      if (details !== undefined) {
+        const timestamp = yield* Clock.currentTimeMillis;
+        const nonce = yield* Random.nextIntBetween(0, 2 ** 31);
+        yield* events.emit({
+          ...details,
+          timestamp,
+          operationId: timestamp.toString(36) + "-" + nonce.toString(36),
+          durationMs: Duration.toMillis(duration),
+          ...(annotations.browserVersion === undefined
+            ? {}
+            : { browserVersion: annotations.browserVersion }),
+        });
+      }
+      return yield* exit;
+    }).pipe(
+      Traced.withSpan("signatureKit." + operation, {
+        attributes: { "signatureKit.operation": operation },
+      }),
+    );
+  const observeParser = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    format: ParserFormat | undefined,
+    bytes?: Uint8Array,
+    describe?: (value: A) => ParsedText,
+  ) => {
+    const initialByteLength = bytes?.byteLength;
+    return observe(
+      "parser.parse",
+      effect,
+      (value) => {
+        const text = describe?.(value);
+        const pages = text?.sections.filter(({ kind }) => kind === "page").length;
+        return {
+          type: "parser.parsed",
+          format: text?.format ?? format ?? "txt",
+          byteBucket: toByteBucket(
+            initialByteLength ?? (Schema.is(Schema.Uint8Array)(value) ? value.byteLength : 0),
+          ),
+          diagnosticCodes: diagnosticCodes(value).slice(0, 16),
+          ...(pages !== undefined && pages > 0 ? { pageBucket: toPageBucket(pages) } : {}),
+        };
+      },
+      (error) => ({ type: "parser.failed", format, code: toEventErrorCode(error) }),
+    );
+  };
+  const observeCompose = <E, R>(
+    effect: Effect.Effect<Uint8Array, E, R>,
+    format: typeof ComposeFormat.Type,
+    conformance?: typeof Conformance.Type,
+  ) =>
+    observe(
+      "pdf.compose",
+      effect,
+      (bytes) => ({
+        type: "pdf.composed",
+        format,
+        conformance,
+        byteBucket: toByteBucket(bytes.byteLength),
+      }),
+      (cause) => ({ type: "pdf.composeFailed", format, composeCode: composeFailed(cause) }),
+    );
+  return { observe, observeParser, observeCompose };
+};
+export type Observer = ReturnType<typeof makeObserver>;
+
+export const observe = <A, E, R>(
+  operation: Operation,
+  effect: Effect.Effect<A, E, R>,
+  success: ((value: A) => EventDetails) | undefined,
+  failure?: (cause: unknown) => EventDetails,
+): Effect.Effect<A, E, R> =>
+  Effect.flatMap(currentEvents, (events) =>
+    makeObserver(events).observe(operation, effect, success, failure),
+  );
+
+export const observeParser = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  format: ParserFormat | undefined,
+  bytes?: Uint8Array,
+  describe?: (value: A) => ParsedText,
+): Effect.Effect<A, E, R> =>
+  Effect.flatMap(currentEvents, (events) =>
+    makeObserver(events).observeParser(effect, format, bytes, describe),
+  );
+
 export const observeCompose = <E, R>(
   effect: Effect.Effect<Uint8Array, E, R>,
   format: typeof ComposeFormat.Type,
   conformance?: typeof Conformance.Type,
-) =>
-  observe(
-    effect,
-    (bytes) => ({
-      type: "pdf.composed",
-      format,
-      conformance,
-      byteBucket: toByteBucket(bytes.byteLength),
-    }),
-    (cause) => ({ type: "pdf.composeFailed", format, composeCode: composeFailed(cause) }),
+): Effect.Effect<Uint8Array, E, R> =>
+  Effect.flatMap(currentEvents, (events) =>
+    makeObserver(events).observeCompose(effect, format, conformance),
   );

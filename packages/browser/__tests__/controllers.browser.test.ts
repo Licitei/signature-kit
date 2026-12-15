@@ -12,7 +12,6 @@ import {
 import { displayListViewport } from "@signature-kit/engine/rpc";
 import { signatureFieldsFor } from "@signature-kit/engine/signature-placement";
 import {
-  createAnonymousPostHogSink,
   createThumbnailCache,
   createViewerController,
   createPlacementController,
@@ -22,7 +21,6 @@ import {
   LocalClient,
   SignatureKit,
   toSignatureField,
-  type SignatureKitEvent,
   type RegisteredFont,
 } from "@signature-kit/browser";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
@@ -31,6 +29,7 @@ import { lease, observe, runIn, scoped } from "./scoped.js";
 import lockedUrl from "./locked.pdf?url";
 import fontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
+import { recordStream } from "./record.js";
 
 const worker = () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 const kitRuntime = (settings: Parameters<typeof SignatureKit.layer>[0] = { workers: worker }) =>
@@ -43,16 +42,20 @@ const kit = <A, E>(
 it("keeps local lifecycle events at zero sample rate and closes controllers with the app runtime", async () => {
   const lifecycle: string[] = [];
   const telemetry: string[] = [];
-  await using runtime = kitRuntime({
-    telemetry: {
-      sampleRate: 0,
-      errorSampleRate: 0,
-      onEvent: (event) => telemetry.push(event.type),
-    },
-    onLifecycle: (event) => lifecycle.push(event.worker + " " + event.type),
-  });
+  await using runtime = kitRuntime({ telemetry: { sampleRate: 0, errorSampleRate: 0 } });
+  await runtime.runPromise(
+    recordStream(
+      SignatureKit.use(({ lifecycle }) => lifecycle.subscribe),
+      (event) => lifecycle.push(event.worker + " " + event.type),
+    ),
+  );
+  await runtime.runPromise(
+    recordStream(
+      SignatureKit.use(({ telemetry }) => telemetry.subscribe),
+      (event) => telemetry.push(event.type),
+    ),
+  );
   const run = runIn(runtime);
-  expect(lifecycle).toEqual([]);
   const viewer = await run(createViewerController({ source: createPages(2) }));
   expect(lifecycle).toEqual([]);
   const statuses = observe(runtime, viewer.changes);
@@ -78,11 +81,9 @@ it("keeps local lifecycle events at zero sample rate and closes controllers with
   await expect(Effect.runPromise(viewer.open)).rejects.toMatchObject({ code: "runtimeClosed" });
   await expect.poll(() => statuses.at(-1)?.closed).toBe(true);
   expect(telemetry).toEqual([]);
-  expect(lifecycle).toEqual([
-    "tools worker.starting",
-    "tools worker.ready",
-    "tools worker.disposed",
-  ]);
+  await expect
+    .poll(() => lifecycle)
+    .toEqual(["tools worker.starting", "tools worker.ready", "tools worker.disposed"]);
 }, 15000);
 
 it("cancels a cold attachment and publishes document errors to subscribers", async () => {
@@ -141,8 +142,14 @@ it("shares concurrent leases, evicts unpinned URLs and clears the canvas on succ
   const events: string[] = [];
   await using runtime = kitRuntime({
     workers: worker,
-    telemetry: { sampleRate: 1, onEvent: (event) => events.push(event.type) },
+    telemetry: { sampleRate: 1 },
   });
+  await runtime.runPromise(
+    recordStream(
+      SignatureKit.use(({ telemetry }) => telemetry.subscribe),
+      (event) => events.push(event.type),
+    ),
+  );
   await using owner = scoped(runtime);
   const source = createPages(2);
   const cache = await owner.run(createThumbnailCache({ source, maxBytes: 1 }));
@@ -160,7 +167,7 @@ it("shares concurrent leases, evicts unpinned URLs and clears the canvas on succ
   const next = await lease(runtime, cache.acquire(0));
   expect(next.url).not.toBe(one.url);
   await next.release();
-  expect(events).toEqual(["pdf.rendered", "pdf.rendered"]);
+  await expect.poll(() => events).toEqual(["pdf.rendered", "pdf.rendered"]);
   await using warmOwner = scoped(runtime);
   const warm = await warmOwner.run(createThumbnailCache({ source }));
   const a = await lease(runtime, warm.acquire(0));
@@ -668,34 +675,6 @@ it("transfers a custom font once and reuses the worker face for repeated composi
     );
     expect(bounds(pdf)).toEqual(expected);
   }
-});
-
-it("posts via fetch without same-origin credentials or a referrer", async ({ onTestFinished }) => {
-  const host = location.origin;
-  document.cookie = "kitCookie=private; Path=/";
-  onTestFinished(() => {
-    document.cookie = "kitCookie=; Path=/; Max-Age=0";
-  });
-  expect(document.cookie).toContain("kitCookie=private");
-  const sink = createAnonymousPostHogSink({ apiKey: "public", host, allowInsecureLocalhost: true });
-  const event: SignatureKitEvent = {
-    type: "pdf.rendered",
-    schemaVersion: 1,
-    engineVersion: "2",
-    operationId: "secret",
-    timestamp: 1,
-    durationMs: 10,
-    pageBucket: "1",
-  };
-  const types: unknown[] = [];
-  const observer = new PerformanceObserver((list) => {
-    for (const entry of list.getEntriesByName(host + "/capture/"))
-      if ("initiatorType" in entry) types.push(entry.initiatorType);
-  });
-  observer.observe({ type: "resource" });
-  onTestFinished(() => observer.disconnect());
-  await sink(event);
-  await expect.poll(() => types).toEqual(["fetch"]);
 });
 
 it("ends the viewer change stream when its scope closes", async () => {
