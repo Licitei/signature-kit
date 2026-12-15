@@ -346,6 +346,8 @@ mod proofs {
             assert_eq!(usize::from(slot), usize::from(used));
             state.end(slot, kani::any());
             assert_eq!(state.current, parent);
+            let record = &state.records[usize::from(slot) + 1];
+            assert!(read_u64(record, END_AT) >= read_u64(record, START_AT).max(1));
         }
         let stale: u16 = kani::any();
         state.end(stale, kani::any());
