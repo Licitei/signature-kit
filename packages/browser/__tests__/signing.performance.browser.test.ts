@@ -460,7 +460,7 @@ const bootProbe = (url: string, kind: "visible" | "badge", pfx: Uint8Array, prew
         bytes: createPages(1),
         options: (session) => ({
           session,
-          field: { kind: "create", name: "Approval", page: 0, rect: [32, 28, 248, 82] },
+          field: { kind: "create", name: "Approval", page: 0, rect: [32, 28, 192, 82] },
           appearance: { kind },
           policy: "cades",
         }),

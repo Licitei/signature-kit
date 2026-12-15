@@ -149,7 +149,7 @@ it("starts helpers on the first batch without offloading a single signature", as
       });
       const revision = yield* client.openDocument(createPages(1));
       const template = {
-        field: { kind: "create", name: "Approval", page: 0, rect: [32, 28, 248, 80] },
+        field: { kind: "create", name: "Approval", page: 0, rect: [32, 28, 192, 80] },
         appearance: { kind: "visible" },
         policy: "cades",
       } satisfies typeof BatchTemplate.Type;

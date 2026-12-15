@@ -1,6 +1,7 @@
 ---
 packages:
-  "@signature-kit/engine": patch
+  "@signature-kit/engine":
+    type: patch
 ---
 
 ## Placement, stamps, validation and composition UX fixes
