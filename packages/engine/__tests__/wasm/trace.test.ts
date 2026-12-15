@@ -136,6 +136,44 @@ it.effect("emits WASM phases under the calling span and discards a trapped call'
   }),
 );
 
+it.effect("never records a native-tracer call that interleaves with a traced call", () =>
+  Effect.gen(function* () {
+    const { core, counter, trace } = yield* rawCore;
+    const small = () => {
+      const input = new TextEncoder().encode("signature-kit");
+      const pointer = core.sk_alloc(input.length) >>> 0;
+      new Uint8Array(core.memory.buffer, pointer, input.length).set(input);
+      const block = core.pdf_core_deflate(pointer, input.length) >>> 0;
+      core.sk_free(pointer, input.length);
+      core.sk_free(block, new DataView(core.memory.buffer).getUint32(block, true));
+      return block;
+    };
+    const forwarding = Tracer.make({ span: (options) => Tracer.nativeTracer.span(options) });
+    const traced = trace
+      .run(small)
+      .pipe(Effect.withSpan("test.operation"), Effect.provideService(Tracer.Tracer, forwarding));
+    const samples: number[] = [];
+    for (const tracedFirst of [true, false]) {
+      for (let budget = 1; budget <= 4; budget++) {
+        for (let delay = 0; delay < 16; delay++) {
+          counter.calls = 0;
+          const native = Effect.andThen(
+            Effect.forEach(Array.from({ length: delay }), () => Effect.void, { discard: true }),
+            trace.run(small),
+          );
+          yield* Effect.all(tracedFirst ? [traced, native] : [native, traced], {
+            concurrency: "unbounded",
+          }).pipe(Effect.provideService(References.MaxOpsBeforeYield, budget));
+          samples.push(counter.calls);
+        }
+      }
+    }
+    expect(new Set(samples)).toEqual(new Set([2]));
+    yield* trace.run(small);
+    expect(core.sk_trace_drain()).toBe(0);
+  }),
+);
+
 it.effect("records nothing while the tracer is disabled for the calling fiber", () =>
   Effect.gen(function* () {
     const { core, counter, deflate, trace } = yield* rawCore;

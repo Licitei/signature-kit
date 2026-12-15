@@ -311,22 +311,29 @@ const run = Effect.fnUntraced(function* (
   new Uint8Array(memory.buffer, input, requestLength).set(inputView(request));
   const view = new DataView(memory.buffer, input, requestLength);
   for (const [index, id] of ids.entries()) view.setUint32(assetIdOffset + index * 4, id, true);
-  const result = yield* engine.trace.run(
-    () => pdf_compose_run(input, requestLength) >>> 0,
-    () => new ComposeError({ code: "wasmFailed", reason: "Compose execution trapped" }),
-  );
-  if (result === 0)
-    return yield* new ComposeError({
-      code: "wasmFailed",
-      reason: "Compose returned no output",
-    });
-  const header = new DataView(memory.buffer, result, 8);
-  const status = header.getUint32(0, true);
-  const length = header.getUint32(4, true);
-  const body = yield* Effect.acquireUseRelease(
-    Effect.succeed(result),
-    (pointer) => Effect.sync(() => new Uint8Array(memory.buffer, pointer + 8, length).slice()),
-    (pointer) => Effect.sync(() => sk_free(pointer, length + 8)),
+  const output = (result: number) => {
+    const header = new DataView(memory.buffer, result, 8);
+    return { status: header.getUint32(0, true), length: header.getUint32(4, true) };
+  };
+  const { status, body } = yield* Effect.acquireUseRelease(
+    engine.trace.run(
+      () => pdf_compose_run(input, requestLength) >>> 0,
+      () => new ComposeError({ code: "wasmFailed", reason: "Compose execution trapped" }),
+    ),
+    (result) => {
+      if (result === 0)
+        return Effect.fail(
+          new ComposeError({ code: "wasmFailed", reason: "Compose returned no output" }),
+        );
+      return Effect.sync(() => {
+        const { status, length } = output(result);
+        return { status, body: new Uint8Array(memory.buffer, result + 8, length).slice() };
+      });
+    },
+    (result) =>
+      Effect.sync(() => {
+        if (result !== 0) sk_free(result, output(result).length + 8);
+      }),
   );
   if (status !== 0) {
     return yield* new ComposeError({

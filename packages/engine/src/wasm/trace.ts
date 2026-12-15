@@ -243,11 +243,6 @@ export const makeWasmTrace = (exports: WasmTraceExports): WasmTrace => {
     run: (call, trapped) =>
       Effect.withFiber((fiber) => {
         const level = traceLevel(fiber);
-        if (level === LEVEL_OFF && active === LEVEL_OFF) {
-          return trapped === undefined
-            ? Effect.sync(call)
-            : Effect.try({ try: call, catch: trapped });
-        }
         const traced =
           trapped === undefined
             ? Effect.sync(() => section(level, call))
