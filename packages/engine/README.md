@@ -11,7 +11,7 @@ Before publication, use the [local engine tarball](../../README.md#install) in p
 npm install @signature-kit/engine effect@4.2.1 @effect/platform-node@4.2.1
 ```
 
-The [Promise client](#without-effect) needs only the engine as a direct dependency.
+Use [ManagedRuntime](#managed-runtime) to run operations from an async function.
 
 ## Public surface
 
@@ -41,9 +41,8 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
 - `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates the tools engine `signature-kit.wasm` when the layer is built. `workerModuleLoaderLayer` compiles the tools engine in the background. `@signature-kit/engine/wasm/signing-browser` is the signing engine `signature-kit-signing.wasm`: `signingWorkerModuleLoaderLayer` compiles it in the background. None of these block the handshake, and instantiation stays on the first PDF operation. Every loader falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
-- `@signature-kit/engine/wasm/promise` — `loadPdfCoreBrowser()` and `createPdfCoreClient(module)`: the same operations as `PdfCore`, returning Promises.
-- `@signature-kit/engine/wasm/node` — `loadPdfCoreNode()`: reads `signature-kit.wasm` next to the module with `node:fs` and returns the Promise client. Also Node/Bun layers without `@effect/platform-node` (`nodeEngineLayer` and one per engine) and Promise functions: `composePdfNode`, `renderPdfViewNode`, `markdownToPdfNode`, `createParsersNode`, `extractTextNode`, `parseA1Node`, `signDetachedCmsNode`, `verifyDetachedCmsNode`.
-- `@signature-kit/engine/promise` — Promise clients for apps that do not use `effect`: `renderViewPromise`, `markdownNodesPromise`, `createComposeClient(layer)`, `createParsersClient(layer)`, `createCmsClient(codecsLayer)`, `parseA1CertificatePromise`.
+- `@signature-kit/engine/node` provides Node and Bun layers including `nodeEngineLayer`, `nodePdfSigningLayer` and `nodePdfCoreLayer`.
+- `@signature-kit/engine/events` provides the optional `eventsLayer({ onEvent })`. Merge it with the runtime layer to receive schema-validated events with bucketed sizes.
 - `@signature-kit/engine/errors` — `formatSignatureKitError(error, locale)`: pt-BR (default) or en-US text for `LocalError`, `PdfCoreError`, `ComposeError`, `ParsersError` and `ValidationError`.
 - `@signature-kit/engine/wasm/display-list` — `displayListViewport`: the page size and device transform of a render display list. The Canvas 2D painter lives in `@signature-kit/browser/canvas`.
 - `@signature-kit/engine/signature-kit.wasm` — the tools engine for bundlers and custom loaders. `@signature-kit/engine/signature-kit-signing.wasm` is the signing engine.
@@ -318,7 +317,7 @@ Use `Letterhead(h, { design: "customImage", image, safeMargins: [72, 48, 72, 48]
 
 `LETTERHEAD_CATALOG` from `@signature-kit/engine/letterheads` and `STAMP_CATALOG` from `@signature-kit/engine/stamp` list presets with `id`, `group`, `labels` and `descriptions` in `pt-BR` and `en-US`. Both modules export `contrastRatio(foreground, background)` and `meetsWcagAA(foreground, background, largeText?)` for six-digit hex colors.
 
-`signPdfNode` accepts `rubricConfig` independently of `stamp`. Pass a stamp preset or configuration with `signatoryId` for the corresponding rubric field. For a specific field, use `rubric: { kind: "rubricConfig", name: "rubric-owner", config: "compact" }`. An explicit `rubric` takes precedence over `rubricConfig`.
+`signer.signPdf` inside `withA1` accepts `rubricConfig` independently of `stamp`. Pass a stamp preset or configuration with `signatoryId` for the corresponding rubric field. For a specific field, use `rubric: { kind: "rubricConfig", name: "rubric-owner", config: "compact" }`. An explicit `rubric` takes precedence over `rubricConfig`.
 
 `@signature-kit/engine/pdf-letterheads` turns a `Brand` into letterhead ("papel timbrado") page furniture. The art designs are `chapada`, `scanline`, `horizon`, `stipple`, `bitmap`, and `riso`. Each is one module under `src/letterheads/` that only combines the public dither and vector pattern primitives with internal letterhead components. Each design has two art zones: a hero at the top of the first page and footer art on every page. The art bleeds 3 pt past the page edges it touches and ends in curves whose dither density falls off into the paper, never in a straight band. `sheet(inset)` gives the art its box (full bleed by default, inside the safe edge when `printSafe.edge` is set), `footMargin(height)` reserves the footer in the page's bottom margin so body text never runs into it, and `Imprint` places the legal name, CNPJ, address, contacts, and page number once on the paper above the footer art. Later pages carry a one-line header. The designs assume A4 pages and put no texture behind body text. `chapada` and `bitmap` take an optional `artwork` photo (PNG or JPEG bytes) and dither it in the brand colours; `chapada` also takes a `highlights` mask. The plain designs are `classic`, `topBand`, `sideStripe`, `minimal`, `formal`, `editorial`, `ledger`, `corner`, and `institutional`. Each puts the full letterhead on page 1 and a slim header on later pages. Its footer carries the legal name, the CNPJ, the address, contacts as `tel:`/`mailto:`/`https:` links, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
 
@@ -358,7 +357,7 @@ const pdf = Effect.gen(function* () {
 
 `Brand` requires only `name`. It validates the CNPJ check digits, including the alphanumeric format. `logo.width` and `logo.height` are the image's intrinsic pixel size. `brandTheme(brand)` maps `colors.primary`, `secondary`, and `neutral` to the palette tokens and `typography.body` to the document font. The letterheads set `typography.heading` on the company name. Provide `FontLibrary` (`fontLibraryFileLayer` or `fontLibraryBrowserLayer`) next to the compose runtime.
 
-The browser worker exposes the same operation as `LocalClient.composePdf({ document })`.
+The browser worker exposes the same operation as `LocalClient.composeDocument({ document })`.
 It returns an immutable revision handle for inspection, rendering, export, and signing.
 For Vite production builds, set `worker.format` to `"es"` to keep the bundled fonts in their own lazy-loaded module.
 
@@ -376,19 +375,21 @@ Only a read-only push button named `rubric-<id>` with no action is treated as a 
 
 Art stamps put dither, halftone, glyph art, vector drawings or a duotone photo behind the text. Set `StampConfig.art` (`style`, `intensity`, `fade`, `second`, `photo`) and build the component with `stampSource(config)` and `rubricSource(config)`, or write a `StampDesign` yourself: `art` is painted as the page background, `content` is the text, `text(size)` gives the text insets and `coverage` is the largest share of the text area the art may ink. Art over that limit fails with `printCoverageExceeded`. Stamps with art are composed by `compose-art.wasm`; the signing engine only imports the finished form.
 
-### Without Effect
+### Managed runtime
 
 ```ts
-import { PdfCoreErrorCodeValue } from "@signature-kit/engine/wasm/config";
-import { loadPdfCoreNode } from "@signature-kit/engine/wasm/node";
+import { Effect, ManagedRuntime } from "effect";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
+import { nodePdfCoreLayer } from "@signature-kit/engine/node";
 
-const core = await loadPdfCoreNode();
-const { pages } = await core.document(pdf);
-const chunk = await core.merge([{ pdf, pageIndexes: [0, 1] }]);
-const turned = await core.transform(pdf, [
-  { op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] },
-]);
-const pieces = await core.split(pdf, { kind: "everyPages", pages: 10 });
+await using runtime = ManagedRuntime.make(nodePdfCoreLayer);
+const core = await runtime.runPromise(Effect.service(PdfCore));
+const { pages } = await runtime.runPromise(core.document(pdf));
+const chunk = await runtime.runPromise(core.merge([{ pdf, pageIndexes: [0, 1] }]));
+const turned = await runtime.runPromise(
+  core.transform(pdf, [{ op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] }]),
+);
+const pieces = await runtime.runPromise(core.split(pdf, { kind: "everyPages", pages: 10 }));
 ```
 
 `transform` applies page steps in order. `select` and `delete` take inclusive page ranges. `reorder` is a permutation of every page. `rotate` adds 90, 180, or 270 degrees to the rotation the page already has, including rotation inherited from a parent node. `crop` sets the CropBox to a rectangle in PDF user space and rejects a box outside the resolved MediaBox. `flatten` paints each non-signature widget's normal appearance into the page content and removes those fields. Empty signature fields remain available by default. `insertBlank` inserts a page at an index, with an explicit size or the neighbouring page's media box. `split` returns standalone documents for `everyPages`, explicit `ranges`, or `maxBytes`, each with `{ bytes, overBudget }`.
@@ -399,7 +400,7 @@ Signed PDFs fail with `pdfCore.SIGNED_PDF`. Pass `invalidateSignatures: true` to
 
 Use `PdfEngine.transform(revision, steps, options?)` or `LocalClient.transformPdf(revision, steps, options?)` to get `{ revision }`. Use `PdfEngine.split(revision, plan, options?)` or `LocalClient.splitPdf(revision, plan, options?)` to get `{ revisions, overBudget }`. The outputs are immutable revision handles, and `overBudget` lists zero-based indexes into `revisions`. Release the returned handles when you no longer need them.
 
-In the browser use `loadPdfCoreBrowser()` from `@signature-kit/engine/wasm/promise`. Load the client once and reuse it. Each method has the same arguments and result as the `PdfCore` method of the same name, and rejects with the `PdfCoreError` (`error.code` is a `PdfCoreErrorCodeValue`). `effect` is installed as a dependency of this package; the app does not import it.
+Use `PdfEngine.fitPdf(revision, { maxBytes, split: true })` inside a scope to optimize before splitting. Each part carries a new revision and its own `overBudget` flag. The scope releases the output revisions and preserves the input. `LocalClient.fitPdf(bytes, settings)` exports each part as bytes and releases temporary revisions automatically.
 
 `text` returns one reading-order plain-text string per page (pdftotext style). It clusters positioned runs into lines, splits lines into cells on wide gaps, groups cells into blocks, orders blocks with an XY-cut (columns are read column by column, table rows row by row), honours `/Rotate` and sideways text, and ignores content streams that cannot show text. A gap between two glyphs becomes a space when it exceeds half the width of the font's space (clamped to 0.1–0.2 em; a subset font that leaves the space without a width uses the width of `.` or `,`, and a font without a space in its encoding uses 0.2 em), so tightly justified `TJ` arrays keep their word breaks while kerning stays inside words. A line split into cells whose neighbours above and below are single cells starting at the same left edge, such as a numbered code line with an indented statement, stays one line.
 
@@ -481,6 +482,23 @@ const prepared =
 ```
 
 The result contains the PDF, its four ByteRange numbers, SHA-256, and SHA-512 when requested. Embed the hex-encoded detached CMS at `contentsStart`, leaving any remaining zero padding in place through `contentsEnd` (exclusive). These offsets exclude the angle brackets. The default SubFilter is `ETSI.CAdES.detached`. `docMdp` can certify the first signature with permission 1, 2, or 3. Creating a field accepts `lock` with action `All`, `Include`, or `Exclude` and the applicable list of field names.
+
+### Scoped A1 signing in Node
+
+```ts
+import { ManagedRuntime, Redacted } from "effect";
+import { nodePdfSigningLayer } from "@signature-kit/engine/node";
+import { withA1 } from "@signature-kit/engine/pdf-signatures";
+
+await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+const signed = await runtime.runPromise(
+  withA1({ pfx: Redacted.make(pfx), password: Redacted.make(password) }, (signer) =>
+    signer.signPdf({ pdf, signatoryId: "owner", stamp: "classic" }),
+  ),
+);
+```
+
+The callback can sign several PDFs in the same session. Retain `signed.pdf` for later use. Temporary handles in the receipt expire when signing finishes.
 
 ### Vector signature badges
 
@@ -671,18 +689,27 @@ The service also exports `pdfCoreBytesSource(bytes)`. For disk files, `pdfCoreFi
 
 ```ts
 import { open } from "node:fs/promises";
-import { loadPdfCoreNode, pdfCoreNodeSource } from "@signature-kit/engine/wasm/node";
+import { pdfCoreNodeSource } from "@signature-kit/engine/node";
+import { Effect, ManagedRuntime } from "effect";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
+import { nodePdfCoreLayer } from "@signature-kit/engine/node";
 
-const core = await loadPdfCoreNode();
+await using runtime = ManagedRuntime.make(nodePdfCoreLayer);
+const core = await runtime.runPromise(Effect.service(PdfCore));
 await using file = await open("notice.pdf");
-await using doc = await core.openLazy(pdfCoreNodeSource(file, (await file.stat()).size));
-const pages = await doc.text({ pageIndexes: [0], format: "markdown" });
-const stats = await doc.stats();
+const source = pdfCoreNodeSource(file, (await file.stat()).size);
+const result = await runtime.runPromise(
+  Effect.scoped(
+    Effect.gen(function* () {
+      const doc = yield* core.openLazy(source);
+      const pages = yield* doc.text({ pageIndexes: [0], format: "markdown" });
+      return { pages, stats: yield* doc.stats };
+    }),
+  ),
+);
 ```
 
-The Promise client also accepts readers returning a plain `Uint8Array`. Call `close()` if you manage its lifetime without `await using`. The caller owns any underlying resource passed to the Promise reader.
-
-Both clients accept `pageLimit` and range tuning in the second argument. `pageLimit` reads the first N pages, up to the document length. Zero selects no pages. An explicit `pageIndexes` list on `text`, `tables` or `renderPages` overrides the limit, so `doc.text({ pageIndexes: [7] })` parses only page 8. Omit both settings to process every page. The defaults are `probeBytes: 65536` for each end of the file, `gapBytes: 32768` for read-ahead and coalescing, and `maxRoundBytes: 2097152` for a batch of selective reads. Small files use smaller probes. Set `gapBytes: 0` to fetch the required ranges without read-ahead. The core uses valid linearization hints to prefetch the first page section and checks the cross-reference chain before using the bytes.
+`openLazy` accepts `pageLimit` and range tuning in the second argument. `pageLimit` reads the first N pages, up to the document length. Zero selects no pages. An explicit `pageIndexes` list on `text`, `tables` or `renderPages` overrides the limit, so `doc.text({ pageIndexes: [7] })` parses only page 8. Omit both settings to process every page. The defaults are `probeBytes: 65536` for each end of the file, `gapBytes: 32768` for read-ahead and coalescing, and `maxRoundBytes: 2097152` for a batch of selective reads. Small files use smaller probes. Set `gapBytes: 0` to fetch the required ranges without read-ahead. The core uses valid linearization hints to prefetch the first page section and checks the cross-reference chain before using the bytes.
 
 Page indexes are zero-based and retain their original values in results. For selected pages, the reader stops walking the page tree when it reaches the last requested page. It fetches page content and dependencies only for the selection. The retained ranges can serve later calls on the same document. When the cross-reference data or requested objects require repair, the core fetches only the missing bytes in batches bounded by `maxRoundBytes` and reuses the complete input on later calls. Set `allowFullRead: false` to return `pdfCore.UNSUPPORTED_FEATURE` when the file requires full recovery.
 
@@ -694,15 +721,15 @@ Stats include cumulative `bytesRead`, request `rounds`, and retained source `cac
 
 `pageDiagnostics()` reports the native text layer on each selected page. `usable` means the parser found readable native text. `weak` flags uncertain extraction, such as a short stamp over a full-page scan or glyphs with missing mappings. `none` means no native text was found and includes blank pages. The result includes the original zero-based `pageIndex` and counts for glyphs, usable characters, unmapped glyphs and images. Diagnostics are heuristic and preserve the caller's decision about when to use OCR.
 
-The Effect and Promise clients expose diagnostics on both full PDFs and lazy documents. On a lazy document, the same `pageLimit` and `pageIndexes` rules apply. Render only the candidate pages for your OCR pipeline:
+The service exposes diagnostics on both full PDFs and lazy documents. On a lazy document, the same `pageLimit` and `pageIndexes` rules apply. Render only the candidate pages for your OCR pipeline:
 
 ```ts
-await using doc = await core.openLazy(source, { pageLimit: 8 });
-const diagnostics = await doc.pageDiagnostics();
+const doc = yield * core.openLazy(source, { pageLimit: 8 });
+const diagnostics = yield * doc.pageDiagnostics();
 const pageIndexes = diagnostics
   .filter((page) => page.textLayer === "weak" || (page.textLayer === "none" && page.imageCount > 0))
   .map((page) => page.pageIndex);
-const pagesForOcr = await doc.renderPages({ pageIndexes });
+const pagesForOcr = yield * doc.renderPages({ pageIndexes });
 ```
 
 ### Build an OCR-only PDF
@@ -710,16 +737,18 @@ const pagesForOcr = await doc.renderPages({ pageIndexes });
 If your OCR service accepts a PDF and you have the original bytes, pass the diagnosed page indices to the existing page copier. It preserves page order and copies the page content and resources without rendering images. Keep `sourcePageIndexes` alongside the new PDF to map each OCR page back to its source. This policy includes blank pages and pages whose text is drawn as vectors. If you only want image-only and weak pages, use the filter from the previous example. For a range source without the original bytes in memory, use the per-page rendering flow above.
 
 ```ts
-const diagnostics = await core.pageDiagnostics(pdf);
+const diagnostics = yield * core.pageDiagnostics(pdf);
 const sourcePageIndexes = diagnostics
   .filter((page) => page.textLayer !== "usable")
   .map((page) => page.pageIndex);
 
 if (sourcePageIndexes.length > 0) {
-  const ocrPdf = await core.merge([{ pdf, pageIndexes: sourcePageIndexes }], {
-    dropWidgets: true,
-  });
-  await submitForOcr(ocrPdf, sourcePageIndexes);
+  const ocrPdf =
+    yield *
+    core.merge([{ pdf, pageIndexes: sourcePageIndexes }], {
+      dropWidgets: true,
+    });
+  yield * Effect.promise(() => submitForOcr(ocrPdf, sourcePageIndexes));
 }
 ```
 
@@ -783,8 +812,7 @@ Each build warmed up once per file and workload. First-page results use seven ti
 `{ start, end }`. Concatenate fragments in order with `join("")`. A fragment can
 start with the whitespace needed at its seam or finish inside a paragraph.
 The same range contract is available on a scoped `openLazy(source).book(range)`
-for immutable file, Blob or HTTP range sources. The Promise client exposes both
-operations as well.
+for immutable file, Blob or HTTP range sources.
 
 `PdfCore.bookPlan(pdf)` prepares a serialized `index` and one estimated byte cost
 per page. A coordinator can send the index alongside the same immutable PDF to

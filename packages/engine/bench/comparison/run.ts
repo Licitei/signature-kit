@@ -19,9 +19,10 @@ if (root === undefined) {
   throw new Error("Set SIGNATURE_KIT_ROOT to the absolute path of the built checkout.");
 }
 
-const { createPdfCoreClient } = await import(join(root, "packages/engine/dist/wasm/promise.js"));
+const { Effect } = await import(join(root, "node_modules/effect/dist/index.js"));
+const { makePdfCore } = await import(join(root, "packages/engine/dist/wasm/pdf-core.js"));
 const wasm = await Bun.file(join(root, "packages/engine/dist/wasm/signature-kit.wasm")).bytes();
-const core = await createPdfCoreClient(await WebAssembly.compile(wasm));
+const core = await Effect.runPromise(makePdfCore(await WebAssembly.compile(wasm)));
 const inspectorBinary = await Bun.file(
   new URL(import.meta.resolve("@firecrawl/pdf-inspector-wasm/pdf_inspector_wasm_bg.wasm")),
 ).bytes();
@@ -91,7 +92,8 @@ for (const mode of modes) {
               .map((item) => normalize(item.evidencia ?? ""))
               .filter(Boolean);
       const parse = [
-        async () => (await core.text(input, { pageIndexes, format })).join("\n\n"),
+        async () =>
+          (await Effect.runPromise(core.text(input, { pageIndexes, format }))).join("\n\n"),
         async () => {
           const result = await lite.parse(input);
           if (result.pageErrors.length > 0) {
@@ -205,7 +207,7 @@ for (const mode of modes) {
 console.log(
   JSON.stringify({
     type: "memory",
-    "pdf-core": await core.wasmMemoryBytes(),
+    "pdf-core": await Effect.runPromise(core.wasmMemoryBytes()),
     "Inspector Wasm": inspectorWasm.memory.buffer.byteLength,
   }),
 );

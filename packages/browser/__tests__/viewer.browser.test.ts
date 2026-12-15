@@ -1,11 +1,10 @@
-import { Effect } from "effect";
+import { Effect, ManagedRuntime } from "effect";
 import { getDocument, PDFWorker } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import standardFontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
 import { expect, it } from "vitest";
 import { commands } from "vitest/browser";
 import { LocalClient, localClientLayer } from "../src/client.js";
-import { openClient } from "../src/promise.js";
 import { canvasToPdfRect, mountPage, paintPage, pdfToCanvasRect } from "../src/viewer.js";
 import { createPages, marker, pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
 import signedUrl from "../../../tooling/testing/fixtures/local/visible-signature.pdf?url";
@@ -226,15 +225,18 @@ const viewerPdf = (content: string, geometry: string, links: string[] = []) =>
 it("aligns text, highlights and links to the bitmap for shifted UserUnit pages at every rotation and DPR", async ({
   onTestFinished,
 }) => {
-  await using client = await openClient({ createWorker });
-  await using pdf = await client.openDocument(
-    viewerPdf(
-      "0 0 1 rg 40 30 60 35 re f 0 g BT /F 12 Tf 60 80 Td (Marker) Tj ET",
-      "/MediaBox [0 0 220 160] /CropBox [20 10 200 130] /UserUnit 2 /Rotate 90",
-      ["<< /Subtype /Link /Rect [40 30 100 65] /A << /S /URI /URI (https://example.org/) >> >>"],
+  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const pdf = await runtime.runPromise(
+    client.openDocument(
+      viewerPdf(
+        "0 0 1 rg 40 30 60 35 re f 0 g BT /F 12 Tf 60 80 Td (Marker) Tj ET",
+        "/MediaBox [0 0 220 160] /CropBox [20 10 200 130] /UserUnit 2 /Rotate 90",
+        ["<< /Subtype /Link /Rect [40 30 100 65] /A << /S /URI /URI (https://example.org/) >> >>"],
+      ),
     ),
   );
-  const page = await pdf.readPage(0);
+  const page = await runtime.runPromise(client.readPage({ handle: pdf.handle, pageIndex: 0 }));
   expect(page.page.userUnit).toBe(2);
   const text = page.runs[0] ?? expect.fail("Missing marker");
   const container = document.body.appendChild(document.createElement("div"));
@@ -242,11 +244,15 @@ it("aligns text, highlights and links to the bitmap for shifted UserUnit pages a
   const rotations: Array<0 | 90 | 180 | 270> = [0, 90, 180, 270];
   for (const rotation of rotations) {
     for (const devicePixelRatio of [1, 2, 3]) {
-      await using mounted = await mountPage(container, pdf, {
-        zoom: 1.25,
-        rotation,
-        devicePixelRatio,
-      });
+      await using mounted = await mountPage(
+        container,
+        { runtime, revision: pdf },
+        {
+          zoom: 1.25,
+          rotation,
+          devicePixelRatio,
+        },
+      );
       const { viewport } = mounted;
       const canvas = container.querySelector("canvas") ?? expect.fail("Missing bitmap");
       const bounds = canvas.getBoundingClientRect();
@@ -277,18 +283,21 @@ it("aligns text, highlights and links to the bitmap for shifted UserUnit pages a
 it("matches bold splits and line-end hyphens and selects proportional glyphs precisely", async ({
   onTestFinished,
 }) => {
-  await using client = await openClient({ createWorker });
-  await using pdf = await client.openDocument(
-    viewerPdf(
-      "BT /F 16 Tf 20 150 Td (Licita) Tj /B 16 Tf (\\347\\343o) Tj ET " +
-        "BT /F 16 Tf 20 120 Td (licita-) Tj 0 -22 Td (cao) Tj ET " +
-        "BT /F 16 Tf 20 60 Td (iiiiWWWW) Tj ET",
-      "/MediaBox [0 0 300 200]",
+  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const pdf = await runtime.runPromise(
+    client.openDocument(
+      viewerPdf(
+        "BT /F 16 Tf 20 150 Td (Licita) Tj /B 16 Tf (\\347\\343o) Tj ET " +
+          "BT /F 16 Tf 20 120 Td (licita-) Tj 0 -22 Td (cao) Tj ET " +
+          "BT /F 16 Tf 20 60 Td (iiiiWWWW) Tj ET",
+        "/MediaBox [0 0 300 200]",
+      ),
     ),
   );
   const container = document.body.appendChild(document.createElement("div"));
   onTestFinished(() => container.remove());
-  await using mounted = await mountPage(container, pdf);
+  await using mounted = await mountPage(container, { runtime, revision: pdf });
   const matches = mounted.search(" licitacao ");
   expect(matches.map(({ text, rects }) => [text, rects.length])).toEqual([
     ["Licitação", 2],
@@ -311,7 +320,8 @@ it("matches bold splits and line-end hyphens and selects proportional glyphs pre
 });
 
 it("clips partial runs and links and allows only usable contact and web destinations", async () => {
-  await using client = await openClient({ createWorker });
+  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  const client = await runtime.runPromise(Effect.service(LocalClient));
   const uris = [
     "https://example.org/",
     "http://example.org/",
@@ -324,20 +334,22 @@ it("clips partial runs and links and allows only usable contact and web destinat
     "mailto:invalid",
     "mailto:a@b.com%0d%0aBcc:bad",
   ];
-  await using pdf = await client.openDocument(
-    viewerPdf(
-      "BT /F 16 Tf 20 80 Td (Clipped) Tj ET BT /F 12 Tf 30 150 Td (Hidden) Tj ET",
-      "/MediaBox [0 0 200 200] /CropBox [40 40 160 120]",
-      [
-        ...uris.map(
-          (uri) => "<< /Subtype /Link /Rect [20 25 60 50] /A << /S /URI /URI (" + uri + ") >> >>",
-        ),
-        "<< /Subtype /Link /Rect [10 10 20 20] /A << /S /URI /URI (https://hidden.org/) >> >>",
-      ],
+  const pdf = await runtime.runPromise(
+    client.openDocument(
+      viewerPdf(
+        "BT /F 16 Tf 20 80 Td (Clipped) Tj ET BT /F 12 Tf 30 150 Td (Hidden) Tj ET",
+        "/MediaBox [0 0 200 200] /CropBox [40 40 160 120]",
+        [
+          ...uris.map(
+            (uri) => "<< /Subtype /Link /Rect [20 25 60 50] /A << /S /URI /URI (" + uri + ") >> >>",
+          ),
+          "<< /Subtype /Link /Rect [10 10 20 20] /A << /S /URI /URI (https://hidden.org/) >> >>",
+        ],
+      ),
     ),
   );
   const container = document.createElement("div");
-  await using mounted = await mountPage(container, pdf);
+  await using mounted = await mountPage(container, { runtime, revision: pdf });
   expect(container.querySelector("div")?.style.overflow).toBe("hidden");
   expect(container.textContent).toBe("Clipped");
   const clip = container.querySelector("span")?.parentElement;
@@ -361,17 +373,24 @@ it("clips partial runs and links and allows only usable contact and web destinat
 });
 
 it("fits a 200% A4 view at DPR 3 inside the worker limit without reducing CSS zoom", async () => {
-  await using client = await openClient({ createWorker });
-  await using pdf = await client.openDocument(
-    viewerPdf("BT /F 12 Tf 50 700 Td (A4) Tj ET", "/MediaBox [0 0 595 842]"),
+  await using runtime = ManagedRuntime.make(localClientLayer(createWorker));
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const pdf = await runtime.runPromise(
+    client.openDocument(viewerPdf("BT /F 12 Tf 50 700 Td (A4) Tj ET", "/MediaBox [0 0 595 842]")),
   );
   const container = document.createElement("div");
-  await using mounted = await mountPage(container, pdf, { zoom: 2, devicePixelRatio: 3 });
+  await using mounted = await mountPage(
+    container,
+    { runtime, revision: pdf },
+    { zoom: 2, devicePixelRatio: 3 },
+  );
   const canvas = container.querySelector("canvas") ?? expect.fail("Missing bitmap");
   expect(canvas.width * canvas.height).toBeLessThanOrEqual(16_777_216);
   expect(canvas.width * canvas.height).toBeGreaterThan(16_000_000);
   expect([canvas.style.width, canvas.style.height]).toEqual(["1190px", "1684px"]);
-  const rect = (await pdf.readPage(0)).runs[0]?.rect ?? expect.fail("Missing A4 text");
+  const rect =
+    (await runtime.runPromise(client.readPage({ handle: pdf.handle, pageIndex: 0 }))).runs[0]
+      ?.rect ?? expect.fail("Missing A4 text");
   const [left, top] = pdfToCanvasRect(mounted.viewport, rect);
   const match = mounted.search("A4")[0]?.rects[0];
   expect(match?.x).toBeCloseTo((left / canvas.width) * 1190);

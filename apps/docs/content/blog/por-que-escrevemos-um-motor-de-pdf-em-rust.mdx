@@ -49,13 +49,17 @@ A renderização tem lacunas documentadas. Imagens JPX e JBIG2 aparecem como um 
 
 ## Para experimentar
 
-A [página do pdf-core](/pdf-core) tem uma demonstração que extrai o texto de um PDF seu no navegador e mostra o tempo medido no seu dispositivo. No código, o caminho mais curto é o cliente com Promises:
+A [página do pdf-core](/pdf-core) tem uma demonstração que extrai o texto de um PDF seu no navegador e mostra o tempo medido no seu dispositivo. O exemplo abaixo usa o worker local do navegador.
 
 ```ts
-import { loadPdfCoreBrowser } from "@signature-kit/engine/wasm/promise"
+import { Effect, ManagedRuntime } from "effect"
+import LocalWorker from "@signature-kit/browser/worker?worker"
+import { LocalClient, localClientLayer } from "@signature-kit/browser/client"
 
-const core = await loadPdfCoreBrowser()
-const pages = await core.text(pdf, { format: "markdown" })
+await using runtime = ManagedRuntime.make(localClientLayer(() => new LocalWorker()))
+const text = await runtime.runPromise(
+  LocalClient.use(client => client.extractText(pdf, { format: "pdf" }))
+)
 ```
 
 O histórico das mudanças está no [changelog](/changelog).

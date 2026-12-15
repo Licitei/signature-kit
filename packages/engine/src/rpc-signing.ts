@@ -42,6 +42,7 @@ import {
 } from "./stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "./stamp-facts.js";
+import type { Effect } from "effect";
 import { Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -52,7 +53,6 @@ export const ToolMethod = Schema.Literals([
   "PdfOptimize",
   "PdfTransform",
   "PdfSplit",
-  "PdfCompose",
   "PdfComposeDocument",
   "PdfValidationReport",
   "PdfAddRubricFields",
@@ -66,7 +66,6 @@ export const ToolMethod = Schema.Literals([
   "ParserZipList",
   "ParserZipReadEntry",
   "ParserZipCreate",
-  "ParserZipExtract",
   "ParserExtractText",
   "PdfRenderPage",
   "PdfVerify",
@@ -91,7 +90,7 @@ export const PdfPreparationPolicy = Schema.Literals([
 ]);
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-export const PROTOCOL_VERSION = 18;
+export const PROTOCOL_VERSION = 19;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -380,13 +379,17 @@ export const A1SignDocumentSchema = Schema.Struct({
 });
 export type A1SignDocument = typeof A1SignDocumentSchema.Type;
 
-export type A1Signer = {
+export type A1Signer<R = never> = {
   readonly profile: A1Profile;
-  readonly details: () => Promise<A1Details>;
-  readonly signPdf: (input: A1SignDocument) => Promise<{
-    readonly pdf: Uint8Array<ArrayBuffer>;
-    readonly receipt: PdfReceipt;
-  }>;
+  readonly details: () => Effect.Effect<A1Details, LocalError>;
+  readonly signPdf: (input: A1SignDocument) => Effect.Effect<
+    {
+      readonly pdf: Uint8Array<ArrayBuffer>;
+      readonly receipt: PdfReceipt;
+    },
+    LocalError,
+    R
+  >;
 };
 
 export const signingOptions = (

@@ -72,7 +72,7 @@ it("registers revisions offline and matches the Poppler rasters", async () => {
         ).pipe(Effect.map((pages) => ({ document, pages }))),
       );
       const client = yield* LocalClient;
-      const warmup = yield* client.composePdf({ document: Document(Page([Text("Prévia")])) });
+      const warmup = yield* client.composeDocument({ document: Document(Page([Text("Prévia")])) });
       yield* client.releaseDocument(warmup.handle);
       yield* Effect.acquireRelease(
         Effect.promise(() => commands.blockLocalRuntimeNetwork(true)),
@@ -80,7 +80,7 @@ it("registers revisions offline and matches the Poppler rasters", async () => {
       );
 
       for (const { document, pages } of snapshots) {
-        const revision = yield* client.composePdf({ document });
+        const revision = yield* client.composeDocument({ document });
         expect((yield* client.inspectPdf(revision.handle)).pageCount).toBe(pages.length);
         for (const [pageIndex, { image, url }] of pages.entries()) {
           const canvas = new OffscreenCanvas(1, 1);

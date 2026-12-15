@@ -2,7 +2,8 @@ import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { describe } from "vitest";
 import type { ComposeNode } from "../../dist/compose.js";
-import { markdownNodesPromise, richTextNodesPromise } from "../../dist/promise.js";
+import { markdownNodes } from "../../dist/markdown.js";
+import { ComposeError } from "../../dist/compose.js";
 import { richText, richTextImageSources } from "../../dist/rich-text.js";
 import type { RichTextNode } from "../../dist/rich-text.js";
 import { squareLogo, wideLogo } from "./letterhead-fixtures.js";
@@ -79,41 +80,53 @@ describe("rich text images", () => {
       "https://cdn.test/c.png",
     ]);
     const calls: Array<ReadonlyArray<string>> = [];
-    const nodes = await richTextNodesPromise(content, {
-      images: { known: wideLogo.bytes },
-      resolveImages: async (sources) => {
-        calls.push(sources);
-        return Object.fromEntries(sources.map((source) => [source, squareLogo.bytes]));
-      },
-    });
+    const nodes = await Effect.runPromise(
+      richText(
+        content,
+        {
+          images: { known: wideLogo.bytes },
+        },
+        (sources) =>
+          Effect.sync(() => {
+            calls.push(sources);
+            return Object.fromEntries(sources.map((source) => [source, squareLogo.bytes]));
+          }),
+      ),
+    );
     expect(calls).toEqual([
       ["https://cdn.test/a.png", "https://cdn.test/b.png", "https://cdn.test/c.png"],
     ]);
     expect(JSON.stringify(nodes).match(/"kind":"image"/g)).toHaveLength(5);
-    const single = await richTextNodesPromise({ type: "paragraph", content: [text("Nó solto")] });
+    const single = await Effect.runPromise(
+      richText({ type: "paragraph", content: [text("Nó solto")] }),
+    );
     expect(textOf(single[0])).toBe("Nó solto");
     const untouched: Array<ReadonlyArray<string>> = [];
-    await richTextNodesPromise([paragraph(text("Sem imagens"))], {
-      resolveImages: async (sources) => {
-        untouched.push(sources);
-        return {};
-      },
-    });
+    await Effect.runPromise(
+      richText([paragraph(text("Sem imagens"))], {}, (sources) =>
+        Effect.sync(() => {
+          untouched.push(sources);
+          return {};
+        }),
+      ),
+    );
     expect(untouched).toEqual([]);
   });
 
   it("reports resolver rejections and malformed resolver results as compose errors", async () => {
     const content = [paragraph(image("x"))];
-    const rejected = await richTextNodesPromise(content, {
-      resolveImages: () => Promise.reject(new Error("cdn down")),
-    }).then(
+    const rejected = await Effect.runPromise(
+      richText(content, {}, () =>
+        Effect.fail(new ComposeError({ code: "assetLoadFailed", reason: "cdn down" })),
+      ),
+    ).then(
       () => undefined,
       (error: unknown) => error,
     );
     expect(rejected).toMatchObject({ code: "assetLoadFailed" });
-    const malformed = await richTextNodesPromise(content, {
-      resolveImages: async () => JSON.parse('{"x":[1,2]}'),
-    }).then(
+    const malformed = await Effect.runPromise(
+      richText(content, {}, () => Effect.succeed(JSON.parse('{"x":[1,2]}'))),
+    ).then(
       () => undefined,
       (error: unknown) => error,
     );
@@ -220,13 +233,19 @@ describe("markdown image batches", () => {
       "> quote ![d](https://cdn.test/d.png)",
     ].join("\n");
     const calls: Array<ReadonlyArray<string>> = [];
-    const nodes = await markdownNodesPromise(source, {
-      images: { "known.png": wideLogo.bytes },
-      resolveImages: async (sources) => {
-        calls.push(sources);
-        return Object.fromEntries(sources.map((src) => [src, squareLogo.bytes]));
-      },
-    });
+    const nodes = await Effect.runPromise(
+      markdownNodes(
+        source,
+        {
+          images: { "known.png": wideLogo.bytes },
+        },
+        (sources) =>
+          Effect.sync(() => {
+            calls.push(sources);
+            return Object.fromEntries(sources.map((src) => [src, squareLogo.bytes]));
+          }),
+      ),
+    );
     expect(calls).toEqual([
       [
         "https://cdn.test/a.png",
@@ -236,10 +255,15 @@ describe("markdown image batches", () => {
       ],
     ]);
     expect(JSON.stringify(nodes).match(/"kind":"image"/g)).toHaveLength(6);
-    const missing = await markdownNodesPromise("![x](https://cdn.test/x.png)", {
-      resolveImages: async () => ({}),
-      onMissingImage: "skip",
-    });
+    const missing = await Effect.runPromise(
+      markdownNodes(
+        "![x](https://cdn.test/x.png)",
+        {
+          onMissingImage: "skip",
+        },
+        () => Effect.succeed({}),
+      ),
+    );
     expect(JSON.stringify(missing)).not.toContain('"kind":"image"');
   });
 });

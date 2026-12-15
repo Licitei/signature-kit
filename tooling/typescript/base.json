@@ -77,9 +77,7 @@
         "../../packages/engine/src/wasm/signing-browser.ts"
       ],
       "@signature-kit/engine/wasm/file": ["../../packages/engine/src/wasm/file.ts"],
-      "@signature-kit/engine/wasm/promise": ["../../packages/engine/src/wasm/promise.ts"],
       "@signature-kit/engine/wasm/node": ["../../packages/engine/src/wasm/node.ts"],
-      "@signature-kit/engine/promise": ["../../packages/engine/src/promise.ts"],
       "@signature-kit/engine/errors": ["../../packages/engine/src/errors.ts"],
       "@signature-kit/engine/cades": ["../../packages/engine/src/cades.ts"],
       "@signature-kit/engine/icp-brasil": ["../../packages/engine/src/icp-brasil.ts"],
@@ -87,16 +85,12 @@
       "@signature-kit/engine/wasm/parsers": ["../../packages/engine/src/wasm/parsers.ts"],
       "@signature-kit/engine/wasm/codecs": ["../../packages/engine/src/wasm/codecs.ts"],
       "@signature-kit/engine/wasm/display-list": ["../../packages/engine/src/wasm/display-list.ts"],
-      "@signature-kit/browser/promise": ["../../packages/browser/src/promise.ts"],
       "@signature-kit/browser/client": ["../../packages/browser/src/client.ts"],
       "@signature-kit/browser/canvas": ["../../packages/browser/src/canvas.ts"],
       "@signature-kit/browser/viewer": ["../../packages/browser/src/viewer.ts"],
       "@signature-kit/browser/worker-server": ["../../packages/browser/src/worker-server.ts"],
       "@signature-kit/browser/worker": ["../../packages/browser/src/worker.ts"],
       "@signature-kit/browser/signing-worker": ["../../packages/browser/src/signing-worker.ts"],
-      "@signature-kit/browser/signing-worker-server": [
-        "../../packages/browser/src/signing-worker-server.ts"
-      ],
       "@signature-kit/browser/vision": ["../../packages/browser/src/vision.ts"]
     }
   },

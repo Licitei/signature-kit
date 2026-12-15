@@ -888,7 +888,7 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
             // [allow-provide: docs tool hands its loaded font library to the composer]
             Effect.provideService(FontLibrary, library),
           );
-          const revision = yield* client.composePdf({ document, options });
+          const revision = yield* client.composeDocument({ document, options });
           const sheets = yield* client.inspectPdf(revision.handle).pipe(
             Effect.flatMap(({ pageCount }) =>
               Effect.forEach(

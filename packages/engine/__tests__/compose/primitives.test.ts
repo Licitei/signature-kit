@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { renderView } from "../../dist/pdf-ui.js";
+import { afterAll, describe, expect, it } from "vitest";
 import {
+  composeDocument,
   cx,
   DataTable,
   Document,
@@ -14,8 +16,12 @@ import {
 import type { ComposeNode, SignatureBlockProps } from "../../dist/compose.js";
 import { SignatureBlock as SignatureBlockView } from "../../dist/pdf-blocks.js";
 import { Facts as FactsView } from "../../dist/pdf-models.js";
-import { renderViewPromise } from "../../dist/promise.js";
-import { composePdfNode, loadPdfCoreNode } from "../../dist/wasm/node.js";
+import { nodeEngineLayer } from "../../dist/wasm/node.js";
+import { PdfCore } from "../../dist/wasm/pdf-core.js";
+import { Effect, ManagedRuntime } from "effect";
+
+const runtime = ManagedRuntime.make(nodeEngineLayer);
+afterAll(() => runtime.dispose());
 
 const textOf = (node: ComposeNode | undefined): string =>
   node === undefined
@@ -39,19 +45,21 @@ const textOf = (node: ComposeNode | undefined): string =>
         : "";
 
 const pageText = async (nodes: ReadonlyArray<ComposeNode>, footer?: ComposeNode) => {
-  const pdf = await composePdfNode(
-    Document(
-      Page([...nodes], {
-        size: [420, 300],
-        margins: 20,
-        ...(footer === undefined ? {} : { footer }),
-      }),
+  const pdf = await runtime.runPromise(
+    composeDocument(
+      Document(
+        Page([...nodes], {
+          size: [420, 300],
+          margins: 20,
+          ...(footer === undefined ? {} : { footer }),
+        }),
+      ),
     ),
   );
-  const core = await loadPdfCoreNode();
-  return (await core.inspect(pdf, { text: true, runs: true, links: false })).text.map(
-    (page) => page.text,
-  );
+  const core = await runtime.runPromise(Effect.service(PdfCore));
+  return (
+    await runtime.runPromise(core.inspect(pdf, { text: true, runs: true, links: false }))
+  ).text.map((page) => page.text);
 };
 
 describe("mergeStyles", () => {
@@ -170,8 +178,8 @@ describe("document blocks", () => {
         { kind: "text", runs: ["CPF ***.456.789-**"] },
       ],
     });
-    const viewed = await renderViewPromise((h) =>
-      h.document(h.page.children(SignatureBlockView(h, props))),
+    const viewed = await runtime.runPromise(
+      renderView((h) => h.document(h.page.children(SignatureBlockView(h, props)))),
     );
     expect(viewed.pages[0]?.body).toMatchObject({ children: [native] });
     expect(SignatureBlock({ anchor: "x", name: "Ana" })).toMatchObject({
@@ -214,8 +222,8 @@ describe("document blocks", () => {
     expect(inline.kind === "view" ? inline.children.map(textOf) : []).toEqual([
       "Órgão  Secretaria|Validade  60 dias|a partir da entrega|Entrega  30 dias",
     ]);
-    const viewed = await renderViewPromise((h) =>
-      h.document(h.page.children(FactsView(h, facts, 3))),
+    const viewed = await runtime.runPromise(
+      renderView((h) => h.document(h.page.children(FactsView(h, facts, 3)))),
     );
     expect(viewed.pages[0]?.body).toMatchObject({ children: [Facts(facts, { columns: 3 })] });
     const [page = ""] = await pageText([stacked, inline]);

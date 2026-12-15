@@ -1,4 +1,16 @@
-import { Option, Schema } from "effect";
+import type { Scope } from "effect";
+import {
+  Cause,
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Random,
+  Schema,
+} from "effect";
 import { CertificateErrorCodeSchema } from "./certificates/config.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
 import { ComposeErrorCode } from "./composition/config.js";
@@ -406,3 +418,165 @@ export const createEventEmitter = (config: TelemetryConfig): EventEmitter => {
     },
   };
 };
+
+export type EventDetails = SignatureKitEventInput extends infer Event
+  ? Event extends SignatureKitEventInput
+    ? Omit<Event, "timestamp" | "operationId" | "durationMs">
+    : never
+  : never;
+
+const CauseCodes = Schema.Struct({
+  pdfCode: Schema.optional(PdfCoreErrorCodeSchema),
+  cmsCode: Schema.optional(CmsErrorCodeSchema),
+});
+
+const causeCodes = (cause: unknown) => {
+  if (!Schema.is(CauseCodes)(cause)) return {};
+  return {
+    ...(cause.pdfCode === undefined ? {} : { pdfCode: cause.pdfCode }),
+    ...(cause.cmsCode === undefined ? {} : { cmsCode: cause.cmsCode }),
+  };
+};
+
+const Diagnostics = Schema.Struct({
+  diagnostics: Schema.Array(Schema.Struct({ code: DiagnosticCode })),
+});
+
+const diagnosticCodes = (value: unknown) =>
+  Schema.is(Diagnostics)(value) ? [...new Set(value.diagnostics.map(({ code }) => code))] : [];
+
+export class SignatureKitEvents extends Context.Service<
+  SignatureKitEvents,
+  {
+    readonly emit: (input: SignatureKitEventInput) => Effect.Effect<boolean>;
+    readonly subscribe: (listener: EventListener) => Effect.Effect<void, never, Scope.Scope>;
+  }
+>()("@signature-kit/engine/SignatureKitEvents") {}
+
+export const eventsLayer = (config: TelemetryConfig) =>
+  Layer.sync(SignatureKitEvents, () => {
+    const listeners = new Set<EventListener>();
+    const emitter = createEventEmitter({
+      ...config,
+      onEvent: (event) => {
+        for (const listener of listeners)
+          Promise.resolve(event)
+            .then(listener)
+            .catch(() => undefined);
+        return config.onEvent(event);
+      },
+    });
+    return SignatureKitEvents.of({
+      emit: (input) => Effect.sync(() => emitter.emit(input)),
+      subscribe: (listener) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const subscription: EventListener = (event) => listener(event);
+            listeners.add(subscription);
+            return subscription;
+          }),
+          (subscription) =>
+            Effect.sync(() => {
+              listeners.delete(subscription);
+            }),
+        ).pipe(Effect.asVoid),
+    });
+  });
+
+export const observe = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  success: ((value: A) => EventDetails) | undefined,
+  failure: (cause: unknown) => EventDetails = (cause) => ({
+    type: "worker.error",
+    code: toEventErrorCode(cause),
+  }),
+  browserVersion?: string,
+): Effect.Effect<A, E, R> =>
+  Effect.flatMap(Effect.serviceOption(SignatureKitEvents), (events) =>
+    Option.isNone(events)
+      ? effect
+      : Effect.gen(function* () {
+          const [duration, exit] = yield* Effect.timed(Effect.exit(effect));
+          const details = Exit.isSuccess(exit)
+            ? success?.(exit.value)
+            : Cause.hasInterruptsOnly(exit.cause)
+              ? undefined
+              : failure(Cause.squash(exit.cause));
+          if (details !== undefined) {
+            const timestamp = yield* Clock.currentTimeMillis;
+            const nonce = yield* Random.nextIntBetween(0, 2 ** 31);
+            yield* events.value.emit({
+              ...details,
+              timestamp,
+              operationId: timestamp.toString(36) + "-" + nonce.toString(36),
+              durationMs: Duration.toMillis(duration),
+              ...(browserVersion === undefined ? {} : { browserVersion }),
+            });
+          }
+          return yield* exit;
+        }),
+  );
+
+export const observeParser = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  format: ParserFormat | undefined,
+  bytes?: Uint8Array,
+  browserVersion?: string,
+  describe?: (value: A) => {
+    readonly format: ParserFormat;
+    readonly sections: ReadonlyArray<{ readonly kind: string }>;
+  },
+) =>
+  observe(
+    effect,
+    (value) => {
+      const text = describe?.(value);
+      const pages = text?.sections.filter(({ kind }) => kind === "page").length;
+      return {
+        type: "parser.parsed",
+        format: text?.format ?? format ?? "txt",
+        byteBucket: toByteBucket(
+          bytes?.byteLength ?? (Schema.is(Schema.Uint8Array)(value) ? value.byteLength : 0),
+        ),
+        diagnosticCodes: diagnosticCodes(value).slice(0, 16),
+        ...(pages !== undefined && pages > 0 ? { pageBucket: toPageBucket(pages) } : {}),
+      };
+    },
+    (error) => ({ type: "parser.failed", format, code: toEventErrorCode(error) }),
+    browserVersion,
+  );
+
+export const signFailed =
+  (format: "cades" | "pades") =>
+  (cause: unknown): EventDetails => ({
+    type: "pdf.signFailed",
+    format,
+    code: toEventErrorCode(cause),
+    ...causeCodes(cause),
+  });
+
+export const a1Failed = (cause: unknown): EventDetails => ({
+  type: "a1.failed",
+  code: toEventErrorCode(cause),
+});
+
+const composeFailed = (cause: unknown): typeof ComposeErrorCode.Type | "unexpected" => {
+  const code = toEventErrorCode(cause);
+  return Schema.is(ComposeErrorCode)(code) ? code : "unexpected";
+};
+
+export const observeCompose = <E, R>(
+  effect: Effect.Effect<Uint8Array, E, R>,
+  format: typeof ComposeFormat.Type,
+  conformance?: typeof Conformance.Type,
+) =>
+  observe(
+    effect,
+    (bytes) => ({
+      type: "pdf.composed",
+      format,
+      conformance,
+      byteBucket: toByteBucket(bytes.byteLength),
+    }),
+    (cause) => ({ type: "pdf.composeFailed", format, composeCode: composeFailed(cause) }),
+  );

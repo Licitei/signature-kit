@@ -42,17 +42,9 @@
       "types": "./dist/signing-worker.d.ts",
       "import": "./dist/signing-worker.js"
     },
-    "./signing-worker-server": {
-      "types": "./dist/signing-worker-server.d.ts",
-      "import": "./dist/signing-worker-server.js"
-    },
     "./vision": {
       "types": "./dist/vision.d.ts",
       "import": "./dist/vision.js"
-    },
-    "./promise": {
-      "types": "./dist/promise.d.ts",
-      "import": "./dist/promise.js"
     }
   },
   "publishConfig": {

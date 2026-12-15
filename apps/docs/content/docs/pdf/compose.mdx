@@ -39,7 +39,7 @@ const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
 
 ## Componha no navegador [#browser]
 
-No navegador, o worker faz a mesma operação com `LocalClient.composePdf({ document })`. O resultado é uma revisão imutável que você pode inspecionar, renderizar, exportar e assinar:
+No navegador, o worker faz a mesma operação com `LocalClient.composeDocument({ document })`. O resultado é uma revisão imutável que você pode inspecionar, renderizar, exportar e assinar:
 
 ```ts
 import { LocalClient } from "@signature-kit/browser/client";
@@ -49,7 +49,7 @@ import { Effect } from "effect";
 const contract = Effect.gen(function* () {
   const client = yield* LocalClient;
   const document = Document(Page([Heading("Contrato"), SignatureField("contratante", { height: 52 })]));
-  const revision = yield* client.composePdf({ document });
+  const revision = yield* client.composeDocument({ document });
   const { pageCount } = yield* client.inspectPdf(revision.handle);
   return { revision, pageCount };
 });

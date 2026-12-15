@@ -213,7 +213,7 @@ class RenderBadge extends Command.Service<RenderBadge>()("docs/badge/Render", {
             return Message.Failed({ message: "Escolha cores no formato #RRGGBB." });
           const logoFile = yield* files.get(logoSlot);
           const logo = Option.isSome(logoFile) ? yield* fileBytes(logoFile.value) : undefined;
-          const revision = yield* client.composePdf({
+          const revision = yield* client.composeDocument({
             document: sampleDocument(form, variant, logo),
             options: { theme: { accent: form.accent, ink: form.ink } },
           });

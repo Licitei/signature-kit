@@ -1,0 +1,150 @@
+import { Effect, Schema, Semaphore } from "effect";
+import { observe, signFailed, toByteBucket } from "./events.js";
+import { LocalError, signingOptions } from "./rpc-signing.js";
+import type {
+  A1Details,
+  A1SessionInfo,
+  A1OpenInput,
+  A1SessionBinding,
+  A1Signer,
+  A1SignDocument,
+  Handle,
+  RevisionRef,
+  PdfPreparation,
+  PreparationId,
+  PdfReceipt,
+  WorkerPrepareOptions,
+} from "./rpc-signing.js";
+import type { PdfOptimizeToTargetResult, PdfSplitResult } from "./rpc.js";
+import { PdfCoreOptimizeOptionsSchema } from "./wasm/tool-schemas.js";
+
+type Documents = {
+  readonly open: (bytes: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
+  readonly release: (handle: Handle) => Effect.Effect<void, LocalError>;
+  readonly export: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+};
+
+export const PdfFitOptionsSchema = Schema.Struct({
+  maxBytes: Schema.Int.check(Schema.isGreaterThan(0)),
+  split: Schema.optional(Schema.Boolean),
+  options: Schema.optional(PdfCoreOptimizeOptionsSchema),
+});
+export type PdfFitOptions = typeof PdfFitOptionsSchema.Type;
+
+export const makeFitPdf = (
+  documents: Pick<Documents, "release">,
+  optimize: (
+    revision: RevisionRef,
+    maxBytes: number,
+    options: PdfFitOptions["options"],
+  ) => Effect.Effect<PdfOptimizeToTargetResult, LocalError>,
+  split: (
+    revision: RevisionRef,
+    plan: { kind: "maxBytes"; maxBytes: number },
+  ) => Effect.Effect<PdfSplitResult, LocalError>,
+) =>
+  Effect.fn(function* (original: RevisionRef, settings: PdfFitOptions) {
+    const { maxBytes, options } = settings;
+    const release = ({ handle }: RevisionRef) => documents.release(handle).pipe(Effect.orDie);
+
+    const { revision } = yield* Effect.acquireRelease(
+      optimize(original, maxBytes, options),
+      ({ revision }) => release(revision),
+    );
+    const overBudget = revision.byteLength > maxBytes;
+    if (!overBudget || settings.split !== true)
+      return { parts: [{ revision, overBudget }], achieved: !overBudget };
+    const result = yield* Effect.acquireRelease(
+      split(revision, { kind: "maxBytes", maxBytes }),
+      ({ revisions }) => Effect.forEach(revisions, release, { discard: true }),
+    );
+    const flags = new Set(result.overBudget);
+    const parts = result.revisions.map((revision, index) => ({
+      revision,
+      overBudget: flags.has(index),
+    }));
+    return { parts, achieved: flags.size === 0 };
+  });
+
+export const makeWithA1 =
+  <Services>(
+    generation: Semaphore.Semaphore,
+    documents: Documents,
+    sessions: {
+      readonly open: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
+      readonly close: (generation: number) => Effect.Effect<void, LocalError>;
+      readonly details: (binding: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
+    },
+    signatures: {
+      readonly prepare: (
+        revision: RevisionRef,
+        options: WorkerPrepareOptions,
+      ) => Effect.Effect<PdfPreparation, LocalError, Services>;
+      readonly confirm: (id: PreparationId) => Effect.Effect<PdfReceipt, LocalError>;
+      readonly release: (id: PreparationId) => Effect.Effect<void, LocalError>;
+    },
+    browserVersion?: string,
+  ) =>
+  <A, E, R>(input: A1OpenInput, use: (signer: A1Signer<Services>) => Effect.Effect<A, E, R>) =>
+    generation.withPermit(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* Effect.acquireRelease(sessions.open(input), ({ generation }) =>
+            sessions.close(generation).pipe(Effect.orDie),
+          );
+          const lock = yield* Semaphore.make(1);
+          const release = ({ handle }: RevisionRef) => documents.release(handle).pipe(Effect.orDie);
+          const signPdf = Effect.fn(
+            function* (request: A1SignDocument) {
+              const options = signingOptions(request, session);
+              if (options === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+              const revision = yield* Effect.acquireRelease(documents.open(request.pdf), release);
+              const prepared = yield* Effect.acquireRelease(
+                signatures.prepare(revision, options),
+                ({ preparationId, previewRevision }) =>
+                  signatures
+                    .release(preparationId)
+                    .pipe(Effect.orDie, Effect.ensuring(release(previewRevision))),
+              );
+              const receipt = yield* Effect.acquireRelease(
+                signatures.confirm(prepared.preparationId),
+                ({ signedRevision }) => release(signedRevision),
+              );
+              const pdf = yield* documents.export(receipt.signedRevision.handle);
+              return { pdf, receipt };
+            },
+            Effect.scoped,
+            (effect, request) =>
+              lock.withPermit(
+                observe(
+                  effect,
+                  ({ pdf }) => {
+                    const appearance = request.appearance;
+                    const stamp =
+                      appearance?.kind === "stampConfig" ? appearance.config : request.stamp;
+                    return {
+                      type: "pdf.signed",
+                      format: "pades",
+                      policy: request.policy ?? "cades",
+                      byteBucket: toByteBucket(pdf.byteLength),
+                      appearanceKind:
+                        appearance?.kind === "stampConfig"
+                          ? "stamp"
+                          : (appearance?.kind ?? (stamp === undefined ? "none" : "stamp")),
+                      stampPreset: typeof stamp === "string" ? stamp : undefined,
+                    };
+                  },
+                  signFailed("pades"),
+                  browserVersion,
+                ),
+              ),
+          );
+          yield* Effect.addFinalizer(() => lock.withPermit(Effect.void));
+          return yield* use({
+            profile: session.profile,
+            details: () => sessions.details(session),
+            signPdf,
+          });
+        }),
+      ),
+    );

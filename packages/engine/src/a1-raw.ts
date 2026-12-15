@@ -1,3 +1,4 @@
+import { observe, a1Failed } from "./events.js";
 import { Effect } from "effect";
 import type { Redacted } from "effect";
 import { Digest, KeyFormat, Signature, WebCrypto } from "effect/crypto";
@@ -148,28 +149,36 @@ export const openA1RawSigner = ({
 
 export { a1Details } from "./a1-certificate.js";
 
-export const readA1Certificate = Effect.fn("a1.readCertificate")(function* ({
-  pfx,
-  password,
-  validateValidity,
-}: {
-  readonly pfx: Uint8Array;
-  readonly validateValidity?: boolean | undefined;
-  readonly password: Redacted.Redacted<string>;
-}) {
-  const codecs = yield* Codecs;
-  const digest = yield* Digest.Digest;
-  const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
-    new Uint8Array(pfx),
+export const readA1Certificate = Effect.fn("a1.readCertificate")(
+  function* ({
+    pfx,
     password,
-    codecs,
-  );
-  privateKey.fill(0);
-  const profile = yield* a1Profile(certificate, digest, codecs);
-  if (validateValidity === true) yield* validateA1Validity(profile);
-  return {
-    profile,
-    certificateDer: certificate,
-    chainDer: chain,
-  };
-});
+    validateValidity,
+  }: {
+    readonly pfx: Uint8Array;
+    readonly validateValidity?: boolean | undefined;
+    readonly password: Redacted.Redacted<string>;
+  }) {
+    const codecs = yield* Codecs;
+    const digest = yield* Digest.Digest;
+    const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
+      new Uint8Array(pfx),
+      password,
+      codecs,
+    );
+    privateKey.fill(0);
+    const profile = yield* a1Profile(certificate, digest, codecs);
+    if (validateValidity === true) yield* validateA1Validity(profile);
+    return {
+      profile,
+      certificateDer: certificate,
+      chainDer: chain,
+    };
+  },
+  (effect, _input) =>
+    observe(
+      effect,
+      ({ profile }) => ({ type: "a1.opened", holderKind: profile.holderKind }),
+      a1Failed,
+    ),
+);

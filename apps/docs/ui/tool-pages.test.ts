@@ -131,7 +131,8 @@ describe("tool pages", () => {
     expect(html).toContain("2,42");
     expect(html).toContain("LiteParse 2.20.0");
     expect(html).toContain("data-pdf-core-hero");
-    expect(html).toContain("@signature-kit/engine/wasm/promise");
+    expect(html).toContain("@signature-kit/browser/client");
+    expect(html).toContain("ManagedRuntime");
     expect(structuredData(html)).toMatchObject({
       "@type": "SoftwareSourceCode",
       url: "https://signaturekit.dev/pdf-core",

@@ -52,10 +52,12 @@ it("signs documents and batches with vector badges offline on the signing-only w
     expect(yield* Effect.flip(client.comparePdf(source, source))).toMatchObject({
       code: "operationUnavailable",
     });
-    expect(yield* Effect.flip(client.composePdf({ document: contractDocument() }))).toMatchObject({
+    expect(
+      yield* Effect.flip(client.composeDocument({ document: contractDocument() })),
+    ).toMatchObject({
       code: "operationUnavailable",
     });
-    expect(yield* Effect.flip(client.extractZip(new Uint8Array(0)))).toMatchObject({
+    expect(yield* Effect.flip(client.zipExtract(new Uint8Array(0)))).toMatchObject({
       code: "operationUnavailable",
     });
     expect(yield* Effect.flip(client.verifyPdf(source))).toMatchObject({

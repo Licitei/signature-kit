@@ -1,5 +1,7 @@
-import { expect, it } from "vitest";
+import { renderView } from "../../dist/pdf-ui.js";
+import { afterAll, expect, it } from "vitest";
 import {
+  composeDocument,
   createStyles,
   cx,
   DataTable,
@@ -17,15 +19,19 @@ import {
   meetsWcagAA,
 } from "../../dist/letterheads.js";
 import { Letterhead } from "../../dist/pdf-letterheads.js";
-import { renderViewPromise } from "../../dist/promise.js";
 import {
   STAMP_CATALOG,
   stampPresets,
   contrastRatio as stampContrast,
   meetsWcagAA as stampAA,
 } from "../../dist/stamp.js";
-import { composePdfNode, loadPdfCoreNode } from "../../dist/wasm/node.js";
+import { nodeEngineLayer } from "../../dist/wasm/node.js";
+import { PdfCore } from "../../dist/wasm/pdf-core.js";
+import { Effect, ManagedRuntime } from "effect";
 import { squareLogo } from "./letterhead-fixtures.js";
+
+const runtime = ManagedRuntime.make(nodeEngineLayer);
+afterAll(() => runtime.dispose());
 
 it("merges conditional styles in order without mutating the named styles", () => {
   const styles = createStyles({
@@ -58,35 +64,38 @@ it("renders inherited page, stack and row typography exactly like explicit text 
     },
   });
   const render = (explicit: boolean) =>
-    composePdfNode(
-      Document(
-        Page(
-          [
-            Stack(
-              [
-                Text("Bold text", explicit ? cx(styles.page, styles.stack) : {}),
-                Row(
-                  [
-                    Text(
-                      "First line\nSecond line",
-                      explicit ? cx(styles.page, styles.stack, styles.row) : {},
-                    ),
-                  ],
-                  styles.row,
-                ),
-                Row([Text("Override", styles.override)], styles.row),
-              ],
-              styles.stack,
-            ),
-          ],
-          { style: styles.page, header: Text("Header", explicit ? styles.page : {}) },
+    runtime.runPromise(
+      composeDocument(
+        Document(
+          Page(
+            [
+              Stack(
+                [
+                  Text("Bold text", explicit ? cx(styles.page, styles.stack) : {}),
+                  Row(
+                    [
+                      Text(
+                        "First line\nSecond line",
+                        explicit ? cx(styles.page, styles.stack, styles.row) : {},
+                      ),
+                    ],
+                    styles.row,
+                  ),
+                  Row([Text("Override", styles.override)], styles.row),
+                ],
+                styles.stack,
+              ),
+            ],
+            { style: styles.page, header: Text("Header", explicit ? styles.page : {}) },
+          ),
         ),
       ),
     );
   const inherited = await render(false);
   const explicit = await render(true);
-  const core = await loadPdfCoreNode();
-  const inspect = (pdf: Uint8Array) => core.inspect(pdf, { text: true, runs: true, links: false });
+  const core = await runtime.runPromise(Effect.service(PdfCore));
+  const inspect = (pdf: Uint8Array) =>
+    runtime.runPromise(core.inspect(pdf, { text: true, runs: true, links: false }));
   expect(await inspect(inherited)).toEqual(await inspect(explicit));
   expect(Buffer.compare(inherited, explicit)).toBe(0);
 });
@@ -148,29 +157,31 @@ it("shares column geometry across header, values and rendered nodes, with row ov
 });
 
 it.each([true, false])("paginates a data table with repeatHeader=%s", async (repeatHeader) => {
-  const core = await loadPdfCoreNode();
-  const pdf = await composePdfNode(
-    Document(
-      Page(
-        [
-          DataTable({
-            columns: [
-              { key: "name", label: "Product" },
-              { label: "Count", width: 70, align: "right", render: (_, index) => index },
-            ],
-            rows: Array.from({ length: 40 }, (_, index) => ({ name: "Line" + index })),
-            zebra: true,
-            rowStyle: { padding: 2 },
-            ...(repeatHeader ? {} : { repeatHeader }),
-          }),
-        ],
-        { size: [250, 220], margins: 15 },
+  const core = await runtime.runPromise(Effect.service(PdfCore));
+  const pdf = await runtime.runPromise(
+    composeDocument(
+      Document(
+        Page(
+          [
+            DataTable({
+              columns: [
+                { key: "name", label: "Product" },
+                { label: "Count", width: 70, align: "right", render: (_, index) => index },
+              ],
+              rows: Array.from({ length: 40 }, (_, index) => ({ name: "Line" + index })),
+              zebra: true,
+              rowStyle: { padding: 2 },
+              ...(repeatHeader ? {} : { repeatHeader }),
+            }),
+          ],
+          { size: [250, 220], margins: 15 },
+        ),
       ),
     ),
   );
-  const pages = (await core.inspect(pdf, { text: true, runs: true, links: false })).text.map(
-    (page) => page.text,
-  );
+  const pages = (
+    await runtime.runPromise(core.inspect(pdf, { text: true, runs: true, links: false }))
+  ).text.map((page) => page.text);
   expect(pages.length).toBeGreaterThan(1);
   expect(pages.filter((text) => text.includes("Product"))).toHaveLength(
     repeatHeader ? pages.length : 1,
@@ -179,15 +190,17 @@ it.each([true, false])("paginates a data table with repeatHeader=%s", async (rep
 });
 
 it("uses custom artwork as an A4 background with safe margins, footer and rubric strip", async () => {
-  const document = await renderViewPromise((h) =>
-    h.document(
-      Letterhead(h, {
-        design: "customImage",
-        image: squareLogo.bytes,
-        brand: { name: "Papel" },
-        safeMargins: [80, 45, 66, 47],
-        signatories: [{ id: "one", name: "Ana" }],
-      }).children(h.text("Start"), h.pageBreak, h.text("End")),
+  const document = await runtime.runPromise(
+    renderView((h) =>
+      h.document(
+        Letterhead(h, {
+          design: "customImage",
+          image: squareLogo.bytes,
+          brand: { name: "Papel" },
+          safeMargins: [80, 45, 66, 47],
+          signatories: [{ id: "one", name: "Ana" }],
+        }).children(h.text("Start"), h.pageBreak, h.text("End")),
+      ),
     ),
   );
   expect(document.pages[0]).toMatchObject({
@@ -195,12 +208,12 @@ it("uses custom artwork as an A4 background with safe margins, footer and rubric
     margins: [80, 45, 66, 47],
     background: { children: [{ kind: "image", fit: "cover", bytes: squareLogo.bytes }] },
   });
-  const pdf = await composePdfNode(document);
-  const core = await loadPdfCoreNode();
-  const pages = await core.text(pdf);
+  const pdf = await runtime.runPromise(composeDocument(document));
+  const core = await runtime.runPromise(Effect.service(PdfCore));
+  const pages = await runtime.runPromise(core.text(pdf));
   expect(pages).toHaveLength(2);
   for (const page of pages) expect(page).toContain("Papel");
-  const report = await core.signatureFields(pdf);
+  const report = await runtime.runPromise(core.signatureFields(pdf));
   expect(report.rubrics).toMatchObject([
     { name: "rubric-one", widgets: [{ page: 0 }, { page: 1 }] },
   ]);

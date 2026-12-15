@@ -1,12 +1,13 @@
+import { open } from "node:fs/promises";
 import { readFileSync, readdirSync } from "node:fs";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
-import { Deferred, Effect, Layer, Ref } from "effect";
+import { Exit, Scope, ManagedRuntime, Deferred, Effect, Layer, Ref } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import { pdfCoreFileLayer, pdfCoreFileSource } from "../../dist/wasm/file.js";
-import { loadPdfCoreNode } from "../../dist/wasm/node.js";
+import { nodePdfCoreLayer, pdfCoreNodeSource } from "../../dist/wasm/node.js";
 import { PdfCore, pdfCoreBlobSource, pdfCoreBytesSource } from "../../dist/wasm/pdf-core.js";
 
 const testLayer = pdfCoreFileLayer.pipe(Layer.provideMerge(NodeServices.layer));
@@ -551,23 +552,30 @@ layer(testLayer)("PdfCore byte-range documents", (it) => {
     ),
   );
 
-  it("opens, caches, and disposes a Promise document", async () => {
-    const core = await loadPdfCoreNode();
-    const pdf = readFileSync(new URL("links.pdf", fixtures));
-    await using doc = await core.openLazy({
-      size: pdf.length,
-      read: (offset, length) => Promise.resolve(pdf.subarray(offset, offset + length)),
-    });
+  it("opens, caches, and disposes a scoped Node document", async () => {
+    await using runtime = ManagedRuntime.make(nodePdfCoreLayer);
+    const core = await runtime.runPromise(Effect.service(PdfCore));
+    const path = new URL("links.pdf", fixtures);
+    const pdf = readFileSync(path);
+    await using file = await open(path);
+    const scope = await runtime.runPromise(Scope.fork(runtime.scope));
+    const doc = await runtime.runPromise(
+      core.openLazy(pdfCoreNodeSource(file, pdf.length)).pipe(Scope.provide(scope)),
+    );
     const options = { pageIndexes: [0], format: "markdown" } satisfies Parameters<
       typeof doc.text
     >[0];
-    expect(await doc.text(options)).toEqual(await core.text(pdf, options));
-    const stats = await doc.stats();
-    expect(await doc.text(options)).toEqual(await core.text(pdf, options));
-    expect(await doc.stats()).toEqual(stats);
-    await doc[Symbol.asyncDispose]();
-    await doc.close();
-    await expect(doc.text(options)).rejects.toMatchObject({
+    expect(await runtime.runPromise(doc.text(options))).toEqual(
+      await runtime.runPromise(core.text(pdf, options)),
+    );
+    const stats = await runtime.runPromise(doc.stats);
+    expect(await runtime.runPromise(doc.text(options))).toEqual(
+      await runtime.runPromise(core.text(pdf, options)),
+    );
+    expect(await runtime.runPromise(doc.stats)).toEqual(stats);
+    await runtime.runPromise(Scope.close(scope, Exit.void));
+    await runtime.runPromise(Scope.close(scope, Exit.void));
+    await expect(runtime.runPromise(doc.text(options))).rejects.toMatchObject({
       code: PdfCoreErrorCodeValue.documentClosed,
     });
   });

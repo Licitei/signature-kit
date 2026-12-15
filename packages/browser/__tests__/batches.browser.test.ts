@@ -20,7 +20,7 @@ const percentile = (numbers: ReadonlyArray<number>, p: number) => {
 it("signs batches of 10 and 50 composed contracts while Chromium blocks network access", async () => {
   const measure = Effect.gen(function* () {
     const client = yield* LocalClient;
-    const warm = yield* client.composePdf({ document: contractDocument() });
+    const warm = yield* client.composeDocument({ document: contractDocument() });
     yield* client.releaseDocument(warm.handle);
     const session = yield* beginSession;
     yield* Effect.acquireRelease(
@@ -120,7 +120,7 @@ it("signs batches of 10 and 50 composed contracts while Chromium blocks network 
 it("signs batches on the runtime worker and drains in-flight items on cancel", async () => {
   const program = Effect.gen(function* () {
     const client = yield* LocalClient;
-    const warm = yield* client.composePdf({ document: contractDocument() });
+    const warm = yield* client.composeDocument({ document: contractDocument() });
     yield* client.releaseDocument(warm.handle);
     const session = yield* beginSession;
     yield* client.prewarm();
@@ -190,7 +190,7 @@ it("signs batches on the runtime worker and drains in-flight items on cancel", a
 it("signs a batch of 50 offline on the runtime worker after an explicit prewarm", async () => {
   const program = Effect.gen(function* () {
     const client = yield* LocalClient;
-    const warm = yield* client.composePdf({ document: contractDocument() });
+    const warm = yield* client.composeDocument({ document: contractDocument() });
     yield* client.releaseDocument(warm.handle);
     const session = yield* beginSession;
     yield* client.prewarm();

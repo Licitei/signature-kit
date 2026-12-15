@@ -136,7 +136,7 @@ class ComposeTemplatePdf extends Command.Service<ComposeTemplatePdf>()("docs/Com
       const client = yield* LocalClient;
       return ({ template }) =>
         Effect.gen(function* () {
-          const { handle } = yield* client.composePdf({ document: examples[template]() });
+          const { handle } = yield* client.composeDocument({ document: examples[template]() });
           const { pageCount } = yield* client
             .inspectPdf(handle)
             .pipe(Effect.onError(() => client.releaseDocument(handle).pipe(Effect.ignore)));

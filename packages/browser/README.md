@@ -2,37 +2,36 @@
 
 Local document revisions and A1 signing sessions for SignatureKit 2.0. The browser client takes a factory for a dedicated module worker. The same engine runs on Node 24+ and in the worker.
 
-## Promise client
+## Managed runtime
 
 ```ts
 import LocalWorker from "@signature-kit/browser/worker?worker";
-import { mountPage, openClient } from "@signature-kit/browser/promise";
+import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import { eventsLayer } from "@signature-kit/engine/events";
+import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
 
-async function sign(container: HTMLElement, pfx: File, password: string) {
-  await using client = await openClient({
-    createWorker: () => new LocalWorker(),
-    onEvent: (event) => console.info(event.type),
-  });
-  await using certificate = await client.openA1(pfx, password, { validateValidity: true });
-  const { subjectName } = await certificate.details();
-  await using pdf = await client.composeDocument({
-    markdown: "Licitação",
-    signatories: [{ id: "owner", name: subjectName }],
-  });
-  await using page = await mountPage(container, pdf, { pageIndex: 0 });
-  page.search("licitacao", { activeIndex: 0 });
-  await using signed = await pdf.sign({
-    session: certificate,
-    signatoryId: "owner",
-    stamp: "classic",
-  });
-  return await signed.export();
+async function sign(pdf: Uint8Array, pfx: File, password: string) {
+  const layer = localClientLayer(() => new LocalWorker()).pipe(
+    Layer.provideMerge(eventsLayer({ onEvent: (event) => console.info(event.type) })),
+  );
+  await using runtime = ManagedRuntime.make(layer);
+  const input = {
+    pfx: Redacted.make(new Uint8Array(await pfx.arrayBuffer())),
+    password: Redacted.make(password),
+    validateValidity: true,
+  };
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  return await runtime.runPromise(
+    client.withA1(input, (signer) =>
+      signer.signPdf({ pdf, signatoryId: "owner", stamp: "classic" }),
+    ),
+  );
 }
 ```
 
-Keep each resource open for its full period of use. All four handles and the mounted page also expose an idempotent `close()`. Pass an `AbortSignal` to `openClient` or `mountPage` to tie their lifetimes to your UI. The signing-only worker supports the signing RPCs and returns an empty tools list. Use the default worker for configurable stamps, composition, the viewer, validation, and file parsers. It loads `parsers.wasm` on the first parser call. Bundle or cache the needed fonts and optional modules before going offline.
+The callback can sign multiple documents with one session. It returns PDF bytes and a receipt. Temporary revisions and the session are released automatically.
 
-`onEvent` receives schema-validated events for operations through the Promise client. It works with the default worker. Use `client.onEvent(listener)` for an unsubscribe function. The `telemetry` option accepts sampling rates, a per-minute limit, a deduplication window and an application version. Use a release version with no personal identifiers. Event payloads use size buckets and code catalogs. Keep certificate details, search text and error details out of application logs.
+The optional events layer validates events, samples them and limits their rate. Inside a scope, use `yield* SignatureKitEvents.use((events) => events.subscribe(listener))` for additional listeners. Keep certificate details and document contents out of logs. Use the default worker for configurable stamps, composition, the viewer, validation and file parsers. It loads `parsers.wasm` on the first parser call.
 
 ## Effect client
 
@@ -64,14 +63,20 @@ Pass PFX bytes and passwords to `openA1` as `Redacted` values. A successful open
 
 ## Offline PDF viewer
 
-Use `createViewerController` with the Promise client for a single visible page and document-wide search. Page indexes start at zero. Search ignores accents and case by default. The controller remounts the page when the zoom or rotation changes and keeps the active match highlighted.
+Use `createViewerController` with a managed runtime and a revision for a single visible page and document-wide search. Page indexes start at zero. Search ignores accents and case by default. The controller remounts the page when the zoom or rotation changes and keeps the active match highlighted.
 
 ```ts
-import type { BrowserClient, PdfDocument } from "@signature-kit/browser/promise";
+import type { ManagedRuntime } from "effect";
+import type { LocalClient } from "@signature-kit/browser/client";
+import type { RevisionRef, LocalError } from "@signature-kit/engine/rpc";
 import { createViewerController } from "@signature-kit/browser/viewer";
 
-async function review(container: HTMLElement, document: PdfDocument, client: BrowserClient) {
-  await using viewer = createViewerController({ container, document, client });
+async function review(
+  container: HTMLElement,
+  revision: RevisionRef,
+  runtime: ManagedRuntime.ManagedRuntime<LocalClient, LocalError>,
+) {
+  await using viewer = createViewerController({ container, revision, runtime });
   await viewer.mount();
   const matches = await viewer.search("licitacao");
   if (matches.length > 1) await viewer.nextMatch();
@@ -80,9 +85,9 @@ async function review(container: HTMLElement, document: PdfDocument, client: Bro
 }
 ```
 
-Use `getState()` for the initial snapshot and `subscribe(listener)` for changes. The returned function removes the listener. `unmount()` removes the page and allows another `mount()`. Closing the controller releases its DOM and subscriptions. The caller retains ownership of the document and client. Only report export requires the client.
+Use `getState()` for the initial snapshot and `subscribe(listener)` for changes. The returned function removes the listener. `unmount()` removes the page and allows another `mount()`. Closing the controller releases its DOM and subscriptions. The caller owns the revision and runtime. To open and release a revision with the viewer, use `await using viewer = await openViewer({ container, runtime, source: bytes })`.
 
-The default worker accepts `rubricConfig` on `pdf.prepare` and `pdf.sign`. For example, `{ session, signatoryId: "owner", stamp: "classic", rubricConfig: "compact" }` uses the existing `signature-owner` and `rubric-owner` fields. The worker creates vector marks for each distinct widget size. A configured rubric requires a matching field.
+The default worker accepts `rubricConfig` on `signer.signPdf`. For example, `{ pdf, signatoryId: "owner", stamp: "classic", rubricConfig: "compact" }` uses the existing `signature-owner` and `rubric-owner` fields. The worker creates vector marks for each distinct widget size. A configured rubric requires a matching field.
 
 Host the Vite-built worker and its emitted WASM assets with your application. The
 `Hello` protocol handshake returns immediately while the worker fetches and
@@ -218,12 +223,12 @@ Chromium worker measurements and WASM copy breakdown.
 
 `@signature-kit/browser/signing-worker` is a separate worker entry for pages that only
 sign. It compiles `signature-kit-signing.wasm` in the background. The module
-composes vector signature badges and subsets their fonts. The same `LocalRpcs`
+composes vector signature badges and subsets their fonts. The `SigningRpcs`
 protocol covers documents, inspection, A1 sessions, signature fields, preparation,
 confirmation and batches.
 The `Hello` handshake exposes optional RPC names in `client.capabilities`, for
 example `client.capabilities.includes("PdfReadPage")`. The signing-only worker
-advertises an empty list and returns `operationUnavailable` for tools. The full
+advertises an empty list. The client rejects unsupported tools with `operationUnavailable` before sending a request. The full
 worker also exposes `mergePdfs`, `redactPdf`, `sanitizePdf`, `decryptPdf` and
 `optimizePdfToTarget`. Each writes a new revision. Pass a Redacted password to
 `decryptPdf` and release output handles after use.
@@ -234,9 +239,6 @@ import { localClientLayer } from "@signature-kit/browser/client";
 
 const runtime = localClientLayer(() => new SigningWorker());
 ```
-
-Custom entries import `signingWorker` from `@signature-kit/browser/signing-worker-server`
-and take the same options as `localWorker`.
 
 ## Local batches
 

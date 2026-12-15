@@ -1,3 +1,5 @@
+import { withFonts } from "./fonts.js";
+import { observeCompose } from "./events.js";
 import { Effect, Schema, SchemaIssue } from "effect";
 import { PathShape } from "./composition/patterns.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
@@ -751,19 +753,26 @@ export const composeWithRuntime = Effect.fn(function* (
   return yield* renderComposition(runtime, tree, settings, runtime.fonts);
 });
 
-export const composeDecoded = Effect.fn("composeDecoded")(function* (
-  document: ComposeDocument,
-  options: ComposeOptions = emptyOptions,
-) {
-  const runtime = yield* ComposeRuntime;
-  const settings = yield* decodeOptions(options);
-  return yield* renderComposition(runtime, document, settings, runtime.fonts);
-});
+export const composeDecoded = Effect.fn("composeDecoded")(
+  function* (document: ComposeDocument, options: ComposeOptions = emptyOptions) {
+    const runtime = yield* ComposeRuntime;
+    const settings = yield* decodeOptions(options);
+    return yield* renderComposition(runtime, document, settings, runtime.fonts);
+  },
+  (effect, _document, options?) => observeCompose(effect, "view", options?.conformance),
+);
 
-export const compose = Effect.fn(function* (
+export const compose = Effect.fn(
+  function* (document: ComposeDocument, options: ComposeOptions = emptyOptions) {
+    const runtime = yield* ComposeRuntime;
+    return yield* composeWithRuntime(runtime, document, options);
+  },
+  (effect, _document, options?) => observeCompose(effect, "document", options?.conformance),
+);
+
+export const composeDocument = Effect.fn(function* (
   document: ComposeDocument,
-  options: ComposeOptions = emptyOptions,
+  options: ComposeOptions = {},
 ) {
-  const runtime = yield* ComposeRuntime;
-  return yield* composeWithRuntime(runtime, document, options);
+  return yield* compose(document, yield* withFonts(document, options));
 });

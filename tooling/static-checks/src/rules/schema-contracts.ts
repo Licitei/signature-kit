@@ -25,10 +25,7 @@ const hasManualSchemaContract = (context: CheckContext): boolean => {
     }
 
     const name = statement.name.text;
-    if (
-      (context.path === "packages/engine/src/wasm/pdf-core.ts" && name === "PdfCoreLazyDocument") ||
-      (context.path === "packages/engine/src/wasm/promise.ts" && name === "PdfCorePromiseDocument")
-    ) {
+    if (context.path === "packages/engine/src/wasm/pdf-core.ts" && name === "PdfCoreLazyDocument") {
       return false;
     }
     if (

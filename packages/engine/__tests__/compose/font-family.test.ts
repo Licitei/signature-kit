@@ -1,13 +1,16 @@
 import { expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { ManagedRuntime, Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { readFile } from "node:fs/promises";
-import { describe } from "vitest";
-import { Document, Page, Text } from "../../dist/compose.js";
+import { afterAll, describe } from "vitest";
+import { composeDocument, Document, Page, Text } from "../../dist/compose.js";
 import { createFontFamily } from "../../dist/fonts.js";
-import { createFontFamily as createFontFamilyPromise } from "../../dist/promise.js";
-import { composePdfNode, loadPdfCoreNode } from "../../dist/wasm/node.js";
+import { nodeEngineLayer } from "../../dist/wasm/node.js";
+import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http.js";
+
+const runtime = ManagedRuntime.make(nodeEngineLayer);
+afterAll(() => runtime.dispose());
 
 const font = (name: string) =>
   readFile(new URL(`../../dist/wasm/${name}`, import.meta.url)).then(
@@ -79,32 +82,40 @@ describe("createFontFamily", () => {
     }).pipe(Effect.provide(FetchHttpClient.layer)),
   );
 
-  it("loads through the Promise API and embeds the faces in a composed PDF", async () => {
+  it("loads with a managed runtime and embeds the faces in a composed PDF", async () => {
     const regular = await font("Geist-Regular.ttf");
     let calls = 0;
-    const family = createFontFamilyPromise({
-      family: "Marca Promise",
-      faces: [
-        {
-          weight: 400,
-          src: async () => {
-            calls += 1;
-            if (calls === 1) return Promise.reject(new Error("first try fails"));
-            return regular;
+    const family = await Effect.runPromise(
+      createFontFamily({
+        family: "Marca Promise",
+        faces: [
+          {
+            weight: 400,
+            src: async () => {
+              calls += 1;
+              if (calls === 1) return Promise.reject(new Error("first try fails"));
+              return regular;
+            },
           },
-        },
-      ],
-    });
+        ],
+      }).pipe(Effect.provide(FetchHttpClient.layer)),
+    );
     expect(family.family).toBe("Marca Promise");
-    await expect(family.load()).rejects.toMatchObject({ code: "assetLoadFailed" });
-    const [loaded, again] = await Promise.all([family.load(), family.load()]);
+    await expect(runtime.runPromise(family.load)).rejects.toMatchObject({
+      code: "assetLoadFailed",
+    });
+    const [loaded, again] = await Promise.all([
+      runtime.runPromise(family.load),
+      runtime.runPromise(family.load),
+    ]);
     expect(loaded).toBe(again);
     expect(calls).toBe(2);
-    const pdf = await composePdfNode(
-      Document(Page([Text("Fonte da marca", { family: "Marca Promise" })])),
-      { fonts: [...loaded] },
+    const pdf = await runtime.runPromise(
+      composeDocument(Document(Page([Text("Fonte da marca", { family: "Marca Promise" })])), {
+        fonts: [...loaded],
+      }),
     );
-    const core = await loadPdfCoreNode();
-    expect((await core.text(pdf))[0]).toContain("Fonte da marca");
+    const core = await runtime.runPromise(Effect.service(PdfCore));
+    expect((await runtime.runPromise(core.text(pdf)))[0]).toContain("Fonte da marca");
   });
 });

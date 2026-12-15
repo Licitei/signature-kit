@@ -111,17 +111,9 @@
       "types": "./dist/wasm/file.d.ts",
       "import": "./dist/wasm/file.js"
     },
-    "./wasm/promise": {
-      "types": "./dist/wasm/promise.d.ts",
-      "import": "./dist/wasm/promise.js"
-    },
     "./wasm/node": {
       "types": "./dist/wasm/node.d.ts",
       "import": "./dist/wasm/node.js"
-    },
-    "./promise": {
-      "types": "./dist/promise.d.ts",
-      "import": "./dist/promise.js"
     },
     "./errors": {
       "types": "./dist/errors.d.ts",

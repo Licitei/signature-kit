@@ -230,10 +230,10 @@ const result = await Effect.runPromise(program);
   });
 
   it.each([
-    ["packages/engine/src/wasm/promise.ts", false],
-    ["packages/engine/src/wasm/node.ts", false],
+    ["packages/engine/src/wasm/promise.ts", true],
+    ["packages/engine/src/wasm/node.ts", true],
     ["packages/engine/src/wasm/pdf-core.ts", true],
-  ])("limits Promise entry run escapes and node imports to their modules (%s)", (path, flagged) => {
+  ])("forbids library run escapes and restricts Node imports (%s)", (path, flagged) => {
     const run = `
 // effect-boundary: promise entry point [allow-run: rejects with the tagged error]
 const client = Effect.runPromise(program);
@@ -409,7 +409,7 @@ const CredentialsSchema = Schema.Struct({
         "packages/engine/src/wasm/promise.ts",
         "// effect-boundary: promise entry [allow-run: rejects with the tagged error]\nexport const a = 1;\n",
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       run(
         "packages/engine/src/wasm/promise.ts",
