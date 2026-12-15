@@ -1,0 +1,56 @@
+import { Duration, Effect, Exit, ScopedCache } from "effect";
+import { LocalError } from "@signature-kit/engine/rpc";
+import type { Handle, RevisionRef } from "@signature-kit/engine/rpc";
+import type { WorkerSession } from "./worker-session.js";
+
+export const makeHandleRouting = Effect.fnUntraced(function* (
+  tools: WorkerSession,
+  signer: WorkerSession,
+) {
+  const owner = (handle: Handle) =>
+    signer === tools
+      ? Effect.succeed(tools)
+      : Effect.map(signer.owns(handle), (owned) => (owned ? signer : tools));
+  const copies = yield* ScopedCache.makeWith<Handle, RevisionRef, LocalError>({
+    capacity: Infinity,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    lookup: Effect.fn(function* (handle: Handle) {
+      const source = yield* owner(handle);
+      const destination = source === tools ? signer : tools;
+      const bytes = yield* source.call("heavy", (rpc) => rpc.DocumentsExport({ handle }), {
+        handles: [handle],
+      });
+      return yield* Effect.acquireRelease(
+        destination.call("heavy", (rpc) => rpc.DocumentsOpen({ bytes })),
+        (revision) =>
+          destination
+            .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }), {
+              handles: [revision.handle],
+            })
+            .pipe(Effect.ignore),
+      );
+    }),
+  });
+  const localHandle = Effect.fnUntraced(function* (target: WorkerSession, handle: Handle) {
+    const source = yield* owner(handle);
+    if (target === source) return handle;
+    if (!(yield* source.owns(handle))) {
+      yield* ScopedCache.invalidate(copies, handle);
+      return yield* new LocalError({ code: "staleHandle" });
+    }
+    const copy = yield* ScopedCache.get(copies, handle);
+    if (yield* target.owns(copy.handle)) return copy.handle;
+    yield* ScopedCache.invalidate(copies, handle);
+    return (yield* ScopedCache.get(copies, handle)).handle;
+  });
+  const localRevision = (target: WorkerSession, revision: RevisionRef) =>
+    localHandle(target, revision.handle).pipe(
+      Effect.map((handle) => ({ handle, byteLength: revision.byteLength })),
+    );
+  return {
+    owner,
+    localHandle,
+    localRevision,
+    forgetCopy: (handle: Handle) => ScopedCache.invalidate(copies, handle),
+  };
+});

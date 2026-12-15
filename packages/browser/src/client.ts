@@ -1,41 +1,45 @@
-import { fontKey, RegisterFonts, type RegisteredFont } from "./font-rpc.js";
+import { fontKey, type RegisteredFont } from "./font-rpc.js";
 import { BROWSER_VERSION } from "./version.js";
-import { currentPublisher, type LifecycleEvent } from "./lifecycle.js";
+import { makeHandleRouting } from "./handle-routing.js";
+import {
+  LocalClientOptionsSchema,
+  rpcClient,
+  rpcUnavailable,
+  supervise,
+  type Binding,
+  type LocalClientOptions,
+  type OperationClass,
+  type Rpc,
+  type WorkerSession,
+} from "./worker-session.js";
 export {
   Lifecycle,
   lifecycleLayer,
   type LifecycleEvent,
   type LifecycleService,
 } from "./lifecycle.js";
+export type { LocalClientOptions } from "./worker-session.js";
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import {
-  Cause,
   Context,
   Deferred,
   Duration,
   Effect,
-  Exit,
-  FiberHandle,
+  type Exit,
   Layer,
   MutableRef,
-  Option,
   Redacted,
   Ref,
   Schema,
   SchemaIssue,
-  Scope,
-  ScopedCache,
   Semaphore,
   Stream,
-  Tracer,
 } from "effect";
+import type { RpcClientError } from "effect/rpc/RpcClientError";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as EffectWorker from "effect/workers/Worker";
-import { RpcClientError } from "effect/rpc/RpcClientError";
 import {
   makeObserver,
-  Traced,
-  ObservabilityConfigSchema,
   currentEvents,
   signFailed,
   a1Failed,
@@ -48,15 +52,12 @@ import {
   needsStampRenderer,
   isDedicatedBuffer,
   LocalError,
-  LocalRpcs,
   makeWithA1,
   makeFitPdf,
   PdfComposeDocumentInputSchema,
-  PROTOCOL_VERSION,
 } from "@signature-kit/engine/rpc";
 import type {
   A1OpenInput,
-  WorkerInit,
   A1SessionBinding,
   DocumentOpenOptions,
   DocumentsExportZipOptions,
@@ -124,221 +125,172 @@ type ParserMethods = {
   ) => Effect.Effect<Effect.Success<ReturnType<ParsersService[K]>>, LocalError | ParsersError>;
 };
 
-export class LocalClient extends Context.Service<
-  LocalClient,
-  ParserMethods & {
-    readonly extractText: (
-      bytes: Uint8Array,
-      options?: ExtractTextOptions,
-    ) => Effect.Effect<ExtractedText, LocalError | ParsersError>;
-    readonly a1Details: (session: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
-    readonly registerFonts: (fonts: readonly RegisteredFont[]) => Effect.Effect<void, LocalError>;
-    readonly composeDocument: (
-      input: PdfComposeDocumentInput,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly validationReportPdf: (
-      report: ValidationReport,
-      options: ValidationReportPdfOptions,
-    ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError | ValidationError>;
-    readonly addPdfRubricFields: (
-      revision: RevisionRef,
-      fields: PdfRubricFields,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly instanceId: Effect.Effect<InstanceId, LocalError>;
-    readonly capabilities: Effect.Effect<ReadonlyArray<ToolMethod>, LocalError>;
-    readonly offscreenCanvas: Effect.Effect<boolean, LocalError>;
-    readonly onlineValidation: Effect.Effect<boolean, LocalError>;
-    readonly findText: (input: PdfFindTextInput) => Stream.Stream<PdfSearchPage, LocalError>;
-    readonly thumbnail: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
-    readonly readPage: (input: PdfReadPageInput) => Effect.Effect<PdfReadPageResult, LocalError>;
-    readonly mergePdfs: (
-      sources: PdfMergeInput["sources"],
-      options?: PdfMergeInput["options"],
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly redactPdf: (
-      revision: RevisionRef,
-      request: PdfRedactInput["request"],
-    ) => Effect.Effect<PdfRedactResult, LocalError>;
-    readonly sanitizePdf: (
-      revision: RevisionRef,
-      options?: PdfSanitizeInput["options"],
-    ) => Effect.Effect<PdfSanitizeResult, LocalError>;
-    readonly decryptPdf: (
-      revision: RevisionRef,
-      password: PdfDecryptInput["password"],
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly optimizePdfToTarget: (
-      revision: RevisionRef,
-      targetMaxBytes: number,
-      options?: PdfOptimizeToTargetInput["options"],
-    ) => Effect.Effect<PdfOptimizeToTargetResult, LocalError>;
-    readonly prewarm: () => Effect.Effect<void, LocalError>;
-    readonly openDocument: (
-      bytes: Uint8Array | Blob,
-      options?: DocumentOpenOptions,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly documentDigest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
-    readonly exportDocument: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
-    readonly exportZip: (
-      entries: ReadonlyArray<ZipExportEntry>,
-      options?: DocumentsExportZipOptions,
-    ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
-    readonly withA1: ReturnType<typeof makeWithA1<never>>;
-    readonly fitPdf: (
-      source: Uint8Array,
-      settings: PdfFitOptions,
-    ) => Effect.Effect<
-      {
-        readonly achieved: boolean;
-        readonly parts: ReadonlyArray<{
-          readonly bytes: Uint8Array<ArrayBuffer>;
-          readonly overBudget: boolean;
-        }>;
-      },
-      LocalError
-    >;
-    readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
+export interface LocalClientService extends ParserMethods {
+  readonly extractText: (
+    bytes: Uint8Array,
+    options?: ExtractTextOptions,
+  ) => Effect.Effect<ExtractedText, LocalError | ParsersError>;
+  readonly a1Details: (session: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
+  readonly registerFonts: (fonts: readonly RegisteredFont[]) => Effect.Effect<void, LocalError>;
+  readonly composeDocument: (
+    input: PdfComposeDocumentInput,
+  ) => Effect.Effect<RevisionRef, LocalError>;
+  readonly validationReportPdf: (
+    report: ValidationReport,
+    options: ValidationReportPdfOptions,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError | ValidationError>;
+  readonly addPdfRubricFields: (
+    revision: RevisionRef,
+    fields: PdfRubricFields,
+  ) => Effect.Effect<RevisionRef, LocalError>;
+  readonly instanceId: Effect.Effect<InstanceId, LocalError>;
+  readonly capabilities: Effect.Effect<ReadonlyArray<ToolMethod>, LocalError>;
+  readonly offscreenCanvas: Effect.Effect<boolean, LocalError>;
+  readonly onlineValidation: Effect.Effect<boolean, LocalError>;
+  readonly findText: (input: PdfFindTextInput) => Stream.Stream<PdfSearchPage, LocalError>;
+  readonly thumbnail: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
+  readonly readPage: (input: PdfReadPageInput) => Effect.Effect<PdfReadPageResult, LocalError>;
+  readonly mergePdfs: (
+    sources: PdfMergeInput["sources"],
+    options?: PdfMergeInput["options"],
+  ) => Effect.Effect<RevisionRef, LocalError>;
+  readonly redactPdf: (
+    revision: RevisionRef,
+    request: PdfRedactInput["request"],
+  ) => Effect.Effect<PdfRedactResult, LocalError>;
+  readonly sanitizePdf: (
+    revision: RevisionRef,
+    options?: PdfSanitizeInput["options"],
+  ) => Effect.Effect<PdfSanitizeResult, LocalError>;
+  readonly decryptPdf: (
+    revision: RevisionRef,
+    password: PdfDecryptInput["password"],
+  ) => Effect.Effect<RevisionRef, LocalError>;
+  readonly optimizePdfToTarget: (
+    revision: RevisionRef,
+    targetMaxBytes: number,
+    options?: PdfOptimizeToTargetInput["options"],
+  ) => Effect.Effect<PdfOptimizeToTargetResult, LocalError>;
+  readonly prewarm: () => Effect.Effect<void, LocalError>;
+  readonly openDocument: (
+    bytes: Uint8Array | Blob,
+    options?: DocumentOpenOptions,
+  ) => Effect.Effect<RevisionRef, LocalError>;
+  readonly documentDigest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
+  readonly exportDocument: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+  readonly exportZip: (
+    entries: ReadonlyArray<ZipExportEntry>,
+    options?: DocumentsExportZipOptions,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+  readonly withA1: ReturnType<typeof makeWithA1<never>>;
+  readonly fitPdf: (
+    source: Uint8Array,
+    settings: PdfFitOptions,
+  ) => Effect.Effect<
+    {
+      readonly achieved: boolean;
+      readonly parts: ReadonlyArray<{
+        readonly bytes: Uint8Array<ArrayBuffer>;
+        readonly overBudget: boolean;
+      }>;
+    },
+    LocalError
+  >;
+  readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
 
-    readonly inspectPdf: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
-    readonly optimizePdf: (
-      revision: RevisionRef,
-      options?: PdfOptimizeInput["options"],
-    ) => Effect.Effect<PdfOptimizeResult, LocalError>;
-    readonly transformPdf: (
-      revision: RevisionRef,
-      steps: PdfTransformInput["steps"],
-      options?: PdfTransformInput["options"],
-    ) => Effect.Effect<PdfTransformResult, LocalError>;
-    readonly splitPdf: (
-      revision: RevisionRef,
-      plan: PdfSplitInput["plan"],
-      options?: PdfSplitInput["options"],
-    ) => Effect.Effect<PdfSplitResult, LocalError>;
-    readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
-    readonly readA1: (input: A1OpenInput) => Effect.Effect<A1Details, LocalError>;
-    readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
-    readonly closeA1: (generation?: number) => Effect.Effect<void, LocalError>;
-    readonly pdfSignatureFields: (
-      revision: RevisionRef,
-    ) => Effect.Effect<PdfSignatureFields, LocalError>;
-    readonly pdfStampFacts: (session: A1SessionBinding) => Effect.Effect<StampFacts, LocalError>;
-    readonly addPdfSignatureFields: (
-      revision: RevisionRef,
-      fields: PdfNewSignatureFields,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly pdfPlacementContext: (
-      revision: RevisionRef,
-      pageIndexes?: ReadonlyArray<number>,
-    ) => Effect.Effect<PlacementContext, LocalError>;
-    readonly addPdfValidationData: (
-      revision: RevisionRef,
-      evidence: PdfValidationData,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly preparePdfDocumentTimestamp: (
-      revision: RevisionRef,
-    ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
-    readonly addPdfDocumentTimestamp: (
-      revision: RevisionRef,
-      token: Uint8Array,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly comparePdf: (
-      sent: RevisionRef,
-      returned: RevisionRef,
-      options?: PdfVerifyOptions,
-    ) => Effect.Effect<ComparisonReport, LocalError>;
-    readonly preparePdf: (
-      revision: RevisionRef,
-      options: WorkerPrepareOptions,
-    ) => Effect.Effect<PdfPreparation, LocalError>;
-    readonly confirmPdf: (preparationId: PreparationId) => Effect.Effect<PdfReceipt, LocalError>;
-    readonly releasePdf: (preparationId: PreparationId) => Effect.Effect<void, LocalError>;
-    readonly prepareBatch: (input: BatchPrepareInput) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly confirmBatch: (
-      batchId: string,
-      selection: BatchSelection,
-    ) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly cancelBatch: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly retryBatch: (
-      batchId: string,
-      itemIds: BatchItemIds,
-    ) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly batchSnapshot: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly batchEvents: (batchId: string) => Stream.Stream<BatchEvent, LocalError>;
-    readonly releaseBatch: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly verifyPdf: (
-      revision: RevisionRef,
-      options?: PdfVerifyOptions,
-    ) => Effect.Effect<PdfVerificationReport, LocalError>;
-    readonly validatePdf: (
-      revision: RevisionRef,
-      options: ValidationOptions,
-    ) => Effect.Effect<ValidationReport, LocalError | ValidationError>;
-  }
->()("@signature-kit/browser/LocalClient") {}
+  readonly inspectPdf: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
+  readonly optimizePdf: (
+    revision: RevisionRef,
+    options?: PdfOptimizeInput["options"],
+  ) => Effect.Effect<PdfOptimizeResult, LocalError>;
+  readonly transformPdf: (
+    revision: RevisionRef,
+    steps: PdfTransformInput["steps"],
+    options?: PdfTransformInput["options"],
+  ) => Effect.Effect<PdfTransformResult, LocalError>;
+  readonly splitPdf: (
+    revision: RevisionRef,
+    plan: PdfSplitInput["plan"],
+    options?: PdfSplitInput["options"],
+  ) => Effect.Effect<PdfSplitResult, LocalError>;
+  readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
+  readonly readA1: (input: A1OpenInput) => Effect.Effect<A1Details, LocalError>;
+  readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
+  readonly closeA1: (generation?: number) => Effect.Effect<void, LocalError>;
+  readonly pdfSignatureFields: (
+    revision: RevisionRef,
+  ) => Effect.Effect<PdfSignatureFields, LocalError>;
+  readonly pdfStampFacts: (session: A1SessionBinding) => Effect.Effect<StampFacts, LocalError>;
+  readonly addPdfSignatureFields: (
+    revision: RevisionRef,
+    fields: PdfNewSignatureFields,
+  ) => Effect.Effect<RevisionRef, LocalError>;
+  readonly pdfPlacementContext: (
+    revision: RevisionRef,
+    pageIndexes?: ReadonlyArray<number>,
+  ) => Effect.Effect<PlacementContext, LocalError>;
+  readonly addPdfValidationData: (
+    revision: RevisionRef,
+    evidence: PdfValidationData,
+  ) => Effect.Effect<RevisionRef, LocalError>;
+  readonly preparePdfDocumentTimestamp: (
+    revision: RevisionRef,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+  readonly addPdfDocumentTimestamp: (
+    revision: RevisionRef,
+    token: Uint8Array,
+  ) => Effect.Effect<RevisionRef, LocalError>;
+  readonly comparePdf: (
+    sent: RevisionRef,
+    returned: RevisionRef,
+    options?: PdfVerifyOptions,
+  ) => Effect.Effect<ComparisonReport, LocalError>;
+  readonly preparePdf: (
+    revision: RevisionRef,
+    options: WorkerPrepareOptions,
+  ) => Effect.Effect<PdfPreparation, LocalError>;
+  readonly confirmPdf: (preparationId: PreparationId) => Effect.Effect<PdfReceipt, LocalError>;
+  readonly releasePdf: (preparationId: PreparationId) => Effect.Effect<void, LocalError>;
+  readonly prepareBatch: (input: BatchPrepareInput) => Effect.Effect<BatchSnapshot, LocalError>;
+  readonly confirmBatch: (
+    batchId: string,
+    selection: BatchSelection,
+  ) => Effect.Effect<BatchSnapshot, LocalError>;
+  readonly cancelBatch: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
+  readonly retryBatch: (
+    batchId: string,
+    itemIds: BatchItemIds,
+  ) => Effect.Effect<BatchSnapshot, LocalError>;
+  readonly batchSnapshot: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
+  readonly batchEvents: (batchId: string) => Stream.Stream<BatchEvent, LocalError>;
+  readonly releaseBatch: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
+  readonly verifyPdf: (
+    revision: RevisionRef,
+    options?: PdfVerifyOptions,
+  ) => Effect.Effect<PdfVerificationReport, LocalError>;
+  readonly validatePdf: (
+    revision: RevisionRef,
+    options: ValidationOptions,
+  ) => Effect.Effect<ValidationReport, LocalError | ValidationError>;
+}
 
-const deadlines = {
-  control: Duration.seconds(5),
-  interactive: Duration.seconds(10),
-  thumbnail: Duration.seconds(30),
-  sign: Duration.seconds(60),
-  heavy: Duration.seconds(120),
-  stream: Duration.seconds(120),
-};
-type OperationClass = keyof typeof deadlines;
-const LocalClientOptionsSchema = Schema.Struct({
-  requestTimeout: Schema.optional(Schema.Duration),
-  timeouts: Schema.optional(
-    Schema.Struct({
-      control: Schema.optional(Schema.Duration),
-      interactive: Schema.optional(Schema.Duration),
-      thumbnail: Schema.optional(Schema.Duration),
-      sign: Schema.optional(Schema.Duration),
-      heavy: Schema.optional(Schema.Duration),
-      stream: Schema.optional(Schema.Duration),
-    }),
-  ),
-  idleTimeoutMs: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
-  prewarmOnIdle: Schema.optional(Schema.Boolean),
-  observability: Schema.optional(ObservabilityConfigSchema),
-});
-export type LocalClientOptions = (typeof LocalClientOptionsSchema)["Type"];
+export class LocalClient extends Context.Service<LocalClient, LocalClientService>()(
+  "@signature-kit/browser/LocalClient",
+) {}
+
 export type WorkerFactories = {
   readonly createSignerWorker: () => Worker;
   readonly createToolsWorker: () => Worker;
 };
 
-const rpcUnavailable = <E>(error: E | RpcClientError) =>
-  Schema.is(RpcClientError)(error)
-    ? new LocalError({ code: "workerUnavailable", workerReason: error.reason._tag })
-    : error;
-
 const isBlob = Schema.is(Schema.instanceOf(Blob));
+const formatIssue = SchemaIssue.makeFormatterDefault();
 const transferBytes = (bytes: Uint8Array) =>
   isDedicatedBuffer(bytes) ? bytes : new Uint8Array(bytes);
 const transferA1 = (input: A1OpenInput): A1OpenInput => ({
   ...input,
   pfx: Redacted.make(transferBytes(Redacted.value(input.pfx))),
 });
-const rpcClient = RpcClient.make(LocalRpcs.add(RegisterFonts), {
-  spanPrefix: "signatureKit.rpc",
-});
-type Rpc = Effect.Success<typeof rpcClient>;
-const timeout = (kind: OperationClass) =>
-  new LocalError({ code: "workerTimeout", workerReason: "requestDeadline", detail: kind });
-
-type Lane = "tools" | "signer";
-type Hello = Effect.Success<ReturnType<Rpc["Hello"]>>;
-
-type Usage = { readonly calls: number; readonly handles: ReadonlySet<Handle> };
-type Session = { readonly generation: number; readonly rpc: Rpc; readonly hello: Hello };
-type Binding<A> = {
-  readonly handles?: ReadonlyArray<Handle> | undefined;
-  readonly retain?: ((value: A) => ReadonlyArray<Handle>) | undefined;
-};
-
-const owned = (session: Session, handle: Handle) =>
-  handle.startsWith(session.hello.instanceId + "/");
-
 const oneShotPlatform = (ended: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>) =>
   Layer.effect(
     EffectWorker.WorkerPlatform,
@@ -382,251 +334,6 @@ const connectWorker = Effect.fnUntraced(function* (
   return yield* rpcClient.pipe(Effect.provideContext(context));
 });
 
-const supervise = Effect.fn(function* (
-  lane: Lane,
-  createWorker: () => Worker,
-  options: LocalClientOptions,
-  init: Effect.Effect<WorkerInit>,
-) {
-  const scope = yield* Effect.scope;
-  const publisher = yield* currentPublisher;
-  const duration = (kind: OperationClass) =>
-    options.timeouts?.[kind] ?? options.requestTimeout ?? deadlines[kind];
-  const idle =
-    lane === "tools" && options.idleTimeoutMs !== undefined
-      ? Duration.millis(options.idleTimeoutMs)
-      : undefined;
-  const notify = (type: LifecycleEvent["type"]) => publisher.publishUnsafe({ type, worker: lane });
-  const unavailable = (workerReason: LocalError["workerReason"]) =>
-    new LocalError({ code: "workerUnavailable", workerReason });
-  const generations = yield* Ref.make(0);
-  const current = yield* Ref.make<Option.Option<Session>>(Option.none());
-  const recovering = yield* Ref.make(false);
-  const usage = yield* Ref.make<Usage>({ calls: 0, handles: new Set() });
-  const idler = yield* FiberHandle.make<void, never>();
-  const expire = (generation: number) =>
-    ScopedCache.invalidateWhen(sessions, lane, (session) => session.generation === generation);
-  const ended =
-    (generation: number) =>
-    (exit: Exit.Exit<unknown, unknown>): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        yield* Ref.update(
-          current,
-          Option.filter((session) => session.generation !== generation),
-        );
-        yield* Ref.update(usage, ({ calls }): Usage => ({ calls, handles: new Set() }));
-        if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
-          yield* Ref.set(recovering, true);
-          notify("worker.crashed");
-          yield* Effect.logDebug("SignatureKit worker crashed; respawning").pipe(
-            Effect.annotateLogs("signatureKit.worker", lane),
-          );
-          yield* expire(generation).pipe(Effect.forkIn(scope));
-        }
-        notify("worker.disposed");
-      });
-  const spawn = Effect.acquireRelease(
-    Effect.try({
-      try: () => {
-        notify("worker.starting");
-        const worker = createWorker();
-        worker.addEventListener("messageerror", () =>
-          worker.dispatchEvent(new ErrorEvent("error", { message: "messageerror" })),
-        );
-        return worker;
-      },
-      catch: () => unavailable("WorkerSpawnError"),
-    }),
-    (worker) => Effect.sync(() => worker.terminate()),
-  );
-  const sessions: ScopedCache.ScopedCache<Lane, Session, LocalError> = yield* ScopedCache.makeWith({
-    capacity: 1,
-    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-    lookup: (_lane: Lane) =>
-      Effect.gen(function* () {
-        const generation = yield* Ref.updateAndGet(generations, (count) => count + 1);
-        const owner = yield* Scope.fork(yield* Effect.scope);
-        const session = yield* Effect.gen(function* () {
-          const rpc = yield* connectWorker(yield* spawn, ended(generation)).pipe(
-            Effect.mapError(({ reason }) => unavailable(reason._tag)),
-          );
-          const hello = yield* rpc.Hello({ version: PROTOCOL_VERSION, init: yield* init }).pipe(
-            Effect.mapError(rpcUnavailable),
-            Effect.timeoutOrElse({
-              duration: duration("control"),
-              orElse: () => Effect.fail(timeout("control")),
-            }),
-          );
-          if (hello.version !== PROTOCOL_VERSION)
-            return yield* new LocalError({ code: "protocolMismatch" });
-          return { generation, rpc, hello };
-        }).pipe(
-          Scope.provide(owner),
-          Effect.onError((cause) => Scope.close(owner, Exit.failCause(cause))),
-          Traced.withSpan("signatureKit.worker.start", {
-            attributes: { "signatureKit.worker": lane },
-          }),
-        );
-        yield* Ref.set(current, Option.some(session));
-        if (yield* Ref.getAndSet(recovering, false)) notify("worker.respawned");
-        notify("worker.ready");
-        return session;
-      }),
-  });
-  const kill = (session: Session) =>
-    expire(session.generation).pipe(
-      Effect.flatMap((killed) =>
-        killed
-          ? Ref.set(recovering, true).pipe(
-              Effect.andThen(Effect.sync(() => notify("worker.crashed"))),
-            )
-          : Effect.void,
-      ),
-    );
-  const probe = Ref.get(current).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.void,
-        onSome: (session) =>
-          session.rpc.Hello({ version: PROTOCOL_VERSION }).pipe(
-            Effect.timeout(duration("control")),
-            Effect.catch(() =>
-              Ref.get(usage).pipe(
-                Effect.flatMap(({ calls }) => (calls === 0 ? kill(session) : Effect.void)),
-              ),
-            ),
-            Effect.ignore,
-          ),
-      }),
-    ),
-    Effect.forkIn(scope),
-    Effect.asVoid,
-  );
-  const unused = ({ calls, handles }: Usage) => calls === 0 && handles.size === 0;
-  const evict = Ref.get(current).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.void,
-        onSome: (session) =>
-          Ref.get(usage).pipe(
-            Effect.flatMap((state) => (unused(state) ? expire(session.generation) : Effect.void)),
-          ),
-      }),
-    ),
-    Effect.asVoid,
-    Effect.uninterruptible,
-  );
-  const settle = (state: Usage) =>
-    idle !== undefined && unused(state)
-      ? FiberHandle.run(idler, Effect.andThen(Effect.sleep(idle), evict), {
-          onlyIfMissing: true,
-        }).pipe(Effect.asVoid)
-      : Effect.void;
-  const enter = Ref.update(usage, ({ calls, handles }) => ({ calls: calls + 1, handles })).pipe(
-    Effect.andThen(FiberHandle.clear(idler)),
-  );
-  const leave = (exit: Exit.Exit<unknown, unknown>) =>
-    Ref.updateAndGet(usage, ({ calls, handles }) => ({ calls: calls - 1, handles })).pipe(
-      Effect.tap((state) =>
-        lane === "tools" && state.calls === 0 && Exit.hasInterrupts(exit) ? probe : Effect.void,
-      ),
-      Effect.flatMap(settle),
-    );
-  const live = Effect.fnUntraced(function* (): Effect.fn.Return<Session, LocalError> {
-    for (;;) {
-      const session = yield* ScopedCache.get(sessions, lane);
-      const state = yield* Ref.get(current);
-      if (Option.exists(state, ({ generation }) => generation === session.generation))
-        return session;
-      yield* expire(session.generation);
-    }
-  });
-  const use = <A, E>(request: (session: Session) => Effect.Effect<A, E>) =>
-    Effect.acquireUseRelease(
-      enter,
-      () => Effect.flatMap(live(), request),
-      (_, exit) => leave(exit),
-    ).pipe(Traced.withSanitizedSpans);
-  const retain = (kept: ReadonlyArray<Handle>) =>
-    idle === undefined
-      ? Effect.void
-      : Ref.update(usage, ({ calls, handles }) => ({
-          calls,
-          handles: new Set([...handles, ...kept]),
-        }));
-  const stale = (session: Session, handles: ReadonlyArray<Handle> = []) =>
-    handles.some((handle) => !owned(session, handle));
-  const call = <A, E>(
-    kind: OperationClass,
-    request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
-    binding: Binding<A> = {},
-  ) =>
-    use((session) =>
-      (stale(session, binding.handles)
-        ? Effect.fail(new LocalError({ code: "staleHandle" }))
-        : request(session.rpc).pipe(
-            Effect.tap((value) =>
-              binding.retain === undefined ? Effect.void : retain(binding.retain(value)),
-            ),
-            Effect.mapError(rpcUnavailable),
-            Effect.catchCauseIf(Cause.hasInterruptsOnly, () =>
-              Effect.fail(unavailable("WorkerReceiveError")),
-            ),
-            Effect.timeoutOrElse({
-              duration: duration(kind),
-              orElse: () => Effect.fail(timeout(kind)),
-            }),
-          )
-      ).pipe(
-        Effect.tapError((error) =>
-          Schema.is(LocalError)(error) && error.code === "workerTimeout" && kind !== "thumbnail"
-            ? kill(session)
-            : Effect.void,
-        ),
-      ),
-    );
-  const stream = <A>(
-    request: (rpc: Rpc) => Stream.Stream<A, LocalError | RpcClientError>,
-    handles?: ReadonlyArray<Handle>,
-  ) =>
-    Stream.unwrap(
-      Effect.gen(function* () {
-        yield* Effect.acquireRelease(enter, (_, exit) => leave(exit));
-        const session = yield* live();
-        if (stale(session, handles)) return yield* new LocalError({ code: "staleHandle" });
-        const tracer = Traced.sanitizingTracer(yield* Effect.tracer);
-        return request(session.rpc).pipe(
-          Stream.provideService(Tracer.Tracer, tracer),
-          Stream.mapError(rpcUnavailable),
-          Stream.catchCauseIf(Cause.hasInterruptsOnly, () =>
-            Stream.fail(unavailable("WorkerReceiveError")),
-          ),
-          Stream.timeoutOrElse({
-            duration: duration("stream"),
-            orElse: () => Stream.fail(timeout("stream")),
-          }),
-          Stream.tapError((error) => (error.code === "workerTimeout" ? probe : Effect.void)),
-        );
-      }),
-    );
-  const connect = use((session) => Effect.succeed(session.hello));
-  const forget = (handle: Handle) =>
-    Ref.modify(usage, (state): [boolean, Usage] => {
-      if (!state.handles.has(handle)) return [false, state];
-      const handles = new Set(state.handles);
-      handles.delete(handle);
-      return [true, { calls: state.calls, handles }];
-    }).pipe(
-      Effect.flatMap((removed) => (removed ? Effect.flatMap(Ref.get(usage), settle) : Effect.void)),
-    );
-  const owns = (handle: Handle) =>
-    Effect.map(
-      Ref.get(current),
-      Option.exists((session) => owned(session, handle)),
-    );
-  return { call, stream, connect, owns, forget };
-});
-
 export const localClientLayer = (
   createWorker: (() => Worker) | WorkerFactories,
   input: LocalClientOptions = {},
@@ -666,6 +373,7 @@ export const localClientLayer = (
             bytes: new Uint8Array(font.bytes),
           })),
         })),
+        connectWorker,
       );
       const signer =
         typeof createWorker === "function"
@@ -675,48 +383,12 @@ export const localClientLayer = (
               createWorker.createSignerWorker,
               options,
               Effect.succeed(observability),
+              connectWorker,
             );
-      const owner = (handle: Handle) =>
-        signer === tools
-          ? Effect.succeed(tools)
-          : Effect.map(signer.owns(handle), (owned) => (owned ? signer : tools));
-      const copies = yield* ScopedCache.makeWith<Handle, RevisionRef, LocalError>({
-        capacity: Infinity,
-        timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-        lookup: Effect.fn(function* (handle: Handle) {
-          const source = yield* owner(handle);
-          const destination = source === tools ? signer : tools;
-          const bytes = yield* source.call("heavy", (rpc) => rpc.DocumentsExport({ handle }), {
-            handles: [handle],
-          });
-          return yield* Effect.acquireRelease(
-            destination.call("heavy", (rpc) => rpc.DocumentsOpen({ bytes })),
-            (revision) =>
-              destination
-                .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }), {
-                  handles: [revision.handle],
-                })
-                .pipe(Effect.ignore),
-          );
-        }),
-      });
-      const localHandle = (target: typeof tools, handle: Handle) =>
-        Effect.gen(function* () {
-          const source = yield* owner(handle);
-          if (target === source) return handle;
-          if (!(yield* source.owns(handle))) {
-            yield* ScopedCache.invalidate(copies, handle);
-            return yield* new LocalError({ code: "staleHandle" });
-          }
-          const copy = yield* ScopedCache.get(copies, handle);
-          if (yield* target.owns(copy.handle)) return copy.handle;
-          yield* ScopedCache.invalidate(copies, handle);
-          return (yield* ScopedCache.get(copies, handle)).handle;
-        });
-      const localRevision = (target: typeof tools, revision: RevisionRef) =>
-        localHandle(target, revision.handle).pipe(
-          Effect.map((handle) => ({ handle, byteLength: revision.byteLength })),
-        );
+      const { owner, localHandle, localRevision, forgetCopy } = yield* makeHandleRouting(
+        tools,
+        signer,
+      );
       const pending = yield* Ref.make({ closing: false, count: 0 });
       const drained = yield* Deferred.make<void>();
       const closingSignal = yield* Deferred.make<void>();
@@ -749,7 +421,7 @@ export const localClientLayer = (
       const run = <A, E>(request: () => Effect.Effect<A, E>) =>
         Effect.acquireUseRelease(admit, request, () => settle);
       const call = <A, E>(
-        lane: typeof tools,
+        lane: WorkerSession,
         kind: OperationClass,
         request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
         binding?: Binding<A>,
@@ -767,28 +439,44 @@ export const localClientLayer = (
         (source: Handle) =>
         ({ handle }: RevisionRef) =>
           handle === source ? [] : [handle];
-      const keep = (handles: ReadonlyArray<Handle>) => ({
-        handles,
-        retain: (revision: RevisionRef) => [revision.handle],
-      });
-      const keepResult = (handles: ReadonlyArray<Handle>) => ({
-        handles,
-        retain: ({ revision }: { readonly revision: RevisionRef }) => [revision.handle],
-      });
-      const bound = (handles: ReadonlyArray<Handle>) => ({ handles });
+      const retainRevision = ({ handle }: RevisionRef) => [handle];
+      const retainResult = ({ revision }: { readonly revision: RevisionRef }) => [revision.handle];
       const hello = run(() => tools.connect);
       const tool = <A, E>(
         method: ToolMethod,
         request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
-        kind: OperationClass = method === "PdfReadPage" || method === "PdfRenderPage"
-          ? "interactive"
-          : "heavy",
-        binding?: Binding<A>,
+        options: Binding<A> & { readonly kind?: OperationClass } = {},
       ) =>
         Effect.flatMap(hello, ({ capabilities }) =>
           capabilities.includes(method)
-            ? call(tools, kind, request, binding)
+            ? call(
+                tools,
+                options.kind ??
+                  (method === "PdfReadPage" || method === "PdfRenderPage"
+                    ? "interactive"
+                    : "heavy"),
+                request,
+                options,
+              )
             : Effect.fail(new LocalError({ code: "operationUnavailable" })),
+        );
+      const onTools = <A, E>(
+        revision: RevisionRef,
+        use: (local: RevisionRef) => Effect.Effect<A, E>,
+      ) => Effect.flatMap(localRevision(tools, revision), use);
+      const readBytes = <A, E>(
+        method: ToolMethod,
+        format: Parameters<typeof observeParser>[1],
+        bytes: Uint8Array,
+        request: (
+          rpc: Rpc,
+          bytes: ReturnType<typeof transferBytes>,
+        ) => Effect.Effect<A, E | RpcClientError>,
+      ) =>
+        observeParser(
+          tool(method, (rpc) => request(rpc, transferBytes(bytes))),
+          format,
+          bytes,
         );
       const stream = <A>(source: Stream.Stream<A, LocalError>) =>
         Stream.unwrap(
@@ -824,8 +512,7 @@ export const localClientLayer = (
         return yield* tool(
           "PdfResolveStamp",
           (rpc) => rpc.PdfResolveStamp({ revision: local, options, facts }),
-          undefined,
-          bound([local.handle]),
+          { handles: [local.handle] },
         );
       });
       const prepare = Effect.fn(function* (revision: RevisionRef, options: WorkerPrepareOptions) {
@@ -903,7 +590,7 @@ export const localClientLayer = (
           }),
           undefined,
         );
-      const client: Omit<LocalClient["Service"], "fitPdf" | "withA1"> = {
+      const client: Omit<LocalClientService, "fitPdf" | "withA1"> = {
         instanceId: Effect.map(hello, ({ instanceId }) => instanceId),
         capabilities: Effect.map(hello, ({ capabilities }) => capabilities),
         offscreenCanvas: Effect.map(hello, ({ offscreenCanvas }) => offscreenCanvas),
@@ -932,16 +619,13 @@ export const localClientLayer = (
                   new LocalError({
                     code: "pdfComposeFailed",
                     composeCode: "invalidDocument",
-                    detail: SchemaIssue.makeFormatterDefault()(issue),
+                    detail: formatIssue(issue),
                   }),
               ),
               Effect.flatMap((payload) =>
-                tool(
-                  "PdfComposeDocument",
-                  (rpc) => rpc.PdfComposeDocument(payload),
-                  undefined,
-                  keep([]),
-                ),
+                tool("PdfComposeDocument", (rpc) => rpc.PdfComposeDocument(payload), {
+                  retain: retainRevision,
+                }),
               ),
             ),
             (revision) => ({
@@ -960,25 +644,18 @@ export const localClientLayer = (
             }),
           ),
         addPdfRubricFields: (revision, fields) =>
-          localRevision(tools, revision).pipe(
-            Effect.flatMap((local) =>
-              tool(
-                "PdfAddRubricFields",
-                (rpc) => rpc.PdfAddRubricFields({ revision: local, fields }),
-                undefined,
-                keep([local.handle]),
-              ),
+          onTools(revision, (local) =>
+            tool(
+              "PdfAddRubricFields",
+              (rpc) => rpc.PdfAddRubricFields({ revision: local, fields }),
+              { handles: [local.handle], retain: retainRevision },
             ),
           ),
         validationReportPdf: (report, options) =>
           tool("PdfValidationReport", (rpc) => rpc.PdfValidationReport({ report, options })),
         parseCsv: (bytes, options) =>
-          observeParser(
-            tool("ParserParseCsv", (rpc) =>
-              rpc.ParserParseCsv({ bytes: transferBytes(bytes), options }),
-            ),
-            "csv",
-            bytes,
+          readBytes("ParserParseCsv", "csv", bytes, (rpc, bytes) =>
+            rpc.ParserParseCsv({ bytes, options }),
           ),
         writeCsv: (rows, options) =>
           observeParser(
@@ -987,12 +664,8 @@ export const localClientLayer = (
             undefined,
           ),
         parseXlsx: (bytes, options) =>
-          observeParser(
-            tool("ParserParseXlsx", (rpc) =>
-              rpc.ParserParseXlsx({ bytes: transferBytes(bytes), options }),
-            ),
-            "xlsx",
-            bytes,
+          readBytes("ParserParseXlsx", "xlsx", bytes, (rpc, bytes) =>
+            rpc.ParserParseXlsx({ bytes, options }),
           ),
         writeXlsx: (workbook) =>
           observeParser(
@@ -1001,36 +674,20 @@ export const localClientLayer = (
             undefined,
           ),
         parseDocx: (bytes, options) =>
-          observeParser(
-            tool("ParserParseDocx", (rpc) =>
-              rpc.ParserParseDocx({ bytes: transferBytes(bytes), options }),
-            ),
-            "docx",
-            bytes,
+          readBytes("ParserParseDocx", "docx", bytes, (rpc, bytes) =>
+            rpc.ParserParseDocx({ bytes, options }),
           ),
         parseRtf: (bytes, options) =>
-          observeParser(
-            tool("ParserParseRtf", (rpc) =>
-              rpc.ParserParseRtf({ bytes: transferBytes(bytes), options }),
-            ),
-            "rtf",
-            bytes,
+          readBytes("ParserParseRtf", "rtf", bytes, (rpc, bytes) =>
+            rpc.ParserParseRtf({ bytes, options }),
           ),
         scanXml: (bytes, options) =>
-          observeParser(
-            tool("ParserScanXml", (rpc) =>
-              rpc.ParserScanXml({ bytes: transferBytes(bytes), options }),
-            ),
-            "xml",
-            bytes,
+          readBytes("ParserScanXml", "xml", bytes, (rpc, bytes) =>
+            rpc.ParserScanXml({ bytes, options }),
           ),
         zipList: (bytes, options) =>
-          observeParser(
-            tool("ParserZipList", (rpc) =>
-              rpc.ParserZipList({ bytes: transferBytes(bytes), options }),
-            ),
-            "zip",
-            bytes,
+          readBytes("ParserZipList", "zip", bytes, (rpc, bytes) =>
+            rpc.ParserZipList({ bytes, options }),
           ),
         zipReadEntry: (bytes, name, options) =>
           observeParser(
@@ -1074,7 +731,7 @@ export const localClientLayer = (
                   bytes: transfer ? bytes : new Uint8Array(bytes),
                 });
               }),
-            keep([]),
+            { retain: retainRevision },
           ),
         documentDigest: (revision) =>
           callOwner(revision.handle, "heavy", (rpc) => rpc.DocumentsDigest({ revision })),
@@ -1089,7 +746,7 @@ export const localClientLayer = (
                 tools,
                 "heavy",
                 (rpc) => rpc.DocumentsExportZip({ entries: local, ...options }),
-                bound(local.map(({ handle }) => handle)),
+                { handles: local.map(({ handle }) => handle) },
               ),
             ),
           ),
@@ -1117,68 +774,44 @@ export const localClientLayer = (
                     ),
                   )
                 : Effect.void,
-            ).pipe(
-              Effect.ensuring(ScopedCache.invalidate(copies, handle)),
-              Effect.ensuring(lane.forget(handle)),
-            ),
+            ).pipe(Effect.ensuring(forgetCopy(handle)), Effect.ensuring(lane.forget(handle))),
           ),
 
         inspectPdf: (handle) =>
           localHandle(tools, handle).pipe(
             Effect.flatMap((local) =>
-              call(
-                tools,
-                "interactive",
-                (rpc) => rpc.PdfInspect({ handle: local }),
-                bound([local]),
-              ),
+              call(tools, "interactive", (rpc) => rpc.PdfInspect({ handle: local }), {
+                handles: [local],
+              }),
             ),
           ),
         optimizePdf: (revision, options) =>
-          localRevision(tools, revision).pipe(
-            Effect.flatMap((local) =>
-              tool(
-                "PdfOptimize",
-                (rpc) => rpc.PdfOptimize({ revision: local, options }),
-                undefined,
-                keepResult([local.handle]),
-              ),
-            ),
+          onTools(revision, (local) =>
+            tool("PdfOptimize", (rpc) => rpc.PdfOptimize({ revision: local, options }), {
+              handles: [local.handle],
+              retain: retainResult,
+            }),
           ),
         transformPdf: (revision, steps, options) =>
-          localRevision(tools, revision).pipe(
-            Effect.flatMap((local) =>
-              tool(
-                "PdfTransform",
-                (rpc) => rpc.PdfTransform({ revision: local, steps, options }),
-                undefined,
-                keepResult([local.handle]),
-              ),
-            ),
+          onTools(revision, (local) =>
+            tool("PdfTransform", (rpc) => rpc.PdfTransform({ revision: local, steps, options }), {
+              handles: [local.handle],
+              retain: retainResult,
+            }),
           ),
         splitPdf: (revision, plan, options) =>
-          localRevision(tools, revision).pipe(
-            Effect.flatMap((local) =>
-              tool(
-                "PdfSplit",
-                (rpc) => rpc.PdfSplit({ revision: local, plan, options }),
-                undefined,
-                {
-                  handles: [local.handle],
-                  retain: ({ revisions }) => revisions.map(({ handle }) => handle),
-                },
-              ),
-            ),
+          onTools(revision, (local) =>
+            tool("PdfSplit", (rpc) => rpc.PdfSplit({ revision: local, plan, options }), {
+              handles: [local.handle],
+              retain: ({ revisions }) => revisions.map(({ handle }) => handle),
+            }),
           ),
         readPage: (input) =>
           localHandle(tools, input.handle).pipe(
             Effect.flatMap((handle) =>
-              tool(
-                "PdfReadPage",
-                (rpc) => rpc.PdfReadPage({ ...input, handle }),
-                undefined,
-                bound([handle]),
-              ),
+              tool("PdfReadPage", (rpc) => rpc.PdfReadPage({ ...input, handle }), {
+                handles: [handle],
+              }),
             ),
           ),
         thumbnail: (input) => client.renderPage({ ...input, priority: "thumbnail" }),
@@ -1206,56 +839,39 @@ export const localClientLayer = (
             { concurrency: 4 },
           ).pipe(
             Effect.flatMap((local) =>
-              tool(
-                "PdfMerge",
-                (rpc) => rpc.PdfMerge({ sources: local, options }),
-                undefined,
-                keep(local.map(({ revision }) => revision.handle)),
-              ),
+              tool("PdfMerge", (rpc) => rpc.PdfMerge({ sources: local, options }), {
+                handles: local.map(({ revision }) => revision.handle),
+                retain: retainRevision,
+              }),
             ),
           ),
         redactPdf: (revision, request) =>
-          localRevision(tools, revision).pipe(
-            Effect.flatMap((local) =>
-              tool(
-                "PdfRedact",
-                (rpc) => rpc.PdfRedact({ revision: local, request }),
-                undefined,
-                keepResult([local.handle]),
-              ),
-            ),
+          onTools(revision, (local) =>
+            tool("PdfRedact", (rpc) => rpc.PdfRedact({ revision: local, request }), {
+              handles: [local.handle],
+              retain: retainResult,
+            }),
           ),
         sanitizePdf: (revision, options) =>
-          localRevision(tools, revision).pipe(
-            Effect.flatMap((local) =>
-              tool(
-                "PdfSanitize",
-                (rpc) => rpc.PdfSanitize({ revision: local, options }),
-                undefined,
-                keepResult([local.handle]),
-              ),
-            ),
+          onTools(revision, (local) =>
+            tool("PdfSanitize", (rpc) => rpc.PdfSanitize({ revision: local, options }), {
+              handles: [local.handle],
+              retain: retainResult,
+            }),
           ),
         decryptPdf: (revision, password) =>
-          localRevision(tools, revision).pipe(
-            Effect.flatMap((local) =>
-              tool(
-                "PdfDecrypt",
-                (rpc) => rpc.PdfDecrypt({ revision: local, password }),
-                undefined,
-                keep([local.handle]),
-              ),
-            ),
+          onTools(revision, (local) =>
+            tool("PdfDecrypt", (rpc) => rpc.PdfDecrypt({ revision: local, password }), {
+              handles: [local.handle],
+              retain: retainRevision,
+            }),
           ),
         optimizePdfToTarget: (revision, targetMaxBytes, options) =>
-          localRevision(tools, revision).pipe(
-            Effect.flatMap((local) =>
-              tool(
-                "PdfOptimizeToTarget",
-                (rpc) => rpc.PdfOptimizeToTarget({ revision: local, targetMaxBytes, options }),
-                undefined,
-                keepResult([local.handle]),
-              ),
+          onTools(revision, (local) =>
+            tool(
+              "PdfOptimizeToTarget",
+              (rpc) => rpc.PdfOptimizeToTarget({ revision: local, targetMaxBytes, options }),
+              { handles: [local.handle], retain: retainResult },
             ),
           ),
         renderPage: (input) =>
@@ -1263,12 +879,10 @@ export const localClientLayer = (
             "pdf.render",
             localHandle(tools, input.handle).pipe(
               Effect.flatMap((handle) =>
-                tool(
-                  "PdfRenderPage",
-                  (rpc) => rpc.PdfRenderPage({ ...input, handle }),
-                  input.priority === "thumbnail" ? "thumbnail" : "interactive",
-                  bound([handle]),
-                ),
+                tool("PdfRenderPage", (rpc) => rpc.PdfRenderPage({ ...input, handle }), {
+                  kind: input.priority === "thumbnail" ? "thumbnail" : "interactive",
+                  handles: [handle],
+                }),
               ),
             ),
             ({ diagnostics }) => ({
@@ -1334,12 +948,9 @@ export const localClientLayer = (
             concurrency: 2,
           }).pipe(
             Effect.flatMap(([a, b]) =>
-              tool(
-                "PdfCompare",
-                (rpc) => rpc.PdfCompare({ sent: a, returned: b, options }),
-                undefined,
-                bound([a.handle, b.handle]),
-              ),
+              tool("PdfCompare", (rpc) => rpc.PdfCompare({ sent: a, returned: b, options }), {
+                handles: [a.handle, b.handle],
+              }),
             ),
           ),
         preparePdf: (revision, options) =>
@@ -1404,7 +1015,7 @@ export const localClientLayer = (
                 return [tracked.get(batchId) ?? new Set<Handle>(), next];
               }).pipe(
                 Effect.flatMap((handles) =>
-                  Effect.forEach(handles, (handle) => ScopedCache.invalidate(copies, handle), {
+                  Effect.forEach(handles, forgetCopy, {
                     discard: true,
                   }),
                 ),
@@ -1412,28 +1023,18 @@ export const localClientLayer = (
             ),
           ),
         verifyPdf: (revision, options = {}) =>
-          localRevision(tools, revision).pipe(
-            Effect.flatMap((local) =>
-              tool(
-                "PdfVerify",
-                (rpc) => rpc.PdfVerify({ revision: local, options }),
-                undefined,
-                bound([local.handle]),
-              ),
-            ),
+          onTools(revision, (local) =>
+            tool("PdfVerify", (rpc) => rpc.PdfVerify({ revision: local, options }), {
+              handles: [local.handle],
+            }),
           ),
         validatePdf: (revision, options) =>
           observe(
             "pdf.validate",
-            localRevision(tools, revision).pipe(
-              Effect.flatMap((local) =>
-                tool(
-                  "PdfValidate",
-                  (rpc) => rpc.PdfValidate({ revision: local, options }),
-                  undefined,
-                  bound([local.handle]),
-                ),
-              ),
+            onTools(revision, (local) =>
+              tool("PdfValidate", (rpc) => rpc.PdfValidate({ revision: local, options }), {
+                handles: [local.handle],
+              }),
             ),
             (report) => ({
               type: "pdf.validated",
@@ -1478,12 +1079,9 @@ export const localClientLayer = (
           {
             ...documents,
             open: (bytes) =>
-              call(
-                signer,
-                "heavy",
-                (rpc) => rpc.DocumentsOpen({ bytes: new Uint8Array(bytes) }),
-                keep([]),
-              ),
+              call(signer, "heavy", (rpc) => rpc.DocumentsOpen({ bytes: new Uint8Array(bytes) }), {
+                retain: retainRevision,
+              }),
           },
           { open: client.openA1, close: client.closeA1, details: client.a1Details },
           { prepare, confirm, release: client.releasePdf },

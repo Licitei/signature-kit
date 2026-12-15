@@ -13,10 +13,10 @@ channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
 
 const SkewedRpcs = RpcGroup.make(
   Rpc.make("Hello", {
-    payload: { version: Schema.Number, init: Schema.optional(Schema.Unknown) },
+    payload: { version: Schema.Int, init: Schema.optional(Schema.Unknown) },
     success: Schema.Struct({
       instanceId: Schema.String,
-      version: Schema.Number,
+      version: Schema.Int,
       capabilities: Schema.Array(Schema.String),
       offscreenCanvas: Schema.Boolean,
       onlineValidation: Schema.Boolean,
