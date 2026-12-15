@@ -122,6 +122,7 @@ const engineOf = Effect.fnUntraced(function* (
       Effect.flatMap(decodeExports),
       Effect.map((exports): Engine => ({ exports, registry: new Map(), resident: 0 })),
     ),
+    { idleTimeToLive: "5 minutes" },
   );
 });
 

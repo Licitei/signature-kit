@@ -68,6 +68,7 @@ import { ZipCreateEntry } from "./zip.js";
 const PdfRotation = Schema.Literals([0, 90, 180, 270]);
 const PixelSize = Schema.Int.check(Schema.isGreaterThan(0));
 
+export { ComposeFont as ComposeFontSchema } from "../composition/schemas.js";
 export const PdfFindTextInputSchema = Schema.Struct({
   handle: Handle,
   query: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),

@@ -153,7 +153,6 @@ export const WasmModule = Schema.Literals([
   "signatureKit",
   "signing",
   "compose",
-  "composeFull",
   "composeArt",
   "codecs",
   "parsers",
@@ -526,8 +525,9 @@ export const observeParser = <A, E, R>(
     readonly format: ParserFormat;
     readonly sections: ReadonlyArray<{ readonly kind: string }>;
   },
-) =>
-  observe(
+) => {
+  const initialByteLength = bytes?.byteLength;
+  return observe(
     effect,
     (value) => {
       const text = describe?.(value);
@@ -536,7 +536,7 @@ export const observeParser = <A, E, R>(
         type: "parser.parsed",
         format: text?.format ?? format ?? "txt",
         byteBucket: toByteBucket(
-          bytes?.byteLength ?? (Schema.is(Schema.Uint8Array)(value) ? value.byteLength : 0),
+          initialByteLength ?? (Schema.is(Schema.Uint8Array)(value) ? value.byteLength : 0),
         ),
         diagnosticCodes: diagnosticCodes(value).slice(0, 16),
         ...(pages !== undefined && pages > 0 ? { pageBucket: toPageBucket(pages) } : {}),
@@ -545,6 +545,7 @@ export const observeParser = <A, E, R>(
     (error) => ({ type: "parser.failed", format, code: toEventErrorCode(error) }),
     browserVersion,
   );
+};
 
 export const signFailed =
   (format: "cades" | "pades") =>

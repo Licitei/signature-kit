@@ -103,10 +103,10 @@ const logoSize = (logo: BrandLogo) =>
     ? { width: logo.width, height: logo.height }
     : readImageDimensions(logo.bytes);
 
-export const fitLogo = (logo: BrandLogo, maxWidth: number, maxHeight: number) => {
+export const fitLogo = (logo: BrandLogo, widthAtOne: number, heightAtOne: number) => {
   const scale = logo.scale ?? 1;
-  const boxWidth = Math.min(maxWidth * scale, logo.maxWidth ?? maxWidth);
-  const boxHeight = Math.min(maxHeight * scale, logo.maxHeight ?? maxHeight);
+  const boxWidth = Math.min(widthAtOne * scale, logo.maxWidth ?? Infinity);
+  const boxHeight = Math.min(heightAtOne * scale, logo.maxHeight ?? Infinity);
   const size = logoSize(logo);
   if (size === undefined) return { width: boxWidth, height: boxHeight };
   const width = Math.min(boxWidth, (boxHeight * size.width) / size.height);

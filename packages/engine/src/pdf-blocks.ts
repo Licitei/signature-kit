@@ -1,5 +1,6 @@
 import { BigDecimal, Schema } from "effect";
-import { SignatureBlock as SignatureBlockNode } from "./compose.js";
+import { SignatureBlock as SignatureBlockNode } from "./compose-dsl.js";
+import type { SignatureBlockProps } from "./compose-dsl.js";
 import type { Style } from "./compose.js";
 import { BrandLogo, fitLogo } from "./letterheads.js";
 import type { H } from "./pdf-ui.js";
@@ -25,16 +26,7 @@ export const DocumentHeaderProps = Schema.Struct({
 });
 export type DocumentHeaderProps = typeof DocumentHeaderProps.Type;
 
-export const SignatureBlockProps = Schema.Struct({
-  anchor: Schema.NonEmptyString,
-  name: Schema.NonEmptyString,
-  role: Schema.optional(Schema.NonEmptyString),
-  document: Schema.optional(Schema.NonEmptyString),
-  place: Schema.optional(Schema.NonEmptyString),
-  field: Schema.optional(Schema.Boolean),
-  align: Schema.optional(Schema.Literals(["start", "center", "end"])),
-});
-export type SignatureBlockProps = typeof SignatureBlockProps.Type;
+export { SignatureBlockProps } from "./compose-dsl.js";
 
 export const ProposalItem = Schema.Struct({
   code: Schema.optional(Schema.String),
@@ -48,6 +40,7 @@ export type ProposalItem = typeof ProposalItem.Type;
 
 export const ProposalItemsProps = Schema.Struct({
   items: Schema.Array(ProposalItem),
+  unitPriceDigits: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 20 }))),
   locale: Schema.optional(Schema.NonEmptyString),
   currency: Schema.optional(Schema.NonEmptyString),
   discount: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
@@ -97,27 +90,32 @@ const currencyDigits = (locale: string, currency: string) =>
 const proposalQuantity = (quantity: number) =>
   BigDecimal.toNumberUnsafe(roundTo(BigDecimal.fromNumberUnsafe(quantity), QUANTITY_DIGITS));
 
-const lineAmounts = ({ quantity, unitPrice }: ProposalItem, digits: number) => {
-  const unit = roundTo(BigDecimal.fromNumberUnsafe(unitPrice), digits).value;
+const lineAmounts = (
+  { quantity, unitPrice }: ProposalItem,
+  digits: number,
+  unitPriceDigits = digits,
+) => {
+  const unit = roundTo(BigDecimal.fromNumberUnsafe(unitPrice), unitPriceDigits);
   const total = roundTo(
-    BigDecimal.multiply(
-      BigDecimal.make(unit, digits),
-      roundTo(BigDecimal.fromNumberUnsafe(quantity), QUANTITY_DIGITS),
-    ),
+    BigDecimal.multiply(unit, roundTo(BigDecimal.fromNumberUnsafe(quantity), QUANTITY_DIGITS)),
     digits,
   ).value;
-  return { unit, total };
+  return { unit: BigDecimal.toNumberUnsafe(unit), total };
 };
 
 export const proposalTotals = ({
   items,
   discount = 0,
+  unitPriceDigits,
   locale = "pt-BR",
   currency = "BRL",
-}: Pick<ProposalItemsProps, "items" | "discount" | "locale" | "currency">) => {
+}: Pick<ProposalItemsProps, "items" | "unitPriceDigits" | "discount" | "locale" | "currency">) => {
   const digits = currencyDigits(locale, currency);
   const scale = 10 ** digits;
-  const subtotal = items.reduce((sum, item) => sum + lineAmounts(item, digits).total, 0n);
+  const subtotal = items.reduce(
+    (sum, item) => sum + lineAmounts(item, digits, unitPriceDigits).total,
+    0n,
+  );
   const requested = roundTo(BigDecimal.fromNumberUnsafe(discount), digits).value;
   const off = requested > subtotal ? subtotal : requested;
   return {
@@ -223,6 +221,15 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
     style: "currency",
     currency: props.currency ?? "BRL",
   });
+  const unitMoney =
+    props.unitPriceDigits === undefined
+      ? money
+      : new Intl.NumberFormat(props.locale ?? "pt-BR", {
+          style: "currency",
+          currency: props.currency ?? "BRL",
+          minimumFractionDigits: props.unitPriceDigits,
+          maximumFractionDigits: props.unitPriceDigits,
+        });
   const amount = new Intl.NumberFormat(props.locale ?? "pt-BR", {
     maximumFractionDigits: QUANTITY_DIGITS,
   });
@@ -306,7 +313,7 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
           ),
       ),
       ...props.items.flatMap((item, row) => {
-        const { unit, total } = lineAmounts(item, digits);
+        const { unit, total } = lineAmounts(item, digits, props.unitPriceDigits);
         const parts = descriptionFragments(item.description);
         return parts.map((part, index) => {
           const last = index === parts.length - 1;
@@ -339,7 +346,7 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
                 .children(last ? amount.format(proposalQuantity(item.quantity)) : ""),
               h.text
                 .style({ fontSize: 9, ...cell(74, true) })
-                .children(last ? money.format(Number(unit) / scale) : ""),
+                .children(last ? unitMoney.format(unit) : ""),
               h.text
                 .style({ fontSize: 9, fontWeight: 600, ...cell(80, true) })
                 .children(last ? money.format(Number(total) / scale) : ""),

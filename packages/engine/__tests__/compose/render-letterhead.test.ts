@@ -179,6 +179,28 @@ describe("BrandLogo", () => {
     }),
   );
 
+  it("enlarges logos without exceeding the classic header or caller limits", async () => {
+    const rendered = async (scale: number, maxWidth?: number) => {
+      const logo = await runtime.runPromise(
+        Schema.decodeUnknownEffect(BrandLogo)({ bytes: wideLogo.bytes, scale, maxWidth }),
+      );
+      const { document } = await pagesOf({
+        design: "classic",
+        brand: { ...brands.logo, logo },
+        body: [Text("Corpo")],
+      });
+      return firstChild(firstChild(document.pages[0]?.firstPage?.header))?.style;
+    };
+    expect(await rendered(1.2)).toMatchObject({
+      width: expect.closeTo(172.8),
+      height: expect.closeTo(48),
+    });
+    expect(await rendered(1.5)).toMatchObject({ width: 216, height: 60 });
+    expect(await rendered(2.5)).toMatchObject({ width: 216, height: 60 });
+    expect(await rendered(2.5, 90)).toMatchObject({ width: 90, height: 25 });
+    expect(Schema.is(BrandLogo)({ bytes: wideLogo.bytes, scale: 2.51 })).toBe(false);
+  });
+
   it("renders a letterhead whose logo omits its pixel size", async () => {
     const { document, pages } = await pagesOf({
       design: "classic",

@@ -3,7 +3,7 @@ import type { Scope } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { joinBytes } from "./bytes.js";
 import { TimeoutMillisSchema } from "./cms/config.js";
-import { checkUrl, currentNetworkPolicy } from "./network-policy.js";
+import { checkUrl, currentNetworkPolicy, NetworkPolicyError } from "./network-policy.js";
 import { EvidenceFetchError } from "./validation/config.js";
 import type { EvidenceOperation } from "./validation/config.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
@@ -87,7 +87,13 @@ export const evidenceFetcherHttpLayer = Layer.effect(
             Effect.mapError(
               ({ reason }) =>
                 new EvidenceFetchError({
-                  code: reason._tag === "TransportError" ? "transport" : "invalidRequest",
+                  code:
+                    reason._tag !== "TransportError"
+                      ? "invalidRequest"
+                      : Schema.is(NetworkPolicyError)(reason.cause) &&
+                          reason.cause.code === "blockedHost"
+                        ? "blockedHost"
+                        : "transport",
                   operation,
                 }),
             ),

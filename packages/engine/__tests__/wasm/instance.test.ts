@@ -11,7 +11,12 @@ import {
   PdfCoreOperationValue,
 } from "../../dist/wasm/config.js";
 import { codecsFileLayer } from "../../dist/wasm/file.js";
-import { fileWasmModule, isWasmTrap } from "../../dist/wasm/instance.js";
+import {
+  fileWasmModule,
+  isWasmTrap,
+  wasmInstanceRef,
+  withWasmInstance,
+} from "../../dist/wasm/instance.js";
 import { nodeFileSystemLayer } from "../../dist/wasm/node.js";
 import { compileBrowserModule } from "../../dist/wasm/signing-browser.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http.js";
@@ -83,6 +88,24 @@ describe("WebAssembly instance lifecycle", () => {
       yield* TestClock.adjust("31 seconds");
       expect(yield* count).toBe(1);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "retains a warm instance past 30 seconds and releases it after the configured idle window",
+    () =>
+      Effect.gen(function* () {
+        const module = trappingCodecs();
+        const ref = yield* wasmInstanceRef(
+          Effect.sync(() => new WebAssembly.Instance(module)),
+          { idleTimeToLive: "5 minutes" },
+        );
+        const instance = withWasmInstance(ref, Effect.succeed);
+        const first = yield* instance;
+        yield* TestClock.adjust("31 seconds");
+        expect(yield* instance).toBe(first);
+        yield* TestClock.adjust("5 minutes");
+        expect(yield* instance).not.toBe(first);
+      }).pipe(Effect.scoped),
   );
 
   it.effect("caches compiled Node modules per URL and retries failed loads", () =>

@@ -26,7 +26,7 @@ export const BrandLogo = Schema.Struct({
   height: Schema.optional(Pixels),
   maxWidth: Schema.optional(LogoBox),
   maxHeight: Schema.optional(LogoBox),
-  scale: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 1 }))),
+  scale: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 2.5 }))),
 }).check(
   Schema.makeFilter(
     (logo) =>

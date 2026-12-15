@@ -1,11 +1,17 @@
-import { lookup } from "node:dns/promises";
+import { lookup } from "node:dns";
+import type { LookupAddress } from "node:dns";
 import type { FileHandle } from "node:fs/promises";
 import { readFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import type { IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
+import type { LookupFunction } from "node:net";
 import * as NodePath from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Effect, FileSystem, Layer, Path, PlatformError, Schema } from "effect";
 import { Digest } from "effect/crypto";
-import { FetchHttpClient } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
 import { ComposeError } from "../composition/config.js";
 import { ResourceLoader } from "../composition/sources.js";
@@ -18,6 +24,9 @@ import {
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
 import { evidenceFetcherHttpLayer } from "../evidence-fetcher.js";
 import {
+  isAddressLiteral,
+  isPrivateAddress,
+  isPrivateHost,
   NetworkPolicy,
   NetworkPolicyError,
   NetworkPolicyOptionsSchema,
@@ -147,14 +156,115 @@ export const NodeValidationOptionsSchema = Schema.Struct({
 });
 export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Type;
 
+const lookupHost = (
+  hostname: string,
+  done: (error: NetworkPolicyError | undefined, entries: LookupAddress[]) => void,
+) =>
+  lookup(hostname, { all: true }, (error, entries) => {
+    if (error !== null || entries.length === 0)
+      return done(new NetworkPolicyError({ code: "resolveFailed" }), []);
+    done(undefined, entries);
+  });
+
 const resolveHost = (hostname: string) =>
-  Effect.tryPromise({
-    try: () => lookup(hostname, { all: true }),
-    catch: () => new NetworkPolicyError({ code: "resolveFailed" }),
-  }).pipe(Effect.map((entries) => entries.map(({ address }) => address)));
+  Effect.callback<ReadonlyArray<string>, NetworkPolicyError>((resume) => {
+    lookupHost(hostname, (error, entries) =>
+      resume(
+        error !== undefined
+          ? Effect.fail(error)
+          : Effect.succeed(entries.map(({ address }) => address)),
+      ),
+    );
+  });
 
 export const nodeNetworkPolicyLayer = ({ allowPrivateHosts = false }: NetworkPolicyOptions = {}) =>
   Layer.succeed(NetworkPolicy, { allowPrivateHosts, resolveHost });
+
+const pinnedLookup =
+  (policy: NetworkPolicy["Service"]): LookupFunction =>
+  (hostname, options, done) => {
+    lookupHost(hostname, (error, entries) => {
+      const first = entries[0];
+      if (error !== undefined || first === undefined)
+        return done(error ?? new NetworkPolicyError({ code: "resolveFailed" }), "");
+      if (
+        !policy.allowPrivateHosts &&
+        (entries.some(({ address }) => isPrivateAddress(address)) || isPrivateHost(hostname))
+      )
+        return done(new NetworkPolicyError({ code: "blockedHost" }), "");
+      if (options.all === true) done(null, entries);
+      else done(null, first.address, first.family);
+    });
+  };
+
+export const nodePinnedHttpClientLayer = Layer.effect(
+  HttpClient.HttpClient,
+  Effect.map(NetworkPolicy, (policy) =>
+    HttpClient.make((request, url, signal) => {
+      const transport = (cause: unknown) =>
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({ request, cause }),
+        });
+      if (
+        isAddressLiteral(url.hostname) &&
+        !policy.allowPrivateHosts &&
+        isPrivateAddress(url.hostname)
+      )
+        return Effect.fail(transport(new NetworkPolicyError({ code: "blockedHost" })));
+      const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+      const body = request.body;
+      if (body._tag !== "Empty" && body._tag !== "Uint8Array")
+        return Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.EncodeError({
+              request,
+              description: "Expected a byte request body",
+            }),
+          }),
+        );
+      return Effect.tryPromise({
+        try: () =>
+          new Promise<IncomingMessage>((resolve, reject) => {
+            const outgoing = send(
+              url,
+              {
+                agent: false,
+                method: request.method,
+                headers: request.headers,
+                signal,
+                lookup: pinnedLookup(policy),
+              },
+              resolve,
+            );
+            outgoing.once("error", reject);
+            outgoing.end(body._tag === "Empty" ? undefined : body.body);
+          }),
+        catch: transport,
+      }).pipe(
+        Effect.flatMap((incoming) =>
+          Effect.try({
+            try: () => {
+              const headers = new Headers();
+              for (const [key, values] of Object.entries(incoming.headersDistinct))
+                for (const value of values ?? []) headers.append(key, value);
+              const status = incoming.statusCode ?? 0;
+              const empty =
+                request.method === "HEAD" || status === 204 || status === 205 || status === 304;
+              if (empty) incoming.resume();
+              const stream = empty ? null : Readable.toWeb(incoming);
+              if (stream !== null) Schema.asserts(Schema.instanceOf(ReadableStream), stream);
+              return HttpClientResponse.fromWeb(request, new Response(stream, { status, headers }));
+            },
+            catch: (cause) => {
+              incoming.destroy();
+              return transport(cause);
+            },
+          }),
+        ),
+      );
+    }),
+  ),
+);
 
 export const nodeValidationLayer = ({ trustStore, network = {} }: NodeValidationOptions = {}) =>
   (network === false
@@ -162,7 +272,9 @@ export const nodeValidationLayer = ({ trustStore, network = {} }: NodeValidation
     : documentValidationLayer.pipe(
         Layer.provide(
           evidenceFetcherHttpLayer.pipe(
-            Layer.provide([FetchHttpClient.layer, nodeNetworkPolicyLayer(network)]),
+            Layer.provide(
+              nodePinnedHttpClientLayer.pipe(Layer.provideMerge(nodeNetworkPolicyLayer(network))),
+            ),
           ),
         ),
       )

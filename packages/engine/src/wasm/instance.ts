@@ -1,5 +1,5 @@
 import { Deferred, Effect, Exit, RcRef, Schema } from "effect";
-import type { FileSystem, Path, Scope } from "effect";
+import type { Duration, FileSystem, Path, Scope } from "effect";
 
 export const compileWasmResponse = (response: Response): Promise<WebAssembly.Module> =>
   WebAssembly.compileStreaming(response.clone()).then(
@@ -51,8 +51,9 @@ export const fileWasmModule = <E>(
 
 export const wasmInstanceRef = <A, E, R>(
   acquire: Effect.Effect<A, E, R>,
+  { idleTimeToLive = "30 seconds" }: { readonly idleTimeToLive?: Duration.Input } = {},
 ): Effect.Effect<RcRef.RcRef<A, E>, never, R | Scope.Scope> =>
-  RcRef.make({ acquire, idleTimeToLive: "30 seconds" });
+  RcRef.make({ acquire, idleTimeToLive });
 
 export const isWasmTrap = Schema.is(Schema.instanceOf(WebAssembly.RuntimeError));
 

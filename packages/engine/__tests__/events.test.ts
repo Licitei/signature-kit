@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import {
   classifyUnsupportedFeature,
   createEventEmitter,
   ENGINE_VERSION,
+  eventsLayer,
+  observeParser,
   SignatureKitEventSchema,
   toByteBucket,
   toEventErrorCode,
@@ -44,6 +46,21 @@ const collect = (config: Omit<Parameters<typeof createEventEmitter>[0], "onEvent
 };
 
 describe("privacy-preserving events", () => {
+  it("buckets parser input before the worker transfer detaches it", async () => {
+    const bytes = new Uint8Array(256 * 1024);
+    const events: SignatureKitEvent[] = [];
+    const transfer = Effect.sync(() => {
+      structuredClone(bytes, { transfer: [bytes.buffer] });
+    });
+    await Effect.runPromise(
+      observeParser(transfer, "pdf", bytes).pipe(
+        Effect.provide(eventsLayer({ sampleRate: 1, onEvent: (event) => events.push(event) })),
+      ),
+    );
+    expect(bytes.byteLength).toBe(0);
+    expect(events).toMatchObject([{ type: "parser.parsed", byteBucket: "100KB-1MB" }]);
+  });
+
   it("rejects events that carry anything outside the closed contract", () => {
     const decode = Schema.decodeUnknownOption(SignatureKitEventSchema, {
       onExcessProperty: "error",
