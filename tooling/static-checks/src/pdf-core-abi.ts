@@ -21,7 +21,7 @@ const rustParsers = "crates/wasm/src/parsers.rs";
 const tsParsers = "packages/engine/src/wasm/parsers.ts";
 const decoderPaths = [
   "packages/engine/src/wasm/zip.ts",
-  "packages/engine/src/wasm/pdf-bindings.ts",
+  "packages/engine/src/wasm/pdf-signing-wire.ts",
   "packages/engine/src/wasm/pdf-core.ts",
   "packages/engine/src/wasm/pdf-wire.ts",
   "packages/engine/src/wasm/signing-payload.ts",
