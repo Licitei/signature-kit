@@ -1,7 +1,7 @@
 import { Context, Deferred, Effect, Order, Ref, Schema, Stream, TxPriorityQueue } from "effect";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import { composeDocumentInput } from "./compose-input.js";
-import { ToolsServerRpcs } from "./contracts/font-registration.js";
+import { ToolsServerRpcs } from "./contracts/rpc.js";
 import type { PdfComposeDocumentInput, PdfPageBitmap, PdfRenderInput } from "./contracts/rpc.js";
 import { fontKey } from "./contracts/fonts.js";
 import {

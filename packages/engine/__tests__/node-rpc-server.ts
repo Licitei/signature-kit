@@ -1,9 +1,8 @@
 import { Effect, Layer } from "effect";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { batchRuntimeLayer } from "../dist/batches.js";
-import { LocalServerRpcs } from "../dist/contracts/font-registration.js";
 import { pdfSignaturesLayer } from "../dist/pdf-signatures.js";
-import { LocalError, ToolMethod } from "../dist/rpc.js";
+import { LocalError, LocalServerRpcs, ToolMethod } from "../dist/rpc.js";
 import {
   registeredFontsLayer,
   ServerPlatform,
@@ -17,6 +16,7 @@ import {
 import { Parsers } from "../dist/wasm/parsers.js";
 import { ParsersLoader } from "../dist/wasm/signing-browser.js";
 import { nodeEngineLayer, nodePdfEngineLayer, nodeValidationLayer } from "../dist/wasm/node.js";
+import type { NodeValidationOptions } from "../dist/wasm/node.js";
 
 export const nodeCapabilities = ToolMethod.literals.filter((method) => method !== "PdfRenderPage");
 
@@ -31,22 +31,27 @@ const nodePageRendererLayer = Layer.succeed(PageRenderer, () =>
 
 const nodeParsersLoaderLayer = Layer.effect(ParsersLoader, Effect.map(Parsers, Effect.succeed));
 
-export const nodeHandlersLayer = Layer.mergeAll(
-  signingHandlersLayer(nodeCapabilities, false),
-  toolsHandlersLayer,
-).pipe(
-  Layer.provideMerge(batchRuntimeLayer()),
-  Layer.provide([
-    registeredStampResolverLayer,
-    nodePlatformLayer,
-    nodePageRendererLayer,
-    nodeParsersLoaderLayer,
-    nodeValidationLayer(),
-  ]),
-  Layer.provideMerge(pdfSignaturesLayer),
-  Layer.provideMerge(Layer.mergeAll(nodePdfEngineLayer, nodeEngineLayer, registeredFontsLayer)),
-);
+export const nodeHandlers = (
+  validation: NodeValidationOptions = {},
+  signatures: typeof pdfSignaturesLayer = pdfSignaturesLayer,
+) =>
+  Layer.mergeAll(
+    signingHandlersLayer(nodeCapabilities, validation.network !== undefined),
+    toolsHandlersLayer,
+  ).pipe(
+    Layer.provideMerge(batchRuntimeLayer()),
+    Layer.provide([
+      registeredStampResolverLayer,
+      nodePlatformLayer,
+      nodePageRendererLayer,
+      nodeParsersLoaderLayer,
+      nodeValidationLayer(validation),
+    ]),
+    Layer.provideMerge(signatures),
+    Layer.provideMerge(Layer.mergeAll(nodePdfEngineLayer, nodeEngineLayer, registeredFontsLayer)),
+  );
 
-export const nodeRpcServerLayer = RpcServer.layer(LocalServerRpcs).pipe(
-  Layer.provide(nodeHandlersLayer),
-);
+export const nodeHandlersLayer = nodeHandlers();
+
+export const nodeRpcServerLayer = (validation: NodeValidationOptions = {}) =>
+  RpcServer.layer(LocalServerRpcs).pipe(Layer.provide(nodeHandlers(validation)));

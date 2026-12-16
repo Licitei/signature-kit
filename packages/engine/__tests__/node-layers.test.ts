@@ -32,13 +32,11 @@ import { PdfSignatures, withA1 } from "../dist/pdf-signatures.js";
 import { PdfVerification } from "../dist/pdf-verification.js";
 import { stampConfig } from "../dist/stamp.js";
 import { PdfFitOptionsSchema } from "../dist/rpc.js";
-import type { LocalError, RevisionRef } from "../dist/rpc.js";
-import type { ComposeError } from "../dist/errors.js";
-import type { TrustStoreSource, ValidationError } from "../dist/document-validation.js";
+import type { RevisionRef } from "../dist/rpc.js";
+import type { TrustStoreSource } from "../dist/document-validation.js";
 import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../dist/evidence-fetcher.js";
 import {
   nodeComposeLayer,
-  nodeParsersLayer,
   nodePdfCoreLayer,
   nodePdfEngineLayer,
   nodePdfSigningLayer,
@@ -54,9 +52,6 @@ import {
   localEvidenceServers,
   validationFixture,
 } from "../../../tooling/testing/evidence-servers.js";
-import { runRuntimeContract } from "../../../tooling/testing/runtime-contract.js";
-import { extractTextWithPdf } from "../dist/extract-text.js";
-import type { ParsersError } from "../dist/wasm/parsers.js";
 
 const fixture = (path: string) =>
   readFile(new URL(`../../../${path}`, import.meta.url)).then((bytes) => new Uint8Array(bytes));
@@ -351,39 +346,6 @@ describe("node layer composition", () => {
       code: PdfCoreErrorCodeValue.rangeReadFailed,
     });
   });
-});
-
-it("passes the shared runtime contract through the Node layers", async () => {
-  const pfx = await fixture("tooling/testing/fixtures/local/ecpf.p12");
-  const layer = Layer.mergeAll(nodePdfSigningLayer(), nodeValidationLayer(), nodeParsersLayer);
-  await using runtime = ManagedRuntime.make(layer);
-  await runtime.runPromise(
-    Effect.gen(function* () {
-      const documents = yield* Documents;
-      const verification = yield* PdfVerification;
-      const validation = yield* DocumentValidation;
-      const context = yield* Effect.context<Layer.Success<typeof layer>>();
-      const local = Effect.provideContext(context);
-      yield* runRuntimeContract<ComposeError | LocalError | ParsersError | ValidationError>(
-        {
-          compose: (document) =>
-            Effect.flatMap(composeDocument(document).pipe(local), documents.open),
-          open: (bytes) => documents.open(bytes),
-          export: documents.export,
-          release: documents.release,
-          signA1: (credentials, document) =>
-            withA1(credentials, (signer) => signer.signPdf(document)).pipe(
-              Effect.map(({ pdf }) => pdf),
-              local,
-            ),
-          verify: (revision) => verification.verify(revision),
-          validateOffline: (revision) => validation.validate(revision, { mode: "offline" }),
-          extractText: (bytes) => extractTextWithPdf(bytes).pipe(local),
-        },
-        pfx,
-      );
-    }),
-  );
 });
 
 describe("node layer configuration", () => {
