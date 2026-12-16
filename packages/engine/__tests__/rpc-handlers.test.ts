@@ -25,7 +25,6 @@ import { extractTextWithPdf } from "../dist/extract-text.js";
 import { makeWithA1, PROTOCOL_VERSION } from "../dist/rpc.js";
 import type { LocalError, RevisionRef } from "../dist/rpc.js";
 import { signingOptions } from "../dist/rpc-signing.js";
-import { RegisteredFonts, registeredFontsLayer } from "../dist/rpc-signing-handlers.js";
 import type { ParsersError } from "../dist/wasm/parsers.js";
 import type { ValidationError } from "../dist/document-validation.js";
 import { nodeComposeLayer, nodeParsersLayer, nodePdfCoreLayer } from "../dist/wasm/node.js";
@@ -69,39 +68,47 @@ describe("composeDocumentInput", () => {
   });
 });
 
-describe("RegisteredFonts", () => {
+describe("RegisterFonts", () => {
   const font = (bytes: Uint8Array<ArrayBuffer>, index: number): RegisteredFont => ({
     family: `Family ${index}`,
     weight: 400,
     style: "normal",
-    bytes,
+    bytes: bytes.slice(),
   });
 
   it("merges concurrent registrations atomically and rejects merges past the replay limit", async () => {
     const bytes = await fixture("packages/engine/assets/fonts/Geist-Regular.ttf");
-    await using runtime = ManagedRuntime.make(registeredFontsLayer);
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const fonts = yield* RegisteredFonts;
-        const families = (registered: ReadonlyArray<RegisteredFont>) =>
-          registered.map(({ family }) => family).toSorted();
-        const batch = (from: number) =>
-          Array.from({ length: 30 }, (_, index) => font(bytes, from + index));
-        yield* Effect.all([fonts.register(batch(0)), fonts.register(batch(30))], {
-          concurrency: "unbounded",
-        });
-        const full = families(yield* fonts.snapshot);
-        expect(full).toHaveLength(60);
-        expect(yield* Effect.flip(fonts.register([font(bytes, 60), font(bytes, 0)]))).toMatchObject(
-          { _tag: "LocalError", code: "pdfComposeFailed", composeCode: "invalidFont" },
+    await Effect.gen(function* () {
+      const client = yield* RpcTest.makeClient(LocalServerRpcs);
+      const batch = (from: number) =>
+        Array.from({ length: 30 }, (_, index) => font(bytes, from + index));
+      const composes = (family: string) =>
+        local(
+          client.PdfComposeDocument({
+            document: Document(Page([Text("Hello")])),
+            options: { theme: { fontFamily: family } },
+          }),
+        ).pipe(
+          Effect.as(true),
+          Effect.catchTag("LocalError", () => Effect.succeed(false)),
         );
-        expect(families(yield* fonts.snapshot)).toEqual(full);
-        yield* fonts.register([{ ...font(bytes, 0), weight: 400 }]);
-        expect(families(yield* fonts.snapshot)).toEqual(full);
-        yield* fonts.replace([font(bytes, 99)]);
-        expect(families(yield* fonts.snapshot)).toEqual(["Family 99"]);
-      }),
-    );
+      yield* Effect.all(
+        [
+          local(client.RegisterFonts({ fonts: batch(0) })),
+          local(client.RegisterFonts({ fonts: batch(30) })),
+        ],
+        { concurrency: "unbounded" },
+      );
+      expect(
+        yield* Effect.flip(
+          local(client.RegisterFonts({ fonts: [font(bytes, 60), font(bytes, 0)] })),
+        ),
+      ).toMatchObject({ _tag: "LocalError", code: "pdfComposeFailed", composeCode: "invalidFont" });
+      yield* local(client.RegisterFonts({ fonts: [font(bytes, 0)] }));
+      expect(
+        yield* Effect.all([composes("Family 0"), composes("Family 59"), composes("Family 60")]),
+      ).toEqual([true, true, false]);
+    }).pipe(Effect.scoped, Effect.provide(nodeHandlersLayer), Effect.runPromise);
   });
 });
 

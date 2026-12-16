@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, ScopedCache } from "effect";
+import { Context, Effect, Layer, Schema, ScopedCache } from "effect";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
@@ -13,9 +13,15 @@ import {
   evidenceFetcherHttpLayer,
 } from "@signature-kit/engine/evidence-fetcher";
 import { FetchHttpClient } from "effect/http";
-import { LocalError, LocalServerRpcs, ToolMethod } from "@signature-kit/engine/rpc";
+import {
+  BatchConfigSchema,
+  LocalError,
+  LocalServerRpcs,
+  ToolMethod,
+} from "@signature-kit/engine/rpc";
 import type { Handle, PdfRenderInput } from "@signature-kit/engine/rpc";
 import {
+  PageRenderer,
   registeredStampResolverLayer,
   toolsHandlersLayer,
 } from "@signature-kit/engine/rpc-tools-handlers";
@@ -24,9 +30,14 @@ import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
 import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages } from "./canvas.js";
 import type { DisplayListImageCache } from "./canvas.js";
-import { browserPlatformLayer, localWorkerRuntime } from "./local-worker-runtime.js";
-import type { LocalWorkerOptions } from "./local-worker-runtime.js";
+import { localWorkerRuntime } from "./local-worker-runtime.js";
 import { scopedOffscreenCanvas } from "./offscreen-canvas.js";
+
+export const LocalWorkerOptionsSchema = Schema.Struct({
+  batchConfig: Schema.optional(BatchConfigSchema),
+  validationNetwork: Schema.optional(Schema.Boolean),
+});
+export type LocalWorkerOptions = (typeof LocalWorkerOptionsSchema)["Type"];
 
 const MAX_CACHED_IMAGE_DOCUMENTS = 8;
 
@@ -81,9 +92,8 @@ const renderPage = Effect.gen(function* () {
     }).pipe(Effect.scoped);
 });
 
-const toolsServicesLayer = Layer.merge(
-  registeredStampResolverLayer.pipe(Layer.provide(fontLibraryBrowserLayer)),
-  browserPlatformLayer(renderPage).pipe(Layer.provide(documentImageCachesLayer)),
+const pageRendererLayer = Layer.effect(PageRenderer, renderPage).pipe(
+  Layer.provide(documentImageCachesLayer),
 );
 
 const documentValidation = (options: LocalWorkerOptions) =>
@@ -107,13 +117,14 @@ export const localWorker = (options: LocalWorkerOptions = {}) =>
             pdfVerificationLayer,
             fontLibraryBrowserLayer,
             documentValidation(options),
+            pageRendererLayer,
           ]),
         ),
       ),
     ),
     options,
     workerModuleLoaderLayer,
-    toolsServicesLayer,
+    registeredStampResolverLayer.pipe(Layer.provide(fontLibraryBrowserLayer)),
     ToolMethod.literals,
     composeBrowserLayer,
   );

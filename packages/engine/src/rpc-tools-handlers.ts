@@ -1,12 +1,14 @@
-import { Deferred, Effect, Order, Stream, TxPriorityQueue } from "effect";
+import { Context, Deferred, Effect, Order, Ref, Schema, Stream, TxPriorityQueue } from "effect";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import { composeDocumentInput } from "./compose-input.js";
 import { ToolsServerRpcs } from "./contracts/font-registration.js";
-import type { PdfComposeDocumentInput } from "./contracts/rpc.js";
+import type { PdfComposeDocumentInput, PdfPageBitmap, PdfRenderInput } from "./contracts/rpc.js";
+import { fontKey } from "./contracts/fonts.js";
 import {
   type Handle,
   isDedicatedBuffer,
   LocalError,
+  RegisteredFontsSchema,
   type RevisionRef,
 } from "./contracts/signing.js";
 import { DocumentValidation } from "./document-validation.js";
@@ -19,17 +21,26 @@ import { stampResolverLayerWith } from "./pdf-stamps.js";
 import { validationReportPdf } from "./pdf-validation-report.js";
 import { PdfVerification } from "./pdf-verification.js";
 import { releaseCreated, releaseOnInterrupt } from "./rpc-ownership.js";
-import { RegisteredFonts, ServerPlatform } from "./rpc-signing-handlers.js";
+import { RegisteredFonts } from "./rpc-signing-handlers.js";
 import type { ParsersError } from "./wasm/config.js";
 import { Parsers } from "./wasm/parsers.js";
 import { PdfCore } from "./wasm/pdf-core.js";
 import { PdfTools } from "./wasm/pdf-signing-core.js";
 import { ParsersLoader } from "./wasm/signing-browser.js";
 
+export class PageRenderer extends Context.Service<
+  PageRenderer,
+  (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>
+>()("@signature-kit/engine/PageRenderer") {}
+
+const fitsReplay = Schema.is(RegisteredFontsSchema);
+
 export const registeredStampResolverLayer = stampResolverLayerWith(
   Effect.all([FontLibrary, RegisteredFonts]).pipe(
     Effect.map(([fonts, registered]) =>
-      Effect.map(registered.snapshot, (faces) => extendFontLibrary(fonts, faces)),
+      Effect.map(Ref.get(registered), (faces) =>
+        extendFontLibrary(fonts, Array.from(faces.values())),
+      ),
     ),
   ),
 );
@@ -54,7 +65,7 @@ const toolsHandlers = Effect.gen(function* () {
   const tools = yield* PdfTools;
   const parsers = yield* ParsersLoader;
   const registered = yield* RegisteredFonts;
-  const platform = yield* ServerPlatform;
+  const renderPage = yield* PageRenderer;
   const parser =
     <I, A>(run: (service: Parsers["Service"], input: I) => Effect.Effect<A, ParsersError>) =>
     (input: I) =>
@@ -66,7 +77,8 @@ const toolsHandlers = Effect.gen(function* () {
     input: Handle,
   ) => releaseOnInterrupt(create, ({ revision }) => releaseCreated(documents, input)(revision));
   const openComposed = Effect.fn(function* (input: PdfComposeDocumentInput) {
-    const bytes = yield* composeDocumentInput(input, yield* registered.snapshot).pipe(
+    const faces = Array.from((yield* Ref.get(registered)).values());
+    const bytes = yield* composeDocumentInput(input, faces).pipe(
       Effect.mapError(LocalError.fromCompose),
     );
     return yield* keepRevision(documents.open(bytes, { transfer: true }));
@@ -117,7 +129,18 @@ const toolsHandlers = Effect.gen(function* () {
     PdfSanitize: (input) => keepResult(pdf.sanitize(input), input.revision.handle),
     PdfDecrypt: (input) => keepRevision(pdf.decrypt(input), input.revision.handle),
     PdfOptimizeToTarget: (input) => keepResult(pdf.optimizeToTarget(input), input.revision.handle),
-    RegisterFonts: ({ fonts }) => registered.register(fonts),
+    RegisterFonts: ({ fonts }) =>
+      Ref.modify(registered, (current) => {
+        const next = new Map(current);
+        for (const font of fonts) next.set(fontKey(font), font);
+        return fitsReplay(Array.from(next.values())) ? [true, next] : [false, current];
+      }).pipe(
+        Effect.flatMap((merged) =>
+          merged
+            ? Effect.void
+            : Effect.fail(new LocalError({ code: "pdfComposeFailed", composeCode: "invalidFont" })),
+        ),
+      ),
     PdfComposeDocument: openComposed,
     PdfValidationReport: ({ report, options }) =>
       validationReportPdf(report, options).pipe(
@@ -147,7 +170,7 @@ const toolsHandlers = Effect.gen(function* () {
         Effect.provideService(PdfCore, core),
       );
     }),
-    PdfRenderPage: (input) => raster(input.priority ?? "visible", platform.renderPage(input)),
+    PdfRenderPage: (input) => raster(input.priority ?? "visible", renderPage(input)),
     PdfVerify: ({ revision, options }) => verification.verify(revision, options),
     PdfCompare: ({ sent, returned, options }) => verification.compare(sent, returned, options),
     PdfValidate: ({ revision, options }) => validation.validate(revision, options),

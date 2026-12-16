@@ -1,67 +1,33 @@
-import { Context, Effect, Layer, Redacted, Ref, Schema } from "effect";
+import { Context, Effect, Layer, Redacted, Ref } from "effect";
 import { a1Details, readA1Certificate } from "./a1-raw.js";
 import { Batches } from "./batches.js";
 import type { ComposeFont } from "./composition/schemas.js";
 import { fontKey } from "./contracts/fonts.js";
-import type { PdfPageBitmap, PdfRenderInput } from "./contracts/rpc.js";
 import {
-  LocalError,
   type ObservabilityConfig,
   type PreparationId,
   PROTOCOL_VERSION,
   protocolMismatchError,
-  RegisteredFontsSchema,
   type RevisionRef,
   SigningRpcs,
-  ToolMethod,
+  type ToolMethod,
 } from "./contracts/signing.js";
 import { A1Sessions } from "./a1-sessions.js";
 import { Documents } from "./documents.js";
 import { LocalRuntime } from "./engine.js";
 import { PdfEngine } from "./pdf-engine.js";
 import { PdfSignatures, StampResolver } from "./pdf-signatures.js";
-import {
-  receiptOwnership,
-  releaseCreated,
-  releaseOnInterrupt,
-  rollbackOnInterrupt,
-} from "./rpc-ownership.js";
+import { releaseCreated, releaseOnInterrupt, rollbackOnInterrupt } from "./rpc-ownership.js";
 import * as Traced from "./tracing.js";
 
 export class RegisteredFonts extends Context.Service<
   RegisteredFonts,
-  {
-    readonly snapshot: Effect.Effect<ReadonlyArray<ComposeFont>>;
-    readonly replace: (fonts: ReadonlyArray<ComposeFont>) => Effect.Effect<void>;
-    readonly register: (fonts: ReadonlyArray<ComposeFont>) => Effect.Effect<void, LocalError>;
-  }
+  Ref.Ref<ReadonlyMap<string, ComposeFont>>
 >()("@signature-kit/engine/RegisteredFonts") {}
 
-const fitsReplay = Schema.is(RegisteredFontsSchema);
-
-export const registeredFontsLayer: Layer.Layer<RegisteredFonts> = Layer.effect(
+export const registeredFontsLayer = Layer.effect(
   RegisteredFonts,
-  Effect.gen(function* () {
-    const fonts = yield* Ref.make<ReadonlyMap<string, ComposeFont>>(new Map());
-    return RegisteredFonts.of({
-      snapshot: Effect.map(Ref.get(fonts), (registered) => Array.from(registered.values())),
-      replace: (next) => Ref.set(fonts, new Map(next.map((font) => [fontKey(font), font]))),
-      register: (added) =>
-        Ref.modify(fonts, (current) => {
-          const next = new Map(current);
-          for (const font of added) next.set(fontKey(font), font);
-          return fitsReplay(Array.from(next.values())) ? [true, next] : [false, current];
-        }).pipe(
-          Effect.flatMap((merged) =>
-            merged
-              ? Effect.void
-              : Effect.fail(
-                  new LocalError({ code: "pdfComposeFailed", composeCode: "invalidFont" }),
-                ),
-          ),
-        ),
-    });
-  }),
+  Ref.make<ReadonlyMap<string, ComposeFont>>(new Map()),
 );
 
 export class ServerPlatform extends Context.Service<
@@ -69,20 +35,16 @@ export class ServerPlatform extends Context.Service<
   {
     readonly offscreenCanvas: boolean;
     readonly installObservability: (config: ObservabilityConfig) => Effect.Effect<void>;
-    readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
   }
 >()("@signature-kit/engine/ServerPlatform") {}
 
 const wipePfx = (pfx: Redacted.Redacted<Uint8Array>) =>
   Effect.sync(() => Redacted.value(pfx).fill(0));
 
-export const SigningHandlersOptionsSchema = Schema.Struct({
-  capabilities: Schema.Array(ToolMethod),
-  validationNetwork: Schema.optional(Schema.Boolean),
-});
-export type SigningHandlersOptions = typeof SigningHandlersOptionsSchema.Type;
-
-export const signingHandlersLayer = ({ capabilities, validationNetwork }: SigningHandlersOptions) =>
+export const signingHandlersLayer = (
+  capabilities: ReadonlyArray<ToolMethod>,
+  validationNetwork: boolean | undefined,
+) =>
   SigningRpcs.toLayer(
     Effect.gen(function* () {
       const { instanceId } = yield* LocalRuntime;
@@ -94,15 +56,14 @@ export const signingHandlersLayer = ({ capabilities, validationNetwork }: Signin
       const batches = yield* Batches;
       const platform = yield* ServerPlatform;
       const fonts = yield* RegisteredFonts;
-      const receipts = yield* receiptOwnership((preparationId: PreparationId, handle) =>
-        signatures.release(preparationId).pipe(Effect.andThen(documents.release(handle))),
-      );
+      const delivered = yield* Ref.make<ReadonlySet<PreparationId>>(new Set());
       const keepRevision = <E, R>(create: Effect.Effect<RevisionRef, E, R>, input?: RevisionRef) =>
         releaseOnInterrupt(create, releaseCreated(documents, input?.handle));
       return SigningRpcs.of({
         Hello: Effect.fn(function* ({ version, init }) {
           if (version !== PROTOCOL_VERSION) return yield* protocolMismatchError;
-          if (init?.fonts !== undefined) yield* fonts.replace(init.fonts);
+          if (init?.fonts !== undefined)
+            yield* Ref.set(fonts, new Map(init.fonts.map((font) => [fontKey(font), font])));
           if (init !== undefined) yield* platform.installObservability(init.observability ?? {});
           return {
             instanceId,
@@ -157,13 +118,29 @@ export const signingHandlersLayer = ({ capabilities, validationNetwork }: Signin
           );
         }),
         PdfConfirm: ({ preparationId }) =>
-          receipts.claim(
-            preparationId,
-            signatures.confirm(preparationId),
-            ({ signedRevision }) => signedRevision.handle,
+          releaseOnInterrupt(signatures.confirm(preparationId), ({ signedRevision }) =>
+            Effect.flatMap(Ref.get(delivered), (receipts) =>
+              receipts.has(preparationId)
+                ? Effect.void
+                : signatures
+                    .release(preparationId)
+                    .pipe(Effect.andThen(documents.release(signedRevision.handle))),
+            ),
+          ).pipe(
+            Effect.tap(() =>
+              Ref.update(delivered, (receipts) => new Set(receipts).add(preparationId)),
+            ),
           ),
         PdfRelease: ({ preparationId }) =>
-          signatures.release(preparationId).pipe(Effect.andThen(receipts.forget(preparationId))),
+          signatures.release(preparationId).pipe(
+            Effect.andThen(
+              Ref.update(delivered, (receipts) => {
+                const next = new Set(receipts);
+                next.delete(preparationId);
+                return next;
+              }),
+            ),
+          ),
         BatchPrepare: (input) =>
           releaseOnInterrupt(batches.prepare(input), ({ batchId }) =>
             batches.cancel(batchId).pipe(Effect.andThen(batches.release(batchId))),

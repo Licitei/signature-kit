@@ -9,7 +9,11 @@ import {
   ServerPlatform,
   signingHandlersLayer,
 } from "../dist/rpc-signing-handlers.js";
-import { registeredStampResolverLayer, toolsHandlersLayer } from "../dist/rpc-tools-handlers.js";
+import {
+  PageRenderer,
+  registeredStampResolverLayer,
+  toolsHandlersLayer,
+} from "../dist/rpc-tools-handlers.js";
 import { Parsers } from "../dist/wasm/parsers.js";
 import { ParsersLoader } from "../dist/wasm/signing-browser.js";
 import { nodeEngineLayer, nodePdfEngineLayer, nodeValidationLayer } from "../dist/wasm/node.js";
@@ -19,19 +23,23 @@ export const nodeCapabilities = ToolMethod.literals.filter((method) => method !=
 const nodePlatformLayer = Layer.succeed(ServerPlatform, {
   offscreenCanvas: false,
   installObservability: () => Effect.void,
-  renderPage: () => Effect.fail(new LocalError({ code: "operationUnavailable" })),
 });
+
+const nodePageRendererLayer = Layer.succeed(PageRenderer, () =>
+  Effect.fail(new LocalError({ code: "operationUnavailable" })),
+);
 
 const nodeParsersLoaderLayer = Layer.effect(ParsersLoader, Effect.map(Parsers, Effect.succeed));
 
 export const nodeHandlersLayer = Layer.mergeAll(
-  signingHandlersLayer({ capabilities: nodeCapabilities }),
+  signingHandlersLayer(nodeCapabilities, false),
   toolsHandlersLayer,
 ).pipe(
   Layer.provideMerge(batchRuntimeLayer()),
   Layer.provide([
     registeredStampResolverLayer,
     nodePlatformLayer,
+    nodePageRendererLayer,
     nodeParsersLoaderLayer,
     nodeValidationLayer(),
   ]),
