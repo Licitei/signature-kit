@@ -54,6 +54,7 @@ const literalOffset = (text: string, schema: string) => {
 };
 
 const pdfCoreTs = source("packages/engine/src/wasm/pdf-core.ts");
+const pdfWireTs = source("packages/engine/src/wasm/pdf-wire.ts");
 const signingCoreTs = source("packages/engine/src/wasm/pdf-bindings.ts");
 const signingPayloadTs = source("packages/engine/src/wasm/signing-payload.ts");
 const codecsTs = source("packages/engine/src/wasm/codecs.ts");
@@ -93,7 +94,7 @@ const indexCatalogs = [
     rust: abiRs,
     rustEnum: "PageDiffStatus",
     literals: PdfCorePageDiffStatusSchema.literals,
-    decoder: pdfCoreTs,
+    decoder: pdfWireTs,
     schema: "PdfCorePageDiffStatusSchema",
     variants: source("crates/pdf/src/diff.rs"),
   },
@@ -102,7 +103,7 @@ const indexCatalogs = [
     rust: abiRs,
     rustEnum: "DiffChangeKind",
     literals: PdfCoreDiffChangeKindSchema.literals,
-    decoder: pdfCoreTs,
+    decoder: pdfWireTs,
     schema: "PdfCoreDiffChangeKindSchema",
     variants: source("crates/pdf/src/diff.rs"),
   },
