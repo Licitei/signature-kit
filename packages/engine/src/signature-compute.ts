@@ -159,7 +159,7 @@ export const cmsCause = ({ code, asn1Code, evidenceCode, status }: CmsError) => 
   ...(status === undefined ? {} : { status }),
 });
 
-const selfVerify = Effect.fn(function* (
+const selfVerify = Effect.fnUntraced(function* (
   prepared: PreparedSignature,
   sourceLength: number,
   sourceRevisionEnd: number,

@@ -348,7 +348,7 @@ const pdfRangeDigest =
             sliceParts(parts, secondStart, secondStart + secondLength),
           );
     }).pipe(
-      Traced.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }),
+      Traced.withSpan("local.crypto.digest"),
       Effect.mapError(
         () =>
           new CmsError({

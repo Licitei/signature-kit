@@ -183,6 +183,13 @@ describe("stamp configuration", () => {
     expect(maskDocument("123")).toBeUndefined();
     expect(stampTime(data.signedAt)).toBe("08/12/2026, 10:15 (UTC-03:00)");
     expect(stampTime(data.signedAt, "UTC")).toBe("08/12/2026, 13:15 (UTC+00:00)");
+    expect(stampTime(data.signedAt, "Asia/Kolkata")).toBe("08/12/2026, 18:45 (UTC+05:30)");
+    expect(stampTime(data.signedAt)).toBe("08/12/2026, 10:15 (UTC-03:00)");
+    expect(stampTime(new Date(Date.UTC(2026, 6, 1, 12)), "UTC")).toBe(
+      "01/07/2026, 12:00 (UTC+00:00)",
+    );
+    expect(() => stampTime(data.signedAt, "Mars/Olympus")).toThrow(RangeError);
+    expect(() => stampTime(data.signedAt, "Mars/Olympus")).toThrow(RangeError);
   });
 
   it("derives the stamp facts from the certificate identity alone", () => {

@@ -70,10 +70,28 @@ export const stampText = (value: string): string =>
     );
 
 export const DEFAULT_STAMP_TIME_ZONE = "America/Sao_Paulo";
+type StampFormatters = {
+  readonly dateTime: Intl.DateTimeFormat;
+  readonly offset: Intl.DateTimeFormat;
+};
+const stampFormatterCache = new Map<string, StampFormatters>();
+const stampFormatters = (timeZone: StampTimeZone): StampFormatters => {
+  const cached = stampFormatterCache.get(timeZone);
+  if (cached !== undefined) return cached;
+  const formatters = {
+    dateTime: new Intl.DateTimeFormat("pt-BR", {
+      dateStyle: "short",
+      timeStyle: "short",
+      timeZone,
+    }),
+    offset: new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" }),
+  };
+  stampFormatterCache.set(timeZone, formatters);
+  return formatters;
+};
+
 export const stampDateTime = (signedAt: Date, timeZone: StampTimeZone = DEFAULT_STAMP_TIME_ZONE) =>
-  new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone }).format(
-    signedAt,
-  );
+  stampFormatters(timeZone).dateTime.format(signedAt);
 
 export const stampType = { name: 9.4, detail: 6.4, leading: 1.24 };
 
@@ -83,8 +101,8 @@ export const stampTime = (
 ): string => {
   const parts = stampDateTime(signedAt, timeZone);
   const zone =
-    new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" })
-      .formatToParts(signedAt)
+    stampFormatters(timeZone)
+      .offset.formatToParts(signedAt)
       .find(({ type }) => type === "timeZoneName")?.value ?? "GMT";
   const offset = zone === "GMT" ? "UTC+00:00" : zone.replace("GMT", "UTC");
   return `${parts} (${offset})`;
