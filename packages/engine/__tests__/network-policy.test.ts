@@ -7,11 +7,20 @@ import {
   networkPolicyLayer,
 } from "@signature-kit/engine/evidence-fetcher";
 import { nodeNetworkPolicyLayer, nodePinnedHttpClientLayer } from "@signature-kit/engine/node";
-import { Effect, Layer, MutableRef } from "effect";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { Effect, Fiber, Layer, MutableRef, Option } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
+import { TestClock } from "effect/testing";
 import { ResourceLoader, httpResourceLoaderLayer } from "@signature-kit/engine/fonts";
 import { describe } from "vitest";
-import { checkUrl, isPrivateAddress, isPrivateHost } from "../dist/network-policy.js";
+import {
+  checkUrl,
+  isPrivateAddress,
+  isPrivateHost,
+  NetworkPolicyError,
+  networkPolicyErrorMessages,
+} from "../dist/network-policy.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 
 const fetcher = (allowPrivateHosts?: boolean) =>
@@ -116,7 +125,8 @@ describe("NetworkPolicy", () => {
   it.live("fails closed for empty DNS answers and resolver errors", () =>
     Effect.gen(function* () {
       const policy = yield* NetworkPolicy;
-      expect(yield* Effect.flip(policy.resolveHost("x".repeat(256)))).toMatchObject({
+      const resolveHost = Option.getOrThrow(policy.resolveHost);
+      expect(yield* Effect.flip(resolveHost("x".repeat(256)))).toMatchObject({
         code: "resolveFailed",
       });
       expect(
@@ -124,7 +134,7 @@ describe("NetworkPolicy", () => {
           checkUrl(
             {
               allowPrivateHosts: false,
-              resolveHost: () => Effect.succeed([]),
+              resolveHost: Option.some(() => Effect.succeed([])),
             },
             new URL("https://example.org/"),
           ),
@@ -262,7 +272,7 @@ describe("NetworkPolicy", () => {
     Effect.gen(function* () {
       const resolving = (addresses: ReadonlyArray<string>) => ({
         allowPrivateHosts: false,
-        resolveHost: () => Effect.succeed(addresses),
+        resolveHost: Option.some(() => Effect.succeed(addresses)),
       });
       const url = new URL("http://evidence.example/crl");
       for (const addresses of [
@@ -281,7 +291,10 @@ describe("NetworkPolicy", () => {
       }
       yield* checkUrl(resolving(["93.184.216.34", "2001:db8::1"]), url);
       yield* checkUrl({ ...resolving(["127.0.0.1"]), allowPrivateHosts: true }, url);
-      const literals = { allowPrivateHosts: false, resolveHost: () => Effect.die("resolved") };
+      const literals = {
+        allowPrivateHosts: false,
+        resolveHost: Option.some(() => Effect.die("resolved")),
+      };
       yield* checkUrl(literals, new URL("http://8.8.8.8/"));
       yield* checkUrl(literals, new URL("http://[2001:db8::1]/"));
       expect(isPrivateAddress("::ffff:10.0.0.1")).toBe(true);
@@ -298,7 +311,7 @@ describe("NetworkPolicy", () => {
         }));
         const rebinding = Layer.succeed(NetworkPolicy, {
           allowPrivateHosts: false,
-          resolveHost: () => Effect.succeed(["127.0.0.1"]),
+          resolveHost: Option.some(() => Effect.succeed(["127.0.0.1"])),
         });
         const blocked = yield* Effect.flip(
           Effect.gen(function* () {
@@ -321,9 +334,158 @@ describe("NetworkPolicy", () => {
   it.live("resolves hostnames through the Node DNS resolver", () =>
     Effect.gen(function* () {
       const policy = yield* NetworkPolicy;
-      const local = yield* policy.resolveHost("localhost");
+      const resolveHost = Option.getOrThrow(policy.resolveHost);
+      const local = yield* resolveHost("localhost");
       expect(local.length).toBeGreaterThan(0);
       expect(local.every(isPrivateAddress)).toBe(true);
     }).pipe(Effect.provide(nodeNetworkPolicyLayer())),
+  );
+  it("explains every NetworkPolicyError code in both locales without echoing the host", () => {
+    for (const code of ["blockedHost", "resolveFailed"] as const) {
+      const error = new NetworkPolicyError({ code });
+      expect(error.message).toBe(networkPolicyErrorMessages["en-US"][code]);
+      expect(networkPolicyErrorMessages["pt-BR"][code].length).toBeGreaterThan(0);
+      expect(error.message).not.toMatch(/https?:|\d+\.\d+\.\d+\.\d+/);
+    }
+  });
+
+  it.effect("starts the evidence timeout before DNS resolution and never dispatches after it", () =>
+    Effect.gen(function* () {
+      const interrupted = MutableRef.make(false);
+      const dispatched = MutableRef.make(0);
+      const slowDns = Layer.succeed(NetworkPolicy, {
+        allowPrivateHosts: false,
+        resolveHost: Option.some(() =>
+          Effect.sleep("1 minute").pipe(
+            Effect.as(["93.184.216.34"]),
+            Effect.onInterrupt(() => Effect.sync(() => MutableRef.set(interrupted, true))),
+          ),
+        ),
+      });
+      const counting = Object.assign((...args: Parameters<typeof globalThis.fetch>) => {
+        MutableRef.increment(dispatched);
+        return globalThis.fetch(...args);
+      }, globalThis.fetch);
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(
+          EvidenceFetcher.use((evidence) => evidence.crl("http://evidence.example/crl", 200)).pipe(
+            Effect.provide(
+              evidenceFetcherHttpLayer.pipe(Layer.provide([FetchHttpClient.layer, slowDns])),
+            ),
+            Effect.provideService(FetchHttpClient.Fetch, counting),
+          ),
+        ),
+      );
+      yield* TestClock.adjust("200 millis");
+      expect(yield* Fiber.join(fiber)).toMatchObject({ code: "timeout", operation: "crl" });
+      yield* TestClock.adjust("2 minutes");
+      expect(MutableRef.get(interrupted)).toBe(true);
+      expect(MutableRef.get(dispatched)).toBe(0);
+    }),
+  );
+
+  it.live("bounds asset bodies at exactly maxBytes and keeps refusing redirects", () =>
+    Effect.gen(function* () {
+      const server = yield* localHttpServer(async ({ pathname }) =>
+        pathname === "/redirect"
+          ? { status: 302, headers: { location: "/exact" } }
+          : { status: 200, body: new Uint8Array(pathname === "/exact" ? 4 : 5).fill(7) },
+      );
+      const loader = yield* ResourceLoader;
+      expect(yield* loader.load(new URL(`${server.baseUrl}/exact`))).toEqual(
+        new Uint8Array(4).fill(7),
+      );
+      expect(yield* Effect.flip(loader.load(new URL(`${server.baseUrl}/over`)))).toMatchObject({
+        code: "assetLoadFailed",
+        reason: "Asset response exceeds 4 bytes",
+      });
+      expect(yield* Effect.flip(loader.load(new URL(`${server.baseUrl}/redirect`)))).toMatchObject({
+        code: "assetLoadFailed",
+        status: 302,
+      });
+      expect(server.requests.map(({ pathname }) => pathname)).toEqual([
+        "/exact",
+        "/over",
+        "/redirect",
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        httpResourceLoaderLayer({ maxBytes: 4 }).pipe(
+          Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+        ),
+      ),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "follow" }),
+    ),
+  );
+
+  it.effect("fails an asset load from a server that never answers once the deadline passes", () =>
+    Effect.gen(function* () {
+      const received = Promise.withResolvers<void>();
+      const closed = Promise.withResolvers<void>();
+      const server = yield* localHttpServer(() => {
+        received.resolve();
+        return new Promise(() => {});
+      });
+      server.server.on("connection", (socket) => {
+        socket.once("close", () => closed.resolve());
+      });
+      const loader = yield* ResourceLoader;
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(loader.load(new URL(`${server.baseUrl}/never`))),
+      );
+      yield* Effect.promise(() => received.promise);
+      yield* TestClock.adjust("1 second");
+      expect(yield* Fiber.join(fiber)).toMatchObject({
+        code: "assetLoadFailed",
+        reason: "Asset request timed out after 1000 ms",
+      });
+      yield* Effect.promise(() => closed.promise);
+      expect(server.requests.map(({ pathname }) => pathname)).toEqual(["/never"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        httpResourceLoaderLayer({ maxBytes: 4, timeoutMillis: 1000 }).pipe(
+          Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+        ),
+      ),
+    ),
+  );
+
+  it.live.each(["node", "bun"])(
+    "pins lookups, rejects literals, keeps redirects and aborts stalled bodies under %s",
+    (runtime) =>
+      Effect.gen(function* () {
+        const closed = Promise.withResolvers<void>();
+        const server = yield* localHttpServer(async ({ pathname, bodyBytes }) =>
+          pathname === "/redirect"
+            ? { status: 302, headers: { location: "/other" } }
+            : pathname === "/stall"
+              ? { status: 200, body: "first", keepOpen: true, onClose: closed.resolve }
+              : { status: 200, body: bodyBytes },
+        );
+        const script = new URL("./fixtures/pinned-http-parity.ts", import.meta.url).pathname;
+        const { stdout } = yield* Effect.promise(() =>
+          promisify(execFile)(runtime, [script, new URL(server.baseUrl).port], {
+            timeout: 30_000,
+          }),
+        );
+        expect(JSON.parse(stdout)).toEqual({
+          blocked: [
+            { error: "TransportError:blockedHost" },
+            { error: "TransportError:blockedHost" },
+            { error: "TransportError:blockedHost" },
+          ],
+          echo: [200, [0x30, 0x00]],
+          redirect: 302,
+          stall: "timeout",
+        });
+        yield* Effect.promise(() => closed.promise).pipe(Effect.timeout("5 seconds"));
+        expect(server.requests.map(({ pathname }) => pathname)).toEqual([
+          "/echo",
+          "/redirect",
+          "/stall",
+        ]);
+      }).pipe(Effect.scoped),
   );
 });

@@ -1,15 +1,23 @@
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Option, Result, Schema } from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { IpNetwork, NetAddress } from "effect/net";
 import { NetworkPolicyError } from "./network-policy-error.js";
 
-export { NetworkPolicyError, NetworkPolicyErrorCode } from "./network-policy-error.js";
+export {
+  NetworkPolicyError,
+  NetworkPolicyErrorCode,
+  networkPolicyErrorMessages,
+} from "./network-policy-error.js";
+
+export type ResolveHost = (
+  hostname: string,
+) => Effect.Effect<ReadonlyArray<string>, NetworkPolicyError>;
 
 export class NetworkPolicy extends Context.Service<
   NetworkPolicy,
   {
     readonly allowPrivateHosts: boolean;
-    readonly resolveHost: (
-      hostname: string,
-    ) => Effect.Effect<ReadonlyArray<string>, NetworkPolicyError>;
+    readonly resolveHost: Option.Option<ResolveHost>;
   }
 >()("@signature-kit/engine/NetworkPolicy") {}
 
@@ -18,77 +26,56 @@ export const NetworkPolicyOptionsSchema = Schema.Struct({
 });
 export type NetworkPolicyOptions = typeof NetworkPolicyOptionsSchema.Type;
 
-const unresolved = () => Effect.succeed([]);
-
 export const networkPolicyLayer = ({ allowPrivateHosts = false }: NetworkPolicyOptions) =>
-  Layer.succeed(NetworkPolicy, { allowPrivateHosts, resolveHost: unresolved });
+  Layer.succeed(NetworkPolicy, { allowPrivateHosts, resolveHost: Option.none() });
 
 export const defaultNetworkPolicyLayer = networkPolicyLayer({});
 
-const ipv4Octets = (host: string): ReadonlyArray<number> | undefined => {
-  const parts = host.split(".");
-  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part))) return undefined;
-  const octets = parts.map(Number);
-  return octets.every((octet) => octet <= 255) ? octets : undefined;
+const networks = (cidrs: ReadonlyArray<string>) => cidrs.map(IpNetwork.fromStringUnsafe);
+
+const blockedIpv4Networks = networks([
+  "0.0.0.0/8",
+  "100.64.0.0/10",
+  "192.0.0.0/24",
+  "198.18.0.0/15",
+  "240.0.0.0/4",
+]);
+
+const blockedIpv6Networks = networks(["64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32"]);
+
+const blockedIp = (address: NetAddress.IpAddress): boolean => {
+  if (NetAddress.isIpv6Address(address))
+    return Option.match(NetAddress.fromIpv4Mapped(address), {
+      onSome: blockedIp,
+      onNone: () =>
+        NetAddress.isUnspecified(address) ||
+        NetAddress.isLoopback(address) ||
+        NetAddress.isLinkLocal(address) ||
+        NetAddress.isUniqueLocal(address) ||
+        NetAddress.isMulticast(address) ||
+        blockedIpv6Networks.some((network) => IpNetwork.contains(network, address)),
+    });
+  return (
+    NetAddress.isUnspecified(address) ||
+    NetAddress.isLoopback(address) ||
+    NetAddress.isLinkLocal(address) ||
+    NetAddress.isPrivate(address) ||
+    NetAddress.isMulticast(address) ||
+    blockedIpv4Networks.some((network) => IpNetwork.contains(network, address))
+  );
 };
 
-const privateIpv4 = ([first = 0, second = 0, third = 0]: ReadonlyArray<number>): boolean =>
-  first === 0 ||
-  first === 10 ||
-  (first === 100 && second >= 64 && second <= 127) ||
-  first === 127 ||
-  (first === 169 && second === 254) ||
-  (first === 172 && second >= 16 && second <= 31) ||
-  (first === 192 && second === 0 && third === 0) ||
-  (first === 192 && second === 168) ||
-  (first === 198 && (second === 18 || second === 19)) ||
-  first >= 224;
-
-const ipv6Hextets = (host: string): ReadonlyArray<number> | undefined => {
-  const literal = host.startsWith("[") ? host : `[${host}]`;
-  const url = `http://${literal}/`;
-  if (!URL.canParse(url)) return undefined;
-  const normalized = new URL(url).hostname.slice(1, -1);
-  const [head = "", tail = ""] = normalized.split("::");
-  const words = (part: string) =>
-    part === "" ? [] : part.split(":").map((word) => Number.parseInt(word, 16));
-  const left = words(head);
-  const right = words(tail);
-  return [...left, ...Array.from({ length: 8 - left.length - right.length }, () => 0), ...right];
-};
-
-const privateIpv6 = (hextets: ReadonlyArray<number>): boolean => {
-  const [first = 0, second, third] = hextets;
-  if (
-    (first === 0x64 &&
-      second === 0xff9b &&
-      (third === 1 || hextets.slice(2, 6).every((word) => word === 0))) ||
-    first === 0x2002 ||
-    (first === 0x2001 && second === 0) ||
-    (first & 0xff00) === 0xff00
-  )
-    return true;
-  const prefixZero = hextets.slice(0, 5).every((word) => word === 0);
-  const low = hextets.slice(6);
-  if (prefixZero && hextets[5] === 0xffff) {
-    const [high = 0, rest = 0] = low;
-    return privateIpv4([high >> 8, high & 0xff, rest >> 8, rest & 0xff]);
-  }
-  const unspecifiedOrLoopback =
-    hextets.slice(0, 7).every((word) => word === 0) && (hextets[7] === 0 || hextets[7] === 1);
-  return unspecifiedOrLoopback || (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
-};
+const numericHost = /^[\d.]+$/;
 
 export const isPrivateHost = (hostname: string): boolean => {
   const host = hostname.toLowerCase().replace(/\.$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (host.includes("%")) return true;
-  if (host.includes(":") || host.startsWith("[")) {
-    const hextets = ipv6Hextets(host);
-    return hextets === undefined || privateIpv6(hextets);
-  }
-  const octets = ipv4Octets(host);
-  return octets !== undefined && privateIpv4(octets);
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  return Result.match(NetAddress.ipFromString(bare), {
+    onSuccess: blockedIp,
+    onFailure: () => bare.includes(":") || bare.includes("[") || numericHost.test(bare),
+  });
 };
 
 export const permitsHost = (policy: NetworkPolicy["Service"], url: URL) =>
@@ -97,7 +84,7 @@ export const permitsHost = (policy: NetworkPolicy["Service"], url: URL) =>
 export const isPrivateAddress = isPrivateHost;
 
 export const isAddressLiteral = (hostname: string) =>
-  hostname.startsWith("[") || ipv4Octets(hostname) !== undefined;
+  hostname.startsWith("[") || Result.isSuccess(NetAddress.ipv4FromString(hostname));
 
 export const checkUrl = (
   policy: NetworkPolicy["Service"],
@@ -106,12 +93,28 @@ export const checkUrl = (
   if (policy.allowPrivateHosts) return Effect.void;
   if (isPrivateHost(url.hostname))
     return Effect.fail(new NetworkPolicyError({ code: "blockedHost" }));
-  if (isAddressLiteral(url.hostname) || policy.resolveHost === unresolved) return Effect.void;
-  return Effect.flatMap(policy.resolveHost(url.hostname), (addresses) =>
-    addresses.length === 0
-      ? Effect.fail(new NetworkPolicyError({ code: "resolveFailed" }))
-      : addresses.some(isPrivateAddress)
-        ? Effect.fail(new NetworkPolicyError({ code: "blockedHost" }))
-        : Effect.void,
-  );
+  if (isAddressLiteral(url.hostname)) return Effect.void;
+  return Option.match(policy.resolveHost, {
+    onNone: () => Effect.void,
+    onSome: (resolveHost) =>
+      Effect.flatMap(resolveHost(url.hostname), (addresses) =>
+        addresses.length === 0
+          ? Effect.fail(new NetworkPolicyError({ code: "resolveFailed" }))
+          : addresses.some(isPrivateAddress)
+            ? Effect.fail(new NetworkPolicyError({ code: "blockedHost" }))
+            : Effect.void,
+      ),
+  });
 };
+
+export const withManualRedirects = <E, R>(
+  client: HttpClient.HttpClient.With<E, R>,
+): HttpClient.HttpClient.With<E, R> =>
+  HttpClient.transform(client, (response) =>
+    Effect.updateContext(response, (context: Context.Context<R>) =>
+      Context.add(context, FetchHttpClient.RequestInit, {
+        ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
+        redirect: "manual",
+      }),
+    ),
+  );

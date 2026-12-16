@@ -1,13 +1,31 @@
-import { Context, Effect, Layer, Option, Result, Schema, SchemaIssue, Stream } from "effect";
-import type { Scope } from "effect";
+import {
+  ByteSize,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Result,
+  Schema,
+  SchemaIssue,
+  Stream,
+} from "effect";
 import { Base64 } from "effect/encoding";
-import { FetchHttpClient, HttpClient } from "effect/http";
-import { checkUrl, NetworkPolicy, NetworkPolicyError } from "../network-policy.js";
+import { HttpClient } from "effect/http";
+import { TimeoutMillisSchema } from "../cms/config.js";
+import {
+  checkUrl,
+  NetworkPolicy,
+  NetworkPolicyError,
+  withManualRedirects,
+} from "../network-policy.js";
 import { Cursor } from "../cursor.js";
 import { ComposeError } from "./config.js";
 import * as Traced from "../tracing.js";
 
 export type ByteSource = Uint8Array | Blob | string | URL | Effect.Effect<Uint8Array, ComposeError>;
+
+const formatIssue = SchemaIssue.makeFormatterDefault();
 
 const isBytes = Schema.is(Schema.Uint8Array);
 const isBlob = Schema.is(Schema.instanceOf(Blob));
@@ -37,6 +55,7 @@ export class ResourceLoader extends Context.Service<ResourceLoader, ResourceLoad
 
 export const HttpResourceLoaderOptionsSchema = Schema.Struct({
   maxBytes: Schema.Int.check(Schema.isGreaterThan(0)),
+  timeoutMillis: Schema.optional(TimeoutMillisSchema),
 });
 export type HttpResourceLoaderOptions = typeof HttpResourceLoaderOptionsSchema.Type;
 
@@ -44,57 +63,55 @@ export const httpResourceLoaderLayer = (options: HttpResourceLoaderOptions) =>
   Layer.effect(
     ResourceLoader,
     Effect.gen(function* () {
-      const { maxBytes } = yield* Schema.decodeUnknownEffect(HttpResourceLoaderOptionsSchema)(
-        options,
-      ).pipe(Effect.orDie);
-      const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+      const { maxBytes, timeoutMillis = 30_000 } = yield* Schema.decodeUnknownEffect(
+        HttpResourceLoaderOptionsSchema,
+      )(options).pipe(Effect.orDie);
+      const timeout = Duration.millis(timeoutMillis);
+      const client = HttpClient.withScope(withManualRedirects(yield* HttpClient.HttpClient));
       const policy = yield* NetworkPolicy;
-      const load = Effect.fn(
-        function* (url: URL) {
-          if (url.protocol !== "http:" && url.protocol !== "https:")
-            return yield* failed(`Asset URLs must use http or https, not ${url.protocol}`);
-          if (url.username !== "" || url.password !== "")
-            return yield* failed("Asset URLs must not carry credentials");
-          yield* checkUrl(policy, url).pipe(Effect.mapError(networkFailure));
-          const response = yield* client.get(url).pipe(
-            Effect.updateContext((context: Context.Context<Scope.Scope>) =>
-              Context.add(context, FetchHttpClient.RequestInit, {
-                ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
-                redirect: "manual",
+      const load = Effect.fn(function* (url: URL) {
+        if (url.protocol !== "http:" && url.protocol !== "https:")
+          return yield* failed(`Asset URLs must use http or https, not ${url.protocol}`);
+        if (url.username !== "" || url.password !== "")
+          return yield* failed("Asset URLs must not carry credentials");
+        return yield* checkUrl(policy, url).pipe(
+          Effect.mapError(networkFailure),
+          Effect.andThen(
+            Effect.scoped(
+              Effect.gen(function* () {
+                const response = yield* client
+                  .get(url)
+                  .pipe(
+                    Effect.mapError(({ reason }) =>
+                      reason._tag === "TransportError" &&
+                      Schema.is(NetworkPolicyError)(reason.cause)
+                        ? networkFailure(reason.cause)
+                        : failed(`Asset request to ${url.protocol} failed with ${reason._tag}`),
+                    ),
+                  );
+                if (response.status < 200 || response.status >= 300)
+                  return yield* failed(
+                    `Asset request returned HTTP ${response.status}`,
+                    response.status,
+                  );
+                return yield* response.stream.pipe(
+                  Stream.mapError(() =>
+                    failed("Asset response body could not be read", response.status),
+                  ),
+                  Stream.limitBytes(ByteSize.bytes(maxBytes), () =>
+                    Stream.fail(failed(`Asset response exceeds ${maxBytes} bytes`)),
+                  ),
+                  Stream.mkUint8Array,
+                );
               }),
             ),
-            Effect.mapError(({ reason }) =>
-              reason._tag === "TransportError" && Schema.is(NetworkPolicyError)(reason.cause)
-                ? networkFailure(reason.cause)
-                : failed(`Asset request to ${url.protocol} failed with ${reason._tag}`),
-            ),
-          );
-          if (response.status < 200 || response.status >= 300)
-            return yield* failed(`Asset request returned HTTP ${response.status}`, response.status);
-          const parts: Uint8Array[] = [];
-          const length = yield* response.stream.pipe(
-            Stream.mapError(() => failed("Asset response body could not be read", response.status)),
-            Stream.runFoldEffect(
-              () => 0,
-              (total, part) => {
-                const next = total + part.length;
-                if (next > maxBytes)
-                  return Effect.fail(failed(`Asset response exceeds ${maxBytes} bytes`));
-                parts.push(part);
-                return Effect.succeed(next);
-              },
-            ),
-          );
-          const body = new Uint8Array(length);
-          parts.reduce((offset, part) => {
-            body.set(part, offset);
-            return offset + part.length;
-          }, 0);
-          return body;
-        },
-        Effect.scoped,
-        Traced.withSpan("ResourceLoader.http"),
-      );
+          ),
+          Effect.timeoutOrElse({
+            duration: timeout,
+            orElse: () => Effect.fail(failed(`Asset request timed out after ${timeoutMillis} ms`)),
+          }),
+        );
+      }, Traced.withSpan("ResourceLoader.http"));
       return { load };
     }),
   );
@@ -183,7 +200,7 @@ export const resolveImageBatch = Effect.fn(function* (
       ({ issue }) =>
         new ComposeError({
           code: "invalidDocument",
-          reason: `resolveImages must return Uint8Array values keyed by source: ${SchemaIssue.makeFormatterDefault()(issue)}`,
+          reason: `resolveImages must return Uint8Array values keyed by source: ${formatIssue(issue)}`,
         }),
     ),
   );

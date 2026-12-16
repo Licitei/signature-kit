@@ -17,4 +17,8 @@ export const networkPolicyErrorMessages = {
 export class NetworkPolicyError extends Schema.TaggedError<
   NetworkPolicyError,
   { readonly brand: unique symbol }
->()("NetworkPolicyError", { code: NetworkPolicyErrorCode }) {}
+>()("NetworkPolicyError", { code: NetworkPolicyErrorCode }) {
+  get message(): string {
+    return networkPolicyErrorMessages["en-US"][this.code];
+  }
+}
