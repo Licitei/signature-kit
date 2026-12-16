@@ -10,6 +10,7 @@ import {
   paintPage,
 } from "@signature-kit/browser/viewer";
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import type { RegisteredFont } from "@signature-kit/browser";
 import { SignatureKitEvents } from "@signature-kit/engine/events";
 import { observed } from "./record.js";
 import { observe, scoped } from "./scoped.js";
@@ -36,6 +37,7 @@ import { pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
 import personUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?inline";
 import companyUrl from "../../../tooling/testing/fixtures/cosign/ecnpj.p12?inline";
 import contractUrl from "../../../tooling/testing/fixtures/cosign/contract.pdf?url";
+import fontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
 
 const createWorker = () =>
   new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
@@ -1152,6 +1154,117 @@ it("replaces a crashed idle worker before the next request", async () => {
   expect((await runtime.runPromise(client.inspectPdf(pdf.handle))).pageCount).toBeGreaterThan(0);
   await runtime.runPromise(client.releaseDocument(pdf.handle));
 }, 15000);
+
+it("replays concurrently registered fonts after a worker restart and keeps the replay limit", async () => {
+  const workers: Array<Worker> = [];
+  const crashing = () => {
+    const worker = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
+    worker.addEventListener("error", (error) => error.preventDefault());
+    return worker;
+  };
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(() => {
+      const worker = workers.length === 0 ? crashing() : createWorker();
+      workers.push(worker);
+      return worker;
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const bytes = await fixtureBytes(fontUrl);
+  const font = (index: number) => ({
+    family: `Family ${index}`,
+    weight: 400,
+    style: "normal" as const,
+    bytes: bytes.slice(),
+  });
+  const batch = (from: number) => Array.from({ length: 30 }, (_, index) => font(from + index));
+  const bounds = async (fontFamily: string, fonts: ReadonlyArray<RegisteredFont> = []) =>
+    new TextDecoder()
+      .decode(
+        await runtime.runPromise(
+          composeBytes(client, {
+            document: Document(Page([Text("Hello")])),
+            options: { theme: { fontFamily }, fonts },
+          }),
+        ),
+      )
+      .match(/\/FontBBox \[[^\]]+\]/)?.[0];
+  const expected = await bounds("Inline", [{ ...font(0), family: "Inline" }]);
+  expect(expected).toBeDefined();
+  await Promise.all([
+    runtime.runPromise(client.registerFonts(batch(0))),
+    runtime.runPromise(client.registerFonts(batch(30))),
+  ]);
+  await expect(runtime.runPromise(client.registerFonts([font(60)]))).rejects.toMatchObject({
+    code: "pdfComposeFailed",
+    composeCode: "invalidFont",
+  });
+  const families = ["Family 0", "Family 29", "Family 30", "Family 59"];
+  const before = await Promise.all(families.map((family) => bounds(family)));
+  expect(before).toEqual(families.map(() => expected));
+  const id = await runtime.runPromise(client.instanceId);
+  workers[0]?.postMessage("crash");
+  await expect.poll(() => runtime.runPromise(client.instanceId), { timeout: 8000 }).not.toBe(id);
+  expect(await Promise.all(families.map((family) => bounds(family)))).toEqual(before);
+  await expect(runtime.runPromise(client.registerFonts([font(60)]))).rejects.toMatchObject({
+    code: "pdfComposeFailed",
+    composeCode: "invalidFont",
+  });
+}, 30000);
+
+it("keeps the font replay in step with the worker when registrations are interrupted", async () => {
+  const workers: Array<Worker> = [];
+  const crashing = () => {
+    const worker = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
+    worker.addEventListener("error", (error) => error.preventDefault());
+    return worker;
+  };
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(() => {
+      const worker = workers.length === 0 ? crashing() : createWorker();
+      workers.push(worker);
+      return worker;
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const bytes = await fixtureBytes(fontUrl);
+  const id = await runtime.runPromise(client.instanceId);
+  const families = Array.from({ length: 40 }, (_, index) => `Probe ${index}`);
+  for (const [index, family] of families.entries()) {
+    const controller = new AbortController();
+    const pending = runtime.runPromiseExit(
+      client.registerFonts([{ family, weight: 400, style: "normal", bytes: bytes.slice() }]),
+      { signal: controller.signal },
+    );
+    await (index < 10
+      ? Array.from({ length: index }).reduce<Promise<void>>(
+          (chain) => chain.then(() => undefined),
+          Promise.resolve(),
+        )
+      : new Promise((resolve) => setTimeout(resolve, index - 10)));
+    controller.abort();
+    await pending;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const available = () =>
+    Promise.all(
+      families.map((fontFamily) =>
+        runtime
+          .runPromiseExit(
+            composeBytes(client, {
+              document: Document(Page([Text("Hello")])),
+              options: { theme: { fontFamily } },
+            }),
+          )
+          .then(Exit.isSuccess),
+      ),
+    );
+  const before = await available();
+  expect(before).toContain(true);
+  workers[0]?.postMessage("crash");
+  await expect.poll(() => runtime.runPromise(client.instanceId), { timeout: 8000 }).not.toBe(id);
+  expect(await available()).toEqual(before);
+}, 30000);
 
 it("replaces a non-responsive tools worker after interruption within the grace period", async ({
   onTestFinished,

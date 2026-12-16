@@ -50,9 +50,8 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "pdfVerificationLayer",
     "composeBrowserLayer",
     "fontLibraryBrowserLayer",
-    "PdfCore,",
-    "Parsers,",
   ],
+  "packages/engine/src/rpc-tools-handlers.ts": ["PdfCore,", "Parsers,"],
   "packages/engine/src/pdf-stamps.ts": ["PdfCore,", "ComposeRuntime,", "FontLibrary,"],
   "packages/browser/src/observability.ts": ["exporterTransport"],
   "packages/browser/src/local-worker-runtime.ts": [

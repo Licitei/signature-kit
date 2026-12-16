@@ -1,4 +1,3 @@
-import { fontKey, type RegisteredFont } from "./font-rpc.js";
 import { BROWSER_VERSION } from "./version.js";
 import { makeHandleRouting } from "./handle-routing.js";
 import {
@@ -57,6 +56,7 @@ import {
   makeWithA1,
   makeFitPdf,
   PdfComposeDocumentInputSchema,
+  fontKey,
 } from "@signature-kit/engine/rpc";
 import type {
   A1OpenInput,
@@ -119,6 +119,7 @@ import type {
   ValidationOptions,
   ValidationReport,
   ZipExportEntry,
+  RegisteredFont,
 } from "@signature-kit/engine/rpc";
 
 type ParserMethods = {
@@ -504,6 +505,59 @@ export const localClientLayer = (
       }
 
       const generation = yield* Semaphore.make(1);
+      const holds = yield* Ref.make<{
+        readonly preparing: number;
+        readonly prepared: ReadonlySet<PreparationId>;
+        readonly confirming: ReadonlyMap<PreparationId, number>;
+        readonly signed: ReadonlySet<PreparationId>;
+        readonly abandoned: ReadonlyMap<PreparationId, Handle | undefined>;
+      }>({
+        preparing: 0,
+        prepared: new Set(),
+        confirming: new Map(),
+        signed: new Set(),
+        abandoned: new Map(),
+      });
+      const holdScope = yield* Effect.scope;
+      const reconcile = Ref.modify(holds, (held) => {
+        const ready = [...held.abandoned].filter(
+          ([id, receipt]) =>
+            !held.confirming.has(id) &&
+            !held.signed.has(id) &&
+            (receipt !== undefined || (held.preparing === 0 && !held.prepared.has(id))),
+        );
+        const abandoned = new Map(held.abandoned);
+        for (const [id] of ready) abandoned.delete(id);
+        return [ready, { ...held, abandoned }] as const;
+      }).pipe(
+        Effect.flatMap((ready) =>
+          Effect.forEach(
+            ready,
+            ([preparationId, receipt]) =>
+              call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId })).pipe(
+                Effect.ensuring(
+                  receipt === undefined
+                    ? Effect.void
+                    : Effect.ignore(
+                        call(signer, "control", (rpc) => rpc.DocumentsRelease({ handle: receipt })),
+                      ),
+                ),
+                Effect.ignore,
+              ),
+            { discard: true },
+          ),
+        ),
+        Effect.forkIn(holdScope),
+        Effect.asVoid,
+      );
+      const abandon = (preparationId: PreparationId, receipt?: Handle) =>
+        Ref.update(holds, (held) => ({
+          ...held,
+          abandoned: new Map(held.abandoned).set(
+            preparationId,
+            held.abandoned.get(preparationId) ?? receipt,
+          ),
+        })).pipe(Effect.andThen(reconcile));
       const renderStamp = Effect.fn(function* (
         revision: RevisionRef,
         options: WorkerPrepareOptions,
@@ -525,14 +579,33 @@ export const localClientLayer = (
             ? yield* renderStamp(revision, options)
             : options;
         const source = yield* localRevision(signer, revision);
-        return yield* call(
-          signer,
-          "sign",
-          (rpc) => rpc.PdfPrepare({ revision: source, options: resolved }),
-          {
-            handles: [source.handle],
-            retain: ({ previewRevision }) => [previewRevision.handle],
-          },
+        return yield* Effect.acquireUseRelease(
+          Ref.update(holds, (held) => ({ ...held, preparing: held.preparing + 1 })),
+          () =>
+            call(signer, "sign", (rpc) => rpc.PdfPrepare({ revision: source, options: resolved }), {
+              handles: [source.handle],
+              retain: ({ previewRevision }) => [previewRevision.handle],
+              orphan: (rpc, { preparationId, previewRevision }) =>
+                rpc
+                  .DocumentsRelease({ handle: previewRevision.handle })
+                  .pipe(Effect.ensuring(abandon(preparationId))),
+            }).pipe(
+              Effect.tap(({ preparationId }) =>
+                Ref.update(holds, (held) => {
+                  const abandoned = new Map(held.abandoned);
+                  if (abandoned.get(preparationId) === undefined) abandoned.delete(preparationId);
+                  return {
+                    ...held,
+                    prepared: new Set(held.prepared).add(preparationId),
+                    abandoned,
+                  };
+                }),
+              ),
+            ),
+          () =>
+            Ref.update(holds, (held) => ({ ...held, preparing: held.preparing - 1 })).pipe(
+              Effect.andThen(reconcile),
+            ),
         );
       });
       const prepareBatchItem = Effect.fn(function* (
@@ -548,13 +621,34 @@ export const localClientLayer = (
         );
         return { ...item, revision, rendered };
       });
-      const confirm = (preparationId: PreparationId) =>
-        call(signer, "sign", (rpc) => rpc.PdfConfirm({ preparationId }), {
-          receipt: ({ signedRevision }) => ({
-            group: preparationId,
-            handle: signedRevision.handle,
-          }),
+      const confirming = (preparationId: PreparationId, delta: number) =>
+        Ref.update(holds, (held) => {
+          const count = (held.confirming.get(preparationId) ?? 0) + delta;
+          const next = new Map(held.confirming);
+          if (count > 0) next.set(preparationId, count);
+          else next.delete(preparationId);
+          return { ...held, confirming: next };
         });
+      const confirm = (preparationId: PreparationId) =>
+        Effect.acquireUseRelease(
+          confirming(preparationId, 1),
+          () =>
+            call(signer, "sign", (rpc) => rpc.PdfConfirm({ preparationId }), {
+              receipt: ({ signedRevision }) => ({
+                group: preparationId,
+                handle: signedRevision.handle,
+              }),
+              orphan: (_rpc, { signedRevision }) => abandon(preparationId, signedRevision.handle),
+            }).pipe(
+              Effect.tap(() =>
+                Ref.update(holds, (held) => ({
+                  ...held,
+                  signed: new Set(held.signed).add(preparationId),
+                })),
+              ),
+            ),
+          () => confirming(preparationId, -1).pipe(Effect.andThen(reconcile)),
+        );
       const batchRevisions = yield* Ref.make(new Map<string, ReadonlySet<Handle>>());
       const trackBatch = (batchId: string, items: ReadonlyArray<BatchSnapshot["items"][number]>) =>
         Ref.update(batchRevisions, (tracked) => {
@@ -594,15 +688,14 @@ export const localClientLayer = (
         registerFonts: (fonts) =>
           Effect.suspend(() => {
             const backup = fonts.map((font) => ({ ...font, bytes: new Uint8Array(font.bytes) }));
-            return tool("PdfComposeDocument", (rpc) => sendFonts(rpc, fonts)).pipe(
-              Effect.tap(() =>
-                Ref.update(registeredFonts, (saved) => {
-                  const next = new Map(saved);
-                  for (const font of backup) next.set(fontKey(font), font);
-                  return next;
-                }),
-              ),
-            );
+            const replay = Ref.update(registeredFonts, (saved) => {
+              const next = new Map(saved);
+              for (const font of backup) next.set(fontKey(font), font);
+              return next;
+            });
+            return tool("PdfComposeDocument", (rpc) => sendFonts(rpc, fonts), {
+              orphan: () => replay,
+            }).pipe(Effect.tap(() => replay));
           }),
         composeDocument: (input) =>
           observe(
@@ -892,7 +985,9 @@ export const localClientLayer = (
         openA1: (input) =>
           observe(
             "a1.open",
-            call(signer, "sign", (rpc) => rpc.A1Open(transferA1(input))),
+            call(signer, "sign", (rpc) => rpc.A1Open(transferA1(input)), {
+              orphan: (rpc, { generation }) => rpc.A1Close({ generation }),
+            }),
             (info) => ({ type: "a1.opened", holderKind: info.profile.holderKind }),
             a1Failed,
           ),
@@ -962,7 +1057,19 @@ export const localClientLayer = (
             signFailed("pades"),
           ),
         releasePdf: (preparationId) =>
-          call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId })),
+          call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId })).pipe(
+            Effect.tap(() =>
+              Ref.update(holds, (held) => {
+                const prepared = new Set(held.prepared);
+                const signed = new Set(held.signed);
+                const abandoned = new Map(held.abandoned);
+                prepared.delete(preparationId);
+                signed.delete(preparationId);
+                abandoned.delete(preparationId);
+                return { ...held, prepared, signed, abandoned };
+              }),
+            ),
+          ),
         prepareBatch: (input) =>
           progress(
             Effect.gen(function* () {
@@ -976,8 +1083,16 @@ export const localClientLayer = (
                       (item) => prepareBatchItem(input, item),
                       { concurrency: 4 },
                     );
-              return yield* call(signer, "sign", (rpc) =>
-                rpc.BatchPrepare({ ...input, documents }),
+              return yield* call(
+                signer,
+                "sign",
+                (rpc) => rpc.BatchPrepare({ ...input, documents }),
+                {
+                  orphan: (rpc, { batchId }) =>
+                    rpc
+                      .BatchCancel({ batchId })
+                      .pipe(Effect.andThen(rpc.BatchRelease({ batchId }))),
+                },
               );
             }),
           ),

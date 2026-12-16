@@ -1,43 +1,9 @@
-import {
-  Context,
-  Deferred,
-  Effect,
-  Layer,
-  Order,
-  Ref,
-  ScopedCache,
-  Stream,
-  TxPriorityQueue,
-} from "effect";
-import type * as RpcGroup from "effect/rpc/RpcGroup";
+import { Context, Effect, Layer, Schema, ScopedCache } from "effect";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
-import { PdfCore, PdfTools } from "@signature-kit/engine/wasm/pdf-signing-core";
-import { Parsers } from "@signature-kit/engine/parsers";
-import type { ParsersError } from "@signature-kit/engine/wasm/config";
-import { ParsersLoader } from "@signature-kit/engine/wasm/signing-browser";
-import { extractTextWithPdf } from "@signature-kit/engine/extract-text";
-import { validationReportPdf } from "@signature-kit/engine/pdf-validation-report";
-import {
-  stampResolverLayerWith,
-  stampSource,
-  rubricSource,
-  SignaturePanel,
-  RubricStrip,
-} from "@signature-kit/engine/pdf-stamps";
-import { Letterhead } from "@signature-kit/engine/pdf-letterheads";
-import { brandTheme } from "@signature-kit/engine/letterheads";
-import { renderView } from "@signature-kit/engine/pdf-ui";
-import { stampConfig } from "@signature-kit/engine/stamp";
-import { markdownNodes } from "@signature-kit/engine/markdown";
-import type { Handle, PdfComposeDocumentInput } from "@signature-kit/engine/rpc";
-import { fontKey, RegisterFonts, type RegisteredFont } from "./font-rpc.js";
-import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
-import { composeDocument } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
-import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
+import { pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
 import {
-  DocumentValidation,
   documentValidationLayer,
   offlineDocumentValidationLayer,
   icpBrasilTrustStoreLayer,
@@ -48,81 +14,30 @@ import {
 } from "@signature-kit/engine/evidence-fetcher";
 import { FetchHttpClient } from "effect/http";
 import {
-  isDedicatedBuffer,
-  LocalRpcs,
+  BatchConfigSchema,
   LocalError,
+  LocalServerRpcs,
   ToolMethod,
-  ToolsRpcs,
 } from "@signature-kit/engine/rpc";
-
-import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages } from "./canvas.js";
-import type { DisplayListImageCache } from "./canvas.js";
+import type { Handle, PdfRenderInput } from "@signature-kit/engine/rpc";
+import {
+  PageRenderer,
+  registeredStampResolverLayer,
+  toolsHandlersLayer,
+} from "@signature-kit/engine/rpc-tools-handlers";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
-import { extendFontLibrary, FontLibrary } from "@signature-kit/engine/fonts";
-import { PdfSignatures, StampResolver } from "@signature-kit/engine/pdf-signatures";
-import { localWorkerRuntime, RegisteredFonts } from "./local-worker-runtime.js";
-import type { LocalWorkerOptions } from "./local-worker-runtime.js";
+import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
+import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages } from "./canvas.js";
+import type { DisplayListImageCache } from "./canvas.js";
+import { localWorkerRuntime } from "./local-worker-runtime.js";
+import { scopedOffscreenCanvas } from "./offscreen-canvas.js";
 
-const composeInput = Effect.fn(function* (
-  input: PdfComposeDocumentInput,
-  registered: ReadonlyMap<string, RegisteredFont>,
-) {
-  const inline = "pages" in input ? undefined : input.options;
-  const options =
-    registered.size === 0
-      ? inline
-      : {
-          ...inline,
-          fonts: Array.from(
-            new Map([
-              ...registered,
-              ...(inline?.fonts ?? []).map((font) => [fontKey(font), font] as const),
-            ]).values(),
-          ),
-        };
-  if ("pages" in input) return yield* composeDocument(input, options);
-  if ("document" in input) return yield* composeDocument(input.document, options);
-  const { markdown, letterhead, signatories = [], stampPreview } = input;
-  const nodes = yield* markdownNodes(markdown);
-  const preview =
-    stampPreview === undefined
-      ? undefined
-      : {
-          ...stampPreview,
-          stamp: stampSource(stampConfig(stampPreview.stamp)),
-          rubric: rubricSource(stampConfig(stampPreview.stamp)),
-        };
-  const document = yield* renderView((h) => {
-    const body = h.fragment.nodes(nodes);
-    const panel =
-      signatories.length === 0 ? undefined : SignaturePanel(h, { signatories, preview });
-    if (letterhead !== undefined)
-      return Letterhead(h, { ...letterhead, signatories, preview }).children(body, panel);
-    return h.page
-      .margins(52)
-      .children(
-        signatories.length === 0
-          ? undefined
-          : h.footer.children(RubricStrip(h, signatories, {}, preview)),
-        body,
-        panel,
-      );
-  });
-  const settings =
-    letterhead?.brand === undefined ? options : { theme: brandTheme(letterhead.brand), ...options };
-  return yield* composeDocument(document, settings);
+export const LocalWorkerOptionsSchema = Schema.Struct({
+  batchConfig: Schema.optional(BatchConfigSchema),
+  validationNetwork: Schema.optional(Schema.Boolean),
 });
-
-const stampResolverLayer = stampResolverLayerWith(
-  Effect.all([FontLibrary, RegisteredFonts]).pipe(
-    Effect.map(([fonts, registered]) =>
-      Ref.get(registered).pipe(
-        Effect.map((faces) => extendFontLibrary(fonts, Array.from(faces.values()))),
-      ),
-    ),
-  ),
-).pipe(Layer.provide(fontLibraryBrowserLayer));
+export type LocalWorkerOptions = (typeof LocalWorkerOptionsSchema)["Type"];
 
 const MAX_CACHED_IMAGE_DOCUMENTS = 8;
 
@@ -148,188 +63,68 @@ const documentImageCachesLayer = Layer.effect(
   }),
 );
 
-const browserTools = ToolsRpcs.add(RegisterFonts);
-type ViewerHandlers = RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof browserTools>>;
+const canvasUnavailable = () => new LocalError({ code: "canvasUnavailable" });
 
-const viewerHandlers = Effect.gen(function* () {
-  const documents = yield* Documents;
+const renderPage = Effect.gen(function* () {
   const pdf = yield* PdfEngine;
-  const verification = yield* PdfVerification;
-  const validation = yield* DocumentValidation;
   const imageCaches = yield* DocumentImageCaches;
-  const resolveStamp = yield* StampResolver;
-  const signatures = yield* PdfSignatures;
-  const tools = yield* PdfTools;
-  const parsers = yield* ParsersLoader;
-  const parser =
-    <I, A>(run: (service: Parsers["Service"], input: I) => Effect.Effect<A, ParsersError>) =>
-    (input: I) =>
-      Effect.flatMap(parsers, (service) => run(service, input));
-  const registered = yield* RegisteredFonts;
-  const openComposed = (input: PdfComposeDocumentInput) =>
-    Ref.get(registered).pipe(
-      Effect.flatMap((faces) => composeInput(input, faces)),
-      Effect.mapError(LocalError.fromCompose),
-      Effect.flatMap((bytes) => documents.open(bytes, { transfer: true })),
-    );
-  type Ticket = { priority: number; ready: Deferred.Deferred<void>; done: Deferred.Deferred<void> };
-  const queue = yield* TxPriorityQueue.empty(
-    Order.mapInput(Order.Number, (ticket: Ticket) => ticket.priority),
-  );
-  yield* Effect.gen(function* () {
-    const ticket = yield* TxPriorityQueue.take(queue);
-    if (yield* Deferred.isDone(ticket.done)) return;
-    yield* Deferred.succeed(ticket.ready, undefined);
-    yield* Deferred.await(ticket.done);
-  }).pipe(Effect.forever, Effect.forkScoped);
-  const raster = <A, E>(priority: "visible" | "search" | "thumbnail", work: Effect.Effect<A, E>) =>
+  return (input: PdfRenderInput) =>
     Effect.gen(function* () {
-      const ticket: Ticket = {
-        priority: priority === "visible" ? 0 : priority === "search" ? 1 : 2,
-        ready: yield* Deferred.make<void>(),
-        done: yield* Deferred.make<void>(),
-      };
-      return yield* Effect.acquireUseRelease(
-        TxPriorityQueue.offer(queue, ticket),
-        () => Deferred.await(ticket.ready).pipe(Effect.andThen(work)),
-        () =>
-          Deferred.succeed(ticket.done, undefined).pipe(
-            Effect.andThen(TxPriorityQueue.removeIf(queue, (queued) => queued === ticket)),
-          ),
+      const { list, viewport } = yield* pdf.renderPage(input);
+      const { width, height } = viewport;
+      if (!fitsBitmap(viewport, workerBitmapLimits)) {
+        return yield* new LocalError({ code: "renderTooLarge" });
+      }
+      const { canvas, context } = yield* scopedOffscreenCanvas(width, height, canvasUnavailable, {
+        alpha: false,
+      });
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+      const imageCache = yield* imageCaches.forDocument(input.handle);
+      const diagnostics = yield* prepareDisplayListImages(list, imageCache).pipe(
+        Effect.flatMap((images) => paintDisplayList(context, list, images)),
+        Effect.mapError(LocalError.fromPdfCore("pdfRenderFailed")),
       );
-    });
-  return {
-    PdfResolveStamp: ({ revision, options, facts }) => resolveStamp(revision, options, facts),
-    PdfReadPage: (input) => raster("visible", pdf.readPage(input)),
-    PdfFindText: (input) =>
-      Stream.unwrap(
-        Effect.gen(function* () {
-          const { pageCount } = yield* raster("search", pdf.inspect(input.handle));
-          return Stream.range(0, pageCount - 1, 8).pipe(
-            Stream.mapEffect((pageIndex) =>
-              raster("search", pdf.findText(input, pageIndex)).pipe(
-                Effect.map((matches) => ({ pageCount, pageIndex, matches })),
-              ),
-            ),
-          );
-        }),
-      ),
-    PdfMerge: pdf.merge,
-    PdfRedact: pdf.redact,
-    PdfSanitize: pdf.sanitize,
-    PdfDecrypt: pdf.decrypt,
-    PdfOptimizeToTarget: pdf.optimizeToTarget,
-    RegisterFonts: Effect.fn(function* ({ fonts }) {
-      const next = new Map(yield* Ref.get(registered));
-      for (const font of fonts) next.set(fontKey(font), font);
-      if (next.size > 60)
-        return yield* new LocalError({ code: "pdfComposeFailed", composeCode: "invalidFont" });
-      yield* Ref.set(registered, next);
-    }),
-    PdfComposeDocument: openComposed,
-    PdfValidationReport: ({ report, options }) =>
-      validationReportPdf(report, options).pipe(
-        Effect.map((bytes) => (isDedicatedBuffer(bytes) ? bytes : new Uint8Array(bytes))),
-      ),
-    PdfAddRubricFields: ({ revision, fields }) => signatures.addRubricFields(revision, fields),
-    ParserParseCsv: parser((service, { bytes, options }) => service.parseCsv(bytes, options)),
-    ParserWriteCsv: parser((service, { rows, options }) => service.writeCsv(rows, options)),
-    ParserParseXlsx: parser((service, { bytes, options }) => service.parseXlsx(bytes, options)),
-    ParserWriteXlsx: parser((service, { workbook }) => service.writeXlsx(workbook)),
-    ParserParseDocx: parser((service, { bytes, options }) => service.parseDocx(bytes, options)),
-    ParserParseRtf: parser((service, { bytes, options }) => service.parseRtf(bytes, options)),
-    ParserScanXml: parser((service, { bytes, options }) => service.scanXml(bytes, options)),
-    ParserZipList: parser((service, { bytes, options }) => service.zipList(bytes, options)),
-    ParserZipReadEntry: parser((service, { bytes, name, options }) =>
-      service.zipReadEntry(bytes, name, options),
-    ),
-    ParserZipCreate: parser((service, { entries, options }) => service.zipCreate(entries, options)),
-    ParserExtractText: Effect.fn(function* ({ bytes, options }) {
-      const service = yield* parsers;
-      if (tools._tag === "Unavailable")
-        return yield* new LocalError({ code: "operationUnavailable" });
-      const core = yield* tools.load.pipe(Effect.mapError(LocalError.fromPdfCore("pdfReadFailed")));
-      return yield* extractTextWithPdf(bytes, options).pipe(
-        Effect.provideService(Parsers, service),
-        Effect.provideService(PdfCore, core),
-      );
-    }),
-    PdfRenderPage: (input) =>
-      raster(
-        input.priority ?? "visible",
-        Effect.gen(function* () {
-          const { list, viewport } = yield* pdf.renderPage(input);
-          const { width, height } = viewport;
-          if (!fitsBitmap(viewport, workerBitmapLimits)) {
-            return yield* new LocalError({ code: "renderTooLarge" });
-          }
-          const canvas = yield* Effect.try({
-            try: () => new OffscreenCanvas(width, height),
-            catch: () => new LocalError({ code: "canvasUnavailable" }),
-          });
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              canvas.width = 0;
-              canvas.height = 0;
-            }),
-          );
-          const context = canvas.getContext("2d", { alpha: false });
-          if (context === null) return yield* new LocalError({ code: "canvasUnavailable" });
-          context.fillStyle = "#ffffff";
-          context.fillRect(0, 0, width, height);
-          const imageCache = yield* imageCaches.forDocument(input.handle);
-          const diagnostics = yield* prepareDisplayListImages(list, imageCache).pipe(
-            Effect.flatMap((images) => paintDisplayList(context, list, images)),
-            Effect.mapError(LocalError.fromPdfCore("pdfRenderFailed")),
-          );
-          return yield* Effect.try({
-            try: () => ({
-              ...viewport,
-              diagnostics,
-              bitmap: canvas.transferToImageBitmap(),
-            }),
-            catch: () => new LocalError({ code: "canvasUnavailable" }),
-          });
-        }).pipe(Effect.scoped),
-      ),
-    PdfVerify: ({ revision, options }) => verification.verify(revision, options),
-    PdfCompare: ({ sent, returned, options }) => verification.compare(sent, returned, options),
-    PdfValidate: ({ revision, options }) => validation.validate(revision, options),
-    PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
-    PdfTransform: ({ revision, steps, options }) => pdf.transform(revision, steps, options),
-    PdfSplit: ({ revision, plan, options }) => pdf.split(revision, plan, options),
-    ZipExtract: ({ bytes, limits }) => pdf.extractZip(bytes, limits),
-  } satisfies ViewerHandlers;
+      return yield* Effect.try({
+        try: () => ({ ...viewport, diagnostics, bitmap: canvas.transferToImageBitmap() }),
+        catch: canvasUnavailable,
+      });
+    }).pipe(Effect.scoped);
 });
 
-const viewerHandlersLayer = (options: LocalWorkerOptions) =>
-  browserTools
-    .toLayer(viewerHandlers)
-    .pipe(
-      Layer.provide(pdfVerificationLayer),
-      Layer.provide(fontLibraryBrowserLayer),
-      Layer.provide(
-        (options.validationNetwork === true
-          ? documentValidationLayer.pipe(
-              Layer.provide(
-                evidenceFetcherHttpLayer.pipe(
-                  Layer.provide([FetchHttpClient.layer, defaultNetworkPolicyLayer]),
-                ),
-              ),
-            )
-          : offlineDocumentValidationLayer
-        ).pipe(Layer.provide(icpBrasilTrustStoreLayer)),
-      ),
-    );
+const pageRendererLayer = Layer.effect(PageRenderer, renderPage).pipe(
+  Layer.provide(documentImageCachesLayer),
+);
+
+const documentValidation = (options: LocalWorkerOptions) =>
+  (options.validationNetwork === true
+    ? documentValidationLayer.pipe(
+        Layer.provide(
+          evidenceFetcherHttpLayer.pipe(
+            Layer.provide([FetchHttpClient.layer, defaultNetworkPolicyLayer]),
+          ),
+        ),
+      )
+    : offlineDocumentValidationLayer
+  ).pipe(Layer.provide(icpBrasilTrustStoreLayer));
 
 export const localWorker = (options: LocalWorkerOptions = {}) =>
   localWorkerRuntime(
-    RpcServer.layer(LocalRpcs.add(RegisterFonts), { spanPrefix: "signatureKit.worker" }).pipe(
-      Layer.provide(viewerHandlersLayer(options)),
+    RpcServer.layer(LocalServerRpcs, { spanPrefix: "signatureKit.worker" }).pipe(
+      Layer.provide(
+        toolsHandlersLayer.pipe(
+          Layer.provide([
+            pdfVerificationLayer,
+            fontLibraryBrowserLayer,
+            documentValidation(options),
+            pageRendererLayer,
+          ]),
+        ),
+      ),
     ),
     options,
     workerModuleLoaderLayer,
-    Layer.merge(documentImageCachesLayer, stampResolverLayer),
+    registeredStampResolverLayer.pipe(Layer.provide(fontLibraryBrowserLayer)),
     ToolMethod.literals,
     composeBrowserLayer,
   );

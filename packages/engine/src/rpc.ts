@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { ComparisonReport } from "./contracts/rpc.js";
 
 export * from "./contracts/rpc.js";
+export * from "./contracts/font-registration.js";
 export * from "./rpc-signing.js";
 export * from "./validation/report.js";
 export { PdfLtvLevel } from "./validation/config.js";

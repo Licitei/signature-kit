@@ -11,6 +11,7 @@ import type {
   LocalError,
   PdfComposeDocumentInput,
   PdfReceipt,
+  RegisteredFont,
 } from "@signature-kit/engine/rpc";
 import { Context, Effect, Layer, Stream } from "effect";
 import {
@@ -25,7 +26,6 @@ import {
   type LifecycleEvent,
   type LifecycleService,
 } from "./lifecycle.js";
-import type { RegisteredFont } from "./font-rpc.js";
 import { releaseQuietly } from "./page-paint.js";
 import { PageMounts } from "./viewer.js";
 

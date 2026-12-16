@@ -285,6 +285,73 @@ describe("workspace layer checks", () => {
     });
   });
 
+  it("keeps page-side browser modules on the engine RPC contract", async () => {
+    const root = await createTempWorkspace();
+    await writePackage(
+      root,
+      "packages/engine",
+      "@signature-kit/engine",
+      {},
+      [],
+      "export const index = true;\n",
+    );
+    await writeJson(join(root, "packages/engine/package.json"), {
+      name: "@signature-kit/engine",
+      version: "0.0.0",
+      private: true,
+      type: "module",
+      exports: Object.fromEntries(
+        ["rpc", "rpc-signing-handlers", "rpc-tools-handlers"].map((name) => [
+          `./${name}`,
+          { import: `./dist/${name}.js`, types: `./dist/${name}.d.ts` },
+        ]),
+      ),
+      dependencies: {},
+    });
+    await writePackage(
+      root,
+      "packages/browser",
+      "@signature-kit/browser",
+      { "@signature-kit/engine": "workspace:*" },
+      ["../engine"],
+      "export const index = true;\n",
+    );
+    await writeFile(
+      join(root, "packages/browser/src/worker-session.ts"),
+      "import { toolsHandlersLayer } from '@signature-kit/engine/rpc-tools-handlers';\nexport const layer = toolsHandlersLayer;\n",
+    );
+    await writeFile(
+      join(root, "packages/browser/src/handle-routing.ts"),
+      "import { signingHandlersLayer } from '@signature-kit/engine/rpc-signing-handlers';\nexport const layer = signingHandlersLayer;\n",
+    );
+    await writeFile(
+      join(root, "packages/browser/src/client.ts"),
+      "import { signingHandlersLayer } from '@signature-kit/engine/rpc-signing-handlers';\nimport { LocalRpcs } from '@signature-kit/engine/rpc';\nexport const layer = [signingHandlersLayer, LocalRpcs];\n",
+    );
+    await writeFile(
+      join(root, "packages/browser/src/worker-server.ts"),
+      "import { toolsHandlersLayer } from '@signature-kit/engine/rpc-tools-handlers';\nexport const layer = toolsHandlersLayer;\n",
+    );
+
+    const pageSide = collectWorkspaceLayerDiagnostics(root).filter(({ message }) =>
+      message.startsWith("Page-side"),
+    );
+    expect(pageSide).toEqual([
+      {
+        path: "packages/browser/src/client.ts",
+        message: "Page-side browser modules may only import @signature-kit/engine/rpc.",
+      },
+      {
+        path: "packages/browser/src/handle-routing.ts",
+        message: "Page-side browser modules may only import @signature-kit/engine/rpc.",
+      },
+      {
+        path: "packages/browser/src/worker-session.ts",
+        message: "Page-side browser modules may only import @signature-kit/engine/rpc.",
+      },
+    ]);
+  });
+
   it("rejects committed dist modules without matching source", async () => {
     const root = await createTempWorkspace();
     await writePackage(
