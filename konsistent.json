@@ -87,7 +87,7 @@
     {
       "name": "page-code-imports-the-rpc-boundary",
       "description": "Page-side browser modules import the RPC contract from the engine.",
-      "paths": "packages/browser/src/{index,client,viewer,canvas,vision,vite,lifecycle,placement-controller,thumbnails,bitmap-limits,page-paint,worker-session}.ts",
+      "paths": "packages/browser/src/{index,client,viewer,canvas,vision,vite,lifecycle,placement-controller,thumbnails,bitmap-limits,page-paint,worker-session,handle-routing}.ts",
       "mustNot": {
         "importValuesFrom": [
           "@signature-kit/engine",

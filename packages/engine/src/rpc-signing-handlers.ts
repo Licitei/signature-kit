@@ -1,9 +1,10 @@
-import { Context, Effect, Layer, Redacted, Ref } from "effect";
+import { Context, Effect, Exit, Layer, Redacted, Ref } from "effect";
 import { a1Details, readA1Certificate } from "./a1-raw.js";
 import { Batches } from "./batches.js";
 import type { ComposeFont } from "./composition/schemas.js";
 import { fontKey } from "./contracts/fonts.js";
 import {
+  type Handle,
   type ObservabilityConfig,
   type PreparationId,
   PROTOCOL_VERSION,
@@ -38,6 +39,12 @@ export class ServerPlatform extends Context.Service<
   }
 >()("@signature-kit/engine/ServerPlatform") {}
 
+type Claim = {
+  readonly pending: number;
+  readonly delivered: boolean;
+  readonly orphan?: Handle | undefined;
+};
+
 const wipePfx = (pfx: Redacted.Redacted<Uint8Array>) =>
   Effect.sync(() => Redacted.value(pfx).fill(0));
 
@@ -56,7 +63,18 @@ export const signingHandlersLayer = (
       const batches = yield* Batches;
       const platform = yield* ServerPlatform;
       const fonts = yield* RegisteredFonts;
-      const delivered = yield* Ref.make<ReadonlySet<PreparationId>>(new Set());
+      const claims = yield* Ref.make<ReadonlyMap<PreparationId, Claim>>(new Map());
+      const claim = (preparationId: PreparationId, change: (claim: Claim) => Claim) =>
+        Ref.modify(
+          claims,
+          (current): readonly [Handle | undefined, ReadonlyMap<PreparationId, Claim>] => {
+            const next = new Map(current);
+            const updated = change(current.get(preparationId) ?? { pending: 0, delivered: false });
+            if (updated.pending > 0 || updated.delivered) next.set(preparationId, updated);
+            else next.delete(preparationId);
+            return [updated.pending > 0 || updated.delivered ? undefined : updated.orphan, next];
+          },
+        );
       const keepRevision = <E, R>(create: Effect.Effect<RevisionRef, E, R>, input?: RevisionRef) =>
         releaseOnInterrupt(create, releaseCreated(documents, input?.handle));
       return SigningRpcs.of({
@@ -118,24 +136,31 @@ export const signingHandlersLayer = (
           );
         }),
         PdfConfirm: ({ preparationId }) =>
-          releaseOnInterrupt(signatures.confirm(preparationId), ({ signedRevision }) =>
-            Effect.flatMap(Ref.get(delivered), (receipts) =>
-              receipts.has(preparationId)
-                ? Effect.void
-                : signatures
-                    .release(preparationId)
-                    .pipe(Effect.andThen(documents.release(signedRevision.handle))),
-            ),
-          ).pipe(
-            Effect.tap(() =>
-              Ref.update(delivered, (receipts) => new Set(receipts).add(preparationId)),
-            ),
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              yield* claim(preparationId, (held) => ({ ...held, pending: held.pending + 1 }));
+              const receipt = yield* Effect.exit(signatures.confirm(preparationId));
+              const delivered = Exit.isSuccess(receipt)
+                ? yield* Effect.exit(restore(Effect.void))
+                : Exit.void;
+              const orphan = yield* claim(preparationId, (held) => ({
+                pending: held.pending - 1,
+                delivered: held.delivered || (Exit.isSuccess(receipt) && Exit.isSuccess(delivered)),
+                orphan: Exit.isSuccess(receipt) ? receipt.value.signedRevision.handle : held.orphan,
+              }));
+              if (orphan !== undefined)
+                yield* Effect.ignore(
+                  signatures.release(preparationId).pipe(Effect.andThen(documents.release(orphan))),
+                );
+              if (Exit.isFailure(delivered)) return yield* Effect.failCause(delivered.cause);
+              return yield* receipt;
+            }),
           ),
         PdfRelease: ({ preparationId }) =>
           signatures.release(preparationId).pipe(
             Effect.andThen(
-              Ref.update(delivered, (receipts) => {
-                const next = new Set(receipts);
+              Ref.update(claims, (current) => {
+                const next = new Map(current);
                 next.delete(preparationId);
                 return next;
               }),

@@ -210,6 +210,30 @@ describe("signing handler ownership", () => {
       }),
     ));
 
+  it("keeps the receipt of a waiting confirm when the first confirm is interrupted", () =>
+    serve((client, { documents, pdf }) =>
+      Effect.gen(function* () {
+        const { open, options } = yield* preparing(client, pdf);
+        yield* Effect.forEach(steps, (step) =>
+          Effect.gen(function* () {
+            const revision = yield* open;
+            const { preparationId } = yield* local(client.PdfPrepare({ revision, options }));
+            const first = yield* Effect.forkChild(local(client.PdfConfirm({ preparationId })));
+            const second = yield* Effect.forkChild(local(client.PdfConfirm({ preparationId })));
+            yield* step < 40
+              ? Effect.yieldNow.pipe(Effect.repeat({ times: step }))
+              : Effect.sleep(Duration.millis(step - 39));
+            yield* Fiber.interrupt(first);
+            const receipt = yield* Fiber.join(second);
+            yield* Effect.sleep("5 millis");
+            yield* documents.export(receipt.signedRevision.handle);
+            const retried = yield* local(client.PdfConfirm({ preparationId }));
+            expect(retried.signedRevision.handle).toBe(receipt.signedRevision.handle);
+          }),
+        );
+      }),
+    ));
+
   it("keeps a shared preparation when an equivalent prepare is interrupted", () =>
     serve((client, { pdf }) =>
       Effect.gen(function* () {

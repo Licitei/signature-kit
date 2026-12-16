@@ -98,7 +98,7 @@ export const localWorkerRuntime = <E, Services, Caches>(
 ): Effect.Effect<never, E | WorkerError.WorkerError> =>
   Effect.suspend(() => {
     if (!isDedicatedWorker(globalThis))
-      return Effect.die("SignatureKit requires a dedicated worker");
+      return Effect.die(new Error("SignatureKit requires a dedicated worker"));
     return Layer.launch(
       server.pipe(
         Layer.provide(signingHandlersLayer(capabilities, options.validationNetwork)),

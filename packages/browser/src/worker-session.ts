@@ -354,7 +354,13 @@ export const supervise = Effect.fn(function* (
           Effect.tap(() => orphaned(-1)),
           Effect.flatMap((late) =>
             Exit.isSuccess(late)
-              ? Effect.ignore(orphan(late.value.session.rpc, late.value.value))
+              ? orphan(late.value.session.rpc, late.value.value).pipe(
+                  Effect.timeoutOrElse({
+                    duration: duration("control"),
+                    orElse: () => kill(late.value.session),
+                  }),
+                  Effect.ignore,
+                )
               : Effect.void,
           ),
           Effect.forkIn(scope),

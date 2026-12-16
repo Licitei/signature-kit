@@ -321,6 +321,10 @@ describe("workspace layer checks", () => {
       "import { toolsHandlersLayer } from '@signature-kit/engine/rpc-tools-handlers';\nexport const layer = toolsHandlersLayer;\n",
     );
     await writeFile(
+      join(root, "packages/browser/src/handle-routing.ts"),
+      "import { signingHandlersLayer } from '@signature-kit/engine/rpc-signing-handlers';\nexport const layer = signingHandlersLayer;\n",
+    );
+    await writeFile(
       join(root, "packages/browser/src/client.ts"),
       "import { signingHandlersLayer } from '@signature-kit/engine/rpc-signing-handlers';\nimport { LocalRpcs } from '@signature-kit/engine/rpc';\nexport const layer = [signingHandlersLayer, LocalRpcs];\n",
     );
@@ -335,6 +339,10 @@ describe("workspace layer checks", () => {
     expect(pageSide).toEqual([
       {
         path: "packages/browser/src/client.ts",
+        message: "Page-side browser modules may only import @signature-kit/engine/rpc.",
+      },
+      {
+        path: "packages/browser/src/handle-routing.ts",
         message: "Page-side browser modules may only import @signature-kit/engine/rpc.",
       },
       {

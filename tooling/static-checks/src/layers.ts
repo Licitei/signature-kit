@@ -507,7 +507,9 @@ const packageImportDiagnostics = (
       });
     }
     if (
-      /^packages\/browser\/src\/(?:client|viewer|worker-session)\.ts$/.test(sourcePath) &&
+      /^packages\/browser\/src\/(?:client|viewer|worker-session|handle-routing)\.ts$/.test(
+        sourcePath,
+      ) &&
       subpath !== "/rpc"
     ) {
       diagnostics.push({
