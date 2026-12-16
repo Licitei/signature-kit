@@ -3,7 +3,7 @@ title: Catálogo de erros
 description: "Famílias de erro públicas, mensagens localizadas e os códigos de LocalError e PdfCoreError."
 ---
 
-Todo erro que chega a uma API pública do SignatureKit é um `Schema.TaggedError` com `_tag` e um campo `code` estável. Trate cada código sem comparar mensagens.
+Os erros das famílias abaixo, reconhecidos por `SignatureKitErrorSchema`, são `Schema.TaggedError` com `_tag` e um campo `code` estável. Trate cada código sem comparar mensagens. Erros de validação de Schema, como o `SchemaError` de `exportComparisonReport`, não têm `code` e ficam fora das famílias.
 
 ## Famílias de erro [#families]
 
@@ -38,7 +38,7 @@ const signed = signatureKitErrorMessages["en-US"].PdfError["pdfCore.SIGNED_PDF"]
 
 Um `LocalError` com `pdfCode` `pdfCore.ENCRYPTED_PDF` é formatado como `pdfPasswordRequired`, exceto quando o código já é `pdfWrongPassword`.
 
-Falhas internas ficam fora desses catálogos: defeitos, interrupções e qualquer valor que não pertença a uma família. Para eles, `formatSignatureKitError` devolve uma mensagem genérica ("Ocorreu um erro inesperado.") e não expõe detalhes. Registre a `Cause` completa na sua telemetria.
+Falhas internas ficam fora desses catálogos: defeitos, interrupções e qualquer valor que não pertença a uma família. Para eles, `formatSignatureKitError` devolve uma mensagem genérica ("Ocorreu um erro inesperado.") e não expõe detalhes. Na telemetria, registre só o `_tag` e o código: `toEventErrorCode(error)`, de `@signature-kit/engine/events`, devolve o código de uma família conhecida ou `unexpected`, e os spans do SDK já saem sanitizados (veja [Observabilidade](/docs/concepts/observability)). Não registre a `Cause` completa: mensagens, detalhes e defeitos podem carregar dados do documento ou do certificado.
 
 ## Catálogos por classe [#catalogs]
 

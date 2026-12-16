@@ -85,7 +85,7 @@ const prepareContratante = (revision: RevisionRef, session: A1SessionBinding) =>
   });
 ```
 
-- `stampViews` tem os modelos `classic`, `manuscript`, `seal` e `compact`.
+- `stampViews` tem os quatro modelos padrão (`classic`, `manuscript`, `seal` e `compact`) e os nove artísticos (`chapada`, `horizon`, `scanline`, `stipple`, `riso`, `bitmap`, `ascii`, `portrait` e `guilloche`).
 - `letterheadStamp(design, brand, overrides)` deriva o selo do timbrado: cores e fonte da marca e um detalhe da arte do modelo.
 - `StampConfig` escolhe o layout (`horizontal`, `vertical`, `compact`, `rubric`), os campos exibidos, a assinatura manuscrita (traços desenhados, imagem ou texto em `Sacramento` ou `Mr Dafoe`), cores, fonte, moldura, largura e proporção. Cores sem contraste suficiente são rejeitadas.
 - `StampConfig.art` liga o selo artístico: `style` (`chapada`, `horizon`, `scanline`, `stipple`, `riso`, `bitmap`, `ascii`, `portrait`, `guilloche`), `intensity` (0 a 1), `fade` (`linear`, `radial`, `moon`), `second` (segunda cor) e `photo` (foto em duotone no estilo `portrait`). A arte usa os mesmos primitivos do timbrado e é composta como fundo da página do selo, sob uma guarda de cobertura: se a arte cobrir mais de 4% da área do texto, a composição falha com `printCoverageExceeded`. O texto continua texto real por cima. `stampSource(config)` e `rubricSource(config)` escolhem o componente certo, e `letterheadStamp(design, brand)` devolve o selo artístico do timbrado.

@@ -37,13 +37,13 @@ const pageIndex = placement.page;
 
 const page = context.pages.find((candidate) => candidate.pageIndex === pageIndex);
 if (page !== undefined) {
-  const zoom = image.clientWidth / pageSize(page).width;
+  const zoom = image.clientWidth / pageSize(page, { includeUserUnit: true }).width;
   const box = pdfToViewer(page, { zoom }, placement.rect);
   const rect = viewerToPdf(page, { zoom }, { x: 40, y: 60, width: 175, height: 56 });
 }
 ```
 
-Procure a página pelo `pageIndex`: quando você pede só algumas páginas a `pdfPlacementContext`, a posição no array não é o índice da página.
+`pages` traz a geometria de todas as páginas, mesmo quando `pdfPlacementContext` recebe `pageIndexes`: esse filtro limita só a leitura de texto e gráficos. Procurar a página pelo `pageIndex` mantém o código certo se você filtrar ou reordenar `pages`. Com `includeUserUnit: true`, `pageSize` devolve o tamanho visível em unidades de tela, a mesma escala que `pdfToViewer` usa para páginas com `/UserUnit`.
 
 Para desenhar em um `<canvas>`, `viewerToDevice` multiplica pelo `devicePixelRatio`. O pdf-core lê o `/UserUnit` de cada página e o devolve em `userUnit`, então a conversão já o considera. A conversão é testada contra a matriz do próprio renderizador do pdf-core.
 

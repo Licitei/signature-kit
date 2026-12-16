@@ -61,6 +61,14 @@ declare const bytes: Uint8Array;
 declare const element: HTMLElement;
 
 const runtime = ManagedRuntime.make(SignatureKit.layer());
+const viewerScope = Scope.makeUnsafe();
+const unmount = () => runtime.runPromise(Scope.close(viewerScope, Exit.void));
+
+// Vite HMR: fecha o visualizador e depois o runtime quando o módulo é substituído.
+import.meta.hot?.dispose(async () => {
+  await unmount();
+  await runtime.dispose();
+});
 
 const pageCount = Effect.gen(function* () {
   const { documents } = yield* SignatureKit;
@@ -78,19 +86,15 @@ const show = Effect.gen(function* () {
   return viewer;
 });
 
-const viewerScope = await runtime.runPromise(Scope.make());
-const viewer = await runtime.runPromise(Scope.provide(show, viewerScope));
-
-const unmount = () => runtime.runPromise(Scope.close(viewerScope, Exit.void));
-
-// Vite HMR: fecha o visualizador e depois o runtime quando o módulo é substituído.
-import.meta.hot?.dispose(async () => {
-  await unmount();
-  await runtime.dispose();
-});
+const viewer = await runtime.runPromise(
+  show.pipe(
+    Scope.provide(viewerScope),
+    Effect.onError((cause) => Scope.close(viewerScope, Exit.failCause(cause))),
+  ),
+);
 ```
 
-`attach` já abre e desenha o documento. O visualizador vive até o escopo dele fechar, então crie um `Scope` para cada tela ou componente e feche-o ao desmontar. `runtime.dispose()` encerra os workers da aplicação.
+`attach` já abre e desenha o documento. O visualizador vive até o escopo dele fechar, então crie um `Scope` para cada tela ou componente e feche-o ao desmontar. Se `attach` falhar, `Effect.onError` fecha o escopo e libera o documento já aberto. Registre o descarte no HMR antes do primeiro `await`, para que uma inicialização em andamento também seja encerrada. `runtime.dispose()` encerra os workers da aplicação.
 
 Os controladores de visualização, miniaturas e posicionamento são recursos com escopo: eles retornam um `Effect` que precisa de um `Scope`, e fechar esse escopo libera documentos, nós do DOM e fibers. Depois disso, as operações falham com `LocalError` de código `runtimeClosed`. Em um app Effect UI, forneça a layer ao app e crie os controladores no escopo do componente.
 
@@ -112,7 +116,7 @@ const runtime = localClientLayer(() => new LocalWorker(), {
 });
 ```
 
-`idleTimeoutMs` encerra o worker de ferramentas depois desse tempo sem chamadas em andamento e sem documentos abertos. A próxima chamada cria outro worker. Sem a opção, o worker fica ativo até a layer fechar.
+`idleTimeoutMs` encerra o worker de ferramentas depois desse tempo sem chamadas em andamento e sem documentos abertos. A próxima chamada cria outro worker. Com uma única fábrica de worker, o mesmo worker guarda a sessão A1, então encerrá-lo por ociosidade também fecha a sessão: abra o certificado de novo antes de assinar, ou use duas fábricas. Sem a opção, o worker fica ativo até a layer fechar.
 
 `prewarm()` aquece o motor de PDF e a assinatura antes do primeiro documento. Para fazer isso no tempo ocioso do navegador, passe `{ prewarmOnIdle: true }`: o cliente agenda um único `requestIdleCallback` e o cancela se o runtime fechar antes.
 
