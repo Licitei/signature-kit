@@ -569,10 +569,10 @@ export const makeObserver = (
         : Option.match(error, { onNone: () => undefined, onSome: failure });
       return details === undefined ? Effect.void : publish(details, duration);
     }).pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.failCause(cause)
-          : Effect.logDebug("SignatureKit event dropped").pipe(Effect.annotateLogs({ operation })),
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterruptsOnly(cause),
+        () =>
+          Effect.logDebug("SignatureKit event dropped").pipe(Effect.annotateLogs({ operation })),
       ),
     );
   const observe = <A, E, R>(
