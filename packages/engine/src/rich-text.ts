@@ -109,44 +109,36 @@ type TableSlot = { readonly cell?: RichTextNode; readonly span: number };
 
 type Covering = Map<number, { readonly rows: number; readonly span: number }>;
 
-class GridRow {
-  readonly slots: Array<TableSlot> = [];
-  #column = 0;
-
-  constructor(readonly covering: Covering) {}
-
-  get column(): number {
-    return this.#column;
-  }
-
-  reserve(at: number): boolean {
-    const cover = this.covering.get(at);
-    if (cover === undefined) return false;
-    if (at > this.#column) this.slots.push({ span: at - this.#column });
-    this.slots.push({ span: cover.span });
-    if (cover.rows <= 1) this.covering.delete(at);
-    else this.covering.set(at, { rows: cover.rows - 1, span: cover.span });
-    this.#column = at + cover.span;
-    return true;
-  }
-
-  place(cell: RichTextNode): void {
-    while (this.reserve(this.#column));
-    const span = spanOf(cell, "colspan");
-    const rowspan = spanOf(cell, "rowspan");
-    this.slots.push({ cell, span });
-    if (rowspan > 1) this.covering.set(this.#column, { rows: rowspan - 1, span });
-    this.#column += span;
-  }
+interface GridRow {
+  readonly slots: Array<TableSlot>;
+  column: number;
 }
+
+const reserve = (grid: GridRow, covering: Covering, at: number): boolean => {
+  const cover = covering.get(at);
+  if (cover === undefined) return false;
+  if (at > grid.column) grid.slots.push({ span: at - grid.column });
+  grid.slots.push({ span: cover.span });
+  if (cover.rows <= 1) covering.delete(at);
+  else covering.set(at, { rows: cover.rows - 1, span: cover.span });
+  grid.column = at + cover.span;
+  return true;
+};
 
 const tableGrid = (rows: ReadonlyArray<RichTextNode>): ReadonlyArray<ReadonlyArray<TableSlot>> => {
   const covering: Covering = new Map();
   return rows.map((row) => {
-    const grid = new GridRow(covering);
-    for (const cell of row.content ?? []) grid.place(cell);
+    const grid: GridRow = { slots: [], column: 0 };
+    for (const cell of row.content ?? []) {
+      while (reserve(grid, covering, grid.column));
+      const span = spanOf(cell, "colspan");
+      const rowspan = spanOf(cell, "rowspan");
+      grid.slots.push({ cell, span });
+      if (rowspan > 1) covering.set(grid.column, { rows: rowspan - 1, span });
+      grid.column += span;
+    }
     const pending = [...covering.keys()].filter((at) => at >= grid.column).sort((a, b) => a - b);
-    for (const at of pending) grid.reserve(at);
+    for (const at of pending) reserve(grid, covering, at);
     return grid.slots;
   });
 };

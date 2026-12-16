@@ -730,14 +730,15 @@ class DestinationScan {
   }
 
   #step(): boolean {
-    const character = this.text.charAt(this.#index);
-    if (character === "\\" && this.#index + 1 < this.text.length) {
+    const code = this.text.charCodeAt(this.#index);
+    if (code === 0x5c && this.#index + 1 < this.text.length) {
       this.#index += 2;
       return true;
     }
-    if (character.charCodeAt(0) <= 32 || WHITESPACE.test(character)) return false;
-    if (character === "(") this.#depth += 1;
-    if (character === ")") {
+    if (code <= 32 || (code >= 0xa0 && WHITESPACE.test(this.text.charAt(this.#index))))
+      return false;
+    if (code === 0x28) this.#depth += 1;
+    if (code === 0x29) {
       if (this.#depth === 0) return false;
       this.#depth -= 1;
     }
@@ -1231,10 +1232,10 @@ class GroupScan {
   }
 
   #step(): void {
-    const character = this.source.charAt(this.#index);
-    if (character === "\\") this.#index += 1;
-    else if (character === "{") this.#depth += 1;
-    else if (character === "}") this.#depth -= 1;
+    const code = this.source.charCodeAt(this.#index);
+    if (code === 0x5c) this.#index += 1;
+    else if (code === 0x7b) this.#depth += 1;
+    else if (code === 0x7d) this.#depth -= 1;
     this.#index += 1;
   }
 }
@@ -1250,8 +1251,12 @@ const mathGroup = (source: string, start: number): MathAtom => {
 const fractionPart = (text: string) =>
   /^[\p{L}\p{N}.,′]+$/u.test(text) || /^\(.*\)$/.test(text) ? text : `(${text})`;
 
-const skipSpaces = (source: string, from: number) =>
-  from + (/^ */.exec(source.slice(from))?.[0].length ?? 0);
+const SPACES = / */y;
+
+const skipSpaces = (source: string, from: number) => {
+  SPACES.lastIndex = from;
+  return from + (SPACES.exec(source)?.[0].length ?? 0);
+};
 
 const mathArgument = (source: string, from: number): MathAtom => {
   const start = skipSpaces(source, from);
