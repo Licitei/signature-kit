@@ -25,6 +25,7 @@ import {
   registeredStampResolverLayer,
   toolsHandlersLayer,
 } from "@signature-kit/engine/rpc-tools-handlers";
+import { parsersLoaderBrowserLayer } from "@signature-kit/engine/parsers";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
@@ -118,6 +119,7 @@ export const localWorker = (options: LocalWorkerOptions = {}) =>
             fontLibraryBrowserLayer,
             documentValidation(options),
             pageRendererLayer,
+            parsersLoaderBrowserLayer,
           ]),
         ),
       ),

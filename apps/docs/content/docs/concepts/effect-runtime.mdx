@@ -139,7 +139,7 @@ import { Effect, Layer } from "effect"
 import * as RpcServer from "effect/rpc/RpcServer"
 import { batchRuntimeLayer } from "@signature-kit/engine/batches"
 import { nodeEngineLayer, nodePdfEngineLayer, nodeValidationLayer } from "@signature-kit/engine/node"
-import { Parsers } from "@signature-kit/engine/parsers"
+import { Parsers, ParsersLoader } from "@signature-kit/engine/parsers"
 import { pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures"
 import { LocalError, LocalServerRpcs, ToolMethod } from "@signature-kit/engine/rpc"
 import {
@@ -152,7 +152,6 @@ import {
   registeredStampResolverLayer,
   toolsHandlersLayer,
 } from "@signature-kit/engine/rpc-tools-handlers"
-import { ParsersLoader } from "@signature-kit/engine/wasm/signing-browser"
 
 const capabilities = ToolMethod.literals.filter((method) => method !== "PdfRenderPage")
 

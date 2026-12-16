@@ -19,7 +19,7 @@ const schemaSources = [
     name: "ComposeExportsSchema",
     path: "packages/engine/src/composition/runtime.ts",
   },
-  { name: "ParsersExportsSchema", path: "packages/engine/src/wasm/parsers.ts" },
+  { name: "ParsersExportsSchema", path: "packages/engine/src/wasm/parsers-runtime.ts" },
   { name: "CodecsExportsSchema", path: "packages/engine/src/wasm/codecs.ts" },
 ] as const;
 

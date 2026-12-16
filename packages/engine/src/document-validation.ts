@@ -15,11 +15,10 @@ import { Digest, Signature } from "effect/crypto";
 import { LOOKUP_CEILING_MILLIS, makeRevocationCaches } from "./validation/resolve-revocation.js";
 import { decide } from "./validation/decisions.js";
 import { Documents } from "./engine.js";
-import { DocumentStore, PdfRevisions } from "./engine-internals.js";
+import { DocumentStore, PdfRevisions, pdfDocumentFaultCodes } from "./engine-internals.js";
 import {
   contentEvidence,
   hasNonWhitespaceFrom,
-  pdfDocumentFaultCodes,
   readVerification,
 } from "./verification-evidence.js";
 import type { VerificationServices } from "./verification-evidence.js";

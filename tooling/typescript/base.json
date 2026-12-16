@@ -76,6 +76,7 @@
       "@signature-kit/engine/node": ["../../packages/engine/src/wasm/node.ts"],
       "@signature-kit/engine/node-vision": ["../../packages/engine/src/wasm/node-vision.ts"],
       "@signature-kit/engine/parsers": ["../../packages/engine/src/wasm/parsers.ts"],
+      "@signature-kit/engine/wasm/parsers-zip": ["../../packages/engine/src/wasm/parsers-zip.ts"],
       "@signature-kit/engine/wasm/config": ["../../packages/engine/src/wasm/config.ts"],
       "@signature-kit/engine/wasm/tool-schemas": ["../../packages/engine/src/wasm/tool-schemas.ts"],
       "@signature-kit/engine/wasm/pdf-core": ["../../packages/engine/src/wasm/pdf-core.ts"],

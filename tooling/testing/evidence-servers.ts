@@ -21,6 +21,22 @@ export const validationFixture = (name: string) =>
       new Uint8Array(await readFile(new URL(`./fixtures/validation/${name}`, import.meta.url))),
   );
 
+const tsaConfig = (dir: string, serial: string) =>
+  [
+    "[tsa]",
+    "default_tsa=local",
+    "[local]",
+    `serial=${serial}`,
+    `signer_cert=${join(dir, "tsa.pem")}`,
+    `certs=${join(dir, "ca.pem")}`,
+    `signer_key=${join(dir, "tsa.key")}`,
+    "signer_digest=sha256",
+    "default_policy=1.3.6.1.4.1.12345.1",
+    "digests=sha256,sha384,sha512",
+    "ess_cert_id_alg=sha256",
+    "",
+  ].join("\n");
+
 export const localEvidenceServers = Effect.gen(function* () {
   const dir = yield* Effect.acquireRelease(
     Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-evidence-"))),
@@ -48,24 +64,6 @@ export const localEvidenceServers = Effect.gen(function* () {
     ]);
     await run("openssl", ["x509", "-inform", "DER", "-in", tsaDer, "-out", join(dir, "tsa.pem")]);
     await run("openssl", ["x509", "-inform", "DER", "-in", ca, "-out", join(dir, "ca.pem")]);
-    await writeFile(join(dir, "tsa.serial"), "01\n");
-    await writeFile(
-      join(dir, "tsa.cnf"),
-      [
-        "[tsa]",
-        "default_tsa=local",
-        "[local]",
-        `serial=${join(dir, "tsa.serial")}`,
-        `signer_cert=${join(dir, "tsa.pem")}`,
-        `certs=${join(dir, "ca.pem")}`,
-        `signer_key=${join(dir, "tsa.key")}`,
-        "signer_digest=sha256",
-        "default_policy=1.3.6.1.4.1.12345.1",
-        "digests=sha256,sha384,sha512",
-        "ess_cert_id_alg=sha256",
-        "",
-      ].join("\n"),
-    );
   });
   const serial = (file: string) =>
     run("openssl", ["x509", "-inform", "DER", "-in", file, "-noout", "-serial"]).then(
@@ -112,17 +110,12 @@ export const localEvidenceServers = Effect.gen(function* () {
       const requestNumber = MutableRef.incrementAndGet(sequence);
       const query = join(dir, `query-${requestNumber}.der`);
       const reply = join(dir, `reply-${requestNumber}.der`);
+      const serialFile = join(dir, `tsa-${requestNumber}.serial`);
+      const config = join(dir, `tsa-${requestNumber}.cnf`);
       await writeFile(query, request.bodyBytes);
-      await run("openssl", [
-        "ts",
-        "-reply",
-        "-config",
-        join(dir, "tsa.cnf"),
-        "-queryfile",
-        query,
-        "-out",
-        reply,
-      ]);
+      await writeFile(serialFile, `${requestNumber.toString(16).padStart(2, "0")}\n`);
+      await writeFile(config, tsaConfig(dir, serialFile));
+      await run("openssl", ["ts", "-reply", "-config", config, "-queryfile", query, "-out", reply]);
       return {
         status: 200,
         headers: { ...cors, "content-type": "application/timestamp-reply" },

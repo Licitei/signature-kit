@@ -13,8 +13,7 @@ import {
   registeredStampResolverLayer,
   toolsHandlersLayer,
 } from "../dist/rpc-tools-handlers.js";
-import { Parsers } from "../dist/wasm/parsers.js";
-import { ParsersLoader } from "../dist/wasm/signing-browser.js";
+import { Parsers, ParsersLoader } from "../dist/wasm/parsers.js";
 import { nodeEngineLayer, nodePdfEngineLayer, nodeValidationLayer } from "../dist/wasm/node.js";
 import type { NodeValidationOptions } from "../dist/wasm/node.js";
 

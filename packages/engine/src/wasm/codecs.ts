@@ -289,6 +289,9 @@ const changed = () =>
 const limitExceeded = (reason: string) =>
   new PdfCoreError({ code: PdfCoreErrorCodeValue.limitExceeded, reason });
 
+const memoryExhausted = (reason: string) =>
+  new PdfCoreError({ code: PdfCoreErrorCodeValue.memoryExhausted, reason });
+
 const quarantine = (host: WasmHost, reason: string) =>
   Effect.suspend(() => {
     host.poison();
@@ -318,7 +321,7 @@ const allocate = (instance: CodecsInstance, length: number) =>
   guest(instance, () => instance.exports.sk_alloc(length) >>> 0).pipe(
     Effect.flatMap((pointer) => {
       if (pointer === 0) {
-        return Effect.fail(limitExceeded("The codecs module could not allocate the request."));
+        return Effect.fail(memoryExhausted("The codecs module could not allocate the request."));
       }
       return withinMemory(pointer, length, instance.exports.memory.buffer.byteLength)
         ? Effect.succeed(pointer)
@@ -329,7 +332,8 @@ const allocate = (instance: CodecsInstance, length: number) =>
 const invoke = (instance: CodecsInstance, name: CodecEntry, input: number, length: number) =>
   guest(instance, () => instance.exports[name](input, length) >>> 0).pipe(
     Effect.flatMap((pointer): Effect.Effect<ResultBlock, PdfCoreError> => {
-      if (pointer === 0) return Effect.fail(limitExceeded("The codecs module returned no result."));
+      if (pointer === 0)
+        return Effect.fail(memoryExhausted("The codecs module could not allocate the result."));
       const memory = instance.exports.memory.buffer;
       if (!withinMemory(pointer, HEADER_LEN, memory.byteLength)) {
         return quarantine(instance.host, "The codecs result header is outside WebAssembly memory.");

@@ -23,10 +23,9 @@ import { PdfVerification } from "./pdf-verification.js";
 import { releaseCreated, releaseOnInterrupt } from "./rpc-ownership.js";
 import { RegisteredFonts } from "./rpc-signing-handlers.js";
 import type { ParsersError } from "./wasm/config.js";
-import { Parsers } from "./wasm/parsers.js";
+import { Parsers, ParsersLoader } from "./wasm/parsers.js";
 import { PdfCore } from "./wasm/pdf-core.js";
 import { PdfTools } from "./wasm/pdf-signing-core.js";
-import { ParsersLoader } from "./wasm/signing-browser.js";
 
 export class PageRenderer extends Context.Service<
   PageRenderer,

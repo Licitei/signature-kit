@@ -1,0 +1,13 @@
+---
+packages:
+  "@signature-kit/engine":
+    type: patch
+  "@signature-kit/browser":
+    type: patch
+---
+
+## Smaller signing worker, memory-exhaustion codes and document-fault catalog
+
+The signing worker now creates ZIP archives through `ParsersZip` from the new `@signature-kit/engine/wasm/parsers-zip` subpath, a zip-only service over the same `parsers.wasm` that fetches the module on first use and retries a failed load. The signing worker no longer bundles the full `Parsers` service, its schemas or the file-system loader, which cuts about 8.8 KB from its entry. `ParsersLoader` and `parsersLoaderBrowserLayer` move from `@signature-kit/engine/wasm/signing-browser` to `@signature-kit/engine/parsers`; the full browser worker provides them to the tools handlers.
+
+When the codecs module cannot allocate a request or a result, it now fails with `pdfCore.MEMORY_EXHAUSTED` instead of `pdfCore.LIMIT_EXCEEDED`, so the failure is not cached as a property of the input and the next call retries. Signature verification and document validation no longer treat `pdfCore.LIMIT_EXCEEDED` as a broken document: a resource limit reports a technical read failure (`pdfReadFailed` with its `pdfCode`) instead of an unreadable-document verdict.

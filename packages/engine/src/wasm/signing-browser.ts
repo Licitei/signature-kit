@@ -13,7 +13,7 @@ import {
 import type { ParsersError } from "./config.js";
 import { isBrowserMainThread } from "../main-thread.js";
 import { fetchWasmModule, wasmInstanceRef } from "./instance.js";
-import { Parsers, parsersBrowserLayer } from "./parsers.js";
+import { ParsersZip } from "./parsers-zip.js";
 import { livePdfCoreInstance, pooledPdfCoreInstance } from "./pdf-bindings.js";
 import { zipFailure } from "./pdf-result.js";
 import type { SigningPdfCoreService } from "./pdf-signing-session.js";
@@ -63,24 +63,26 @@ const zipModuleFailed = () =>
   });
 
 const zipCreateFailure = (error: ParsersError): PdfCoreError =>
-  error.code === "invalidOptions"
-    ? new PdfCoreError({
-        code: PdfCoreErrorCodeValue.invalidOptions,
-        operation: PdfCoreOperationValue.zipCreate,
-        schemaName: PdfCoreSchemaNameValue.zipCreateOptions,
-      })
-    : error.code === "memoryExhausted"
+  error.code === "wasmLoadFailed"
+    ? zipModuleFailed()
+    : error.code === "invalidOptions"
       ? new PdfCoreError({
-          code: PdfCoreErrorCodeValue.memoryExhausted,
+          code: PdfCoreErrorCodeValue.invalidOptions,
           operation: PdfCoreOperationValue.zipCreate,
+          schemaName: PdfCoreSchemaNameValue.zipCreateOptions,
         })
-      : error.code === "limitExceeded"
+      : error.code === "memoryExhausted"
         ? new PdfCoreError({
-            code: PdfCoreErrorCodeValue.limitExceeded,
+            code: PdfCoreErrorCodeValue.memoryExhausted,
             operation: PdfCoreOperationValue.zipCreate,
-            reason: "The ZIP creation request exceeds the 32-bit size limit.",
           })
-        : zipFailure(PdfCoreOperationValue.zipCreate)(error);
+        : error.code === "limitExceeded"
+          ? new PdfCoreError({
+              code: PdfCoreErrorCodeValue.limitExceeded,
+              operation: PdfCoreOperationValue.zipCreate,
+              reason: "The ZIP creation request exceeds the 32-bit size limit.",
+            })
+          : zipFailure(PdfCoreOperationValue.zipCreate)(error);
 
 const signingUnavailable = Effect.fail(
   new PdfCoreError({
@@ -121,26 +123,10 @@ export const pooledSigningPdfCore = Effect.fnUntraced(function* (
   return { service, warm: Effect.scoped(livePdfCoreInstance(ref, () => Effect.void)) };
 });
 
-export class ParsersLoader extends Context.Service<
-  ParsersLoader,
-  Effect.Effect<Parsers["Service"], ParsersError>
->()("@signature-kit/engine/ParsersLoader") {}
-
-export const parsersLoaderBrowserLayer: Layer.Layer<ParsersLoader> = Layer.effect(
-  ParsersLoader,
-  Effect.gen(function* () {
-    const scope = yield* Effect.scope;
-    return yield* Effect.cachedWithTTL(
-      Layer.buildWithScope(parsersBrowserLayer, scope).pipe(Effect.map(Context.get(Parsers))),
-      (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-    );
-  }),
-);
-
 export const signingWorkerModuleLoaderLayer: Layer.Layer<
   SigningModuleLoader | SigningPdfCore | PdfTools,
   never,
-  ParsersLoader
+  ParsersZip
 > = Layer.effectContext(
   Effect.gen(function* () {
     if (isBrowserMainThread())
@@ -148,14 +134,9 @@ export const signingWorkerModuleLoaderLayer: Layer.Layer<
         Context.add(SigningPdfCore, signingUnavailable),
         Context.add(PdfTools, { _tag: "Unavailable" }),
       );
-    const parsers = yield* ParsersLoader;
+    const parsers = yield* ParsersZip;
     const zipCreate: SigningPdfCoreService["zipCreate"] = (entries, options) =>
-      parsers.pipe(
-        Effect.mapError(zipModuleFailed),
-        Effect.flatMap((service) =>
-          service.zipCreate(entries, options).pipe(Effect.mapError(zipCreateFailure)),
-        ),
-      );
+      parsers.zipCreate(entries, options).pipe(Effect.mapError(zipCreateFailure));
     const load = yield* backgroundLoader(signingPdfCoreBrowserModule);
     const { service, warm } = yield* pooledSigningPdfCore(load, zipCreate);
     yield* Effect.forkScoped(Effect.ignore(warm));
