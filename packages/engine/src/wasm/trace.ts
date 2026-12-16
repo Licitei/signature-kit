@@ -229,7 +229,7 @@ export const makeWasmTrace = (
   const enable = exports.sk_trace_enable;
   const drain = exports.sk_trace_drain;
   const active = MutableRef.make(LEVEL_OFF);
-  const record = <A>(level: number, call: () => A): WasmTraced<A> => {
+  const section = <A>(level: number, call: () => A): WasmTraced<A> => {
     if (enable === undefined || drain === undefined) return untraced(call());
     if (level !== MutableRef.get(active)) {
       enable(level);
@@ -241,20 +241,22 @@ export const makeWasmTrace = (
     const { records, dropped } = readRecords(exports.memory, drain() >>> 0);
     return { value, records, dropped };
   };
-  const section = <A>(level: number, call: () => A): WasmTraced<A> =>
-    host.enter(() => record(level, call));
   return {
     level: traceLevel,
     section,
     emit: emitTraced,
-    run: (call, trapped) =>
+    run: <A, E = never>(call: () => A, trapped?: (cause: unknown) => E) =>
       Effect.withFiber((fiber) => {
         const level = traceLevel(fiber);
-        const traced =
-          trapped === undefined
-            ? Effect.sync(() => section(level, call))
-            : Effect.try({ try: () => section(level, call), catch: trapped });
-        return Effect.flatMap(traced, emitTraced);
+        const guarded = () => host.enter(() => section(level, call));
+        const traced: Effect.Effect<Option.Option<WasmTraced<A>>, E> = trapped === undefined
+          ? Effect.sync(guarded)
+          : Effect.try({ try: guarded, catch: trapped });
+        return Effect.flatMap(traced, (entered) => {
+          if (Option.isSome(entered)) return emitTraced(entered.value);
+          const cause = new WebAssembly.RuntimeError("The WebAssembly instance trapped earlier.");
+          return trapped === undefined ? Effect.die(cause) : Effect.fail(trapped(cause));
+        });
       }),
   };
 };

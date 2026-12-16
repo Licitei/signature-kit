@@ -6,6 +6,7 @@ import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { WasmTraceMetricNameValue } from "@signature-kit/engine/wasm/config";
 import { makeWasmTrace } from "@signature-kit/engine/wasm/trace";
 import { makeWasmHost } from "../../dist/wasm/host.js";
+import { isWasmTrap } from "../../dist/wasm/instance.js";
 import { Traced } from "@signature-kit/engine/rpc";
 import { Clock, Effect, Fiber, Layer, Metric, Option, References, Tracer } from "effect";
 import { Digest } from "effect/crypto";
@@ -126,21 +127,23 @@ it.effect("emits WASM phases under the calling span and discards a trapped call'
       ),
     ).pipe(Effect.flip);
     expect(trapped).toBe("trapped");
-    const after = yield* recordSpans(trace.run(deflate));
+    const resumed = makeWasmTrace(core);
+    const after = yield* recordSpans(resumed.run(deflate));
     const wasm = expectWasmSpanTree(after.spans);
     expect(wasm.map((span) => span.name)).toEqual(["wasm.flate.deflate"]);
     expect(wasm[0]?.attributes.get("signature_kit.wasm.bytes")).toBe(14 * 512);
     expect(core.sk_trace_drain()).not.toBe(0);
     const before = counter.calls;
-    expect(yield* trace.run(deflate)).not.toBe(0);
+    expect(yield* resumed.run(deflate)).not.toBe(0);
     expect(counter.calls).toBe(before);
     expect(core.sk_trace_drain()).toBe(0);
   }),
 );
 
-it.effect("poisons the host before a trap is translated and clears it on a normal return", () =>
+it.effect("poisons the host before a trap is translated and refuses every later entry", () =>
   Effect.gen(function* () {
-    const { core, deflate, host, trace } = yield* rawCore;
+    const { core, counter, deflate, host, trace } = yield* rawCore;
+    expect(Option.isSome(host.enter(() => 1))).toBe(true);
     const poisonedAtTranslation = yield* recordSpans(
       trace.run(
         () => core.pdf_core_deflate(0xffff_fff0, 64),
@@ -148,13 +151,15 @@ it.effect("poisons the host before a trap is translated and clears it on a norma
       ),
     ).pipe(Effect.flip);
     expect(poisonedAtTranslation).toBe(true);
-    const released: Array<number> = [];
-    host.release(() => released.push(1));
-    expect(released).toEqual([]);
-    expect(yield* trace.run(deflate)).not.toBe(0);
-    expect(host.poisoned()).toBe(false);
-    host.release(() => released.push(1));
-    expect(released).toEqual([1]);
+    const entered: Array<number> = [];
+    host.release(() => entered.push(1));
+    expect(Option.isNone(host.enter(() => entered.push(2)))).toBe(true);
+    expect(entered).toEqual([]);
+    const before = counter.calls;
+    const refused = yield* trace.run(deflate, (cause) => cause).pipe(Effect.flip);
+    expect(isWasmTrap(refused)).toBe(true);
+    expect(counter.calls).toBe(before);
+    expect(host.poisoned()).toBe(true);
   }),
 );
 

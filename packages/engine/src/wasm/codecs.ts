@@ -44,6 +44,7 @@ const STATUS_FAILED = 1;
 const PATH_SKIPPED = 0;
 const PATH_VALID = 1;
 const PATH_FAILED = 2;
+const CHECK_MINIMUM = 28;
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
 
@@ -195,13 +196,15 @@ class Reader {
     const value = this.i64();
     return present ? value : undefined;
   };
-  readonly list = <A>(read: () => A): Array<A> => {
+  readonly list = <A>(read: () => A, minimum = 4): Array<A> => {
     const count = this.u32();
-    if (count > (this.#payload.byteLength - this.#offset) / 4) {
+    if (count > (this.#payload.byteLength - this.#offset) / minimum) {
       this.invalid("The codecs result has a list longer than its payload.");
       return [];
     }
-    return Array.from({ length: count }, () => read());
+    const items: Array<A> = [];
+    while (items.length < count && this.#invalid === undefined) items.push(read());
+    return items;
   };
   readonly coded = <L>(catalog: readonly [L, ...ReadonlyArray<L>], code: number): L => {
     const value = catalog[code];
@@ -265,9 +268,14 @@ const instantiate = (module: WebAssembly.Module): Effect.Effect<CodecsInstance, 
     Effect.map((exports) => ({ exports, host: makeWasmHost() })),
   );
 
-type RawResult = {
+type Outcome<A> =
+  | { readonly _tag: "decoded"; readonly value: A }
+  | { readonly _tag: "failed"; readonly failure: CodecFailure };
+
+type ResultBlock = {
+  readonly pointer: number;
+  readonly total: number;
   readonly status: number;
-  readonly payload: Uint8Array<ArrayBuffer>;
 };
 
 const trapped = () => invalidResult("The codecs module trapped; its instance was discarded.");
@@ -288,10 +296,8 @@ const quarantine = (host: WasmHost, reason: string) =>
   });
 
 const guest = <A>({ host }: CodecsInstance, call: () => A): Effect.Effect<A, PdfCoreError> =>
-  Effect.suspend(() =>
-    host.poisoned()
-      ? Effect.fail(trapped())
-      : Effect.try({ try: () => host.enter(call), catch: trapped }),
+  Effect.try({ try: () => host.enter(call), catch: trapped }).pipe(
+    Effect.flatMap(Option.match({ onNone: () => Effect.fail(trapped()), onSome: Effect.succeed })),
   );
 
 const releaseBlock = (
@@ -299,78 +305,97 @@ const releaseBlock = (
   secret: boolean,
   pointer: number,
   length: number,
-) =>
-  Effect.sync(() =>
-    host.release(() =>
-      secret ? exports.codecs_wipe(pointer, length) : exports.sk_free(pointer, length),
-    ),
-  );
-
-const allocate = (instance: CodecsInstance, length: number, secret: boolean) =>
-  Effect.acquireRelease(
-    guest(instance, () => instance.exports.sk_alloc(length) >>> 0).pipe(
-      Effect.filterOrFail(
-        (pointer) => pointer !== 0,
-        () => limitExceeded("The codecs module could not allocate the request."),
+): Effect.Effect<void, PdfCoreError> =>
+  Effect.try({
+    try: () =>
+      host.release(() =>
+        secret ? exports.codecs_wipe(pointer, length) : exports.sk_free(pointer, length),
       ),
-    ),
-    (pointer) => releaseBlock(instance, secret, pointer, length),
-  ).pipe(
-    Effect.tap((pointer) =>
-      withinMemory(pointer, length, instance.exports.memory.buffer.byteLength)
-        ? Effect.void
-        : quarantine(instance.host, "The codecs request allocation is outside WebAssembly memory."),
-    ),
-  );
-
-const readHeader = ({ exports, host }: CodecsInstance, result: number) =>
-  Effect.suspend(() => {
-    const memory = exports.memory.buffer;
-    if (!withinMemory(result, HEADER_LEN, memory.byteLength)) {
-      return quarantine(host, "The codecs result header is outside WebAssembly memory.");
-    }
-    const header = new DataView(memory, result, HEADER_LEN);
-    const total = header.getUint32(0, true);
-    const status = header.getUint32(4, true);
-    if (total < HEADER_LEN || !withinMemory(result, total, memory.byteLength)) {
-      return quarantine(host, "The codecs result length is outside WebAssembly memory.");
-    }
-    return Effect.succeed({ total, status });
+    catch: trapped,
   });
 
-const execute = Effect.fnUntraced(function* (
+const allocate = (instance: CodecsInstance, length: number) =>
+  guest(instance, () => instance.exports.sk_alloc(length) >>> 0).pipe(
+    Effect.flatMap((pointer) => {
+      if (pointer === 0) {
+        return Effect.fail(limitExceeded("The codecs module could not allocate the request."));
+      }
+      return withinMemory(pointer, length, instance.exports.memory.buffer.byteLength)
+        ? Effect.succeed(pointer)
+        : quarantine(instance.host, "The codecs request allocation is outside WebAssembly memory.");
+    }),
+  );
+
+const invoke = (instance: CodecsInstance, name: CodecEntry, input: number, length: number) =>
+  guest(instance, () => instance.exports[name](input, length) >>> 0).pipe(
+    Effect.flatMap((pointer): Effect.Effect<ResultBlock, PdfCoreError> => {
+      if (pointer === 0) return Effect.fail(limitExceeded("The codecs module returned no result."));
+      const memory = instance.exports.memory.buffer;
+      if (!withinMemory(pointer, HEADER_LEN, memory.byteLength)) {
+        return quarantine(instance.host, "The codecs result header is outside WebAssembly memory.");
+      }
+      const header = new DataView(memory, pointer, HEADER_LEN);
+      const total = header.getUint32(0, true);
+      const status = header.getUint32(4, true);
+      if (total < HEADER_LEN || !withinMemory(pointer, total, memory.byteLength)) {
+        return quarantine(instance.host, "The codecs result length is outside WebAssembly memory.");
+      }
+      return Effect.succeed({ pointer, total, status });
+    }),
+  );
+
+const decodeBlock = <A>(
+  { exports }: CodecsInstance,
+  { pointer, total, status }: ResultBlock,
+  decode: (read: Reader) => A,
+): Effect.Effect<Outcome<A>, PdfCoreError> =>
+  Effect.suspend((): Effect.Effect<Outcome<A>, PdfCoreError> => {
+    const read = new Reader(
+      new Uint8Array(exports.memory.buffer, pointer + HEADER_LEN, total - HEADER_LEN),
+    );
+    if (status === STATUS_FAILED) {
+      const failure = decodeFailure(read);
+      return Effect.as(read.finish(), { _tag: "failed", failure } as const);
+    }
+    if (status !== STATUS_OK) {
+      return Effect.fail(invalidResult("The codecs result status is unknown."));
+    }
+    const value = decode(read);
+    return Effect.as(read.finish(), { _tag: "decoded", value } as const);
+  });
+
+const execute = <A>(
   instance: CodecsInstance,
   name: CodecEntry,
   fields: ReadonlyArray<Field>,
+  decode: (read: Reader) => A,
   secret: boolean,
-) {
-  const length = fields.reduce((total, field) => total + fieldLength(field), 0);
-  if (length > MAX_INPUT) {
-    return yield* limitExceeded("The encoded codecs request exceeds 64 MiB.");
-  }
-  const input = yield* allocate(instance, length, secret);
-  const complete = yield* Effect.try({
-    try: () => writeRequest(fields, new Uint8Array(instance.exports.memory.buffer, input, length)),
-    catch: changed,
+): Effect.Effect<Outcome<A>, PdfCoreError> =>
+  Effect.suspend(() => {
+    const length = fields.reduce((total, field) => total + fieldLength(field), 0);
+    if (length > MAX_INPUT) {
+      return Effect.fail(limitExceeded("The encoded codecs request exceeds 64 MiB."));
+    }
+    return Effect.acquireUseRelease(
+      allocate(instance, length),
+      (input) =>
+        Effect.try({
+          try: () =>
+            writeRequest(fields, new Uint8Array(instance.exports.memory.buffer, input, length)),
+          catch: changed,
+        }).pipe(
+          Effect.filterOrFail((complete) => complete, changed),
+          Effect.andThen(
+            Effect.acquireUseRelease(
+              invoke(instance, name, input, length),
+              (block) => decodeBlock(instance, block, decode),
+              (block) => releaseBlock(instance, secret, block.pointer, block.total),
+            ),
+          ),
+        ),
+      (input) => releaseBlock(instance, secret, input, length),
+    );
   });
-  if (!complete) return yield* changed();
-  const result = yield* guest(instance, () => instance.exports[name](input, length) >>> 0);
-  if (result === 0) return yield* limitExceeded("The codecs module returned no result.");
-  const { total, status } = yield* Effect.acquireRelease(
-    readHeader(instance, result),
-    ({ total }) => releaseBlock(instance, secret, result, total),
-  );
-  const payload = yield* Effect.try({
-    try: () =>
-      new Uint8Array(
-        instance.exports.memory.buffer,
-        result + HEADER_LEN,
-        total - HEADER_LEN,
-      ).slice(),
-    catch: () => invalidResult("The codecs result could not be copied."),
-  });
-  return { status, payload } satisfies RawResult;
-}, Effect.scoped);
 
 const hashCode = (hash: HashAlgorithm): number =>
   Match.value(hash).pipe(
@@ -666,7 +691,7 @@ const readPath = (read: Reader): CertificationPath => {
   const kind = read.u32();
   if (kind === PATH_VALID) {
     const chain = read.list(read.bytes);
-    const checks = read.list(() => readCheck(read));
+    const checks = read.list(() => readCheck(read), CHECK_MINIMUM);
     return { kind: "valid", chain, checks };
   }
   if (kind === PATH_FAILED) {
@@ -706,7 +731,7 @@ const readSigner = (read: Reader, inspect: boolean): SignerReport => {
   const contentDigest = read.coded(ContentDigestSchema.literals, read.u32());
   const ess = read.coded(EssBindingSchema.literals, read.u32());
   const policy = read.flag() ? readPolicy(read) : undefined;
-  const attributes = inspect ? read.list(() => readAttribute(read)) : [];
+  const attributes = inspect ? read.list(() => readAttribute(read), 12) : [];
   const path = readPath(read);
   return {
     digest,
@@ -845,7 +870,7 @@ const readOcsp = (read: Reader): OcspReport => {
     const delegation = read.flag() ? readCheck(read) : undefined;
     const response = readCheck(read);
     return { delegation, response };
-  });
+  }, 4 + CHECK_MINIMUM);
   const verdict = readVerdict(read);
   return { responders, verdict };
 };
@@ -864,28 +889,8 @@ const call = <A, E>(
   fail: (failure: CodecFailure) => Effect.Effect<never, E>,
   secret = false,
 ): Effect.Effect<A, E | PdfCoreError> =>
-  Effect.flatMap(execute(instance, name, fields, secret), ({ status, payload }) =>
-    Effect.suspend((): Effect.Effect<A, E | PdfCoreError> => {
-      const read = new Reader(payload);
-      if (status === STATUS_FAILED) {
-        const failure = decodeFailure(read);
-        return Effect.andThen(
-          read.finish(),
-          Effect.suspend(() => fail(failure)),
-        );
-      }
-      if (status !== STATUS_OK) {
-        return Effect.fail(invalidResult("The codecs result status is unknown."));
-      }
-      const value = decode(read);
-      return Effect.as(read.finish(), value);
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          if (secret) payload.fill(0);
-        }),
-      ),
-    ),
+  Effect.flatMap(execute(instance, name, fields, decode, secret), (outcome) =>
+    outcome._tag === "decoded" ? Effect.succeed(outcome.value) : fail(outcome.failure),
   );
 
 const readPkcs12 = (read: Reader) => {
@@ -980,6 +985,9 @@ export const makeCodecs = Effect.fnUntraced(function* (
           const signedAttributes = read.bytes();
           const signatureOffset = read.u32();
           const signatureLength = read.u32();
+          if (!withinMemory(signatureOffset, signatureLength, template.byteLength)) {
+            read.invalid("The CMS signature range is outside the template.");
+          }
           return { template, signedAttributes, signatureOffset, signatureLength };
         },
         cmsFailure(operation),
