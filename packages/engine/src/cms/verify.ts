@@ -1,8 +1,7 @@
-import { Clock, Effect, Match, Schema } from "effect";
+import { Bytes, Clock, Effect, Match, Schema } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import type { CryptoError } from "effect/crypto";
 import { A1Hash } from "../a1-certificate.js";
-import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import { evaluateRevocation } from "../validation/revocation.js";
@@ -100,7 +99,7 @@ const signatureOutcome = Effect.fnUntraced(function* (
     });
   }
   const actual = yield* contentDigest(digest, hash, content, detached);
-  if (!bytesEqual(actual, expected)) return "digestMismatch";
+  if (!Bytes.Equivalence(actual, expected)) return "digestMismatch";
   return (yield* verifyCheck(signature, check)) ? "valid" : "signatureMismatch";
 });
 

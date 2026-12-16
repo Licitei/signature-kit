@@ -1,6 +1,5 @@
-import { Effect, Schema } from "effect";
+import { Bytes, Effect, Schema } from "effect";
 import { KeyFormat, Signature } from "effect/crypto";
-import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { CodecsService } from "../wasm/codecs.js";
 import type { PdfCoreError } from "../wasm/config.js";
@@ -209,7 +208,7 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
         const expected = yield* codecs
           .cmsFinish(template, signerReport.signature, CmsOperationValue.verify)
           .pipe(Effect.catchTag("CmsError", () => Effect.succeed(undefined)));
-        if (expected === undefined || !bytesEqual(expected, unpadded)) return false;
+        if (expected === undefined || !Bytes.Equivalence(expected, unpadded)) return false;
         return yield* signatureService
           .verify(key, signerReport.check.signature, signedAttributes)
           .pipe(

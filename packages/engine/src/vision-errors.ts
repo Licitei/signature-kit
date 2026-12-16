@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import type { Locale } from "./locale.js";
 
 export const VisionErrorCodeSchema = Schema.Literals([
   "vision.MODEL_NOT_LOADED",
@@ -16,9 +17,6 @@ export const VisionOperationSchema = Schema.Literals([
   "vision.loadModel",
 ]);
 export type VisionOperation = (typeof VisionOperationSchema)["Type"];
-
-export const VisionErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
-export type VisionErrorMessageLocale = (typeof VisionErrorMessageLocaleSchema)["Type"];
 
 const visionErrorMessagesEnUs = {
   "vision.MODEL_NOT_LOADED": "The vision model has not been loaded.",
@@ -41,7 +39,7 @@ export const visionErrorMessages = {
     "vision.UNSUPPORTED_FORMAT":
       "O formato binário ou a versão do modelo de visão não é suportado.",
   },
-} satisfies Record<VisionErrorMessageLocale, Record<VisionErrorCode, string>>;
+} satisfies Record<Locale, Record<VisionErrorCode, string>>;
 
 export class VisionError extends Schema.TaggedError<
   VisionError,

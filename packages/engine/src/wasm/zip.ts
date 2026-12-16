@@ -9,6 +9,7 @@ import type { ZipLimits, ZipCreateOptions, ZipCompressionMode } from "./config.j
 import { ZipCreateDataEntry } from "../contracts/zip.js";
 import type { ZipCreateEntry, ZipCreateInputEntry } from "../contracts/zip.js";
 import { byteParts, inputDataView, inputLength, inputView } from "../byte-input.js";
+import { ArrayBufferBytes } from "../composition/config.js";
 import { writeU64 } from "./integers.js";
 import { PayloadReader } from "./signing-payload.js";
 
@@ -167,11 +168,7 @@ const decodeZip =
 export const decodeZipCreate = decodeZip(
   ZIP_CREATE_MAGIC,
   ZIP_CREATE_VERSION,
-  Schema.declare(
-    (value): value is Uint8Array<ArrayBuffer> =>
-      Schema.is(Schema.Uint8Array)(value) &&
-      Schema.is(Schema.instanceOf(ArrayBuffer))(value.buffer),
-  ),
+  ArrayBufferBytes,
   (reader) => reader.raw(reader.u32()).slice(),
 );
 export const decodeZipExtract = decodeZip(

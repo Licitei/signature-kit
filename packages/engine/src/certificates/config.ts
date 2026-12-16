@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import type { Locale } from "../locale.js";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 
 const cnpjDigits = Schema.String.check(Schema.isPattern(/^\d{14}$/));
@@ -26,7 +27,7 @@ export const certificateErrorMessages = {
   "pt-BR": {
     "certificates.X509_PARSE_FAILED": "Não foi possível ler o certificado X.509.",
   },
-} satisfies Record<"en-US" | "pt-BR", Record<CertificateErrorCode, string>>;
+} satisfies Record<Locale, Record<CertificateErrorCode, string>>;
 
 export class CertificateError extends Schema.TaggedError<
   CertificateError,

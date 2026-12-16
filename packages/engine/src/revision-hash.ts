@@ -1,8 +1,8 @@
-import { Cache, Effect, Option } from "effect";
+import { Bytes, Cache, Effect, Option } from "effect";
 import { Digest } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { A1Hash } from "./a1-certificate.js";
-import { joinBytes, recordCopy } from "./bytes.js";
+import { recordCopy } from "./bytes.js";
 import { successTimeToLive } from "./engine-internals.js";
 import { digestAlgorithm } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
@@ -125,7 +125,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       }
       const resident = yield* native;
       if (Option.isSome(resident)) return resident.value;
-      const joined = joinBytes([...parts, before, after]);
+      const joined = Bytes.concat([...parts, before, after]);
       yield* recordCopy("documentJoin", joined.byteLength);
       return yield* digest.digest(digestAlgorithm(hash), joined);
     }).pipe(Traced.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }));
@@ -135,7 +135,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       if (cached !== undefined) return Hex.encode(yield* cached.resume(new Uint8Array(0)));
       const [first] = parts;
       const direct = parts.length === 1 && first !== undefined ? first : undefined;
-      const payload = direct ?? joinBytes(parts);
+      const payload = direct ?? Bytes.concat(parts);
       if (direct === undefined) yield* recordCopy("documentJoin", payload.byteLength);
       return yield* digest.digestHex(Digest.sha256, payload);
     }).pipe(

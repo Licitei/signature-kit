@@ -1,5 +1,6 @@
 import { StampConfigSchema, StampFieldsSchema, StampPreset } from "./stamp.js";
 import {
+  type ComposeError,
   ComposeErrorCode,
   DedicatedBytes,
   isDedicatedBuffer,
@@ -9,11 +10,13 @@ import { CmsErrorCodeSchema } from "../cms/config.js";
 import {
   PdfCoreBoxSchema,
   PdfCoreNewSignatureFieldsSchema,
+  PdfCorePageSchema,
   PdfCorePrepareSignatureRequestSchema,
   PdfCoreTextOccurrenceSchema,
   PdfCoreSignatureFieldsSchema,
   PdfCoreValidationDataSchema,
   PdfCoreErrorCodeSchema,
+  type PdfCoreError,
   ZipCompressionMethodSchema,
   ZipCompressionModeSchema,
   ZipCreateOptionsSchema,
@@ -38,12 +41,15 @@ export type {
   ZipLimits,
 } from "../wasm/config.js";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
+import { BrazilianFieldsSchema } from "../certificates/config.js";
+import { pageIndexSchema } from "../wasm/integers.js";
 import { FontFace } from "./fonts.js";
 import { PlacementContext, PlacementCorner } from "./placement.js";
 import { DeclaredSignatorySchema, StampFactsSchema, StampTimeZone } from "../stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "../stamp-facts.js";
 import { Effect, Predicate, Schema } from "effect";
+import { Locale } from "../locale.js";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
@@ -92,7 +98,7 @@ export const PdfPreparationPolicy = Schema.Literals([
 ]);
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-export const PROTOCOL_VERSION = 22;
+export const PROTOCOL_VERSION = 23;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -157,8 +163,7 @@ export type A1SessionInfo = (typeof A1SessionInfo)["Type"];
 export const A1Details = Schema.Struct({
   ...A1Profile.fields,
   serialNumber: Schema.String,
-  cpf: Schema.NullOr(Schema.String),
-  cnpj: Schema.NullOr(Schema.String),
+  ...BrazilianFieldsSchema.fields,
   organization: Schema.NullOr(Schema.String),
 });
 export type A1Details = typeof A1Details.Type;
@@ -170,19 +175,10 @@ export const A1OpenInputSchema = Schema.Struct({
 });
 export type A1OpenInput = (typeof A1OpenInputSchema)["Type"];
 
-export const PageIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const PdfBox = Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]);
-const PositiveFinite = Schema.Finite.check(Schema.isGreaterThan(0));
+export const PageIndex = pageIndexSchema;
 export const PdfInspection = Schema.Struct({
   pageCount: PageIndex,
-  pages: Schema.Array(
-    Schema.Struct({
-      mediaBox: PdfBox,
-      cropBox: PdfBox,
-      rotate: Schema.Int,
-      userUnit: Schema.optional(PositiveFinite),
-    }),
-  ),
+  pages: Schema.Array(PdfCorePageSchema),
 });
 export type PdfInspection = (typeof PdfInspection)["Type"];
 
@@ -501,10 +497,8 @@ export const LocalErrorCode = Schema.Literals([
 ]);
 export type LocalErrorCode = (typeof LocalErrorCode)["Type"];
 
-export const LocalErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
-export type LocalErrorMessageLocale = (typeof LocalErrorMessageLocaleSchema)["Type"];
 export const LocalErrorMessagesSchema = Schema.Record(
-  LocalErrorMessageLocaleSchema,
+  Locale,
   Schema.Record(LocalErrorCode, Schema.String),
 );
 export type LocalErrorMessages = (typeof LocalErrorMessagesSchema)["Type"];
@@ -637,7 +631,7 @@ export const localErrorMessages = {
     zipCreateFailed: "Não foi possível criar o arquivo ZIP.",
     zipExtractFailed: "Não foi possível extrair o arquivo ZIP.",
   },
-} satisfies Record<LocalErrorMessageLocale, Record<LocalErrorCode, string>>;
+} satisfies Record<Locale, Record<LocalErrorCode, string>>;
 
 const WorkerUnavailableReason = Schema.Literals([
   "workerCreation",
@@ -679,6 +673,14 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
     workerReason: Schema.optional(WorkerUnavailableReason),
   },
 ) {
+  static fromPdfCore =
+    (code: LocalErrorCode) =>
+    (error: Pick<PdfCoreError, "code">): LocalError =>
+      new LocalError({ code, pdfCode: error.code });
+
+  static fromCompose = (error: Pick<ComposeError, "code" | "reason">): LocalError =>
+    new LocalError({ code: "pdfComposeFailed", composeCode: error.code, detail: error.reason });
+
   get message(): string {
     const message = localErrorMessagesEnUs[this.code];
     return this.workerReason === undefined ? message : `${message} (${this.workerReason})`;
@@ -689,10 +691,13 @@ export type ProtocolMismatchError = LocalError & { readonly code: "protocolMisma
 export const ProtocolMismatchError = LocalError.pipe(
   Schema.refine((error): error is ProtocolMismatchError => error.code === "protocolMismatch"),
 );
-export const protocolMismatchError = (): ProtocolMismatchError =>
-  Object.assign(new LocalError({ code: "protocolMismatch" }), {
-    code: "protocolMismatch" as const,
-  });
+const isProtocolMismatchError = Schema.is(ProtocolMismatchError);
+export const protocolMismatchError: Effect.Effect<never, ProtocolMismatchError> = Effect.suspend(
+  () => {
+    const error = new LocalError({ code: "protocolMismatch" });
+    return isProtocolMismatchError(error) ? Effect.fail(error) : Effect.die(error);
+  },
+);
 
 const NonEmptyText = Schema.String.check(Schema.isMinLength(1));
 const PositiveCount = Schema.Int.check(Schema.isGreaterThan(0));
@@ -729,20 +734,19 @@ export const BatchPrepareInputSchema = Schema.Struct({
 });
 export type BatchPrepareInput = typeof BatchPrepareInputSchema.Type;
 
+export const RenderedStamp = Schema.Struct({
+  appearance: PdfAppearance,
+  rubric: PdfPrepareOptionsSchema.fields.rubric,
+});
+export type RenderedStamp = typeof RenderedStamp.Type;
+export const RenderedStampOutcome = Schema.toCodecIso(Schema.Result(RenderedStamp, LocalError));
+
 export const WorkerBatchPrepareInputSchema = Schema.Struct({
   ...BatchPrepareInputSchema.fields,
   documents: Schema.NonEmptyArray(
     Schema.Struct({
       ...BatchDocument.fields,
-      rendered: Schema.optional(
-        Schema.Union([
-          Schema.Struct({
-            appearance: PdfAppearance,
-            rubric: PdfPrepareOptionsSchema.fields.rubric,
-          }),
-          LocalError,
-        ]),
-      ),
+      rendered: Schema.optional(RenderedStampOutcome),
     }),
   ),
 });

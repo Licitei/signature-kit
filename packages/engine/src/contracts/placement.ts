@@ -1,26 +1,19 @@
 import { Schema } from "effect";
+import { PdfCoreBoxSchema, PdfCorePageSchema } from "../wasm/config.js";
+import { pageIndexSchema as PageIndex } from "../wasm/integers.js";
 
 const Positive = Schema.Finite.check(Schema.isGreaterThan(0));
 const NonNegative = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
-const PageIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 export const PlacementSize = Schema.Struct({ width: Positive, height: Positive });
 export type PlacementSize = typeof PlacementSize.Type;
 
-export const PlacementBox = Schema.Tuple([
-  Schema.Finite,
-  Schema.Finite,
-  Schema.Finite,
-  Schema.Finite,
-]);
+export const PlacementBox = PdfCoreBoxSchema;
 export type PlacementBox = typeof PlacementBox.Type;
 
 export const PlacementPage = Schema.Struct({
   pageIndex: PageIndex,
-  mediaBox: PlacementBox,
-  cropBox: PlacementBox,
-  rotate: Schema.Int,
-  userUnit: Schema.optional(Positive),
+  ...PdfCorePageSchema.fields,
 });
 export type PlacementPage = typeof PlacementPage.Type;
 

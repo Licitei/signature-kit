@@ -1037,6 +1037,48 @@ it("keeps the signer session through a tools timeout and signs a configured batc
   await runtime.runPromise(client.releaseDocument(source.handle));
 }, 30000);
 
+it("carries one stamp render failure across the worker boundary as that item's outcome", async () => {
+  await using runtime = ManagedRuntime.make(
+    localClientLayer({
+      createSignerWorker: () =>
+        new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" }),
+      createToolsWorker: createWorker,
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const session = await runtime.runPromise(
+    client.openA1(credentials(await fixtureBytes(personUrl))),
+  );
+  const ready = await runtime.runPromise(
+    client.composeDocument(
+      Document(Page([SignatureField("signature-one", { width: 208, height: 74 })])),
+    ),
+  );
+  const missing = await runtime.runPromise(client.openDocument(await fixtureBytes(contractUrl)));
+  const batch = await runtime.runPromise(
+    client.prepareBatch({
+      session,
+      documents: [
+        { itemId: "ready", revision: ready },
+        { itemId: "missing", revision: missing },
+      ],
+      template: {
+        field: { kind: "existing", name: "signature-one" },
+        policy: "cades",
+        stampConfig: "classic",
+      },
+    }),
+  );
+  const items = new Map(batch.items.map((item) => [item.itemId, item]));
+  expect(items.get("ready")).toMatchObject({ state: "ready" });
+  expect(items.get("ready")?.preparation).toBeDefined();
+  expect(items.get("missing")).toMatchObject({ state: "needsAttention", reason: "fieldNotFound" });
+  await runtime.runPromise(client.cancelBatch(batch.batchId));
+  await runtime.runPromise(client.releaseBatch(batch.batchId));
+  await runtime.runPromise(client.releaseDocument(ready.handle));
+  await runtime.runPromise(client.releaseDocument(missing.handle));
+}, 30000);
+
 it("invalidates tools-side copies of batch previews when the batch is released", async () => {
   await using runtime = ManagedRuntime.make(
     localClientLayer({

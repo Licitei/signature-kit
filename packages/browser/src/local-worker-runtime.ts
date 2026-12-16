@@ -69,7 +69,7 @@ const signingHandlersLayer = (
       const fonts = yield* RegisteredFonts;
       return SigningRpcs.of({
         Hello: Effect.fn(function* ({ version, init }) {
-          if (version !== PROTOCOL_VERSION) return yield* protocolMismatchError();
+          if (version !== PROTOCOL_VERSION) return yield* protocolMismatchError;
           if (init?.fonts !== undefined)
             yield* Ref.set(fonts, new Map(init.fonts.map((font) => [fontKey(font), font])));
           if (init !== undefined) yield* observability.install(init.observability ?? {});

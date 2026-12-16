@@ -22,12 +22,12 @@ import {
   PdfCoreSchemaNameValue,
   ZipCreateOptionsSchema,
   ZipLimitsSchema,
+  PdfCoreDiffChangeKindSchema,
 } from "./config.js";
 import {
   PdfCoreBookRangeSchema,
   PdfCoreCreateOptionsSchema,
   PDF_CORE_DEFAULT_RENDER_SCALE,
-  PdfCoreDiffChangeKindSchema,
   PdfCoreDiffOptionsSchema,
   PdfCoreDiffReportSchema,
   PdfCoreDisplayListsSchema,

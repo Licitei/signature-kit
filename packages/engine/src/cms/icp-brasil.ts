@@ -1,6 +1,5 @@
-import { Result } from "effect";
+import { Bytes, Result } from "effect";
 import { Hex } from "effect/encoding";
-import { bytesEqual } from "../bytes.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import type { IcpBrasilPolicy } from "./config.js";
 
@@ -64,5 +63,5 @@ export const verifyIcpBrasilPolicyHash = (
     ? undefined
     : hashAlgorithm === known.policyHashAlgorithm &&
         hash !== undefined &&
-        bytesEqual(hash, known.policyHash);
+        Bytes.Equivalence(hash, known.policyHash);
 };

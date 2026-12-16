@@ -31,8 +31,11 @@ const sniffSample = (bytes: Uint8Array) => {
 const proseLine = (line: string) =>
   /[.!?…]["')\]]?$/.test(line) || (/[,;] /.test(line) && !/[,;](?! )/.test(line));
 
+const utf8 = new TextDecoder();
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+
 const tabular = Effect.fnUntraced(function* (sample: Uint8Array, parsers: ParsersService) {
-  const lines = new TextDecoder()
+  const lines = utf8
     .decode(sample)
     .split(/\r\n?|\n/)
     .map((line) => line.trim())
@@ -52,7 +55,7 @@ const tabular = Effect.fnUntraced(function* (sample: Uint8Array, parsers: Parser
 
 const sniff = Effect.fnUntraced(function* (bytes: Uint8Array, parsers: ParsersService) {
   const head = sniffSample(bytes);
-  const sample = new TextDecoder().decode(head).trimStart();
+  const sample = utf8.decode(head).trimStart();
   if (sample.startsWith("%PDF-")) return "pdf";
   if (sample.startsWith("{\\rtf")) return "rtf";
   if (sample.startsWith("PK\x03\x04") || sample.startsWith("PK\x05\x06")) {
@@ -155,9 +158,7 @@ const extractSections = Effect.fnUntraced(function* (
       if (Option.isNone(core)) return yield* new ParsersError({ code: "pdfCoreRequired" });
       const pages = yield* core.value
         .text(bytes)
-        .pipe(
-          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-        );
+        .pipe(Effect.mapError(LocalError.fromPdfCore("pdfReadFailed")));
       return {
         sections: pages.map((text, pageIndex): TextSection => ({ kind: "page", pageIndex, text })),
         truncated: false,
@@ -220,7 +221,7 @@ const extractSections = Effect.fnUntraced(function* (
     case "txt":
     case "md": {
       const text = yield* Effect.try({
-        try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+        try: () => strictUtf8.decode(bytes),
         catch: () => new ParsersError({ code: "invalidUtf8" }),
       });
       if (text.includes("\0")) return yield* new ParsersError({ code: "unsupportedFormat" });
@@ -238,8 +239,26 @@ const extractWith = Effect.fnUntraced(function* (
   options: ExtractTextOptions,
   core: Option.Option<PdfCore["Service"]>,
 ) {
-  if (!Schema.is(Schema.Uint8Array)(bytes) || !Schema.is(ExtractTextOptionsSchema)(options))
-    return yield* new ParsersError({ code: "invalidOptions" });
+  yield* Schema.decodeUnknownEffect(Schema.Uint8Array)(bytes).pipe(
+    Effect.mapError(
+      (error) =>
+        new ParsersError({
+          code: "invalidOptions",
+          schemaName: "ExtractTextBytes",
+          issueMessage: String(error),
+        }),
+    ),
+  );
+  yield* Schema.decodeUnknownEffect(ExtractTextOptionsSchema)(options).pipe(
+    Effect.mapError(
+      (error) =>
+        new ParsersError({
+          code: "invalidOptions",
+          schemaName: "ExtractTextOptions",
+          issueMessage: String(error),
+        }),
+    ),
+  );
   const parsers = yield* Parsers;
   const format = options.format ?? (yield* sniff(bytes, parsers));
   const { sections, truncated, diagnostics } = yield* extractSections(bytes, format, core, parsers);

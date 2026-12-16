@@ -1,4 +1,5 @@
 import { Schema, Struct } from "effect";
+import { Locale } from "./locale.js";
 import {
   CertificateError,
   CertificateErrorCodeSchema,
@@ -21,11 +22,7 @@ import {
   revocationErrorMessages,
 } from "./validation/config.js";
 import { VisionErrorCodeSchema, visionErrorMessages } from "./vision-errors.js";
-import {
-  ValidationErrorCode,
-  ValidationLocale,
-  validationErrorMessages,
-} from "./validation/report.js";
+import { ValidationErrorCode, validationErrorMessages } from "./validation/report.js";
 import {
   ParsersErrorCode,
   parsersErrorMessages,
@@ -45,7 +42,7 @@ export {
   RevocationError,
 };
 
-export const SignatureKitErrorLocale = ValidationLocale;
+export const SignatureKitErrorLocale = Locale;
 export type SignatureKitErrorLocale = typeof SignatureKitErrorLocale.Type;
 
 const CertificateLocalCode = LocalErrorCode.pick([

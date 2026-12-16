@@ -2,7 +2,7 @@ import { Cursor } from "./cursor.js";
 import { LinkUri, PageSchema, ComposeOptionsSchema } from "./composition/schemas.js";
 import { withFonts } from "./fonts.js";
 import { observeCompose } from "./events.js";
-import { Effect, Result, Schema } from "effect";
+import { absurd, Effect, Result, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import {
   Document,
@@ -1695,6 +1695,8 @@ const blockImages = (blocks: readonly MarkdownBlock[], found: Set<string>): void
       case "diagram":
       case "thematicBreak":
         break;
+      default:
+        absurd(block);
     }
   }
 };

@@ -1,8 +1,7 @@
 import type { makeDetachedSigner } from "./cms/detached.js";
-import { Effect, Match, Schema } from "effect";
+import { Bytes, Effect, Match, Schema } from "effect";
 import type { Context } from "effect";
 import * as Transferable from "effect/workers/Transferable";
-import { bytesEqual } from "./bytes.js";
 import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import { StampLevel } from "./stamp-facts.js";
@@ -339,7 +338,7 @@ export const signPrepared = Effect.fnUntraced(function* (
       ? detached.verify
       : (bytes: Uint8Array) =>
           Effect.succeed(
-            bytesEqual(bytes.subarray(0, cms.length), cms) &&
+            Bytes.Equivalence(bytes.subarray(0, cms.length), cms) &&
               bytes.subarray(cms.length).every((byte) => byte === 0),
           );
   const sourceLength = revision.byteLength;

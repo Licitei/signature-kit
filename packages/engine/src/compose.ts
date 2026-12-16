@@ -74,7 +74,7 @@ export {
 export { ComposeRuntime, composeSignatureBadge };
 export type { ComposeRuntimeService };
 
-const formatIssue = (issue: SchemaIssue.Issue) => SchemaIssue.makeFormatterDefault()(issue);
+const formatIssue = SchemaIssue.makeFormatterDefault();
 
 const invalidDocument = ({ issue }: Schema.SchemaError) =>
   new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) });

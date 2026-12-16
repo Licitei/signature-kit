@@ -1,5 +1,4 @@
-import { Clock, Effect } from "effect";
-import { bytesEqual } from "../bytes.js";
+import { Bytes, Clock, Effect } from "effect";
 import type { CodecsService } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue } from "./config.js";
 
@@ -13,7 +12,7 @@ export const checkTimestampSha256Imprint = Effect.fn(function* (
     CmsOperationValue.timestamp,
   );
   const info = report.timestamp;
-  if (info?.hash !== "sha256" || !bytesEqual(imprint, info.hashedMessage)) {
+  if (info?.hash !== "sha256" || !Bytes.Equivalence(imprint, info.hashedMessage)) {
     return yield* new CmsError({
       code: CmsErrorCodeValue.timestampError,
       reason: "The timestamp token does not match the reserved PDF byte range.",
