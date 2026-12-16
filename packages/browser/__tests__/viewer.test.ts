@@ -1,4 +1,7 @@
 import { expect, it } from "vitest";
+import { it as effect } from "@effect/vitest";
+import { Deferred, Effect, Exit, Fiber, Option, Ref, Scope } from "effect";
+import { claim } from "../src/page-paint.js";
 import { findPageMatches, searchPage } from "../src/viewer.js";
 import type { PdfReadPageResult } from "@signature-kit/engine/rpc";
 
@@ -93,3 +96,34 @@ it("clips sub-run matches against the visible crop before rotation and user scal
   expect(searchPage(cropped, { zoom: 1 }, "Lic")).toEqual([]);
   expect(searchPage(cropped, { zoom: 1 }, "Pública")).toEqual([]);
 });
+
+effect.effect("lets callers abandon a claim while its owner awaits the transfer", () =>
+  Effect.gen(function* () {
+    const owner = yield* Scope.make();
+    const caller = yield* Scope.make();
+    const gate = yield* Deferred.make<void>();
+    const released = yield* Ref.make<ReadonlyArray<string>>([]);
+    const closed = yield* Ref.make(false);
+    yield* Effect.gen(function* () {
+      const waiting = yield* claim(
+        Option.some(owner),
+        Effect.as(Deferred.await(gate), "bitmap"),
+        (value) => Ref.update(released, (values) => [...values, value]),
+      ).pipe(Scope.provide(caller), Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* Fiber.interrupt(waiting);
+      yield* Scope.close(caller, Exit.void);
+      const closing = yield* Scope.close(owner, Exit.void).pipe(
+        Effect.andThen(Ref.set(closed, true)),
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      expect(yield* Ref.get(closed)).toBe(false);
+      expect(yield* Ref.get(released)).toEqual([]);
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(closing);
+      expect(yield* Ref.get(closed)).toBe(true);
+      expect(yield* Ref.get(released)).toEqual(["bitmap"]);
+    }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined)));
+  }),
+);

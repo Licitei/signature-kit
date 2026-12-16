@@ -1,6 +1,19 @@
 import { expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
-import { Effect, Fiber, Layer, ManagedRuntime, Redacted, Stream } from "effect";
+import {
+  Cause,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+  Metric,
+  Redacted,
+  Option,
+  References,
+  Scope,
+  Stream,
+} from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { stampConfig } from "@signature-kit/engine/stamp";
 import {
@@ -24,6 +37,8 @@ import {
   type RegisteredFont,
 } from "@signature-kit/browser";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
+import { localClientLayer } from "@signature-kit/browser/client";
+import { claim } from "../src/page-paint.js";
 import { renderThumbnail } from "../src/thumbnails.js";
 import { lease, observe, runIn, scoped } from "./scoped.js";
 import lockedUrl from "./locked.pdf?url";
@@ -204,6 +219,156 @@ it("shares concurrent leases, evicts unpinned URLs and clears the canvas on succ
   await expect(runtime.runPromise(renderThumbnail(canvas, revision, 4, 1))).rejects.toBeDefined();
   expect([canvas.width, canvas.height]).toEqual([0, 0]);
   await runtime.runPromise(client.releaseDocument(revision.handle));
+});
+
+const blockWorker = (name: string) =>
+  ManagedRuntime.make(
+    localClientLayer(
+      () => new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name }),
+    ),
+  );
+const block = (name: string, milliseconds: number) => {
+  const channel = new BroadcastChannel(name);
+  return new Promise<void>((resolve) => {
+    channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
+      if (data !== "busy") return;
+      channel.close();
+      resolve();
+    });
+    channel.postMessage(milliseconds);
+  });
+};
+const abandon = async <A, E, R>(
+  runtime: ManagedRuntime.ManagedRuntime<R, unknown>,
+  effect: Effect.Effect<A, E, R>,
+) => {
+  const controller = new AbortController();
+  const pending = runtime.runPromiseExit(effect, { signal: controller.signal });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  controller.abort();
+  return pending;
+};
+const fiberTracker = () => {
+  const live = { size: 0 };
+  const metrics: Metric.FiberRuntimeMetricsService = {
+    recordFiberStart: () => {
+      live.size += 1;
+    },
+    recordFiberEnd: () => {
+      live.size -= 1;
+    },
+  };
+  return {
+    live,
+    supervised: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, Metric.FiberRuntimeMetrics, metrics),
+  };
+};
+
+it("never fails a thumbnail lease admitted before its cache closes with staleHandle", async () => {
+  await using runtime = kitRuntime();
+  const source = createPages(1);
+  for (const yields of Array.from({ length: 24 }, (_, index) => index)) {
+    const exit = await runtime.runPromise(
+      Effect.gen(function* () {
+        const owner = yield* Scope.make();
+        const caller = yield* Scope.make();
+        const cache = yield* createThumbnailCache({ source }).pipe(Scope.provide(owner));
+        const fiber = yield* cache.acquire(0).pipe(Scope.provide(caller), Effect.forkChild);
+        yield* Effect.forEach(Array.from({ length: yields }), () => Effect.yieldNow, {
+          discard: true,
+        });
+        yield* Scope.close(owner, Exit.void);
+        const exit = yield* Fiber.await(fiber);
+        if (Exit.isSuccess(exit)) {
+          const response = yield* Effect.promise(() => fetch(exit.value.url));
+          expect(response.ok).toBe(true);
+        }
+        yield* Scope.close(caller, Exit.void);
+        return exit;
+      }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 1)),
+    );
+    if (Exit.isFailure(exit))
+      expect(Cause.squash(exit.cause)).toMatchObject({ code: "runtimeClosed" });
+  }
+});
+
+it("closes the thumbnail store and ends every cache fiber once the last lease is released", async () => {
+  const name = crypto.randomUUID();
+  await using runtime = blockWorker(name);
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  await runtime.runPromise(client.instanceId);
+  const { live, supervised } = fiberTracker();
+  const owner = scoped(runtime);
+  const cache = await owner.run(
+    supervised(createThumbnailCache({ source: createPages(3), maxBytes: 1 })),
+  );
+  const first = await lease(runtime, supervised(cache.acquire(0)));
+  await first.release();
+  const held = await lease(runtime, supervised(cache.acquire(1)));
+  await block(name, 1000);
+  const abandoned = await abandon(runtime, supervised(Effect.scoped(cache.acquire(2))));
+  expect(Exit.hasInterrupts(abandoned)).toBe(true);
+  expect(live.size).toBeGreaterThan(0);
+  await owner.close();
+  expect((await fetch(held.url)).ok).toBe(true);
+  await held.release();
+  await expect(fetch(held.url)).rejects.toBeDefined();
+  await expect.poll(() => live.size).toBe(0);
+  await expect(owner.run(cache.acquire(0))).rejects.toMatchObject({ code: "runtimeClosed" });
+});
+
+it("closes the ImageBitmap of a render its caller abandoned when the owner closes", async () => {
+  const name = crypto.randomUUID();
+  await using runtime = blockWorker(name);
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const revision = await runtime.runPromise(client.openDocument(createPages(1)));
+  const owner = Scope.makeUnsafe();
+  const bitmaps: ImageBitmap[] = [];
+  await block(name, 800);
+  const abandoned = await abandon(
+    runtime,
+    Effect.scoped(
+      claim(
+        Option.some(owner),
+        client.renderPage({ handle: revision.handle, pageIndex: 0, scale: 1 }),
+        ({ bitmap }) =>
+          Effect.sync(() => {
+            bitmaps.push(bitmap);
+            bitmap.close();
+          }),
+      ),
+    ),
+  );
+  expect(Exit.hasInterrupts(abandoned)).toBe(true);
+  expect(bitmaps).toHaveLength(0);
+  await runtime.runPromise(Scope.close(owner, Exit.void));
+  expect(bitmaps).toHaveLength(1);
+  expect(bitmaps.map(({ width }) => width)).toEqual([0]);
+  await runtime.runPromise(client.releaseDocument(revision.handle));
+});
+
+it("rejects a non-positive zoom with a schema defect and settles a cancelled render as ready", async () => {
+  await using runtime = kitRuntime();
+  await using owner = scoped(runtime);
+  const viewer = await owner.run(createViewerController({ source: createPages(2) }));
+  await owner.run(viewer.open);
+  const exit = await owner.run(Effect.exit(viewer.setZoom(0)));
+  expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+  expect(Exit.isFailure(exit) && String(Cause.squash(exit.cause))).toContain("greater than 0");
+  expect(await owner.run(viewer.state)).toMatchObject({ status: "ready", zoom: 1 });
+  const host = document.createElement("div");
+  const attaching = owner.run(viewer.attach(host));
+  expect((await owner.run(viewer.state)).status).toBe("loading");
+  await owner.run(viewer.detach);
+  await attaching;
+  expect(await owner.run(viewer.state)).toMatchObject({
+    status: "ready",
+    rendering: false,
+    mounted: false,
+    pageCount: 2,
+  });
+  expect(host.childElementCount).toBe(0);
 });
 
 it("round trips branded boxes through rotation and drags and resizes in CSS pixels", async ({
@@ -414,6 +579,82 @@ it.for([0, 90])(
     await expect(valid()).resolves.toHaveLength(1);
   },
 );
+
+it("serializes concurrent placement attaches into one overlay and rejects attaches after close", async ({
+  onTestFinished,
+}) => {
+  const host = placementHost(onTestFinished);
+  await using runtime = ManagedRuntime.make(Layer.empty);
+  const owner = scoped(runtime);
+  await using attachment = scoped(runtime);
+  const controller = await owner.run(
+    createPlacementController({
+      viewport: placementViewport,
+      page: placementPage,
+      initial: { name: "ICP", pageIndex: 0, rect: PdfRect([20, 20, 60, 40]) },
+      clickToPlace: true,
+    }),
+  );
+  await attachment.run(
+    Effect.all([controller.attach(host), controller.attach(host), controller.attach(host)], {
+      concurrency: "unbounded",
+      discard: true,
+    }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 1)),
+  );
+  expect(host.querySelectorAll("[role=button]")).toHaveLength(1);
+  const [racing, closing, late] = await Promise.allSettled([
+    attachment.run(controller.attach(host)),
+    owner.close(),
+    attachment.run(controller.attach(host)),
+  ]);
+  expect(closing.status).toBe("fulfilled");
+  if (racing.status === "rejected") expect(racing.reason).toMatchObject({ code: "runtimeClosed" });
+  expect(late).toMatchObject({ status: "rejected", reason: { code: "runtimeClosed" } });
+  expect(host.childElementCount).toBe(0);
+  expect(host.style.position).toBe("");
+});
+
+it("keeps one placement overlay when detach is interrupted at any step", async ({
+  onTestFinished,
+}) => {
+  const host = placementHost(onTestFinished);
+  await using runtime = ManagedRuntime.make(Layer.empty);
+  await using owner = scoped(runtime);
+  await using attachment = scoped(runtime);
+  const controller = await owner.run(
+    createPlacementController({
+      viewport: placementViewport,
+      page: placementPage,
+      initial: { name: "ICP", pageIndex: 0, rect: PdfRect([20, 20, 60, 40]) },
+    }),
+  );
+  const points = Array.from({ length: 6 * 40 }, (_, index) => ({
+    pad: index % 6,
+    steps: Math.floor(index / 6),
+  }));
+  const overlays = await attachment.run(
+    Effect.forEach(points, ({ pad, steps }) =>
+      Effect.gen(function* () {
+        yield* controller.attach(host);
+        const detaching = yield* Effect.forkChild(
+          Array.from({ length: pad }).reduce<Effect.Effect<void>>(
+            (effect) => Effect.andThen(Effect.void, effect),
+            controller.detach,
+          ),
+        );
+        yield* Effect.forEach(Array.from({ length: steps }), () => Effect.yieldNow, {
+          discard: true,
+        });
+        yield* Fiber.interrupt(detaching);
+        yield* controller.attach(host);
+        return host.querySelectorAll("[role=button]").length;
+      }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 1)),
+    ),
+  );
+  expect(new Set(overlays)).toEqual(new Set([1]));
+  await attachment.run(controller.detach);
+  expect(host.childElementCount).toBe(0);
+});
 
 it("renders a fixed-size placement without a resize handle when resizable is false", async ({
   onTestFinished,

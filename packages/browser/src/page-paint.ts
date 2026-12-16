@@ -1,4 +1,4 @@
-import { Effect, Exit, Fiber, Scope } from "effect";
+import { Effect, Exit, Fiber, Option, Scope } from "effect";
 import {
   LocalError,
   type PdfPageBitmap,
@@ -8,6 +8,7 @@ import {
 import { LocalClient } from "./client.js";
 
 export const claim = <A, E>(
+  owner: Option.Option<Scope.Scope>,
   acquire: Effect.Effect<A, E>,
   release: (value: A) => Effect.Effect<void>,
 ): Effect.Effect<A, E, Scope.Scope> =>
@@ -15,9 +16,10 @@ export const claim = <A, E>(
     Effect.gen(function* () {
       const target = yield* Scope.Scope;
       const holder = yield* Scope.make();
-      const fiber = yield* Effect.forkDetach(
-        Effect.acquireRelease(acquire, release).pipe(Scope.provide(holder)),
-      );
+      const transfer = Effect.acquireRelease(acquire, release).pipe(Scope.provide(holder));
+      const fiber = yield* Option.isSome(owner)
+        ? Effect.forkIn(transfer, owner.value)
+        : Effect.forkDetach(transfer);
       const exit = yield* Effect.exit(restore(Fiber.join(fiber)));
       if (Exit.isFailure(exit)) {
         yield* Scope.close(holder, Exit.void);
@@ -30,12 +32,13 @@ export const claim = <A, E>(
 
 export const paintWith = (
   client: LocalClient["Service"],
+  owner: Option.Option<Scope.Scope>,
   canvas: HTMLCanvasElement | OffscreenCanvas,
   input: PdfRenderInput,
 ): Effect.Effect<Omit<PdfPageBitmap, "bitmap">, LocalError> =>
   Effect.scoped(
     Effect.flatMap(
-      claim(client.renderPage(input), ({ bitmap }) => Effect.sync(() => bitmap.close())),
+      claim(owner, client.renderPage(input), ({ bitmap }) => Effect.sync(() => bitmap.close())),
       ({ bitmap, ...viewport }) =>
         Effect.try({
           try: () => {
@@ -60,7 +63,7 @@ export const paintPage = (
   canvas: HTMLCanvasElement | OffscreenCanvas,
   input: PdfRenderInput,
 ): Effect.Effect<Omit<PdfPageBitmap, "bitmap">, LocalError, LocalClient> =>
-  LocalClient.use((client) => paintWith(client, canvas, input));
+  LocalClient.use((client) => paintWith(client, Option.none(), canvas, input));
 
 export const releaseQuietly = (client: LocalClient["Service"], { handle }: RevisionRef) =>
   client

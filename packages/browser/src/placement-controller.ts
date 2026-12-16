@@ -8,6 +8,7 @@ import {
   Ref,
   Schema,
   Scope,
+  Semaphore,
   Stream,
   SubscriptionRef,
 } from "effect";
@@ -143,10 +144,21 @@ export const createPlacementController = Effect.fnUntraced(function* ({
   });
   const closed = yield* Ref.make(false);
   const active = yield* Ref.make(Option.none<Scope.Closeable>());
-  const detach = Effect.flatMap(Ref.getAndSet(active, Option.none()), (current) =>
-    Option.isSome(current) ? Scope.close(current.value, Exit.void) : Effect.void,
+  const permit = (yield* Semaphore.make(1)).withPermits(1);
+  const release = Effect.uninterruptible(
+    Effect.flatMap(Ref.getAndSet(active, Option.none()), (current) =>
+      Option.isSome(current) ? Scope.close(current.value, Exit.void) : Effect.void,
+    ),
   );
-  yield* Effect.addFinalizer(() => Effect.andThen(Ref.set(closed, true), detach));
+  const rollback = (scope: Scope.Closeable) =>
+    Effect.andThen(
+      Ref.update(active, (current) =>
+        Option.isSome(current) && current.value === scope ? Option.none() : current,
+      ),
+      Scope.close(scope, Exit.void),
+    );
+  const detach = permit(release);
+  yield* Effect.addFinalizer(() => permit(Effect.andThen(Ref.set(closed, true), release)));
   const transform = createPageTransform(viewport);
   const [a, b, c, d] = viewport.transform;
   const pointScale = Math.sqrt(Math.abs(a * d - b * c));
@@ -297,10 +309,10 @@ export const createPlacementController = Effect.fnUntraced(function* ({
       }),
       ({ remove }) => Effect.sync(remove),
     );
-  const attach = (container: HTMLElement) =>
-    Effect.gen(function* () {
+  const attach = Effect.fn(
+    function* (container: HTMLElement) {
       if (yield* Ref.get(closed)) return yield* new LocalError({ code: "runtimeClosed" });
-      yield* detach;
+      yield* release;
       const scope = yield* Scope.fork(yield* Scope.Scope);
       yield* Ref.set(active, Option.some(scope));
       yield* Effect.gen(function* () {
@@ -320,9 +332,11 @@ export const createPlacementController = Effect.fnUntraced(function* ({
         yield* SubscriptionRef.changes(state).pipe(Stream.runForEach(draw), Effect.forkScoped);
       }).pipe(
         Scope.provide(scope),
-        Effect.onError(() => detach),
+        Effect.onError(() => rollback(scope)),
       );
-    });
+    },
+    (effect) => permit(effect),
+  );
   return {
     state: SubscriptionRef.get(state),
     changes: SubscriptionRef.changes(state),
