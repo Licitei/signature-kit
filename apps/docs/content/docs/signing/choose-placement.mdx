@@ -12,7 +12,16 @@ Uma posição é uma `SignaturePlacement`: o índice da página e um retângulo 
 `pdfPlacementContext` devolve, em uma chamada, a geometria de cada página (MediaBox, CropBox, `/Rotate`), as caixas de texto do pdf-core, os campos de assinatura existentes e as zonas conhecidas:
 
 ```ts
-const context = yield* client.pdfPlacementContext(revision);
+import { LocalClient } from "@signature-kit/browser/client";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
+
+declare const revision: RevisionRef;
+
+const placementContext = Effect.gen(function* () {
+  const client = yield* LocalClient;
+  return yield* client.pdfPlacementContext(revision);
+});
 ```
 
 Campos `/Sig` vazios entram como zonas `signature`. Você pode somar zonas do seu próprio modelo, como a área de assinatura, as áreas de rubrica e a arte de topo e rodapé de um timbrado (`signature`, `rubric` e `art`). A arte conta como obstáculo, igual a texto.
@@ -56,7 +65,17 @@ import {
   snapPlacement,
   stampSize,
   viewerDelta,
+  type PlacementContext,
+  type PlacementPage,
+  type SignaturePlacement,
 } from "@signature-kit/engine/placement";
+
+declare const context: PlacementContext;
+declare const page: PlacementPage;
+declare const placement: SignaturePlacement;
+declare const zoom: number;
+declare const dx: number;
+declare const dy: number;
 
 const { width, height } = stampSize();
 const moved = movePlacement(page, placement, viewerDelta(page, { zoom }, { dx, dy }));
@@ -81,23 +100,35 @@ const snapped = snapPlacement(context, moved);
 ```ts
 import { Effect, Stream } from "effect";
 import { createPlacementController, PdfRect } from "@signature-kit/browser";
+import { LocalClient } from "@signature-kit/browser/client";
+import type { PdfViewport, RevisionRef } from "@signature-kit/engine/rpc";
 
-const read = yield* client.readPage({ handle: revision.handle, pageIndex: 0 });
-const page = { pageIndex: read.pageIndex, ...read.page };
-const placement = yield* createPlacementController({
-  viewport,
-  page,
-  initial: { name: "Contratante", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) },
-  resizable: false,
-  clickToPlace: true,
-  label: "Posição da assinatura",
-});
-yield* placement.attach(pageElement);
-yield* placement.changes.pipe(
-  Stream.runForEach(({ rect }) => Effect.sync(() => showRect(rect))),
-  Effect.forkScoped,
+declare const revision: RevisionRef;
+declare const viewport: PdfViewport;
+declare const pageElement: HTMLElement;
+declare const showRect: (rect: PdfRect) => void;
+
+const placePicker = Effect.scoped(
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const read = yield* client.readPage({ handle: revision.handle, pageIndex: 0 });
+    const page = { pageIndex: read.pageIndex, ...read.page };
+    const placement = yield* createPlacementController({
+      viewport,
+      page,
+      initial: { name: "Contratante", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) },
+      resizable: false,
+      clickToPlace: true,
+      label: "Posição da assinatura",
+    });
+    yield* placement.attach(pageElement);
+    yield* placement.changes.pipe(
+      Stream.runForEach(({ rect }) => Effect.sync(() => showRect(rect))),
+      Effect.forkScoped,
+    );
+    return yield* placement.toVisibleRect;
+  }),
 );
-const field = yield* placement.toVisibleRect;
 ```
 
 O controlador e o `attach` vivem no `Scope` de quem os cria: quando o escopo fecha, o carimbo sai da página e os ouvintes de teclado e clique são removidos. `placement.detach` remove o carimbo antes disso.
@@ -126,6 +157,11 @@ O controlador e o `attach` vivem no `Scope` de quem os cria: quando o escopo fec
 `suggestPlacement` escolhe uma posição só com a geometria, nesta ordem: campo vazio ou zona de assinatura, linha de assinatura, rótulo, espaço livre depois do último texto da última página. Se nada couber, a resposta é vazia e o app decide (por exemplo, pedir ao usuário que arraste o carimbo). `suggestSignerPlacements` faz o mesmo para vários signatários, sem que um cubra o outro:
 
 ```ts
+import { stampSize, suggestSignerPlacements, type PlacementContext } from "@signature-kit/engine/placement";
+
+declare const context: PlacementContext;
+
+
 const suggestions = suggestSignerPlacements(context, { size: stampSize(), signers: 2 });
 ```
 
@@ -139,12 +175,24 @@ const suggestions = suggestSignerPlacements(context, { size: stampSize(), signer
 
 ```ts
 import { signatureFieldsFor } from "@signature-kit/engine/signature-placement";
+import { LocalClient } from "@signature-kit/browser/client";
+import type { PlacementContext, PlacementSuggestion } from "@signature-kit/engine/placement";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
 
-const fields = yield* signatureFieldsFor(context.pages, [
-  { name: "Contratante", placement: first.placement },
-  { name: "Contratada", placement: second.placement },
-]);
-const prepared = yield* client.addPdfSignatureFields(revision, fields);
+declare const revision: RevisionRef;
+declare const context: PlacementContext;
+declare const first: PlacementSuggestion;
+declare const second: PlacementSuggestion;
+
+const prepareFields = Effect.gen(function* () {
+  const client = yield* LocalClient;
+  const fields = yield* signatureFieldsFor(context.pages, [
+    { name: "Contratante", placement: first.placement },
+    { name: "Contratada", placement: second.placement },
+  ]);
+  return yield* client.addPdfSignatureFields(revision, fields);
+});
 ```
 
 Cada signatário assina depois o próprio campo com `field: { kind: "existing", name }`. Para uma assinatura só, dá para pular essa etapa e criar o campo na preparação: `field: { kind: "create", name, ...placement }`.

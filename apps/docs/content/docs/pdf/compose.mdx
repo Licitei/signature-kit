@@ -129,6 +129,8 @@ const mark = Drawing(
 import { Effect } from "effect";
 import { Photo, photoSource } from "@signature-kit/engine/compose";
 
+declare const bytes: Uint8Array;
+
 const header = Effect.map(photoSource(bytes), (source) =>
   Photo(
     source,
@@ -158,6 +160,8 @@ const header = Effect.map(photoSource(bytes), (source) =>
 ```ts
 import { Dither } from "@signature-kit/engine/compose";
 
+declare const photo: Uint8Array;
+
 const band = Dither(
   {
     source: { kind: "image", bytes: photo, fit: "cover" },
@@ -171,6 +175,9 @@ const band = Dither(
 ```
 
 ```ts
+import { Dither } from "@signature-kit/engine/compose";
+
+
 const risingSun = Dither(
   {
     source: { kind: "linear", angle: 270 },
@@ -225,6 +232,8 @@ const hatched = Dither(
 
 ```ts
 import { Glyphs } from "@signature-kit/engine/compose";
+
+declare const photo: Uint8Array;
 
 const ascii = Glyphs(
   {
@@ -290,7 +299,10 @@ const ridge = Drawing(
 `printSafe` faz a engine verificar o fundo de cada página antes de gerar o PDF. `edge` é a borda sem tinta, em pontos: nada do fundo pode passar dela. `coverage` é a fração máxima da área do corpo que o fundo pode cobrir de tinta, de 0 a 1. Os dois são opcionais: sem `edge`, a arte pode sangrar para fora da folha e só a cobertura é verificada. Cores quase brancas não contam, a opacidade pesa a cobertura e pinturas sobrepostas se somam.
 
 ```ts
-import { Document, Page } from "@signature-kit/engine/compose";
+import { type ComposeNode, Page } from "@signature-kit/engine/compose";
+
+declare const body: ReadonlyArray<ComposeNode>;
+declare const art: ComposeNode;
 
 const page = Page(body, {
   size: "A4",

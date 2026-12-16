@@ -17,7 +17,7 @@ bun add @signature-kit/browser@rc @signature-kit/engine@rc effect
 
 O cliente recebe uma função que cria o worker. Com o Vite, importe a entrada do worker com o sufixo `?worker`:
 
-```ts
+```ts runtime.ts
 import LocalWorker from "@signature-kit/browser/worker?worker";
 import { localClientLayer } from "@signature-kit/browser/client";
 

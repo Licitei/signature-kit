@@ -11,17 +11,29 @@ description: "Valide um PDF assinado com um relatório estável e versionado: ve
 import { Effect } from "effect";
 import { validateDocument } from "@signature-kit/engine/document-validation";
 
-const report = yield* validateDocument(pdfBytes, { mode: "offline" });
+declare const pdfBytes: Uint8Array<ArrayBuffer>;
 
-report.verdict.status; // "valid" | "validWithWarnings" | "invalid" | "indeterminate"
-report.verdict.reason; // código estável, por exemplo "revocationNotChecked"
+const validation = Effect.gen(function* () {
+  const report = yield* validateDocument(pdfBytes, { mode: "offline" });
+
+  const status = report.verdict.status; // "valid" | "validWithWarnings" | "invalid" | "indeterminate"
+  const reason = report.verdict.reason; // código estável, por exemplo "revocationNotChecked"
+});
 ```
 
 No navegador, a validação roda no worker do visualizador:
 
 ```ts
-const revision = yield* client.openDocument(pdfBytes);
-const report = yield* client.validatePdf(revision, { mode: "offline" });
+import { LocalClient } from "@signature-kit/browser/client";
+import { Effect } from "effect";
+
+declare const pdfBytes: Uint8Array<ArrayBuffer>;
+
+const validation = Effect.gen(function* () {
+  const client = yield* LocalClient;
+  const revision = yield* client.openDocument(pdfBytes);
+  return yield* client.validatePdf(revision, { mode: "offline" });
+});
 ```
 
 `validateDocument` precisa do serviço `DocumentValidation`. `documentValidationLayer` depende de `Documents`, `PdfEngine`, `Codecs`, `Digest`, `Signature`, de uma lista de confiança (`TrustStore`) e de um `EvidenceFetcher`; `offlineDocumentValidationLayer` dispensa o `EvidenceFetcher`. Um PDF inválido, cifrado, danificado ou acima dos limites gera um relatório `invalid` com o motivo `unreadableDocument` ou `encryptedDocument`. Falhas técnicas, como um módulo WebAssembly que não carrega ou é incompatível, um runtime fechado ou uma âncora da lista de confiança que não é um certificado (`invalidTrustAnchor`), falham a validação com um erro tipado em vez de gerar relatório.
@@ -73,6 +85,9 @@ import {
   summarizeReport,
   summarizeSignature,
 } from "@signature-kit/engine/validation-presentation";
+import type { ValidationReport } from "@signature-kit/engine/document-validation";
+
+declare const report: ValidationReport;
 
 const summary = summarizeReport(report, { locale: "pt-BR" });
 const cards = report.signatures.map((signature) =>
@@ -92,11 +107,16 @@ Cada resumo traz um `tone` (`success`, `warning`, `danger`, `neutral`) para a co
 - `online` também busca certificados de emissor (AIA), OCSP e CRL. `documentValidationLayer` exige um `EvidenceFetcher` no ambiente (`evidenceFetcherHttpLayer`), e `evidenceFetcherHttpLayer` exige um `HttpClient` e uma `NetworkPolicy` explícita (`defaultNetworkPolicyLayer`, `networkPolicyLayer(options)` ou `nodeNetworkPolicyLayer(options)` no Node). Para validar só offline, use `offlineDocumentValidationLayer`: com ela, `mode: "online"` falha com `networkUnavailable`. Defina em `network.hosts` uma lista não vazia de destinos confiáveis, como `ocsp.exemplo.br` ou `*.exemplo.br`. O transporte padrão com `FetchHttpClient` rejeita redirecionamentos. Se fornecer outro cliente HTTP, desative o seguimento automático de redirecionamentos. Endereços de loopback, privados, link-local e `localhost` falham com `blockedHost`. `defaultNetworkPolicyLayer` e `networkPolicyLayer` conferem só o nome do servidor e IPs literais, sem resolver DNS; no Node, `nodeNetworkPolicyLayer` também confere cada endereço resolvido e fixa a conexão nele. Para um servidor local de testes, forneça `networkPolicyLayer({ allowPrivateHosts: true })`.
 
 ```ts
-import { Duration } from "effect";
+import { Duration, Effect } from "effect";
+import { validateDocument } from "@signature-kit/engine/document-validation";
 
-const report = yield* validateDocument(pdfBytes, {
-  mode: "online",
-  network: { hosts: ["ocsp.exemplo.br", "crl.exemplo.br"], timeout: Duration.seconds(10), maxFetches: 16 },
+declare const pdfBytes: Uint8Array<ArrayBuffer>;
+
+const validation = Effect.gen(function* () {
+  return yield* validateDocument(pdfBytes, {
+    mode: "online",
+    network: { hosts: ["ocsp.exemplo.br", "crl.exemplo.br"], timeout: Duration.seconds(10), maxFetches: 16 },
+  });
 });
 ```
 
@@ -110,6 +130,8 @@ No Node, `nodeValidationLayer({ trustStore, network })` de `@signature-kit/engin
 import { ManagedRuntime } from "effect";
 import { validateDocument } from "@signature-kit/engine/document-validation";
 import { nodeValidationLayer } from "@signature-kit/engine/node";
+
+declare const pdfBytes: Uint8Array<ArrayBuffer>;
 
 await using runtime = ManagedRuntime.make(nodeValidationLayer({ network: {} }));
 const report = await runtime.runPromise(
@@ -134,6 +156,9 @@ Para usar outra lista, passe a sua com `trustStoreLayer`. Raízes de `kind: "cus
 
 ```ts
 import { trustStoreLayer } from "@signature-kit/engine/document-validation";
+
+declare const certificateBase64: string;
+declare const certificateSha256Hex: string;
 
 const store = trustStoreLayer({
   id: "minha-empresa",
@@ -165,11 +190,17 @@ Um `sha256` que não confere com o certificado interrompe o carregamento.
 
 ```ts
 import { validationReportPdf } from "@signature-kit/engine/pdf-validation-report";
+import type { ValidationReport } from "@signature-kit/engine/document-validation";
+import { Effect } from "effect";
 
-const bytes = yield* validationReportPdf(report, {
-  locale: "pt-BR",
-  documentName: "contrato.pdf",
-  verificationUrl: "https://licitei.com.br/validar",
+declare const report: ValidationReport;
+
+const reportPdf = Effect.gen(function* () {
+  return yield* validationReportPdf(report, {
+    locale: "pt-BR",
+    documentName: "contrato.pdf",
+    verificationUrl: "https://licitei.com.br/validar",
+  });
 });
 ```
 

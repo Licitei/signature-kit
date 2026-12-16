@@ -55,8 +55,12 @@ A viewer exposes `state` (an `Effect` of the current `ViewerState`) and `changes
 Access the service with `yield* SignatureKit`. Every method returns an `Effect`, and byte outputs are `Uint8Array<ArrayBuffer>`:
 
 ```ts
-import { Effect } from "effect";
+import { Effect, ManagedRuntime } from "effect";
 import { SignatureKit } from "@signature-kit/browser";
+
+declare const bytes: Uint8Array;
+
+const runtime = ManagedRuntime.make(SignatureKit.layer());
 
 const pageCount = (bytes: Uint8Array) =>
   Effect.gen(function* () {
@@ -117,6 +121,8 @@ const app = SignatureKit.layer({
 Workers run in their own runtime. The `observability` option configures it and nothing else:
 
 ```ts
+import { SignatureKit } from "@signature-kit/browser";
+
 const app = SignatureKit.layer({
   observability: {
     traces: "https://telemetry.example.com/v1/traces",
@@ -342,9 +348,14 @@ faces before the stamp resolver is built, so `StampConfig.fontFamily` can use th
 The browser worker supplies its own layers.
 
 ```ts
+import type { A1OpenInput, PdfPrepareOptions } from "@signature-kit/engine/contracts/signing";
 import { withA1 } from "@signature-kit/engine/pdf-signatures";
 import { nodePdfSigningLayer } from "@signature-kit/engine/node";
 import { Effect } from "effect";
+
+declare const credentials: A1OpenInput;
+declare const pdf: Uint8Array<ArrayBuffer>;
+declare const field: PdfPrepareOptions["field"];
 
 const signed = withA1(credentials, (signer) => signer.signPdf({ pdf, field })).pipe(
   Effect.provide(nodePdfSigningLayer()),

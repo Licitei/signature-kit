@@ -50,7 +50,7 @@ O texto extraído continua correto: cada ligadura é registrada no `ToUnicode` c
 - `pageNumber` e `totalPages` compõem rodapés como "Página 3 de 9".
 - `metadata` aceita `title`, `author`, `subject`, `keywords` e `language`, que também marca o idioma do documento.
 
-```tsx
+```tsx fragment
 h.heading.id("habilitacao").level(1).outline(true).children("5. Da habilitação"),
 h.text.style({ textAlign: "justify", textWrap: "pretty", hyphens: "auto" }).children(
   "Os documentos serão conferidos nos sítios oficiais",
@@ -65,7 +65,7 @@ h.text.style({ textAlign: "justify", textWrap: "pretty", hyphens: "auto" }).chil
 
 `textField` e `checkbox` criam campos AcroForm que podem ser preenchidos no próprio leitor. `signature` reserva um campo de assinatura vazio, que a engine assina depois com `field: { kind: "existing", name }`. Para anexar arquivos, como a planilha de uma proposta, passe `attachments` nas opções de composição:
 
-```ts
+```ts fragment
 composeView(Proposta, props, {
   metadata: { title: "Proposta comercial", language: "pt-BR" },
   attachments: [{ name: "planilha.csv", mediaType: "text/csv", bytes }],
