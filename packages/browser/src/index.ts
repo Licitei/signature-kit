@@ -106,7 +106,7 @@ export class SignatureKit extends Context.Service<
     readonly signer: Signer;
     readonly documents: Documents;
     readonly parsers: Parsers;
-    readonly lifecycle: Pick<LifecycleService, "changes" | "subscribe">;
+    readonly lifecycle: LifecycleService;
     readonly telemetry: Pick<SignatureKitEventsService, "events" | "subscribe">;
   }
 >()("@signature-kit/browser/SignatureKit") {

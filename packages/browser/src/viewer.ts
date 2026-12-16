@@ -41,6 +41,7 @@ import {
   transformRectangle,
 } from "./placement-controller.js";
 import { claim, paintPage, paintWith, releaseQuietly } from "./page-paint.js";
+import { clientScope } from "./worker-session.js";
 type Rectangle = readonly [number, number, number, number];
 
 export { paintPage };
@@ -440,7 +441,7 @@ const defaultRatio = () =>
 
 const preparePage = Effect.fnUntraced(function* (
   client: LocalClient["Service"],
-  owner: Option.Option<Scope.Scope>,
+  owner: Scope.Scope,
   measurement: Measurement,
   container: HTMLElement,
   { handle }: RevisionRef,
@@ -572,7 +573,7 @@ export const mountPage = (
     const claim = yield* mounts.claim(container);
     const { root, mounted } = yield* preparePage(
       client,
-      Option.some(owner),
+      owner,
       lazyMeasurement(container.ownerDocument),
       container,
       revision,
@@ -745,9 +746,9 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
       Effect.gen(function* () {
         const scope = yield* Scope.fork(owner);
         const acquired = yield* Effect.exit(
-          restore(
-            claim(Option.some(owner), work, (revision) => releaseQuietly(client, revision)),
-          ).pipe(Scope.provide(scope)),
+          restore(claim(owner, work, (revision) => releaseQuietly(client, revision))).pipe(
+            Scope.provide(scope),
+          ),
         );
         if (Exit.isFailure(acquired)) {
           yield* Scope.close(scope, Exit.void);
@@ -862,7 +863,7 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
                 Option.isNone(host)
                   ? Effect.succeedNone
                   : Effect.asSome(
-                      preparePage(client, Option.some(owner), () => context, host.value, revision, {
+                      preparePage(client, owner, () => context, host.value, revision, {
                         ...target,
                         devicePixelRatio,
                         onPage: (pageIndex) => {
@@ -1119,7 +1120,7 @@ export const paintThumbnail = Effect.fn(function* (
     client.openDocument(source, { transfer: false }),
     (opened) => releaseQuietly(client, opened),
   );
-  return yield* paintWith(client, Option.none(), canvas, {
+  return yield* paintWith(client, client[clientScope], canvas, {
     handle: revision.handle,
     pageIndex,
     scale,

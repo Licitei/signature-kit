@@ -17,7 +17,9 @@ import { lease, runIn, scoped } from "./scoped.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 import lockedUrl from "./locked.pdf?url";
-import { type LocalError, PdfReadPageInputSchema } from "@signature-kit/engine/rpc";
+import { type LocalError, PdfReadPageInputSchema, PreparationId } from "@signature-kit/engine/rpc";
+import { signatories } from "../../../tooling/testing/cosign.js";
+import rootUrl from "../../../tooling/testing/fixtures/cosign/root.der?url&inline";
 
 const tools = () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 const twoWorkers = {
@@ -400,6 +402,218 @@ it("keeps revisions returned by tools open after their source is released", asyn
   await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
 }, 15000);
 
+it.each([
+  ["one worker", tools],
+  ["split workers", twoWorkers],
+] as const)(
+  "keeps revisions appended to tools-owned documents open after their source is released (%s)",
+  async (_, workers) => {
+    const lifecycle: string[] = [];
+    await using runtime = ManagedRuntime.make(
+      observed(localClientLayer(workers, { idleTimeoutMs: 100 }), {
+        lifecycle: ({ worker, type }) => lifecycle.push(worker + " " + type),
+      }),
+    );
+    const client = await runtime.runPromise(Effect.service(LocalClient));
+    const root = new Uint8Array(await (await fetch(rootUrl)).arrayBuffer());
+    const idle = () => new Promise((resolve) => setTimeout(resolve, 400));
+    const source = await runtime.runPromise(client.openDocument(createPages(1)));
+    const withFields = await runtime.runPromise(client.addPdfSignatureFields(source, signatories));
+    expect(withFields.handle).not.toBe(source.handle);
+    await runtime.runPromise(client.releaseDocument(source.handle));
+    await idle();
+    expect(lifecycle).not.toContain("tools worker.disposed");
+    const withData = await runtime.runPromise(
+      client.addPdfValidationData(withFields, { certificates: [root], ocsp: [], crls: [] }),
+    );
+    expect(withData.handle).not.toBe(withFields.handle);
+    await runtime.runPromise(client.releaseDocument(withFields.handle));
+    await idle();
+    expect(lifecycle).not.toContain("tools worker.disposed");
+    expect(
+      (await runtime.runPromise(client.exportDocument(withData.handle))).byteLength,
+    ).toBeGreaterThan(0);
+    const unchanged = await runtime.runPromise(
+      client.addPdfValidationData(withData, { certificates: [], ocsp: [], crls: [] }),
+    );
+    expect(unchanged).toEqual(withData);
+    await idle();
+    expect(lifecycle).not.toContain("tools worker.disposed");
+    await runtime.runPromise(client.releaseDocument(withData.handle));
+    await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("tools worker.disposed");
+  },
+  20000,
+);
+
+it("keeps signing previews and receipts open past the idle timeout until they are released", async () => {
+  const lifecycle: string[] = [];
+  await using runtime = ManagedRuntime.make(
+    observed(localClientLayer(tools, { idleTimeoutMs: 100 }), {
+      lifecycle: ({ type }) => lifecycle.push(type),
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const idle = () => new Promise((resolve) => setTimeout(resolve, 400));
+  const source = await runtime.runPromise(client.openDocument(createPages(1)));
+  const session = await runtime.runPromise(client.openA1(await credentials()));
+  const prepared = await runtime.runPromise(
+    client.preparePdf(source, {
+      session,
+      field: { kind: "create", name: "Approval", page: 0, rect: [20, 20, 180, 60] },
+      appearance: { kind: "visible" },
+      policy: "cades",
+    }),
+  );
+  await runtime.runPromise(client.releaseDocument(source.handle));
+  await idle();
+  expect(lifecycle).not.toContain("worker.disposed");
+  const preview = await runtime.runPromise(client.exportDocument(prepared.previewRevision.handle));
+  const receipt = await runtime.runPromise(client.confirmPdf(prepared.preparationId));
+  await runtime.runPromise(client.releaseDocument(prepared.previewRevision.handle));
+  await idle();
+  expect(lifecycle).not.toContain("worker.disposed");
+  expect(
+    (await runtime.runPromise(client.exportDocument(receipt.signedRevision.handle))).byteLength,
+  ).toBe(preview.byteLength);
+  await runtime.runPromise(client.releaseDocument(receipt.signedRevision.handle));
+  expect(await runtime.runPromise(client.confirmPdf(prepared.preparationId))).toEqual(receipt);
+  await expect(
+    runtime.runPromise(client.confirmPdf(PreparationId.make("0".repeat(64)))),
+  ).rejects.toMatchObject({ code: "preparationUnknown" });
+  await runtime.runPromise(client.releasePdf(prepared.preparationId));
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
+}, 20000);
+
+const scriptedSigner = (name: string) => () =>
+  new Worker(new URL("./scripted-signer.worker.ts", import.meta.url), { type: "module", name });
+const signerScript = (name: string) => {
+  const channel = new BroadcastChannel(name);
+  onTestFinished(() => channel.close());
+  const confirming: Array<unknown> = [];
+  channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
+    if (data === "confirming") confirming.push(data);
+  });
+  return {
+    arrived: (count: number) => expect.poll(() => confirming.length).toBe(count),
+    answer: () => channel.postMessage("answer"),
+  };
+};
+const repeatedPreparation = PreparationId.make("a".repeat(64));
+
+it("retains each worker generation's receipt when a preparation id repeats across generations", async () => {
+  const name = crypto.randomUUID();
+  const lifecycle: string[] = [];
+  await using runtime = ManagedRuntime.make(
+    observed(localClientLayer(scriptedSigner(name), { idleTimeoutMs: 100 }), {
+      lifecycle: ({ type }) => lifecycle.push(type),
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const script = signerScript(name);
+  const confirm = async (count: number) => {
+    const pending = runtime.runPromise(client.confirmPdf(repeatedPreparation));
+    await script.arrived(count);
+    script.answer();
+    return pending;
+  };
+  const first = await confirm(1);
+  await runtime.runPromise(client.releaseDocument(first.signedRevision.handle));
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  const second = await confirm(2);
+  expect(second.preparationId).toBe(first.preparationId);
+  expect(second.signedRevision.handle).not.toBe(first.signedRevision.handle);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(await runtime.runPromise(client.exportDocument(second.signedRevision.handle))).toEqual(
+    new Uint8Array([1, 2, 3]),
+  );
+  expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(2);
+  await runtime.runPromise(client.releaseDocument(second.signedRevision.handle));
+  await expect
+    .poll(() => lifecycle.filter((type) => type === "worker.disposed"), { timeout: 5000 })
+    .toHaveLength(2);
+}, 20000);
+
+it("does not retain a receipt again when a concurrent confirmation answers after its release", async () => {
+  const name = crypto.randomUUID();
+  const lifecycle: string[] = [];
+  await using runtime = ManagedRuntime.make(
+    observed(localClientLayer(scriptedSigner(name), { idleTimeoutMs: 100 }), {
+      lifecycle: ({ type }) => lifecycle.push(type),
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const script = signerScript(name);
+  const first = runtime.runPromise(client.confirmPdf(repeatedPreparation));
+  const second = runtime.runPromise(client.confirmPdf(repeatedPreparation));
+  await script.arrived(2);
+  script.answer();
+  const receipt = await first;
+  await runtime.runPromise(client.releaseDocument(receipt.signedRevision.handle));
+  script.answer();
+  expect((await second).signedRevision.handle).toBe(receipt.signedRevision.handle);
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
+}, 20000);
+
+it("creates no worker for a call interrupted before its worker starts", async () => {
+  const workers: Array<Worker> = [];
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(() => {
+      const worker = tools();
+      workers.push(worker);
+      return worker;
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const controller = new AbortController();
+  const pending = runtime.runPromiseExit(client.instanceId, { signal: controller.signal });
+  controller.abort();
+  expect(Exit.hasInterrupts(await pending)).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(workers).toHaveLength(0);
+  expect(await runtime.runPromise(client.instanceId)).toEqual(expect.any(String));
+  expect(workers).toHaveLength(1);
+}, 15000);
+
+it("closes a bitmap that arrives after its caller was interrupted and the client disposed", async () => {
+  const name = crypto.randomUUID();
+  const bitmaps: Array<ImageBitmap> = [];
+  const runtime = ManagedRuntime.make(
+    localClientLayer(() => {
+      const worker = new Worker(new URL("./block-worker.ts", import.meta.url), {
+        type: "module",
+        name,
+      });
+      worker.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
+        const bitmap = findIn(data, isBitmap);
+        if (bitmap !== undefined) bitmaps.push(bitmap);
+      });
+      return worker;
+    }),
+  );
+  onTestFinished(() => runtime.dispose());
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const revision = await runtime.runPromise(client.openDocument(createPages(1)));
+  await block(name, 1000);
+  const controller = new AbortController();
+  const canvas = document.createElement("canvas");
+  const pending = runtime.runPromiseExit(
+    paintPage(canvas, { handle: revision.handle, pageIndex: 0, scale: 1 }),
+    { signal: controller.signal },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const started = performance.now();
+  controller.abort();
+  const exit = await pending;
+  expect(performance.now() - started).toBeLessThan(500);
+  expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  await runtime.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  expect(bitmaps.map(({ width }) => width)).toEqual(bitmaps.map(() => 0));
+  expect([canvas.width, canvas.height]).toEqual([300, 150]);
+}, 20000);
+
 it("rejects handles from a crashed worker locally without dispatching them", async () => {
   const name = crypto.randomUUID();
   const workers: Array<Worker> = [];
@@ -454,6 +668,46 @@ it("reports a worker factory that throws after idle eviction as workerUnavailabl
   });
   expect(await runtime.runPromise(client.instanceId)).not.toBe(id);
   expect(attempts).toHaveLength(3);
+}, 15000);
+
+it("replaces a worker that fails to spawn or answers a skewed Hello and terminates the rejected one", async () => {
+  const name = crypto.randomUUID();
+  const lifecycle: string[] = [];
+  const attempts: Array<string> = [];
+  await using runtime = ManagedRuntime.make(
+    observed(
+      localClientLayer(() => {
+        attempts.push(attempts.length === 0 ? "throw" : attempts.length === 1 ? "skewed" : "tools");
+        if (attempts.length === 1) throw new Error("factory failed");
+        return attempts.length === 2
+          ? new Worker(new URL("./skewed-hello.worker.ts", import.meta.url), {
+              type: "module",
+              name,
+            })
+          : tools();
+      }),
+      { lifecycle: ({ type }) => lifecycle.push(type) },
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  await expect(runtime.runPromise(client.instanceId)).rejects.toMatchObject({
+    code: "workerUnavailable",
+    workerReason: "WorkerSpawnError",
+  });
+  await expect(runtime.runPromise(client.instanceId)).rejects.toMatchObject({
+    code: "protocolMismatch",
+  });
+  const channel = new BroadcastChannel(name);
+  onTestFinished(() => channel.close());
+  const replies: unknown[] = [];
+  channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => replies.push(data));
+  channel.postMessage("ping");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(replies).toEqual([]);
+  expect(await runtime.runPromise(client.instanceId)).toEqual(expect.any(String));
+  expect(attempts).toEqual(["throw", "skewed", "tools"]);
+  expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(3);
+  expect(lifecycle.filter((type) => type === "worker.ready")).toHaveLength(1);
 }, 15000);
 
 it("retries thumbnails after a failed open and serves keyed sources with interruption", async () => {

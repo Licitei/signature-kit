@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { it as effect } from "@effect/vitest";
-import { Deferred, Effect, Exit, Fiber, Option, Ref, Scope } from "effect";
+import { Deferred, Effect, Exit, Fiber, Ref, Scope } from "effect";
 import { claim } from "../src/page-paint.js";
 import { findPageMatches, searchPage } from "../src/viewer.js";
 import type { PdfReadPageResult } from "@signature-kit/engine/rpc";
@@ -105,10 +105,8 @@ effect.effect("lets callers abandon a claim while its owner awaits the transfer"
     const released = yield* Ref.make<ReadonlyArray<string>>([]);
     const closed = yield* Ref.make(false);
     yield* Effect.gen(function* () {
-      const waiting = yield* claim(
-        Option.some(owner),
-        Effect.as(Deferred.await(gate), "bitmap"),
-        (value) => Ref.update(released, (values) => [...values, value]),
+      const waiting = yield* claim(owner, Effect.as(Deferred.await(gate), "bitmap"), (value) =>
+        Ref.update(released, (values) => [...values, value]),
       ).pipe(Scope.provide(caller), Effect.forkChild);
       yield* Effect.yieldNow;
       yield* Fiber.interrupt(waiting);
