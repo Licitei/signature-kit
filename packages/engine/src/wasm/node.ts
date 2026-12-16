@@ -17,7 +17,6 @@ import {
   offlineDocumentValidationLayer,
   ValidationRuntimeOptionsSchema,
 } from "../document-validation.js";
-import type { ValidationRuntimeOptions } from "../document-validation.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
 import { evidenceFetcherHttpLayer } from "../evidence-fetcher.js";
 import {
@@ -202,7 +201,7 @@ export const nodePdfSigningLayer = ({
 };
 
 export const NodeValidationOptionsSchema = ValidationRuntimeOptionsSchema;
-export type NodeValidationOptions = ValidationRuntimeOptions;
+export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Type;
 
 const checkNodeValidationOptions = Schema.decodeUnknownEffect(
   Schema.toType(NodeValidationOptionsSchema),
