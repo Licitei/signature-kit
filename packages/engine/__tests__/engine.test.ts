@@ -183,11 +183,11 @@ describe("transient WASM limits", () => {
             else filled.code = code;
           },
         });
-        expect(filled.code).toBe(PdfCoreErrorCodeValue.limitExceeded);
+        expect(filled.code).toBe(PdfCoreErrorCodeValue.memoryExhausted);
         expect(filled.opened).toBeGreaterThan(1000);
         const exhausted = {
           code: "pdfReadFailed",
-          pdfCode: PdfCoreErrorCodeValue.limitExceeded,
+          pdfCode: PdfCoreErrorCodeValue.memoryExhausted,
         };
         expect(yield* Effect.flip(verification.verify(revision))).toMatchObject(exhausted);
         expect(

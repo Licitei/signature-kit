@@ -15,6 +15,7 @@ import type {
 export const retainedDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
   PdfCoreErrorCodeValue.invalidPdf,
   PdfCoreErrorCodeValue.encryptedPdf,
+  PdfCoreErrorCodeValue.limitExceeded,
   PdfCoreErrorCodeValue.unsupportedFeature,
   PdfCoreErrorCodeValue.damagedXref,
   PdfCoreErrorCodeValue.incompleteRevision,

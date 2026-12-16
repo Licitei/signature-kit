@@ -2,18 +2,7 @@ import { byteParts, inputLength } from "../byte-input.js";
 import { Cursor } from "../cursor.js";
 import { decodeZipCreate, decodeZipExtract, zipCreateRequest, zipExtractRequest } from "./zip.js";
 import type { ZipCreateInputEntry } from "./zip.js";
-import {
-  Duration,
-  Effect,
-  Exit,
-  Layer,
-  Match,
-  MutableRef,
-  Redacted,
-  Ref,
-  Schema,
-  Semaphore,
-} from "effect";
+import { Duration, Effect, Exit, Layer, Match, Redacted, Ref, Schema, Semaphore } from "effect";
 import type { Scope } from "effect";
 import {
   PdfCoreError,
@@ -143,6 +132,8 @@ import type {
   BlockReader,
   ResultDecoder,
 } from "./pdf-bindings.js";
+import { makeWasmHost } from "./host.js";
+import type { WasmHost } from "./host.js";
 import { ResultReader, align8 } from "./result-reader.js";
 import { wasmInstanceRef } from "./instance.js";
 import { maxUint32 } from "./integers.js";
@@ -743,7 +734,7 @@ const diffPages = (result: Uint8Array, view: DataView, pageCount: number) => {
 
 export const makePdfCore = (
   module: WebAssembly.Module,
-  trapped: MutableRef.MutableRef<boolean> = MutableRef.make(false),
+  host: WasmHost = makeWasmHost(),
 ): Effect.Effect<PdfCoreService, PdfCoreError> =>
   Effect.gen(function* () {
     const {
@@ -769,7 +760,7 @@ export const makePdfCore = (
       invalidOptions,
       malformedResult,
       invalidResult,
-    } = yield* makeSigningBindings(module, PdfCoreExportsSchema, trapped);
+    } = yield* makeSigningBindings(module, PdfCoreExportsSchema, host);
     const decodeText: ResultDecoder<PdfCoreText> = (reader) => {
       const operation = PdfCoreOperationValue.text;
       const base = RESULT_HEADER_BYTES;
@@ -2131,7 +2122,7 @@ export const makePdfCore = (
             (opened) => opened !== 0,
             () =>
               new PdfCoreError({
-                code: PdfCoreErrorCodeValue.limitExceeded,
+                code: PdfCoreErrorCodeValue.memoryExhausted,
                 operation,
                 reason: "This WebAssembly instance exhausted its lazy document handles.",
               }),
@@ -2518,9 +2509,7 @@ export const pooledPdfCore = Effect.fnUntraced(function* (
   load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
 ) {
   const ref = yield* wasmInstanceRef(
-    Effect.flatMap(load, (module) =>
-      pooledPdfCoreInstance((trapped) => makePdfCore(module, trapped)),
-    ),
+    Effect.flatMap(load, (module) => pooledPdfCoreInstance((host) => makePdfCore(module, host))),
   );
   const use =
     <Args extends ReadonlyArray<unknown>, A>(

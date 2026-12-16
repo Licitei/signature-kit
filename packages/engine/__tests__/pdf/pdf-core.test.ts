@@ -448,7 +448,7 @@ layer(testLayer)("PdfCore", (it) => {
         const exhausted = outcomes.filter(
           (outcome) =>
             Result.isFailure(outcome) &&
-            outcome.failure.code === PdfCoreErrorCodeValue.limitExceeded,
+            outcome.failure.code === PdfCoreErrorCodeValue.memoryExhausted,
         );
         expect(exhausted).toHaveLength(0);
         const after = yield* core.inspect(readFixture("links.pdf"), { text: false, links: false });

@@ -465,7 +465,17 @@ describe("PDF core borrows", () => {
           ),
       ).toBe(false);
       const error = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : undefined;
-      expect(error?._tag === "Some" && error.value.code).toBe(PdfCoreErrorCodeValue.limitExceeded);
+      expect(error?._tag === "Some" && error.value.code).toBe(
+        PdfCoreErrorCodeValue.memoryExhausted,
+      );
+    }),
+  );
+
+  it.effect("reports an empty signing input as an invalid PDF, not exhausted memory", () =>
+    Effect.gen(function* () {
+      const { core } = yield* coreWith({ signingOpen: 0, signingClose: "(unreachable)" });
+      const error = yield* Effect.flip(Effect.scoped(core.openSigningDocument([], 16)));
+      expect(error.code).toBe(PdfCoreErrorCodeValue.invalidPdf);
     }),
   );
 

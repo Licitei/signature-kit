@@ -127,7 +127,7 @@ export const pooledSigningPdfCore = Effect.fnUntraced(function* (
 ) {
   const ref = yield* wasmInstanceRef(
     Effect.flatMap(load, (module) =>
-      pooledPdfCoreInstance((trapped) => makeSigningPdfCore(module, zipCreate, trapped)),
+      pooledPdfCoreInstance((host) => makeSigningPdfCore(module, zipCreate, host)),
     ),
   );
   const use =

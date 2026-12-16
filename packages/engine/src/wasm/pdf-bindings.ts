@@ -20,6 +20,7 @@ import type { A1Hash } from "../a1-certificate.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import {
   PdfCoreError,
+  PDF_CORE_MAX_PDF_BYTES,
   PdfCoreErrorCodeValue,
   PdfCoreFindTextOptionsSchema,
   PdfCoreFindTextSchema,
@@ -41,6 +42,8 @@ import {
   ZipErrorCodeSchema,
 } from "./config.js";
 import { maxUint32 } from "./integers.js";
+import { makeWasmHost } from "./host.js";
+import type { WasmHost } from "./host.js";
 import { makeWasmTrace, wasmTraceImports } from "./trace.js";
 import type { PdfCoreExports, PdfSigningExports } from "./abi.js";
 import type {
@@ -305,18 +308,18 @@ export type BlockReader = <A>(
 
 export type PooledPdfCoreInstance<S> = {
   readonly core: S;
-  readonly trapped: MutableRef.MutableRef<boolean>;
+  readonly host: WasmHost;
   readonly retired: MutableRef.MutableRef<boolean>;
 };
 
 export const pooledPdfCoreInstance = <S>(
-  make: (trapped: MutableRef.MutableRef<boolean>) => Effect.Effect<S, PdfCoreError>,
+  make: (host: WasmHost) => Effect.Effect<S, PdfCoreError>,
 ): Effect.Effect<PooledPdfCoreInstance<S>, PdfCoreError> =>
   Effect.suspend(() => {
-    const trapped = MutableRef.make(false);
-    return Effect.map(make(trapped), (core) => ({
+    const host = makeWasmHost();
+    return Effect.map(make(host), (core) => ({
       core,
-      trapped,
+      host,
       retired: MutableRef.make(false),
     }));
   });
@@ -327,8 +330,8 @@ const borrowLive = <S>(
 ): Effect.Effect<S, PdfCoreError> =>
   Effect.gen(function* () {
     const attempt = yield* Scope.fork(owner);
-    const { core, trapped, retired } = yield* RcRef.get(ref).pipe(Scope.provide(attempt));
-    if (!MutableRef.get(trapped)) return core;
+    const { core, host, retired } = yield* RcRef.get(ref).pipe(Scope.provide(attempt));
+    if (!host.poisoned()) return core;
     yield* Effect.uninterruptible(
       Effect.suspend(() => {
         if (MutableRef.get(retired)) return Effect.yieldNow;
@@ -360,7 +363,7 @@ export const makeSigningBindings = <
 >(
   module: WebAssembly.Module,
   exportsSchema: Schema.Decoder<Exports>,
-  trapped: MutableRef.MutableRef<boolean> = MutableRef.make(false),
+  host: WasmHost = makeWasmHost(),
 ) =>
   Effect.gen(function* () {
     const collectCopySizes = (yield* Effect.tracer) !== Tracer.nativeTracer;
@@ -393,7 +396,7 @@ export const makeSigningBindings = <
       "signature_kit.wasm.memory_bytes",
       core.memory.buffer.byteLength,
     );
-    const trace = makeWasmTrace(core);
+    const trace = makeWasmTrace(core, host);
 
     const requireExport = <A>(
       operation: PdfCoreOperation,
@@ -414,7 +417,7 @@ export const makeSigningBindings = <
 
     const ensureLive = (operation: PdfCoreOperation): Effect.Effect<void, PdfCoreError> =>
       Effect.suspend(() =>
-        MutableRef.get(trapped)
+        host.poisoned()
           ? Effect.fail(
               new PdfCoreError({
                 code: PdfCoreErrorCodeValue.documentClosed,
@@ -429,40 +432,41 @@ export const makeSigningBindings = <
       call: () => A,
     ): Effect.Effect<A, PdfCoreError> =>
       Effect.withFiber((fiber) => {
-        if (MutableRef.get(trapped)) {
-          return Effect.fail(
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.documentClosed,
-              operation,
-              reason: "The PDF core instance trapped and was discarded.",
-            }),
-          );
-        }
         const level = trace.level(fiber);
-        MutableRef.set(trapped, true);
-        const traced = trace.section(level, call);
-        MutableRef.set(trapped, false);
-        return trace.emit(traced);
+        const entered = host.enter(() => trace.section(level, call));
+        return Option.isSome(entered)
+          ? trace.emit(entered.value)
+          : Effect.fail(
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.documentClosed,
+                operation,
+                reason: "The PDF core instance trapped and was discarded.",
+              }),
+            );
       });
     const wasmRelease = (release: () => void): Effect.Effect<void> =>
-      Effect.sync(() => {
-        if (MutableRef.get(trapped)) return;
-        MutableRef.set(trapped, true);
-        release();
-        MutableRef.set(trapped, false);
-      });
+      Effect.sync(() => host.release(release));
 
     const allocate = (
       operation: PdfCoreOperation,
       length: number,
     ): Effect.Effect<Allocation, PdfCoreError, Scope.Scope> =>
       Effect.acquireRelease(
-        wasmCall(operation, () => (length > maxUint32 ? 0 : core.sk_alloc(length) >>> 0)).pipe(
+        (length > maxUint32
+          ? Effect.fail(
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.limitExceeded,
+                operation,
+                reason: "The PDF core input exceeds the 32-bit size limit.",
+              }),
+            )
+          : wasmCall(operation, () => core.sk_alloc(length) >>> 0)
+        ).pipe(
           Effect.filterOrFail(
             (pointer) => pointer !== 0,
             () =>
               new PdfCoreError({
-                code: PdfCoreErrorCodeValue.limitExceeded,
+                code: PdfCoreErrorCodeValue.memoryExhausted,
                 operation,
                 reason: "The PDF core could not allocate memory for the document.",
               }),
@@ -576,7 +580,7 @@ export const makeSigningBindings = <
             if (pointer === 0) {
               return Effect.fail(
                 new PdfCoreError({
-                  code: PdfCoreErrorCodeValue.limitExceeded,
+                  code: PdfCoreErrorCodeValue.memoryExhausted,
                   operation,
                   reason: "The PDF core could not allocate memory for the result.",
                 }),
@@ -1405,12 +1409,32 @@ export const makeSigningBindings = <
       const spare = Number.isSafeInteger(spareBytes) && spareBytes > 0 ? spareBytes : 0;
       const allocation = yield* exclusive.withPermit(
         Effect.acquireRelease(
-          wasmCall(operation, () =>
-            length + spare > maxUint32 ? 0 : core.pdf_core_signing_open(length, spare) >>> 0,
+          (length === 0
+            ? Effect.fail(
+                new PdfCoreError({
+                  code: PdfCoreErrorCodeValue.invalidPdf,
+                  operation,
+                  reason: "The PDF is empty.",
+                }),
+              )
+            : length + spare > PDF_CORE_MAX_PDF_BYTES
+              ? Effect.fail(
+                  new PdfCoreError({
+                    code: PdfCoreErrorCodeValue.limitExceeded,
+                    operation,
+                    reason: "The PDF exceeds the 512 MiB signing buffer limit.",
+                  }),
+                )
+              : wasmCall(operation, () => core.pdf_core_signing_open(length, spare) >>> 0)
           ).pipe(
             Effect.filterOrFail(
               (handle) => handle !== 0,
-              () => new PdfCoreError({ code: PdfCoreErrorCodeValue.limitExceeded, operation }),
+              () =>
+                new PdfCoreError({
+                  code: PdfCoreErrorCodeValue.memoryExhausted,
+                  operation,
+                  reason: "The PDF core could not open a signing buffer.",
+                }),
             ),
           ),
           (handle) => wasmRelease(() => core.pdf_core_signing_close(handle)),
