@@ -93,7 +93,7 @@ export const pdfCoreFileSource = Effect.fn(function* (location: string) {
   );
   return {
     size: Number(info.size),
-    read: (offset: number, length: number) => {
+    read: Effect.fn(function* (offset: number, length: number) {
       const bytes = new Uint8Array(length);
       const readFrom = (total: number): Effect.Effect<Uint8Array, PdfCoreError> =>
         total >= length
@@ -113,7 +113,7 @@ export const pdfCoreFileSource = Effect.fn(function* (location: string) {
                   : readFrom(total + Number(count)),
               ),
             );
-      return readFrom(0);
-    },
+      return yield* readFrom(0);
+    }),
   } satisfies PdfCoreRangeSource;
 });

@@ -1,3 +1,4 @@
+import { Cursor } from "./cursor.js";
 import { LinkUri, PageSchema, ComposeOptionsSchema } from "./composition/schemas.js";
 import { withFonts } from "./fonts.js";
 import { observeCompose } from "./events.js";
@@ -564,23 +565,40 @@ type Bracket = { readonly index: number; readonly start: number; readonly image:
 const whitespace = (character: string) => character === "" || /\s/u.test(character);
 const punctuation = (character: string) => /[\p{P}\p{S}]/u.test(character);
 
+class TextBuffer {
+  #text = "";
+
+  get text(): string {
+    return this.#text;
+  }
+
+  append(value: string): void {
+    this.#text += value;
+  }
+
+  replace(value: string): void {
+    this.#text = value;
+  }
+
+  take(): string {
+    const value = this.#text;
+    this.#text = "";
+    return value;
+  }
+}
+
 const toInlines = (tokens: readonly Token[]): MarkdownInline[] => {
   const nodes: MarkdownInline[] = [];
-  const text: string[] = [];
-  const flush = () => {
-    const value = text.join("");
-    if (value !== "") nodes.push({ kind: "text", value });
-    text.length = 0;
-  };
+  const text = new TextBuffer();
   for (const token of tokens) {
     if (token.type === "node") {
-      flush();
+      if (text.text !== "") nodes.push({ kind: "text", value: text.take() });
       nodes.push(token.node);
     } else {
-      text.push(token.type === "text" ? token.value : token.character.repeat(token.count));
+      text.append(token.type === "text" ? token.value : token.character.repeat(token.count));
     }
   }
-  flush();
+  if (text.text !== "") nodes.push({ kind: "text", value: text.text });
   return nodes;
 };
 
@@ -593,24 +611,22 @@ const matches = (opener: Delimiter, closer: Delimiter) =>
         !(opener.length % 3 === 0 && closer.length % 3 === 0)
       );
 
+const opens = (candidate: Token | undefined, closer: Delimiter) =>
+  candidate?.type === "delimiter" &&
+  candidate.character === closer.character &&
+  candidate.open &&
+  candidate.count > 0 &&
+  matches(candidate, closer);
+
 const closeEmphasis = (stack: Token[], closer: Delimiter, bottoms: Map<string, number>) => {
   while (closer.count > 0) {
     const top = stack.length - 1;
     const key = `${closer.character}${closer.open ? 1 : 0}${closer.length % 3}`;
     const bottom = bottoms.get(key) ?? -1;
-    const offset = stack
-      .slice(bottom + 1, top)
-      .reverse()
-      .findIndex(
-        (candidate) =>
-          candidate.type === "delimiter" &&
-          candidate.character === closer.character &&
-          candidate.open &&
-          candidate.count > 0 &&
-          matches(candidate, closer),
-      );
-    const index = top - 1 - offset;
-    const opener = offset < 0 ? undefined : stack[index];
+    const scan = new Cursor(top - 1);
+    while (scan.position > bottom && !opens(stack[scan.position], closer)) scan.advance(-1);
+    const index = scan.position;
+    const opener = index > bottom ? stack[index] : undefined;
     if (opener?.type !== "delimiter") {
       bottoms.set(key, top - 1);
       return;
@@ -629,6 +645,7 @@ const closeEmphasis = (stack: Token[], closer: Delimiter, bottoms: Map<string, n
 };
 
 const resolveEmphasis = (tokens: readonly Token[]): MarkdownInline[] => {
+  if (!tokens.some((token) => token.type === "delimiter")) return toInlines(tokens);
   const bottoms = new Map<string, number>();
   const stack: Token[] = [];
   for (const token of tokens) {
@@ -690,28 +707,50 @@ class TextCursor {
   }
 }
 
-const RAW_DESTINATION = /^(?:\\[^]|\\$|[^\s\\])*/;
+const WHITESPACE = /\s/;
 
-type DestinationScan = { readonly depth: number; readonly end: number | undefined };
+class DestinationScan {
+  #index: number;
+  #depth = 0;
+
+  constructor(
+    readonly text: string,
+    from: number,
+  ) {
+    this.#index = from;
+    while (this.#index < text.length && this.#step());
+  }
+
+  get index(): number {
+    return this.#index;
+  }
+
+  get balanced(): boolean {
+    return this.#depth === 0;
+  }
+
+  #step(): boolean {
+    const character = this.text.charAt(this.#index);
+    if (character === "\\" && this.#index + 1 < this.text.length) {
+      this.#index += 2;
+      return true;
+    }
+    if (character.charCodeAt(0) <= 32 || WHITESPACE.test(character)) return false;
+    if (character === "(") this.#depth += 1;
+    if (character === ")") {
+      if (this.#depth === 0) return false;
+      this.#depth -= 1;
+    }
+    this.#index += 1;
+    return true;
+  }
+}
 
 const rawDestination = (cursor: TextCursor): string | undefined => {
-  const span = RAW_DESTINATION.exec(cursor.rest())?.[0] ?? "";
-  const scan = [...span.matchAll(/\\[^]|[()]|\p{Cc}/gu)].reduce<DestinationScan>(
-    (state, token) =>
-      state.end !== undefined || token[0].length > 1
-        ? state
-        : token[0].charCodeAt(0) <= 32 || (token[0] === ")" && state.depth === 0)
-          ? { depth: state.depth, end: token.index }
-          : token[0] === "("
-            ? { depth: state.depth + 1, end: undefined }
-            : token[0] === ")"
-              ? { depth: state.depth - 1, end: undefined }
-              : state,
-    { depth: 0, end: undefined },
-  );
-  if (scan.depth !== 0) return undefined;
-  const href = span.slice(0, scan.end ?? span.length);
-  cursor.advance(href.length);
+  const scan = new DestinationScan(cursor.text, cursor.position);
+  if (!scan.balanced) return undefined;
+  const href = cursor.text.slice(cursor.position, scan.index);
+  cursor.seek(scan.index);
   return href;
 };
 
@@ -829,17 +868,15 @@ const linkTarget = (
 };
 
 const PLAIN_RUN = /[^\\`$![\]<*_~\n&hw]+/y;
+const PLAIN_STOPS = new Set("\\`$![]<*_~\n&hw");
 
 const parseInlines = (text: string, references: References): MarkdownInline[] => {
   const tokens: Token[] = [];
   const brackets: Bracket[] = [];
-  const buffer: string[] = [];
+  const buffer = new TextBuffer();
   const cursor = new TextCursor(text);
   const flush = () => {
-    if (buffer.length === 0) return;
-    const value = buffer.join("");
-    if (value !== "") tokens.push({ type: "text", value });
-    buffer.length = 0;
+    if (buffer.text !== "") tokens.push({ type: "text", value: buffer.take() });
   };
   const push = (node: MarkdownInline) => {
     flush();
@@ -848,9 +885,9 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
   while (!cursor.done) {
     const position = cursor.position;
     PLAIN_RUN.lastIndex = position;
-    const plainRun = PLAIN_RUN.exec(text)?.[0];
+    const plainRun = PLAIN_STOPS.has(text.charAt(position)) ? undefined : PLAIN_RUN.exec(text)?.[0];
     if (plainRun !== undefined) {
-      buffer.push(plainRun);
+      buffer.append(plainRun);
       cursor.advance(plainRun.length);
       continue;
     }
@@ -863,10 +900,10 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
         cursor.advance(2);
         cursor.skip(/ /);
       } else if (/[!-/:-@[-`{-~]/.test(next) && next !== "") {
-        buffer.push(next);
+        buffer.append(next);
         cursor.advance(2);
       } else {
-        buffer.push(character);
+        buffer.append(character);
         cursor.advance();
       }
       continue;
@@ -875,7 +912,7 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       const run = /^`+/.exec(rest)?.[0].length ?? 1;
       const close = codeSpanClose(text, position + run, run);
       if (close < 0) {
-        buffer.push("`".repeat(run));
+        buffer.append("`".repeat(run));
         cursor.advance(run);
         continue;
       }
@@ -899,7 +936,7 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
         push({ kind: "math", value: text.slice(position + open, close).replace(/\\\$/g, "$") });
         cursor.seek(close + open);
       } else {
-        buffer.push("$".repeat(open));
+        buffer.append("$".repeat(open));
         cursor.advance(open);
       }
       continue;
@@ -939,8 +976,11 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
           : { kind: "link", href: target.href, children, ...titled(target.title) },
       });
       if (!bracket.image) {
-        const images = brackets.filter((entry) => entry.image);
-        brackets.splice(0, brackets.length, ...images);
+        const scan = new Cursor(brackets.length - 1);
+        while (scan.position >= 0) {
+          if (brackets[scan.position]?.image === false) brackets.splice(scan.position, 1);
+          scan.advance(-1);
+        }
       }
       cursor.seek(target.end);
       continue;
@@ -964,7 +1004,7 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
         .length;
       const length = count ?? 1;
       if (character === "~" && length > 2) {
-        buffer.push(rest.slice(0, length));
+        buffer.append(rest.slice(0, length));
         cursor.advance(length);
         continue;
       }
@@ -987,9 +1027,8 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       continue;
     }
     if (character === "\n") {
-      const line = buffer.join("");
-      buffer.length = 0;
-      buffer.push(line.replace(/ +$/, ""));
+      const line = buffer.text;
+      buffer.replace(line.replace(/ +$/, ""));
       push({ kind: / {2,}$/.test(line) ? "hardBreak" : "softBreak" });
       cursor.advance();
       cursor.skip(/ /);
@@ -998,7 +1037,7 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
     if (character === "&") {
       const entity = /^&(?:#[xX][0-9a-fA-F]{1,6}|#\d{1,7}|[A-Za-z][A-Za-z0-9]{1,31});/.exec(rest);
       if (entity !== null) {
-        buffer.push(decodeEntities(entity[0]));
+        buffer.append(decodeEntities(entity[0]));
         cursor.advance(entity[0].length);
         continue;
       }
@@ -1016,7 +1055,7 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
         continue;
       }
     }
-    buffer.push(character);
+    buffer.append(character);
     cursor.advance();
   }
   flush();
@@ -1171,26 +1210,41 @@ type MathScript = "base" | "sup" | "sub";
 type MathPiece = { readonly text: string; readonly script: MathScript };
 type MathAtom = { readonly text: string; readonly end: number };
 
-type GroupScan = { readonly depth: number; readonly close: number | undefined };
+class GroupScan {
+  #index: number;
+  #depth = 1;
+
+  constructor(
+    readonly source: string,
+    start: number,
+  ) {
+    this.#index = start + 1;
+    while (this.#index < source.length && this.#depth > 0) this.#step();
+  }
+
+  get index(): number {
+    return this.#index;
+  }
+
+  get closed(): boolean {
+    return this.#depth === 0;
+  }
+
+  #step(): void {
+    const character = this.source.charAt(this.#index);
+    if (character === "\\") this.#index += 1;
+    else if (character === "{") this.#depth += 1;
+    else if (character === "}") this.#depth -= 1;
+    this.#index += 1;
+  }
+}
 
 const mathGroup = (source: string, start: number): MathAtom => {
-  const rest = source.slice(start + 1);
-  const { close } = [...rest.matchAll(/\\[^]?|[{}]/g)].reduce<GroupScan>(
-    (state, token) =>
-      state.close !== undefined
-        ? state
-        : token[0] === "{"
-          ? { depth: state.depth + 1, close: undefined }
-          : token[0] !== "}"
-            ? state
-            : state.depth === 1
-              ? { depth: 0, close: token.index }
-              : { depth: state.depth - 1, close: undefined },
-    { depth: 1, close: undefined },
-  );
-  return close === undefined
-    ? { text: rest, end: source.length }
-    : { text: rest.slice(0, close), end: start + 2 + close };
+  const scan = new GroupScan(source, start);
+  return {
+    text: source.slice(start + 1, scan.closed ? scan.index - 1 : scan.index),
+    end: scan.index,
+  };
 };
 
 const fractionPart = (text: string) =>

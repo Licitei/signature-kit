@@ -146,18 +146,28 @@ export const batchRuntimeLayer = (
         const items = new Map<string, BatchItem>(
           input.documents.map(({ itemId }) => [itemId, { itemId, state: "pending" }]),
         );
+        const signedCount = MutableRef.make(0);
+        const failedCount = MutableRef.make(0);
+        const cancelledCount = MutableRef.make(0);
+        const counterFor = (state: BatchItem["state"]) =>
+          state === "signed"
+            ? signedCount
+            : state === "failed" || state === "needsAttention"
+              ? failedCount
+              : state === "cancelled"
+                ? cancelledCount
+                : undefined;
         const setItem = (item: BatchItem) => {
+          const previous = items.get(item.itemId);
+          const left = previous === undefined ? undefined : counterFor(previous.state);
+          if (left !== undefined) MutableRef.decrement(left);
+          const entered = counterFor(item.state);
+          if (entered !== undefined) MutableRef.increment(entered);
           items.set(item.itemId, item);
         };
-        const countItems = (matches: (state: BatchItem["state"]) => boolean) =>
-          Array.from(items.values()).filter((item) => matches(item.state)).length;
         const owner = Symbol();
         const sources = new Map<string, Source>();
-        const maxWorking = () =>
-          Array.from(sources.values()).reduce(
-            (largest, entry) => Math.max(largest, entry.working),
-            0,
-          );
+        const maxWorking = MutableRef.make(0);
         const subscribers = MutableRef.make(0);
         const outputs = new Map<string, RevisionRef>();
         const stopped = yield* Deferred.make<void>();
@@ -184,9 +194,9 @@ export const batchRuntimeLayer = (
           Ref.update(usage, (current) => ({ ...current, inFlight: current.inFlight - working }));
         const progress = Ref.get(usage).pipe(
           Effect.map(({ retained, peak }): BatchSnapshot["progress"] => ({
-            signed: countItems((state) => state === "signed"),
-            failed: countItems((state) => state === "failed" || state === "needsAttention"),
-            cancelled: countItems((state) => state === "cancelled"),
+            signed: MutableRef.get(signedCount),
+            failed: MutableRef.get(failedCount),
+            cancelled: MutableRef.get(cancelledCount),
             total: items.size,
             retainedBytes: retained,
             peakBytes: peak,
@@ -261,6 +271,14 @@ export const batchRuntimeLayer = (
           yield* documents.release(source.preparation.previewRevision.handle);
           yield* documents.release(source.revision.handle);
           sources.delete(itemId);
+          if (source.working === MutableRef.get(maxWorking))
+            MutableRef.set(
+              maxWorking,
+              Array.from(sources.values()).reduce(
+                (largest, entry) => Math.max(largest, entry.working),
+                0,
+              ),
+            );
           yield* account(outputBytes - source.retained);
         });
 
@@ -280,7 +298,7 @@ export const batchRuntimeLayer = (
               if (owned + working > config.byteBudget) {
                 return yield* new LocalError({ code: "itemExceedsBudget" });
               }
-              const largest = Math.max(working, maxWorking());
+              const largest = Math.max(working, MutableRef.get(maxWorking));
               if ((yield* Ref.get(usage)).retained + much + largest > config.byteBudget) {
                 return yield* new LocalError({ code: "batchBudgetFull" });
               }
@@ -339,6 +357,8 @@ export const batchRuntimeLayer = (
               retained: yield* Ref.get(owned),
               working: yield* Ref.get(reservedWork),
             });
+            const reserved = yield* Ref.get(reservedWork);
+            if (reserved > MutableRef.get(maxWorking)) MutableRef.set(maxWorking, reserved);
             return preparation;
           }).pipe(Traced.withSpan("local.batch.item.prepare"), Effect.uninterruptible);
           const result = yield* Effect.result(

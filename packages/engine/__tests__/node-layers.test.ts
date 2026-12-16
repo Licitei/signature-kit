@@ -304,6 +304,11 @@ describe("node layer composition", () => {
     expect(await runtime.runPromise(source.read(pdf.byteLength - 8, 64))).toEqual(
       pdf.subarray(pdf.byteLength - 8),
     );
+    const firstRead = source.read(0, 5);
+    const first = await runtime.runPromise(firstRead);
+    const second = await runtime.runPromise(firstRead);
+    second.fill(0);
+    expect(first).toEqual(pdf.subarray(0, 5));
     const options = { pageIndexes: [0], format: "markdown" } as const;
     const text = await runtime.runPromise(
       Effect.gen(function* () {

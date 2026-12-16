@@ -1,3 +1,4 @@
+import { Cursor } from "../cursor.js";
 import type { PathSegment, ShapePaint, VectorShape } from "./schemas.js";
 
 const avalanche = (hash: number, shift: number, factor: number): number =>
@@ -32,24 +33,12 @@ const valueNoise = (x: number, y: number, seed: number): number => {
   return top + (bottom - top) * down;
 };
 
-const fractalNoise = (x: number, y: number, seed = 1, octaves = 4): number => {
-  const { total, weight } = Array.from({ length: Math.ceil(octaves) }).reduce<{
-    readonly total: number;
-    readonly weight: number;
-  }>(
-    (sum, _, octave) => {
-      const amplitude = 0.5 ** octave;
-      const frequency = 2 ** octave;
-      return {
-        total:
-          sum.total + valueNoise(x * frequency, y * frequency, seed + octave * 101) * amplitude,
-        weight: sum.weight + amplitude,
-      };
-    },
-    { total: 0, weight: 0 },
-  );
-  return total / weight;
-};
+const fractalNoise = (x: number, y: number, seed: number): number =>
+  (valueNoise(x, y, seed) +
+    valueNoise(x * 2, y * 2, seed + 101) * 0.5 +
+    valueNoise(x * 4, y * 4, seed + 202) * 0.25 +
+    valueNoise(x * 8, y * 8, seed + 303) * 0.125) /
+  1.875;
 
 export const PathShape = (segments: readonly PathSegment[], paint: ShapePaint): VectorShape => ({
   kind: "path",
@@ -91,10 +80,11 @@ export const LineGrid = ({
   color,
   strokeWidth = 0.35,
 }: Grid & Stroke): VectorShape => {
-  const segments = [
-    ...Array.from({ length: columns + 1 }, (_, x) => rule(x * pitch, 0, x * pitch, rows * pitch)),
-    ...Array.from({ length: rows + 1 }, (_, y) => rule(0, y * pitch, columns * pitch, y * pitch)),
-  ].flat();
+  const segments: PathSegment[] = [];
+  for (const x of Array.from({ length: columns + 1 }, (_, index) => index))
+    segments.push(...rule(x * pitch, 0, x * pitch, rows * pitch));
+  for (const y of Array.from({ length: rows + 1 }, (_, index) => index))
+    segments.push(...rule(0, y * pitch, columns * pitch, y * pitch));
   return PathShape(segments, { stroke: color, strokeWidth });
 };
 
@@ -108,17 +98,20 @@ export const RadialTicks = ({
   color,
   strokeWidth = 0.4,
 }: Circular & { readonly count: number; readonly length: number }): VectorShape => {
-  const segments = Array.from({ length: Math.ceil(count) }, (_, i) => {
+  const segments: PathSegment[] = [];
+  for (const i of Array.from({ length: Math.ceil(count) }, (_, index) => index)) {
     const angle = (2 * Math.PI * i) / count;
     const dx = Math.cos(angle);
     const dy = Math.sin(angle);
-    return rule(
-      x + dx * (radius - length),
-      y + dy * (radius - length),
-      x + dx * radius,
-      y + dy * radius,
+    segments.push(
+      ...rule(
+        x + dx * (radius - length),
+        y + dy * (radius - length),
+        x + dx * radius,
+        y + dy * radius,
+      ),
     );
-  }).flat();
+  }
   return PathShape(segments, { stroke: color, strokeWidth });
 };
 
@@ -166,17 +159,23 @@ export const PixelGrid = (options: PixelGridInput): VectorShape[] => {
   const square = options.shape === "square";
   const lead = square ? (pitch - size) * 0.5 : pitch * 0.5;
   const reach = square ? size : pitch * 0.5;
-  const segments = Array.from({ length: Math.ceil(rows) }, (_, row) => {
-    const y = (row + 0.5) * pitch;
-    const lit = Array.from(
-      { length: columns + 1 },
-      (_, column) => column < columns && options.lit(column, row),
-    );
-    return lit.flatMap((on, start) => {
-      const stop = on && lit[start - 1] !== true ? lit.indexOf(false, start) : -1;
-      return stop < 0 ? [] : rule(start * pitch + lead, y, (stop - 1) * pitch + lead + reach, y);
-    });
-  }).flat();
+  const columnIndexes = Array.from({ length: columns + 1 }, (_, index) => index);
+  const segments: PathSegment[] = [];
+  const start = new Cursor(-1);
+  for (const row of Array.from({ length: Math.ceil(rows) }, (_, index) => index)) {
+    start.moveTo(-1);
+    for (const column of columnIndexes) {
+      const on = column < columns && options.lit(column, row);
+      if (on && start.position < 0) start.moveTo(column);
+      if (!on && start.position >= 0) {
+        const y = (row + 0.5) * pitch;
+        segments.push(
+          ...rule(start.position * pitch + lead, y, (column - 1) * pitch + lead + reach, y),
+        );
+        start.moveTo(-1);
+      }
+    }
+  }
   return segments.length === 0
     ? []
     : [
@@ -200,7 +199,7 @@ type NoiseProfileInput = {
 export const noiseProfile = (options: NoiseProfileInput): number[] => {
   const seed = options.seed ?? 1;
   return Array.from({ length: options.count }, (_, index) => {
-    const wave = fractalNoise(index / (options.reach ?? 24), seed * 3.7, seed, 4) - 0.5;
+    const wave = fractalNoise(index / (options.reach ?? 24), seed * 3.7, seed) - 0.5;
     const level = (options.lift ?? 0.5) + wave * (options.swing ?? 1.7);
     return Math.round(options.levels * Math.min(1, Math.max(0, level)));
   });

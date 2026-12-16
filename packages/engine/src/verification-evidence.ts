@@ -23,7 +23,7 @@ import { A1Hash } from "./a1-certificate.js";
 import type { CertificationPathFailure, CodecsService, SignerReport } from "./wasm/codecs.js";
 import {
   decodeSignatureContents,
-  isPdfWhitespace,
+  hasPdfContent,
   signaturePartsContents,
   signedPartsBytes,
   sliceParts,
@@ -49,6 +49,14 @@ const equalRange = (
   rightOffset: number,
   length: number,
 ) => {
+  if (length < 16) {
+    const index = new Cursor();
+    while (index.position < length) {
+      if (left[leftOffset + index.position] !== right[rightOffset + index.position]) return false;
+      index.advance();
+    }
+    return true;
+  }
   const leftView = new DataView(left.buffer, left.byteOffset + leftOffset, length);
   const rightView = new DataView(right.buffer, right.byteOffset + rightOffset, length);
   const offset = new Cursor();
@@ -99,6 +107,59 @@ export const contentEvidence = <A, E>(effect: Effect.Effect<A, E>) =>
     ),
   );
 
+class PrefixWalk {
+  #sentIndex = 0;
+  #sentOffset = 0;
+  #returnedIndex = 0;
+  #returnedOffset = 0;
+  #remaining: number;
+
+  constructor(
+    readonly sentParts: ReadonlyArray<Uint8Array>,
+    readonly returnedParts: ReadonlyArray<Uint8Array>,
+    sentLength: number,
+  ) {
+    this.#remaining = sentLength;
+  }
+
+  matches(): boolean {
+    while (this.#remaining > 0) {
+      while (
+        this.#sentIndex < this.sentParts.length &&
+        (this.sentParts[this.#sentIndex]?.byteLength ?? 0) === this.#sentOffset
+      ) {
+        this.#sentIndex += 1;
+        this.#sentOffset = 0;
+      }
+      while (
+        this.#returnedIndex < this.returnedParts.length &&
+        (this.returnedParts[this.#returnedIndex]?.byteLength ?? 0) === this.#returnedOffset
+      ) {
+        this.#returnedIndex += 1;
+        this.#returnedOffset = 0;
+      }
+      const sent = this.sentParts[this.#sentIndex];
+      const returned = this.returnedParts[this.#returnedIndex];
+      if (sent === undefined || returned === undefined) return false;
+      const length = Math.min(
+        sent.byteLength - this.#sentOffset,
+        returned.byteLength - this.#returnedOffset,
+        this.#remaining,
+      );
+      if (
+        (sent !== returned || this.#sentOffset !== this.#returnedOffset) &&
+        !equalRange(sent, this.#sentOffset, returned, this.#returnedOffset, length)
+      ) {
+        return false;
+      }
+      this.#sentOffset += length;
+      this.#returnedOffset += length;
+      this.#remaining -= length;
+    }
+    return true;
+  }
+}
+
 export const partsHavePrefix = (
   sentParts: ReadonlyArray<Uint8Array>,
   sentLength: number,
@@ -107,41 +168,7 @@ export const partsHavePrefix = (
 ) => {
   if (sentLength > returnedLength) return false;
   if (sentParts.every((part, index) => returnedParts[index] === part)) return true;
-  const compare = (
-    sentIndex: number,
-    sentOffset: number,
-    returnedIndex: number,
-    returnedOffset: number,
-    remaining: number,
-  ): boolean => {
-    if (remaining <= 0) return true;
-    const sent = sentParts[sentIndex];
-    const returned = returnedParts[returnedIndex];
-    if (sent === undefined || returned === undefined) return false;
-    if (sent.byteLength === sentOffset)
-      return compare(sentIndex + 1, 0, returnedIndex, returnedOffset, remaining);
-    if (returned.byteLength === returnedOffset)
-      return compare(sentIndex, sentOffset, returnedIndex + 1, 0, remaining);
-    const length = Math.min(
-      sent.byteLength - sentOffset,
-      returned.byteLength - returnedOffset,
-      remaining,
-    );
-    if (
-      (sent !== returned || sentOffset !== returnedOffset) &&
-      !equalRange(sent, sentOffset, returned, returnedOffset, length)
-    ) {
-      return false;
-    }
-    return compare(
-      sentIndex,
-      sentOffset + length,
-      returnedIndex,
-      returnedOffset + length,
-      remaining - length,
-    );
-  };
-  return compare(0, 0, 0, 0, sentLength);
+  return new PrefixWalk(sentParts, returnedParts, sentLength).matches();
 };
 
 const reportChanges = ({ changes, pageContentChanged }: PdfCoreRevisionChanges) => {
@@ -278,22 +305,23 @@ const isSingleBytes = (value: Uint8Array | ReadonlyArray<Uint8Array>): value is 
 const partsByteLength = (parts: ReadonlyArray<Uint8Array>) =>
   parts.reduce((sum, part) => sum + part.byteLength, 0);
 
+const CONTENT_SCAN_BYTES = 64 * 1024;
+
 export const hasNonWhitespaceFrom = (
   parts: ReadonlyArray<Uint8Array>,
   fromOffset: number,
 ): boolean => {
-  const starts = parts.reduce<number[]>(
-    (offsets, part) => {
-      offsets.push((offsets.at(-1) ?? 0) + part.byteLength);
-      return offsets;
-    },
-    [0],
-  );
-  return parts.some((part, index) =>
-    part
-      .subarray(Math.max(0, fromOffset - (starts[index] ?? 0)))
-      .some((byte) => !isPdfWhitespace(byte)),
-  );
+  const start = new Cursor();
+  for (const part of parts) {
+    const chunk = new Cursor(Math.max(0, fromOffset - start.position));
+    while (chunk.position < part.byteLength) {
+      if (hasPdfContent(part.subarray(chunk.position, chunk.position + CONTENT_SCAN_BYTES)))
+        return true;
+      chunk.advance(CONTENT_SCAN_BYTES);
+    }
+    start.advance(part.byteLength);
+  }
+  return false;
 };
 
 const pdfRangeDigest =

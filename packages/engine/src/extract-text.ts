@@ -20,11 +20,10 @@ const MAX_EMPTY_COLUMNS = 64;
 
 const sniffSample = (bytes: Uint8Array) => {
   if (bytes.length <= SNIFF_BYTES) return bytes;
-  const continuation = bytes
-    .slice(1, SNIFF_BYTES + 1)
-    .reverse()
-    .findIndex((byte) => (byte & 0xc0) !== 0x80);
-  const head = bytes.subarray(0, continuation < 0 ? 0 : SNIFF_BYTES - continuation);
+  const boundary = bytes
+    .subarray(1, SNIFF_BYTES + 1)
+    .findLastIndex((byte) => (byte & 0xc0) !== 0x80);
+  const head = bytes.subarray(0, boundary + 1);
   const newline = head.lastIndexOf(0x0a);
   return newline > 0 ? head.subarray(0, newline + 1) : head;
 };

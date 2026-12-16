@@ -1,4 +1,5 @@
 import { byteParts, inputLength, inputView } from "../byte-input.js";
+import { Cursor } from "../cursor.js";
 import type { zipCreateRequest, ZipCreateInputEntry } from "./zip.js";
 import {
   Clock,
@@ -161,15 +162,15 @@ const sequence = <A>(
   count: number,
   start: number,
   read: (cursor: number) => readonly [A, number],
-): { readonly items: Array<A>; readonly end: number } =>
-  Array.from({ length: count }).reduce<{ readonly items: Array<A>; readonly end: number }>(
-    (state) => {
-      const [item, next] = read(state.end);
-      state.items.push(item);
-      return { items: state.items, end: next };
-    },
-    { items: [], end: start },
-  );
+): { readonly items: Array<A>; readonly end: number } => {
+  const cursor = new Cursor(start);
+  const items = Array.from({ length: count }, () => {
+    const [item, next] = read(cursor.position);
+    cursor.moveTo(next);
+    return item;
+  });
+  return { items, end: cursor.position };
+};
 const FLAG_TEXT = 1;
 
 const FLAG_LINKS = 2;

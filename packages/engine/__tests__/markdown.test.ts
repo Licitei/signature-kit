@@ -272,6 +272,14 @@ describe("parseMarkdown", () => {
     ]);
   });
 
+  it("parses long runs of contiguous links and math groups", () => {
+    const links = inlines("[a](x)".repeat(600));
+    expect(links).toHaveLength(600);
+    expect(links.every((node) => node.kind === "link" && node.href === "x")).toBe(true);
+    expect(inlineMathText("{a}".repeat(500))).toBe("a".repeat(500));
+    expect(inlineMathText("x^{2}_{\\{}\\frac{a}{b")).toBe("x²_{a/b");
+  });
+
   it("parses inline and display TeX math and mermaid diagrams", () => {
     expect(inlines("Energy $E=mc^2$ costs R$ 10 or $5 and US$ 3.")).toEqual([
       text("Energy "),

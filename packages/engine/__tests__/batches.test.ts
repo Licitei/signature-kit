@@ -161,6 +161,7 @@ it.effect(
           const final = yield* batches.snapshot(id);
           expect(final.state).toBe("cancelled");
           expect(final.items.map(({ state }) => state)).toEqual(["signed", "signed", "cancelled"]);
+          expect(final.progress).toMatchObject({ signed: 2, failed: 0, cancelled: 1, total: 3 });
           expect(yield* Ref.get(signs)).toBe(2);
           expect(fastEvents.at(-1)?.seq).toBe(final.seq);
           expect(
@@ -421,6 +422,7 @@ it.effect(
         "needsAttention",
         "signed",
       ]);
+      expect(final.progress).toMatchObject({ signed: 2, failed: 2, cancelled: 0, total: 4 });
       for (const { receipt } of final.items) {
         if (receipt !== undefined)
           yield* verifyIndependently(yield* documents.export(receipt.signedRevision.handle), 1);

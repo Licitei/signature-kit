@@ -93,6 +93,10 @@ const latin1 = new TextDecoder("latin1");
 const PDF_WHITESPACE = /[\0\t\n\f\r ]/gu;
 const HEX_DIGITS = /^[\dA-Fa-f]*$/u;
 
+const PDF_CONTENT = /[^\0\t\n\f\r ]/u;
+
+export const hasPdfContent = (bytes: Uint8Array): boolean => PDF_CONTENT.test(latin1.decode(bytes));
+
 export const isPdfWhitespace = (byte: number): boolean =>
   byte === 0 || byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32;
 

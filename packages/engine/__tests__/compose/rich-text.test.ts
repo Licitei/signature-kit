@@ -163,6 +163,38 @@ describe("plain-text bullets", () => {
 });
 
 describe("rich text tables", () => {
+  it.effect("reserves thousands of row-spanning cells without recursion", () =>
+    Effect.gen(function* () {
+      const cell = (value: string, attrs: Record<string, unknown> = {}): RichTextNode => ({
+        type: "tableCell",
+        attrs,
+        content: [paragraph(text(value))],
+      });
+      const [table] = yield* richText({
+        type: "doc",
+        content: [
+          {
+            type: "table",
+            content: [
+              {
+                type: "tableRow",
+                content: Array.from({ length: 16_000 }, (_, index) =>
+                  cell(String(index), { rowspan: 2 }),
+                ),
+              },
+              { type: "tableRow", content: [cell("last")] },
+            ],
+          },
+        ],
+      });
+      if (table?.kind !== "table") return yield* Effect.die("Missing table.");
+      const [first, second] = table.rows.map((row) => ("children" in row ? row.children : []));
+      expect(first).toHaveLength(16_000);
+      expect(second).toHaveLength(16_001);
+      expect(textOf(second?.at(-1))).toBe("last");
+    }),
+  );
+
   it.effect("keeps cells under their columns when earlier rows span several rows", () =>
     Effect.gen(function* () {
       const cell = (value: string, attrs: Record<string, unknown> = {}): RichTextNode => ({

@@ -87,44 +87,67 @@ const spanOf = (cell: RichTextNode, name: "colspan" | "rowspan") => {
   return typeof value === "number" && Number.isInteger(value) && value > 1 ? value : 1;
 };
 
+class Pending<A> {
+  #items: A[] = [];
+
+  get size(): number {
+    return this.#items.length;
+  }
+
+  push(item: A): void {
+    this.#items.push(item);
+  }
+
+  take(): A[] {
+    const items = this.#items;
+    this.#items = [];
+    return items;
+  }
+}
+
 type TableSlot = { readonly cell?: RichTextNode; readonly span: number };
 
 type Covering = Map<number, { readonly rows: number; readonly span: number }>;
-type GridRow = { readonly slots: Array<TableSlot>; readonly column: number };
 
-const reserveSlot = (covering: Covering, row: GridRow, at: number): GridRow | undefined => {
-  const cover = covering.get(at);
-  if (cover === undefined) return undefined;
-  if (at > row.column) row.slots.push({ span: at - row.column });
-  row.slots.push({ span: cover.span });
-  if (cover.rows <= 1) covering.delete(at);
-  else covering.set(at, { rows: cover.rows - 1, span: cover.span });
-  return { slots: row.slots, column: at + cover.span };
-};
+class GridRow {
+  readonly slots: Array<TableSlot> = [];
+  #column = 0;
 
-const reserveCovered = (covering: Covering, row: GridRow): GridRow => {
-  const next = reserveSlot(covering, row, row.column);
-  return next === undefined ? row : reserveCovered(covering, next);
-};
+  constructor(readonly covering: Covering) {}
+
+  get column(): number {
+    return this.#column;
+  }
+
+  reserve(at: number): boolean {
+    const cover = this.covering.get(at);
+    if (cover === undefined) return false;
+    if (at > this.#column) this.slots.push({ span: at - this.#column });
+    this.slots.push({ span: cover.span });
+    if (cover.rows <= 1) this.covering.delete(at);
+    else this.covering.set(at, { rows: cover.rows - 1, span: cover.span });
+    this.#column = at + cover.span;
+    return true;
+  }
+
+  place(cell: RichTextNode): void {
+    while (this.reserve(this.#column));
+    const span = spanOf(cell, "colspan");
+    const rowspan = spanOf(cell, "rowspan");
+    this.slots.push({ cell, span });
+    if (rowspan > 1) this.covering.set(this.#column, { rows: rowspan - 1, span });
+    this.#column += span;
+  }
+}
 
 const tableGrid = (rows: ReadonlyArray<RichTextNode>): ReadonlyArray<ReadonlyArray<TableSlot>> => {
   const covering: Covering = new Map();
   return rows.map((row) => {
-    const filled = (row.content ?? []).reduce<GridRow>(
-      (state, cell) => {
-        const current = reserveCovered(covering, state);
-        const span = spanOf(cell, "colspan");
-        const rowspan = spanOf(cell, "rowspan");
-        current.slots.push({ cell, span });
-        if (rowspan > 1) covering.set(current.column, { rows: rowspan - 1, span });
-        return { slots: current.slots, column: current.column + span };
-      },
-      { slots: [], column: 0 },
-    );
-    return [...covering.keys()]
-      .filter((at) => at >= filled.column)
-      .sort((a, b) => a - b)
-      .reduce((state, at) => reserveSlot(covering, state, at) ?? state, filled).slots;
+    const grid = new GridRow(covering);
+    for (const cell of row.content ?? []) grid.place(cell);
+    const pending = [...covering.keys()].filter((at) => at >= grid.column).sort((a, b) => a - b);
+    for (const at of pending) grid.reserve(at);
+    return grid.slots;
   });
 };
 
@@ -172,10 +195,12 @@ const applyMark = ({ style, href }: MarkedStyle, mark: RichTextMark, mono: strin
 };
 
 const markStyle = (marks: ReadonlyArray<RichTextMark>, mono: string): MarkedStyle =>
-  marks.reduce<MarkedStyle>((state, mark) => applyMark(state, mark, mono), {
-    style: {},
-    href: undefined,
-  });
+  marks.length === 0
+    ? { style: {}, href: undefined }
+    : marks.reduce<MarkedStyle>((state, mark) => applyMark(state, mark, mono), {
+        style: {},
+        href: undefined,
+      });
 
 const mentionName = (node: RichTextNode) => {
   const label = attribute(node, "label");
@@ -238,9 +263,10 @@ const flow = (
   text: (runs: Inline[]) => ComposeNode,
 ): ComposeNode[] => {
   const out: ComposeNode[] = [];
-  const pending: Inline[] = [];
+  const pending = new Pending<Inline>();
   const flush = () => {
-    const runs = pending.splice(0);
+    if (pending.size === 0) return;
+    const runs = pending.take();
     if (runs.some((run) => typeof run === "string" || run.kind !== "hardBreak"))
       out.push(text(runs));
   };
@@ -307,9 +333,10 @@ const blocks = (nodes: ReadonlyArray<RichTextNode>, context: Context): ComposeNo
   if (context.options.plainTextBullets !== true)
     return nodes.flatMap((node) => block(node, context));
   const out: ComposeNode[] = [];
-  const items: RichTextNode[][] = [];
+  const items = new Pending<RichTextNode[]>();
   const flush = () => {
-    const collected = items.splice(0);
+    if (items.size === 0) return;
+    const collected = items.take();
     if (collected.length > 0)
       out.push(
         ...block(
@@ -329,7 +356,7 @@ const blocks = (nodes: ReadonlyArray<RichTextNode>, context: Context): ComposeNo
     if (found === undefined) {
       flush();
       out.push(...block(node, context));
-    } else items.push(...found);
+    } else for (const entry of found) items.push(entry);
   }
   flush();
   return out;
