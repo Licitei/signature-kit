@@ -668,53 +668,69 @@ export const SelfVerificationCheck = Schema.Literals([
 ]);
 export type SelfVerificationCheck = (typeof SelfVerificationCheck)["Type"];
 
-const expandAst = (nodes: ReadonlyArray<SchemaAST.AST>): ReadonlyArray<SchemaAST.AST> => {
-  const queue = [...nodes];
-  const seen = new Set<SchemaAST.AST>();
-  for (const node of queue) {
-    if (seen.has(node)) continue;
-    seen.add(node);
-    queue.push(SchemaAST.toEncoded(node));
-    if (SchemaAST.isUnion(node)) queue.push(...node.types);
-    if (SchemaAST.isSuspend(node)) queue.push(node.thunk());
-    if (SchemaAST.isDeclaration(node)) queue.push(...node.typeParameters);
+const redactedKey: unique symbol = Symbol("redactedKey");
+
+const declaredKey = (owner: SchemaAST.AST | undefined, key: PropertyKey): PropertyKey =>
+  (typeof key === "number" && owner !== undefined && SchemaAST.isArrays(owner)) ||
+  (typeof key === "string" &&
+    owner !== undefined &&
+    SchemaAST.isObjects(owner) &&
+    owner.propertySignatures.some(({ name }) => name === key))
+    ? key
+    : redactedKey;
+
+const withoutInput = (
+  issue: SchemaIssue.Issue,
+  owner: SchemaAST.AST | undefined,
+): SchemaIssue.Issue => {
+  switch (issue._tag) {
+    case "Filter":
+      return new SchemaIssue.Filter(issue.filter, withoutInput(issue.issue, owner));
+    case "Encoding":
+      return new SchemaIssue.Encoding(issue.ast, withoutInput(issue.issue, issue.ast));
+    case "Pointer":
+      return new SchemaIssue.Pointer(
+        issue.path.map((key) => declaredKey(owner, key)),
+        withoutInput(issue.issue, undefined),
+      );
+    case "Composite": {
+      const [first, ...rest] = issue.issues;
+      return new SchemaIssue.Composite(issue.ast, [
+        withoutInput(first, issue.ast),
+        ...rest.map((child) => withoutInput(child, issue.ast)),
+      ]);
+    }
+    case "AnyOf":
+      return new SchemaIssue.AnyOf(
+        issue.ast,
+        issue.issues.map((child) => withoutInput(child, undefined)),
+      );
+    case "InvalidType":
+      return new SchemaIssue.InvalidType(issue.ast);
+    case "InvalidValue":
+      return new SchemaIssue.InvalidValue(issue.annotations);
+    case "MissingKey":
+      return new SchemaIssue.MissingKey(issue.annotations);
+    case "UnexpectedKey":
+      return new SchemaIssue.UnexpectedKey(issue.ast);
+    case "Forbidden":
+      return new SchemaIssue.Forbidden(issue.annotations);
+    case "OneOf":
+      return new SchemaIssue.OneOf(issue.ast, issue.successes);
   }
-  return [...seen];
 };
 
-const issueLocation = (
-  root: SchemaAST.AST,
-  path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>,
-): string =>
+const issueLocation = (path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>): string =>
   path
     .map((segment) => (typeof segment === "object" ? segment.key : segment))
-    .reduce<{ readonly nodes: ReadonlyArray<SchemaAST.AST>; readonly text: string }>(
-      ({ nodes, text }, key) => {
-        const candidates = expandAst(nodes);
-        if (typeof key === "number")
-          return {
-            nodes: candidates.flatMap((node) =>
-              SchemaAST.isArrays(node) ? [...node.elements.slice(key, key + 1), ...node.rest] : [],
-            ),
-            text: `${text}[${key}]`,
-          };
-        const objects = candidates.filter(SchemaAST.isObjects);
-        const declared = objects.flatMap((node) =>
-          node.propertySignatures.filter(({ name }) => name === key).map(({ type }) => type),
-        );
-        return {
-          nodes: [
-            ...declared,
-            ...objects.flatMap((node) => node.indexSignatures.map(({ type }) => type)),
-          ],
-          text:
-            declared.length > 0 && typeof key === "string"
-              ? `${text}[${JSON.stringify(key)}]`
-              : `${text}[<key>]`,
-        };
-      },
-      { nodes: [root], text: "" },
-    ).text;
+    .map((key) =>
+      typeof key === "number"
+        ? `[${key}]`
+        : typeof key === "string"
+          ? `[${JSON.stringify(key)}]`
+          : "[<key>]",
+    )
+    .join("");
 
 export class LocalError extends Schema.TaggedError<LocalError, { readonly brand: unique symbol }>()(
   "LocalError",
@@ -740,16 +756,18 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
       new LocalError({ code, pdfCode: error.code });
 
   static fromSchemaIssue =
-    (code: LocalErrorCode, schemaName: LocalErrorSchemaName, schema: Schema.Top) =>
+    (code: LocalErrorCode, schemaName: LocalErrorSchemaName) =>
     (error: Schema.SchemaError): LocalError =>
       new LocalError({
         code,
         schemaName,
-        issueMessage: SchemaIssue.makeFormatterStandardSchemaV1()(error.issue)
+        issueMessage: SchemaIssue.makeFormatterStandardSchemaV1()(
+          withoutInput(error.issue, undefined),
+        )
           .issues.map(({ message, path }) =>
             path === undefined || path.length === 0
               ? message
-              : `${message}\n  at ${issueLocation(schema.ast, path)}`,
+              : `${message}\n  at ${issueLocation(path)}`,
           )
           .join("\n"),
       });

@@ -41,6 +41,7 @@ import type {
 } from "../src/document-validation.js";
 import { existingField, trustAt } from "../../../tooling/testing/cosign.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
+import { DocumentStore } from "../src/engine-internals.js";
 
 const fixturePath = (name: string) =>
   new URL(`../../../tooling/testing/fixtures/${name}`, import.meta.url);
@@ -363,6 +364,32 @@ describe("validateDocument", () => {
       expect(statuses.filter((status) => status === "valid")).toEqual([]);
       expect(statuses[3]).toBe("invalid");
     }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.effect("validates the leased revision without reading another runtime's document store", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const pdf = yield* fixture("cosign/cosigned.pdf");
+        const owner = yield* Layer.build(runtime);
+        const other = yield* Layer.build(Layer.fresh(runtime));
+        const validation = yield* Layer.build(
+          offlineDocumentValidationLayer.pipe(Layer.provide(customStore(root))),
+        ).pipe(
+          Effect.provide(Context.add(owner, DocumentStore, Context.get(other, DocumentStore))),
+        );
+        const documents = Context.get(owner, Documents);
+        const revision = yield* documents.open(pdf);
+        const report = yield* Context.get(validation, DocumentValidation).validate(
+          revision,
+          offline,
+        );
+        expect(report.document.sha256).toBe(yield* documents.digest(revision));
+        expect(report.signatures.map(({ integrity }) => integrity.status)).toEqual([
+          "intact",
+          "intact",
+        ]);
+      }),
+    ),
   );
 
   it.effect("round-trips the report through JSON and extracts the signed revision", () =>

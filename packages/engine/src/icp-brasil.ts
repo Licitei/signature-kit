@@ -146,13 +146,7 @@ const signWith = <E, R>(
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       yield* Schema.decodeUnknownEffect(IcpBrasilPdfOptionsSchema)(options).pipe(
-        Effect.mapError(
-          LocalError.fromSchemaIssue(
-            "validationDataFailed",
-            "IcpBrasilPdfOptions",
-            IcpBrasilPdfOptionsSchema,
-          ),
-        ),
+        Effect.mapError(LocalError.fromSchemaIssue("validationDataFailed", "IcpBrasilPdfOptions")),
       );
       const pdf = yield* PdfSignatures;
       const documents = yield* Documents;

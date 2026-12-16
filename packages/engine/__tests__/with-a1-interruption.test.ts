@@ -17,7 +17,19 @@ import { PdfCoreError, PdfCoreErrorCodeValue } from "@signature-kit/engine/wasm/
 import { codecsFileLayer } from "@signature-kit/engine/wasm/file";
 import { makeLazyPdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { PdfTools } from "@signature-kit/engine/wasm/pdf-signing-core";
-import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Schedule, Tracer } from "effect";
+import {
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Redacted,
+  Schedule,
+  Scheduler,
+  Scope,
+  Tracer,
+} from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import { TestClock } from "effect/testing";
 import { trustAt } from "../../../tooling/testing/cosign.js";
@@ -286,6 +298,214 @@ it.effect(
       }).pipe(Effect.provide(runtime(random)));
     }),
   120_000,
+);
+
+const interruptAtYield = <A, E, R>(effect: Effect.Effect<A, E, R>, interruptAt: number) =>
+  Effect.gen(function* () {
+    const context = yield* Effect.context<R>();
+    const state: {
+      fiber: Fiber.Fiber<A, E> | undefined;
+      yielding: boolean;
+      yields: number;
+      pending: boolean;
+      returned: number;
+    } = { fiber: undefined, yielding: false, yields: 0, pending: false, returned: 0 };
+    const queue: Array<() => void> = [];
+    const drain = () => {
+      for (const task of queue.splice(0)) task();
+    };
+    const scheduler: Scheduler.Scheduler = {
+      executionMode: "async",
+      shouldYield: (fiber) => {
+        state.yielding = state.fiber === undefined || fiber === state.fiber;
+        return state.yielding;
+      },
+      makeDispatcher: () => ({
+        scheduleTask: (task) => {
+          if (state.yielding) {
+            state.yielding = false;
+            state.yields += 1;
+            if (state.yields === interruptAt) {
+              if (state.fiber === undefined) state.pending = true;
+              else state.fiber.interruptUnsafe();
+            }
+          }
+          if (queue.push(task) === 1) queueMicrotask(drain);
+        },
+        flush: drain,
+      }),
+    };
+    const fiber = Effect.runForkWith(Context.add(context, Scheduler.Scheduler, scheduler))(
+      Effect.map(effect, (value) => {
+        state.returned = state.yields;
+        return value;
+      }),
+    );
+    state.fiber = fiber;
+    if (state.pending) fiber.interruptUnsafe();
+    return { exit: yield* Fiber.await(fiber), yields: state.yields, returned: state.returned };
+  });
+
+it.effect(
+  "never leaves an interrupted A1 open, document open, retain or PDF preparation alive at any yield",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(trustAt.getTime());
+      const { random, issued, state } = deterministicRandom();
+      yield* Effect.gen(function* () {
+        const input = yield* credentials;
+        const { pdf } = yield* request;
+        const a1 = yield* A1Sessions;
+        const documents = yield* Documents;
+        const signatures = yield* PdfSignatures;
+        const sweep = Effect.fn(function* <A, R>(
+          effect: Effect.Effect<A, LocalError, R>,
+          release: (value: A) => Effect.Effect<unknown, LocalError, R>,
+          alive: (
+            value: A,
+            ids: ReadonlyArray<string>,
+            point: number,
+          ) => Effect.Effect<boolean, never, R>,
+        ) {
+          const from = state.next;
+          const cold = yield* interruptAtYield(effect, 0);
+          if (Exit.isSuccess(cold.exit)) yield* release(cold.exit.value);
+          state.next = from;
+          const complete = yield* interruptAtYield(effect, 0);
+          if (!Exit.isSuccess(complete.exit)) return yield* Effect.die(complete.exit);
+          const value = complete.exit.value;
+          const ids = yield* issued(from);
+          expect(yield* alive(value, ids, 0)).toBe(true);
+          yield* release(value);
+          expect(complete.yields).toBeGreaterThan(10);
+          const leaks: Array<number> = [];
+          const interrupted: Array<number> = [];
+          for (const point of Array.from({ length: complete.yields }, (_, index) => index + 1)) {
+            state.next = from;
+            const { exit } = yield* interruptAtYield(effect, point);
+            if (Exit.isSuccess(exit)) {
+              expect(yield* alive(exit.value, ids, point)).toBe(true);
+              yield* release(exit.value);
+            } else {
+              expect(Exit.hasInterrupts(exit)).toBe(true);
+              interrupted.push(point);
+              if (yield* alive(value, ids, point)) {
+                leaks.push(point);
+                yield* release(value);
+              }
+            }
+            expect(yield* alive(value, ids, point)).toBe(false);
+          }
+          expect(interrupted.length).toBeGreaterThan(complete.yields / 2);
+          expect(complete.returned).toBeGreaterThan(complete.yields - 3);
+          return leaks.filter((point) => point < complete.returned);
+        });
+
+        const opened = yield* sweep(
+          a1.open(input),
+          () => a1.close(),
+          (_, ids, point) => Effect.map(liveSessions(ids, 3 * point + 10), (count) => count > 0),
+        );
+        expect(opened).toEqual([]);
+
+        const read = yield* sweep(
+          documents.open(pdf),
+          ({ handle }) => documents.release(handle),
+          ({ handle }) => Effect.map(Effect.exit(documents.export(handle)), Exit.isSuccess),
+        );
+        expect(read).toEqual([]);
+
+        const blob = yield* sweep(
+          documents.openBlob(new Blob([pdf])),
+          ({ handle }) => documents.release(handle),
+          ({ handle }) => Effect.map(Effect.exit(documents.export(handle)), Exit.isSuccess),
+        );
+        expect(blob).toEqual([]);
+
+        const session = yield* a1.open(input);
+        const source = yield* documents.open(pdf);
+        const retained = yield* sweep(
+          documents.retain(source),
+          ({ handle }) => documents.release(handle),
+          ({ handle }) => Effect.map(Effect.exit(documents.export(handle)), Exit.isSuccess),
+        );
+        expect(retained).toEqual([]);
+
+        const prepared = yield* sweep(
+          signatures.prepare(source, {
+            session,
+            field: { kind: "create", name: "Interrupted", page: 0, rect: [48, 48, 288, 128] },
+            appearance: { kind: "visible" },
+            policy: "cades",
+          }),
+          ({ preparationId, previewRevision }) =>
+            signatures
+              .release(preparationId)
+              .pipe(Effect.andThen(documents.release(previewRevision.handle))),
+          ({ preparationId, previewRevision }) =>
+            Effect.gen(function* () {
+              const preview = yield* Effect.exit(documents.export(previewRevision.handle));
+              return Exit.isSuccess(preview) || !(yield* preparationGone(preparationId));
+            }),
+        );
+        expect(prepared).toEqual([]);
+      }).pipe(Effect.provide(runtime(random)));
+    }),
+  600_000,
+);
+
+it.effect(
+  "keeps a shared preparation confirmable when the acquisition that stored it rolls back",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(trustAt.getTime());
+      const { random } = deterministicRandom();
+      yield* Effect.gen(function* () {
+        const input = yield* credentials;
+        const { pdf } = yield* request;
+        const a1 = yield* A1Sessions;
+        const documents = yield* Documents;
+        const signatures = yield* PdfSignatures;
+        const session = yield* a1.open(input);
+        const source = yield* documents.open(pdf);
+        const options = {
+          session,
+          field: { kind: "create", name: "Shared", page: 0, rect: [48, 48, 288, 128] },
+          appearance: { kind: "visible" },
+          policy: "cades",
+        } as const;
+        const first = yield* Scope.make();
+        const second = yield* Scope.make();
+        const stored = yield* signatures.prepare(source, options, undefined, first);
+        const joined = yield* signatures.prepare(source, options, undefined, second);
+        expect(joined.preparationId).toBe(stored.preparationId);
+        expect(joined.previewRevision.handle).not.toBe(stored.previewRevision.handle);
+        yield* Scope.close(first, Exit.interrupt(undefined));
+        expect(yield* Effect.flip(documents.export(stored.previewRevision.handle))).toMatchObject({
+          code: "unknownHandle",
+        });
+        const receipt = yield* signatures.confirm(joined.preparationId);
+        expect(receipt.preparationId).toBe(joined.preparationId);
+
+        const third = yield* Scope.make();
+        const fourth = yield* Scope.make();
+        const again = yield* signatures.prepare(
+          source,
+          { ...options, field: { ...options.field, name: "Again" } },
+          undefined,
+          third,
+        );
+        yield* signatures.prepare(
+          source,
+          { ...options, field: { ...options.field, name: "Again" } },
+          undefined,
+          fourth,
+        );
+        yield* Scope.close(third, Exit.interrupt(undefined));
+        yield* Scope.close(fourth, Exit.interrupt(undefined));
+        expect(yield* preparationGone(again.preparationId)).toBe(true);
+      }).pipe(Effect.provide(runtime(random)));
+    }),
 );
 
 it.live(

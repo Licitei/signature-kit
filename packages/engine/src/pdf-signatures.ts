@@ -198,6 +198,7 @@ type Entry = {
   readonly owner?: symbol | undefined;
   readonly lock: Semaphore.Semaphore;
   readonly state: Ref.Ref<Preparation | PdfReceipt | undefined>;
+  readonly claims: Ref.Ref<number>;
 };
 
 const writeVri = Effect.fn(function* (
@@ -273,9 +274,7 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
     const signature = yield* Signature.Signature;
     const bind = (signer: ExternalSigner) =>
       Schema.decodeUnknownEffect(ExternalSignerSchema)(signer).pipe(
-        Effect.mapError(
-          LocalError.fromSchemaIssue("keyImportFailed", "ExternalSigner", ExternalSignerSchema),
-        ),
+        Effect.mapError(LocalError.fromSchemaIssue("keyImportFailed", "ExternalSigner")),
         Effect.andThen(bindExternalSigner(signer, digester, signature, codecs)),
         Effect.mapError(signingFailure),
       );
@@ -306,6 +305,36 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
         }).pipe(Effect.uninterruptible),
       );
     });
+    const stored = (preparationId: PreparationId, entry: Entry) =>
+      Effect.map(Ref.get(entries), (active) => {
+        const found = active === undefined ? undefined : HashMap.get(active, preparationId);
+        return found?._tag === "Some" && found.value === entry;
+      });
+    const claim = (preparationId: PreparationId, entry: Entry) =>
+      entry.lock.withPermit(
+        Effect.flatMap(stored(preparationId, entry), (present) =>
+          present
+            ? Effect.as(
+                Ref.update(entry.claims, (count) => count + 1),
+                true,
+              )
+            : Effect.succeed(false),
+        ),
+      );
+    const unclaim = (preparationId: PreparationId, entry: Entry) =>
+      entry.lock.withPermit(
+        Effect.gen(function* () {
+          if ((yield* Ref.updateAndGet(entry.claims, (count) => count - 1)) > 0) return;
+          yield* Ref.update(entries, (active) => {
+            if (active === undefined) return active;
+            const found = HashMap.get(active, preparationId);
+            return found._tag === "Some" && found.value === entry
+              ? HashMap.remove(active, preparationId)
+              : active;
+          });
+          yield* Ref.set(entry.state, undefined);
+        }),
+      );
     const prepareTimestamp = Effect.fn(function* (source: PdfRevision) {
       const signing = yield* source.signing;
       const prepared = yield* signing.prepareDocumentTimestamp.pipe(
@@ -516,7 +545,7 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
                     documents.release(previewRevision.handle).pipe(Effect.ignore),
                   ),
                 );
-            const entry = {
+            const entry: Entry = {
               owner: allocation?.identity,
               lock: yield* Semaphore.make(1),
               state: yield* Ref.make<Preparation | PdfReceipt | undefined>({
@@ -528,35 +557,38 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
                 digest,
                 signedAt: now,
               }),
+              claims: yield* Ref.make(1),
             };
-            const stored = yield* Ref.modify(
-              entries,
-              (
-                current: HashMap.HashMap<PreparationId, Entry> | undefined,
-              ): readonly [
-                "closed" | "existing" | "stored",
-                HashMap.HashMap<PreparationId, Entry> | undefined,
-              ] =>
-                current === undefined
-                  ? ["closed", current]
-                  : HashMap.has(current, preparationId)
-                    ? ["existing", current]
-                    : ["stored", HashMap.set(current, preparationId, entry)],
-            );
-            if (stored === "closed") {
+            const held: Effect.Effect<Entry | undefined> = Effect.gen(function* () {
+              const owner = yield* Ref.modify(
+                entries,
+                (
+                  current: HashMap.HashMap<PreparationId, Entry> | undefined,
+                ): readonly [
+                  Entry | undefined,
+                  HashMap.HashMap<PreparationId, Entry> | undefined,
+                ] => {
+                  if (current === undefined) return [undefined, current];
+                  const found = HashMap.get(current, preparationId);
+                  return found._tag === "Some"
+                    ? [found.value, current]
+                    : [entry, HashMap.set(current, preparationId, entry)];
+                },
+              );
+              if (owner === undefined || owner === entry) return owner;
+              return (yield* claim(preparationId, owner)) ? owner : yield* held;
+            });
+            const claimed = yield* held;
+            if (claimed === undefined) {
               yield* documents.release(previewRevision.handle).pipe(Effect.ignore);
               return yield* new LocalError({ code: "runtimeClosed" });
             }
-            if (rollback !== undefined)
-              yield* Scope.addFinalizer(
-                rollback,
-                (stored === "stored"
-                  ? releasePreparation(preparationId, allocation?.identity)
-                  : Effect.void
-                ).pipe(
-                  Effect.ensuring(documents.release(previewRevision.handle).pipe(Effect.ignore)),
-                ),
-              );
+            yield* Scope.addFinalizer(
+              rollback,
+              unclaim(preparationId, claimed).pipe(
+                Effect.ensuring(documents.release(previewRevision.handle).pipe(Effect.ignore)),
+              ),
+            );
             return {
               preparationId,
               previewRevision,
@@ -802,13 +834,7 @@ export const withA1 = <A, E, R>(
       {
         release: documents.release,
         export: documents.export,
-        open: (bytes, rollback) =>
-          documents.open(bytes).pipe(
-            Effect.tap(({ handle }) =>
-              Scope.addFinalizer(rollback, documents.release(handle).pipe(Effect.ignore)),
-            ),
-            Effect.uninterruptible,
-          ),
+        open: (bytes, rollback) => documents.open(bytes, {}, rollback),
       },
       sessions,
       {

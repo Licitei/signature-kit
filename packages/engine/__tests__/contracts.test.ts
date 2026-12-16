@@ -234,7 +234,7 @@ describe("LocalError.fromSchemaIssue", () => {
         Effect.flip,
         Effect.map(
           (error) =>
-            LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions", Input)(error)
+            LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions")(error)
               .issueMessage ?? "",
         ),
       ),
@@ -252,5 +252,50 @@ describe("LocalError.fromSchemaIssue", () => {
     expect(text).toContain('["tree"]["children"][<key>]["value"]');
     expect(text).toContain('["owner"]["labels"][<key>]');
     expect(text).toContain("at [<key>]");
+  });
+
+  it("never formats input retained with reportInput", () => {
+    const Reported = Schema.Struct({
+      name: Schema.String.check(Schema.isMinLength(64)),
+      count: Schema.Finite,
+      kind: Schema.Literals(["a", "b"]),
+    });
+    const text = Effect.runSync(
+      Schema.decodeUnknownEffect(Reported)(
+        { name: marker, count: marker, kind: marker, [marker]: marker },
+        { errors: "all", onExcessProperty: "error", reportInput: true },
+      ).pipe(
+        Effect.flip,
+        Effect.map(
+          (error) =>
+            LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions")(error)
+              .issueMessage ?? "",
+        ),
+      ),
+    );
+    expect(text).not.toContain(marker);
+    expect(text).toContain('at ["name"]');
+    expect(text).toContain('at ["count"]');
+    expect(text).toContain('at ["kind"]');
+    expect(text).toContain("at [<key>]");
+  });
+
+  it("classifies a key by the union member that reported it", () => {
+    const Shared = Schema.Union([
+      Schema.Record(Schema.String, Schema.Finite),
+      Schema.Struct({ total: Schema.String }),
+    ]);
+    const text = Effect.runSync(
+      Schema.decodeUnknownEffect(Shared)({ total: true }, { errors: "all" }).pipe(
+        Effect.flip,
+        Effect.map(
+          (error) =>
+            LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions")(error)
+              .issueMessage ?? "",
+        ),
+      ),
+    );
+    expect(text).toContain("at [<key>]");
+    expect(text).toContain('at ["total"]');
   });
 });

@@ -843,11 +843,7 @@ export const localClientLayer = (
                     ? undefined
                     : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
                         Effect.mapError(
-                          LocalError.fromSchemaIssue(
-                            "pdfReadFailed",
-                            "DocumentOpenOptions",
-                            DocumentOpenOptionsSchema,
-                          ),
+                          LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions"),
                         ),
                       );
                 const transfer = parsed?.transfer !== false && isDedicatedBuffer(bytes);

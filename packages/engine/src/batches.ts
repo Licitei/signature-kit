@@ -702,11 +702,7 @@ export const batchRuntimeLayer = (
             input,
           ).pipe(
             Effect.mapError(
-              LocalError.fromSchemaIssue(
-                "batchSelection",
-                "WorkerBatchPrepareInput",
-                WorkerBatchPrepareInputSchema,
-              ),
+              LocalError.fromSchemaIssue("batchSelection", "WorkerBatchPrepareInput"),
             ),
           );
           if (parsed.template.appearance !== undefined)
