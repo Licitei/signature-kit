@@ -171,8 +171,13 @@ describe("SignatureKit error families", () => {
   });
 
   it("rejects structural tags that no engine error class carries", () => {
-    for (const _tag of ["PdfError", "SigningError", "ParserError", "RuntimeError"]) {
-      const error = { _tag, code: "pdfReadFailed" };
+    for (const [_tag, code] of [
+      ["PdfError", "pdfReadFailed"],
+      ["SigningError", "digestFailed"],
+      ["ParserError", "invalidUtf8"],
+      ["RuntimeError", "staleHandle"],
+    ]) {
+      const error = { _tag, code };
       expect(isSignatureKitError(error), _tag).toBe(false);
       expect(familyCount(error), _tag).toBe(0);
       expect(formatSignatureKitError(error, "en-US")).toBe("An unexpected error occurred.");
