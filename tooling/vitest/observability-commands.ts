@@ -8,6 +8,7 @@ export type OtlpRequest = {
   readonly body: string;
   readonly cookie: string | null;
   readonly referer: string | null;
+  readonly authorization: string | null;
 };
 
 declare module "vitest/browser" {
@@ -47,6 +48,7 @@ const listen = () =>
             body: Buffer.concat(chunks).toString("utf8"),
             cookie: request.headers.cookie ?? null,
             referer: request.headers.referer ?? null,
+            authorization: request.headers.authorization ?? null,
           });
         response.writeHead(request.method === "OPTIONS" ? 204 : 200, {
           ...cors,
