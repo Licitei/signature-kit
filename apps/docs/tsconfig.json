@@ -16,12 +16,7 @@
     "isolatedModules": true,
     "incremental": true,
     "tsBuildInfoFile": ".cache/typecheck.tsbuildinfo",
-    "plugins": [
-      {
-        "name": "@effect/language-service",
-        "allowedExperimentalApis": ["effect/ui", "effect/ui/html", "effect/ui/kit"]
-      }
-    ],
+    "plugins": [{ "name": "@effect/language-service", "allowedExperimentalApis": ["effect/ui"] }],
     "paths": {
       "@/*": ["./*"]
     }

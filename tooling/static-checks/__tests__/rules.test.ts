@@ -282,6 +282,112 @@ Effect.provide(Layer.empty);
     ).toBe(true);
   });
 
+  it.each([
+    "return yield* program.pipe(Effect.provideContext(context));",
+    "return yield* program.pipe(Effect.provideServiceEffect(Clock, clock));",
+    "return yield* program.pipe(Effect.provideService(Clock, clock));",
+  ])("rejects unlisted library provide sites: %s", (source) => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/engine/src/certificates/runtime.ts",
+        source,
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/engine/src/certificates/runtime.ts",
+        `// [allow-provide: library boundary]\n${source}`,
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    'import { Effect as E } from "effect";\nE.provideContext(context);',
+    'import { provideServiceEffect as inject } from "effect/Effect";\ninject(Clock, clock);',
+    'import * as Fx from "effect/Effect";\nFx.provideContext(context);',
+    'import * as Core from "effect";\nCore.Effect.provideServiceEffect(Clock, clock);',
+    'import { Layer as L } from "effect";\nL.provide(layer);',
+    'Effect["provideContext"](context);',
+    "const provide = Effect.provideServiceEffect;",
+  ])("rejects aliased library provide references: %s", (source) => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/engine/src/certificates/runtime.ts",
+        source,
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    'import { Effect as E } from "effect";\nE.map(program, f);',
+    "inject(Clock, clock);",
+    "service.provideContext(context);",
+  ])("accepts non-provide references: %s", (source) => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/engine/src/certificates/runtime.ts",
+        source,
+      ),
+    ).toBe(false);
+  });
+
+  const clientPath = "packages/browser/src/client.ts";
+  const connectWorker =
+    "const connectWorker = Effect.fnUntraced(function* () {\n  return yield* rpcClient.pipe(Effect.provideContext(context));\n});\n";
+
+  it("accepts only the exact allowlisted client provideContext call site", () => {
+    expect(anyCheckMatchesSource(effectBoundaryChecks, clientPath, connectWorker)).toBe(false);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        clientPath,
+        `${connectWorker}const extra = program.pipe(Effect.provideServiceEffect(Clock, clock));\n`,
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        clientPath,
+        `${connectWorker}const other = program.pipe(Effect.provideContext(context));\n`,
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        clientPath,
+        "const connectWorker = Effect.fnUntraced(function* () {\n  yield* program.pipe(Effect.provideContext(context));\n  return yield* rpcClient.pipe(Effect.provideContext(context));\n});\n",
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        clientPath,
+        "// connectWorker: Effect.provideContext(context)\nconst other = program.pipe(Effect.provideContext(context));\n",
+      ),
+    ).toBe(true);
+  });
+
+  it("ignores allowlist text that only appears in comments or strings", () => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        clientPath,
+        '// BrowserWorker.layer\nconst label = "RpcClient.layerProtocolWorker";\nconst other = program.pipe(Effect.provide(layer));\n',
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        clientPath,
+        "const worker = BrowserWorker.layer(spawn);\nconst other = program.pipe(Effect.provide(worker));\n",
+      ),
+    ).toBe(false);
+  });
+
   it("rejects deprecated Effect either/effect and dynamic imports in library source", () => {
     expect(
       anyCheckMatchesSource(

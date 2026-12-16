@@ -4,7 +4,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, MutableRef, References, Tracer } 
 import { describe } from "vitest";
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import type { PdfCoreError } from "../../dist/wasm/config.js";
-import { isWasmTrap } from "../../dist/wasm/instance.js";
+import { isWasmTrap } from "./wasm-trap.js";
 import { pdfCoreBytesSource, pooledPdfCore } from "../../dist/wasm/pdf-core.js";
 import type { PdfCoreRangeSource, PdfCoreService } from "../../dist/wasm/pdf-core.js";
 import { pooledSigningPdfCore } from "../../dist/wasm/signing-browser.js";

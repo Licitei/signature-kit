@@ -71,6 +71,10 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   ],
 };
 
+export const exactEffectProvideSites: Record<string, readonly string[]> = {
+  "packages/browser/src/client.ts": ["connectWorker: Effect.provideContext(context)"],
+};
+
 export const contractSuffixes: readonly string[] = [
   "Config",
   "Options",

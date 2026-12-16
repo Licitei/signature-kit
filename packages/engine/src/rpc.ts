@@ -37,6 +37,7 @@ export {
 } from "./wasm/tool-schemas.js";
 export type { PdfCoreDisplayList, PdfCorePaintOptions } from "./wasm/tool-schemas.js";
 export { displayListViewport } from "./wasm/display-list.js";
+export { isArrayBufferBytes } from "./composition/config.js";
 export type { Matrix } from "./wasm/display-list.js";
 export { pdfToViewer } from "./placement.js";
 export type { PlacementViewport, ViewerRect } from "./placement.js";

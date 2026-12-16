@@ -24,6 +24,7 @@ import {
   PDF_CORE_DEFAULT_PAGE_IMAGE_TYPE,
   PdfCorePaintOptionsSchema,
   displayListViewport,
+  isArrayBufferBytes,
 } from "@signature-kit/engine/rpc";
 import type { PdfCoreDisplayList, PdfCorePaintOptions, Matrix } from "@signature-kit/engine/rpc";
 
@@ -790,11 +791,6 @@ const paintOps = (
     ? undefined
     : { ...list.diagnostics, substitutedImages: session.substitutedImages };
 };
-
-const objectTag = (value: unknown) => Object.prototype.toString.call(value);
-
-const isArrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
-  objectTag(bytes.buffer) === "[object ArrayBuffer]";
 
 const blobBytes = (bytes: Uint8Array): Uint8Array<ArrayBuffer> =>
   isArrayBufferBytes(bytes) ? bytes : new Uint8Array(bytes);
