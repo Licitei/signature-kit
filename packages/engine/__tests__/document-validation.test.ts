@@ -40,7 +40,7 @@ import type {
   ValidationOptions,
 } from "../src/document-validation.js";
 import { existingField, trustAt } from "../../../tooling/testing/cosign.js";
-import { codecsTestLayer } from "./fixtures/codecs.js";
+import { cappedCodecsModule, codecsTestLayer } from "./fixtures/codecs.js";
 import { DocumentStore } from "../src/engine-internals.js";
 
 const fixturePath = (name: string) =>
@@ -66,6 +66,50 @@ const runtime = Layer.mergeAll(
     Layer.provideMerge(signingBackendTestLayer),
   ),
 );
+
+const sparsePdf = (highObject: number) => {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+    "<< /Length 0 >>",
+  ];
+  const numbers = [1, 2, 3, highObject];
+  const header = "%PDF-1.7\n";
+  const bodies = objects.map((body, index) => `${numbers[index]} 0 obj\n${body}\nendobj\n`);
+  const ends = bodies.reduce<ReadonlyArray<number>>(
+    (all, body) => [...all, (all.at(-1) ?? header.length) + body.length],
+    [],
+  );
+  const starts = [header.length, ...ends.slice(0, -1)].map(
+    (start) => `${String(start).padStart(10, "0")} 00000 n \n`,
+  );
+  return new TextEncoder().encode(
+    `${header}${bodies.join("")}xref\n0 4\n0000000000 65535 f \n${starts.slice(0, 3).join("")}` +
+      `${highObject} 1\n${starts[3]}trailer\n<< /Size ${highObject + 1} /Root 1 0 R >>\n` +
+      `startxref\n${ends.at(-1)}\n%%EOF\n`,
+  );
+};
+
+const noise = (length: number) =>
+  Uint8Array.from({ length }, (_, index) => (Math.imul(index + 1, 2_654_435_761) >>> 13) & 0xff);
+
+const withCodecs = (module: Effect.Effect<WebAssembly.Module>, store: Layer.Layer<TrustStore>) =>
+  offlineDocumentValidationLayer.pipe(
+    Layer.provideMerge(
+      Layer.merge(
+        pdfEngineLayer.pipe(
+          Layer.provideMerge(
+            localRuntimeLayer().pipe(
+              Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsLayer(module))),
+            ),
+          ),
+          Layer.provideMerge(signingBackendTestLayer),
+        ),
+        store,
+      ),
+    ),
+  );
 
 const withStore = (store: Layer.Layer<TrustStore>) =>
   offlineDocumentValidationLayer.pipe(Layer.provideMerge(Layer.merge(runtime, store)));
@@ -202,6 +246,60 @@ describe("validateDocument", () => {
       const report = yield* validateDocument(new TextEncoder().encode("%PDF-1.7\n%%EOF"), offline);
       expect(report.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
       expect(report.verdict.status).toBe("invalid");
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.effect("reports codecs memory exhaustion as a technical error, not a broken signature", () =>
+    Effect.gen(function* () {
+      const pdf = yield* Effect.gen(function* () {
+        const documents = yield* Documents;
+        const signatures = yield* PdfSignatures;
+        const revision = yield* documents.open(yield* fixture("cosign/cosigned.pdf"));
+        const updated = yield* signatures.addValidationData(revision, {
+          certificates: [noise(768 * 1024)],
+          ocsp: [],
+          crls: [],
+        });
+        return yield* documents.export(updated.handle);
+      }).pipe(Effect.provide(pdfSignaturesLayer.pipe(Layer.provideMerge(runtime))));
+      const pressured = yield* Effect.exit(validateDocument(pdf, offline)).pipe(
+        Effect.provide(withCodecs(cappedCodecsModule(16), customStore(root))),
+      );
+      expect(pressured).toMatchObject({
+        _tag: "Failure",
+        cause: {
+          reasons: [
+            {
+              error: {
+                _tag: "LocalError",
+                pdfCode: PdfCoreErrorCodeValue.memoryExhausted,
+              },
+            },
+          ],
+        },
+      });
+      const report = yield* validateDocument(pdf, offline).pipe(
+        Effect.provide(withStore(customStore(root))),
+      );
+      expect(report.verdict.status).not.toBe("invalid");
+      expect(report.signatures.map(({ integrity }) => integrity.status)).toEqual([
+        "intact",
+        "intact",
+      ]);
+    }),
+  );
+
+  it.effect("fails a document over a processing limit with a technical error", () =>
+    Effect.gen(function* () {
+      const failure = yield* Effect.flip(validateDocument(sparsePdf(7_999_999), offline));
+      expect(failure).toMatchObject({
+        _tag: "LocalError",
+        pdfCode: PdfCoreErrorCodeValue.limitExceeded,
+      });
+      const readable = yield* validateDocument(sparsePdf(4), offline);
+      expect(readable.issues.map(({ code }) => code)).toEqual(["noSignatures"]);
+      const damaged = yield* validateDocument(new TextEncoder().encode("%PDF-1.7\n%%EOF"), offline);
+      expect(damaged.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
     }).pipe(Effect.provide(withStore(customStore(root)))),
   );
 

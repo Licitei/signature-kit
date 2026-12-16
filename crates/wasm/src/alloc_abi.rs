@@ -14,12 +14,19 @@ use core::{mem, ptr};
 pub(crate) const ALIGNMENT: usize = 8;
 pub(crate) const RESULT_HEADER_LEN: usize = 8;
 
+#[derive(Clone, Copy, Debug)]
+enum WriterState {
+    Exhausted,
+    Overflowed,
+    Writing,
+}
+
 #[derive(Debug)]
 pub(crate) struct Writer {
     capacity: usize,
     data: *mut u8,
-    failed: bool,
     len: usize,
+    state: WriterState,
 }
 
 impl Writer {
@@ -40,11 +47,11 @@ impl Writer {
     }
 
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
-        if self.failed {
+        if !matches!(self.state, WriterState::Writing) {
             return;
         }
         let Some(needed) = self.len.checked_add(bytes.len()) else {
-            self.failed = true;
+            self.state = WriterState::Overflowed;
             return;
         };
         if needed > self.capacity && !self.grow(needed) {
@@ -56,6 +63,11 @@ impl Writer {
         self.len = needed;
     }
 
+    #[cfg(feature = "codecs")]
+    pub(crate) const fn exhausted(&self) -> bool {
+        matches!(self.state, WriterState::Exhausted)
+    }
+
     #[cfg(feature = "pdf-abi")]
     pub(crate) fn f64(&mut self, value: f64) {
         self.bytes(&value.to_le_bytes());
@@ -63,24 +75,24 @@ impl Writer {
 
     #[cfg(feature = "codecs")]
     pub(crate) const fn fail(&mut self) {
-        self.failed = true;
+        self.state = WriterState::Overflowed;
     }
 
     #[cfg(any(feature = "pdf-abi", feature = "codecs"))]
     pub(crate) const fn failed(&self) -> bool {
-        self.failed
+        !matches!(self.state, WriterState::Writing)
     }
 
     fn grow(&mut self, needed: usize) -> bool {
         let target = needed.max(self.capacity.saturating_mul(2));
         let (Some(current), Some(_)) = (block_layout(self.capacity), block_layout(target)) else {
-            self.failed = true;
+            self.state = WriterState::Overflowed;
             return false;
         };
         // SAFETY: `data` was allocated with `current`, and `target` is a valid non-zero size for the same alignment.
         let grown = unsafe { realloc(self.data, current, target) };
         if grown.is_null() {
-            self.failed = true;
+            self.state = WriterState::Exhausted;
             return false;
         }
         self.data = grown;
@@ -120,7 +132,7 @@ impl Writer {
 
     #[cfg(any(feature = "pdf-abi", feature = "parsers"))]
     pub(crate) const fn payload_mut(&mut self) -> &mut [u8] {
-        if self.failed || self.data.is_null() {
+        if !matches!(self.state, WriterState::Writing) || self.data.is_null() {
             return &mut [];
         }
         let start = self.data.wrapping_add(RESULT_HEADER_LEN);
@@ -137,7 +149,7 @@ impl Writer {
     }
 
     pub(crate) fn publish_header(mut self, first: u32, second: u32) -> *mut u8 {
-        if self.failed {
+        if !matches!(self.state, WriterState::Writing) {
             return ptr::null_mut();
         }
         if self.capacity != self.len {
@@ -175,10 +187,14 @@ impl Writer {
         let capacity = payload.saturating_add(RESULT_HEADER_LEN);
         let data = alloc_block(capacity);
         Self {
+            capacity,
             data,
             len: RESULT_HEADER_LEN,
-            capacity,
-            failed: data.is_null(),
+            state: if data.is_null() {
+                WriterState::Exhausted
+            } else {
+                WriterState::Writing
+            },
         }
     }
 }

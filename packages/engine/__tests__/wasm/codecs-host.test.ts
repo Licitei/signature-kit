@@ -2,8 +2,9 @@ import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
 import { Cause, Effect, Exit, Fiber, Redacted, References } from "effect";
 import { TestClock } from "effect/testing";
-import { readFile } from "node:fs/promises";
+import { setFlagsFromString } from "node:v8";
 import { describe } from "vitest";
+import { codecsModule as realCodecsModule } from "../fixtures/codecs.js";
 import { makeCodecs } from "../../dist/wasm/codecs.js";
 import type { CertificateError } from "../../dist/certificates/config.js";
 import type { CmsError } from "../../dist/cms/config.js";
@@ -124,36 +125,42 @@ const codecsModule = (arity = 2, overrides: Record<string, Behavior> = {}) => {
   return new WebAssembly.Module(new Uint8Array(binary));
 };
 
-const leb = (value: number): number[] =>
-  value < 0x80 ? [value] : [(value & 0x7f) | 0x80, ...leb(value >>> 7)];
-const readLeb = (bytes: Uint8Array, offset: number): { value: number; next: number } => {
-  const byte = bytes[offset] ?? 0;
-  if (byte < 0x80) return { value: byte, next: offset + 1 };
-  const rest = readLeb(bytes, offset + 1);
-  return { value: (byte & 0x7f) + rest.value * 0x80, next: rest.next };
+const derLength = (length: number): number[] =>
+  length < 0x80
+    ? [length]
+    : length < 0x10000
+      ? [0x82, length >>> 8, length & 0xff]
+      : [0x83, length >>> 16, (length >>> 8) & 0xff, length & 0xff];
+const tlv = (tag: number, ...parts: ReadonlyArray<Uint8Array>) => {
+  const body = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
+  parts.reduce((offset, part) => {
+    body.set(part, offset);
+    return offset + part.byteLength;
+  }, 0);
+  return new Uint8Array([tag, ...derLength(body.byteLength), ...body]);
 };
-const MEMORY_SECTION = 5;
-
-const realCodecsModule = (extraPages: number) =>
-  Effect.promise(async () => {
-    const bytes = new Uint8Array(
-      await readFile(new URL("../../dist/wasm/codecs.wasm", import.meta.url)),
-    );
-    const sections = (offset: number): number[][] => {
-      if (offset >= bytes.length) return [];
-      const id = bytes[offset] ?? 0;
-      const size = readLeb(bytes, offset + 1);
-      const end = size.next + size.value;
-      if (id !== MEMORY_SECTION) return [Array.from(bytes.subarray(offset, end)), ...sections(end)];
-      const count = readLeb(bytes, size.next);
-      expect(count.value).toBe(1);
-      expect(bytes[count.next]).toBe(0);
-      const minimum = readLeb(bytes, count.next + 1);
-      const payload = [1, 1, ...leb(minimum.value), ...leb(minimum.value + extraPages)];
-      return [[id, ...leb(payload.length), ...payload], ...sections(end)];
-    };
-    return new WebAssembly.Module(new Uint8Array([...bytes.subarray(0, 8), ...sections(8).flat()]));
-  });
+const pkcs7 = (type: number) =>
+  tlv(0x06, new Uint8Array([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, type]));
+const signedData = (content: Uint8Array) =>
+  tlv(
+    0x30,
+    pkcs7(2),
+    tlv(
+      0xa0,
+      tlv(
+        0x30,
+        tlv(0x02, new Uint8Array([1])),
+        tlv(0x31),
+        tlv(0x30, pkcs7(1), tlv(0xa0, tlv(0x04, content))),
+        tlv(0x31),
+      ),
+    ),
+  );
+const hostMemoryLimit = (pages: number) =>
+  Effect.acquireRelease(
+    Effect.sync(() => setFlagsFromString(`--wasm-max-mem-pages=${pages}`)),
+    () => Effect.sync(() => setFlagsFromString("--wasm-max-mem-pages=65536")),
+  );
 
 const der = new Uint8Array([0x30, 0x00]);
 const evidence = { evidence: der, signer: der, issuer: der, at: new Date(0) };
@@ -365,18 +372,37 @@ describe("codecs WebAssembly host", () => {
       });
     }).pipe(Effect.scoped),
   );
-  it.effect("reports guest allocation failure as memory exhaustion and retries the next call", () =>
-    Effect.gen(function* () {
-      const codecs = yield* makeCodecs(realCodecsModule(16));
-      const exhausted = yield* Effect.flip(codecs.certificate(new Uint8Array(4 * 1024 * 1024)));
-      expect(exhausted).toMatchObject({
-        _tag: "PdfCoreError",
-        code: PdfCoreErrorCodeValue.memoryExhausted,
-      });
-      const malformed = yield* Effect.flip(codecs.certificate(der));
-      expect(malformed._tag).toBe("CertificateError");
-      const again = yield* Effect.flip(codecs.certificate(new Uint8Array(4 * 1024 * 1024)));
-      expect(again).toMatchObject({ code: PdfCoreErrorCodeValue.memoryExhausted });
-    }).pipe(Effect.scoped),
+  it.effect(
+    "fails request and result allocation under memory pressure, then recovers for the same input",
+    () =>
+      Effect.gen(function* () {
+        const codecs = yield* makeCodecs(realCodecsModule);
+        const cms = signedData(new Uint8Array(2 * 1024 * 1024).fill(7));
+        const certificate = new Uint8Array(4 * 1024 * 1024);
+        const parse = codecs.signedData({ cms, at: new Date(0) }, "cms.parse");
+        expect((yield* Effect.flip(codecs.certificate(der)))._tag).toBe("CertificateError");
+        const pressured = yield* Effect.scoped(
+          Effect.andThen(
+            hostMemoryLimit(60),
+            Effect.all([Effect.flip(parse), Effect.flip(codecs.certificate(certificate))]),
+          ),
+        );
+        expect(pressured).toMatchObject([
+          {
+            _tag: "PdfCoreError",
+            code: PdfCoreErrorCodeValue.memoryExhausted,
+            reason: "The codecs module ran out of memory writing the result.",
+          },
+          {
+            _tag: "PdfCoreError",
+            code: PdfCoreErrorCodeValue.memoryExhausted,
+            reason: "The codecs module could not allocate the request.",
+          },
+        ]);
+        const recovered = (yield* parse).content;
+        expect(recovered?.byteLength).toBe(2 * 1024 * 1024);
+        expect(recovered?.every((byte) => byte === 7)).toBe(true);
+        expect((yield* Effect.flip(codecs.certificate(certificate)))._tag).toBe("CertificateError");
+      }).pipe(Effect.scoped),
   );
 });

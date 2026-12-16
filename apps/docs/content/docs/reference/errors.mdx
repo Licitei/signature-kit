@@ -175,7 +175,7 @@ const rows = Effect.gen(function* () {
 | `pdfCore.WASM_LOAD_FAILED` | Não foi possível carregar o módulo WebAssembly. |
 | `pdfCore.INVALID_PDF` | Documento PDF inválido. |
 | `pdfCore.ENCRYPTED_PDF` | O PDF exige senha de abertura, ou a operação não processa PDFs criptografados. |
-| `pdfCore.LIMIT_EXCEEDED` | O documento passa de um limite de processamento. |
+| `pdfCore.LIMIT_EXCEEDED` | O documento passa de um limite de processamento. Na validação, falha com erro técnico em vez de gerar relatório `invalid`. |
 | `pdfCore.UNSUPPORTED_FEATURE` | O documento usa um recurso não suportado. |
 | `pdfCore.INVALID_OPTIONS` | Opções inválidas, incluindo operações de edição malformadas. |
 | `pdfCore.PAINT_FAILED` | Não foi possível desenhar a página: canvas, decodificação de imagem ou codificação da saída. |
@@ -190,7 +190,7 @@ const rows = Effect.gen(function* () {
 | `pdfCore.PAGE_OUT_OF_RANGE` | O índice de página está fora do documento. |
 | `pdfCore.INCOMPLETE_REVISION` | A posição em bytes não corresponde ao fim de uma revisão completa do PDF. |
 | `pdfCore.INVALID_RESULT` | O módulo WebAssembly devolveu um resultado inválido. |
-| `pdfCore.MEMORY_EXHAUSTED` | O núcleo PDF ficou sem memória WebAssembly ou sem vagas para documentos. |
+| `pdfCore.MEMORY_EXHAUSTED` | O núcleo PDF ou o módulo de codecs ficou sem memória WebAssembly, ou sem vagas para documentos. Depende da instância, não do documento; nunca vira veredito, e a próxima chamada tenta de novo. |
 
 ## Evidências online [#evidence]
 

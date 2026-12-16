@@ -25,6 +25,7 @@ const _: () = assert!(
 );
 pub(crate) const MAX_INPUT: usize = 64 * 1024 * 1024;
 const STATUS_FAILED: u32 = 1;
+const STATUS_MEMORY_EXHAUSTED: u32 = 16;
 const STATUS_OK: u32 = 0;
 
 type CmsPairOp = fn(&[u8], &[u8]) -> Result<Vec<u8>, cms::Error>;
@@ -231,6 +232,10 @@ fn encode_fail(fail: Fail) -> Writer {
 fn publish(outcome: Result<Output, Fail>) -> *mut u8 {
     let (status, data) = match outcome {
         Ok(out) if !out.data.failed() => (STATUS_OK, out.data),
+        Ok(out) if out.data.exhausted() => {
+            drop(out);
+            (STATUS_MEMORY_EXHAUSTED, Writer::with_capacity(0))
+        }
         Ok(_) => (
             STATUS_FAILED,
             encode_fail(Fail::new(

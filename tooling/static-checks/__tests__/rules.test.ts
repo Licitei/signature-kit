@@ -816,6 +816,11 @@ describe("tree-shaking annotations", () => {
       "export const read = Effect.fn(function* () {});",
       "const decode = Effect.fnUntraced(function* () {});",
       "export const read = /* note */ Effect.fn(function* () {});",
+      "export const read = Effect.fn(function* () {}) satisfies Reader;",
+      "const decode = (Effect.fnUntraced(function* () {}));",
+      "export const read = Effect.fn(function* () {}) as Reader;",
+      "export const read = /*#__PURE__*/ (Effect.fn(function* () {}));",
+      'export const read = Effect.fn("read")(function* () {});',
     ]) {
       expect(anyCheckMatchesSource(treeShakingChecks, path, source)).toBe(true);
     }
@@ -827,6 +832,10 @@ describe("tree-shaking annotations", () => {
       "const decode = /* @__PURE__ */ Effect.fnUntraced(function* () {});",
       "export const make = () => Effect.fn(function* () {});",
       "export const value = Effect.succeed(1);",
+      "export const read = /*#__PURE__*/ Effect.fn(function* () {}) satisfies Reader;",
+      "const decode = (/*#__PURE__*/ Effect.fnUntraced(function* () {}));",
+      "export const read = /*#__PURE__*/ Effect.fn(function* () {}) as Reader;",
+      'export const read = /*#__PURE__*/ Effect.fn("read")(function* () {});',
     ]) {
       expect(anyCheckMatchesSource(treeShakingChecks, path, source)).toBe(false);
     }

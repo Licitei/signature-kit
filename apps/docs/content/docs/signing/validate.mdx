@@ -36,7 +36,7 @@ const validation = Effect.gen(function* () {
 });
 ```
 
-`validateDocument` precisa do serviço `DocumentValidation`. `documentValidationLayer` depende de `Documents`, `PdfEngine`, `Codecs`, `Digest`, `Signature`, de uma lista de confiança (`TrustStore`) e de um `EvidenceFetcher`; `offlineDocumentValidationLayer` dispensa o `EvidenceFetcher`. Um PDF inválido, cifrado, danificado ou acima dos limites gera um relatório `invalid` com o motivo `unreadableDocument` ou `encryptedDocument`. Falhas técnicas, como um módulo WebAssembly que não carrega ou é incompatível, um runtime fechado ou uma âncora da lista de confiança que não é um certificado (`invalidTrustAnchor`), falham a validação com um erro tipado em vez de gerar relatório.
+`validateDocument` precisa do serviço `DocumentValidation`. `documentValidationLayer` depende de `Documents`, `PdfEngine`, `Codecs`, `Digest`, `Signature`, de uma lista de confiança (`TrustStore`) e de um `EvidenceFetcher`; `offlineDocumentValidationLayer` dispensa o `EvidenceFetcher`. Um PDF inválido, cifrado ou danificado gera um relatório `invalid` com o motivo `unreadableDocument` ou `encryptedDocument`. Falhas técnicas falham a validação com um `LocalError` tipado em vez de gerar relatório, porque não dizem nada sobre o documento: um módulo WebAssembly que não carrega ou é incompatível, um runtime fechado, uma âncora da lista de confiança que não é um certificado (`invalidTrustAnchor`), um PDF acima de um limite de processamento (`pdfCode` `pdfCore.LIMIT_EXCEEDED`) e falta de memória WebAssembly (`pdfCode` `pdfCore.MEMORY_EXHAUSTED`). Falta de memória depende da instância, não do documento: repita a validação depois que outros documentos forem liberados.
 
 ## Veredito [#verdict]
 

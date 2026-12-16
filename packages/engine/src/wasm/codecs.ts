@@ -41,6 +41,7 @@ const HEADER_LEN = 8;
 const MAX_INPUT = 64 * 1024 * 1024;
 const STATUS_OK = 0;
 const STATUS_FAILED = 1;
+const STATUS_MEMORY_EXHAUSTED = 16;
 const PATH_SKIPPED = 0;
 const PATH_VALID = 1;
 const PATH_FAILED = 2;
@@ -360,6 +361,11 @@ const decodeBlock = <A>(
     if (status === STATUS_FAILED) {
       const failure = decodeFailure(read);
       return Effect.as(read.finish(), { _tag: "failed", failure } as const);
+    }
+    if (status === STATUS_MEMORY_EXHAUSTED) {
+      return Effect.fail(
+        memoryExhausted("The codecs module ran out of memory writing the result."),
+      );
     }
     if (status !== STATUS_OK) {
       return Effect.fail(invalidResult("The codecs result status is unknown."));
