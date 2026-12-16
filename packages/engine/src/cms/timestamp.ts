@@ -35,7 +35,7 @@ export type TimestampServices = {
   readonly signature: Signature.Signature["Service"];
 };
 
-const decodeTimestampToken = Effect.fnUntraced(function* (
+const decodeTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
   codecs: CodecsService,
   der: Uint8Array,
   roots: ReadonlyArray<Uint8Array>,
@@ -71,7 +71,7 @@ const decodeTimestampToken = Effect.fnUntraced(function* (
   return { report, info };
 });
 
-const validateTimestampToken = Effect.fnUntraced(function* (
+const validateTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
   signature: Signature.Signature["Service"],
   report: SignedDataReport,
 ) {
@@ -118,7 +118,7 @@ const validateTimestampToken = Effect.fnUntraced(function* (
 
 type TimestampDigest = (hash: HashAlgorithm) => Effect.Effect<Uint8Array, CmsError>;
 
-export const verifyTimestampTokenImprint = Effect.fn(function* (
+export const verifyTimestampTokenImprint = /*#__PURE__*/ Effect.fn(function* (
   der: Uint8Array,
   hash: TimestampDigest,
   roots: readonly Uint8Array[],
@@ -150,7 +150,7 @@ export const verifyTimestampTokenImprint = Effect.fn(function* (
   return { genTime: info.genTime, path: path?.kind === "valid" ? path.chain : [] };
 });
 
-export const readTimestamp = Effect.fn(function* (
+export const readTimestamp = /*#__PURE__*/ Effect.fn(function* (
   tokens: readonly Uint8Array[],
   hash: TimestampDigest,
   roots: readonly Uint8Array[],
@@ -251,7 +251,7 @@ export const makeTimestampRequester = () =>
 export const requestTimestampForImprint = (input: TimestampImprintRequest) =>
   Effect.flatMap(makeTimestampRequester(), (request) => request(input));
 
-export const timestampSignature = Effect.fn(function* (
+export const timestampSignature = /*#__PURE__*/ Effect.fn(function* (
   cms: Uint8Array,
   options: SignatureTimestamp,
   request: Effect.Success<ReturnType<typeof makeTimestampRequester>>,
@@ -268,7 +268,10 @@ export const timestampSignature = Effect.fn(function* (
   return yield* codecs.attachSignatureTimestamp(cms, token);
 });
 
-export const attachSignatureTimestamp = Effect.fn(function* (cms: Uint8Array, token: Uint8Array) {
+export const attachSignatureTimestamp = /*#__PURE__*/ Effect.fn(function* (
+  cms: Uint8Array,
+  token: Uint8Array,
+) {
   const codecs = yield* Codecs;
   return yield* codecs.attachSignatureTimestamp(cms, token);
 }, Traced.withSpan(CmsOperationValue.timestamp));

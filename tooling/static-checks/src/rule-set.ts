@@ -6,6 +6,7 @@ import { effectBoundaryChecks } from "./rules/effect-boundaries";
 import { observabilityCatalogChecks } from "./rules/observability-catalogs";
 import { configChecks } from "./rules/config";
 import { dependencyChecks } from "./rules/dependencies";
+import { treeShakingChecks } from "./rules/tree-shaking";
 
 export const checks: readonly Check[] = [
   ...schemaContractChecks,
@@ -15,4 +16,5 @@ export const checks: readonly Check[] = [
   ...observabilityCatalogChecks,
   ...configChecks,
   ...dependencyChecks,
+  ...treeShakingChecks,
 ];

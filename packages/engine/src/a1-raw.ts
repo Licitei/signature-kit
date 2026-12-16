@@ -34,7 +34,7 @@ const workerOnly = Effect.suspend(() =>
     : Effect.void,
 );
 
-const openSigner = Effect.fnUntraced(function* (
+const openSigner = /*#__PURE__*/ Effect.fnUntraced(function* (
   certificateDer: Uint8Array,
   chainDer: readonly Uint8Array[],
   pkcs8: Uint8Array<ArrayBuffer>,
@@ -111,7 +111,7 @@ export const openA1RawSignerFromBundle = (bundle: RawA1Bundle) =>
     }),
   );
 
-export const openA1RawSigner = Effect.fnUntraced(function* ({
+export const openA1RawSigner = /*#__PURE__*/ Effect.fnUntraced(function* ({
   pfx,
   password,
   hashes,
@@ -132,7 +132,7 @@ export const openA1RawSigner = Effect.fnUntraced(function* ({
 
 export { a1Details } from "./a1-certificate.js";
 
-export const readA1Certificate = Effect.fn(
+export const readA1Certificate = /*#__PURE__*/ Effect.fn(
   function* ({
     pfx,
     password,

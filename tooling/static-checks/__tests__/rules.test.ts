@@ -12,6 +12,7 @@ import { effectBoundaryChecks } from "../src/rules/effect-boundaries";
 import { observabilityCatalogChecks } from "../src/rules/observability-catalogs";
 import { configChecks } from "../src/rules/config";
 import { dependencyChecks } from "../src/rules/dependencies";
+import { treeShakingChecks } from "../src/rules/tree-shaking";
 import { hasCheckedExtension, shouldSkip } from "../src/filesystem";
 import {
   importDeclarationLineMap,
@@ -28,6 +29,7 @@ const expectedChecks = [
   ...observabilityCatalogChecks,
   ...configChecks,
   ...dependencyChecks,
+  ...treeShakingChecks,
 ];
 
 const context = (line: string) => {
@@ -804,5 +806,36 @@ const CredentialsSchema = Schema.Struct({
     await writeFile(badFile, "throw\nnew SignatureKitError({ code: 'invalid' });\n");
     expect(runDeclarativeChecks(root, [badFile])).toBe(true);
     await rm(root, { recursive: true, force: true });
+  });
+});
+
+describe("tree-shaking annotations", () => {
+  const path = "packages/engine/src/cms/timestamp.ts";
+  it("requires pure annotations on top-level Effect.fn definitions in listed modules", () => {
+    for (const source of [
+      "export const read = Effect.fn(function* () {});",
+      "const decode = Effect.fnUntraced(function* () {});",
+      "export const read = /* note */ Effect.fn(function* () {});",
+    ]) {
+      expect(anyCheckMatchesSource(treeShakingChecks, path, source)).toBe(true);
+    }
+  });
+
+  it("accepts annotated definitions, nested calls and unlisted modules", () => {
+    for (const source of [
+      "export const read = /*#__PURE__*/ Effect.fn(function* () {});",
+      "const decode = /* @__PURE__ */ Effect.fnUntraced(function* () {});",
+      "export const make = () => Effect.fn(function* () {});",
+      "export const value = Effect.succeed(1);",
+    ]) {
+      expect(anyCheckMatchesSource(treeShakingChecks, path, source)).toBe(false);
+    }
+    expect(
+      anyCheckMatchesSource(
+        treeShakingChecks,
+        "packages/engine/src/engine.ts",
+        "export const read = Effect.fn(function* () {});",
+      ),
+    ).toBe(false);
   });
 });
