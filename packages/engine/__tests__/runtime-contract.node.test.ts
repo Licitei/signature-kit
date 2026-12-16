@@ -179,6 +179,22 @@ describe("shared runtime contract over a Node worker thread", () => {
       ),
   );
 
+  it("rejects a protocol 23 peer now that the load-timeout codes are on the wire", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        expect(PROTOCOL_VERSION).toBe(24);
+        const client = yield* RpcClient.make(LocalServerRpcs);
+        expect(yield* Effect.flip(local(client.Hello({ version: 23 })))).toMatchObject({
+          _tag: "LocalError",
+          code: "protocolMismatch",
+        });
+        expect(yield* local(client.Hello({ version: 24, init: {} }))).toMatchObject({
+          version: 24,
+        });
+      }).pipe(Effect.scoped, Effect.provide(nodeWorker(undefined))),
+    ),
+  );
+
   it.for(runtimeContractCases)("%s", { timeout: 60_000 }, ([, run], { signal }) =>
     Effect.runPromise(
       Effect.gen(function* () {

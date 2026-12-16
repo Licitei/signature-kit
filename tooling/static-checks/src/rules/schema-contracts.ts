@@ -72,9 +72,7 @@ const hasManualSchemaContract = (context: CheckContext): boolean => {
       }
       return ts.forEachChild(node, (child) => (bindsSchema(child) ? true : undefined)) === true;
     };
-    return (
-      !bindsSchema(context.sourceFile) && !context.source.includes(`Context.Reference<${name}>`)
-    );
+    return !bindsSchema(context.sourceFile);
   }
   return false;
 };

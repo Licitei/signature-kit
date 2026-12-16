@@ -190,7 +190,7 @@ const runtime = localClientLayer(() => new LocalWorker());
 const result = readBack(new Uint8Array([1, 2, 3])).pipe(Effect.provide(runtime));
 ```
 
-Each worker starts on first use and checks the protocol version with a `Hello`; the check runs again for every new worker generation, after a crash or an idle eviction. The client and the worker speak RPC protocol 23: install `@signature-kit/browser` and `@signature-kit/engine` at matching versions and ship the worker bundle built from them, because a client and worker on different protocol versions fail with a typed `protocolMismatch`. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Each call has a deadline by operation class: `control` 5 s (including `Hello`), `interactive` 10 s, `thumbnail` 30 s, `sign` 60 s, `heavy` 120 s and `stream` 120 s between responses. Override a class with `timeouts` (Effect durations). The optional `requestTimeout` sets the deadline for every class without an override in `timeouts`. A deadline fails with `workerTimeout`. `idleTimeoutMs` stops the tools worker after that long with no calls in flight and no open documents; the next call starts a new worker. With a single worker factory that worker also holds the A1 session, so an idle eviction closes the session too: open the certificate again before signing, or use two factories.
+Each worker starts on first use and checks the protocol version with a `Hello`; the check runs again for every new worker generation, after a crash or an idle eviction. The client and the worker speak RPC protocol 24: install `@signature-kit/browser` and `@signature-kit/engine` at matching versions and ship the worker bundle built from them, because a client and worker on different protocol versions fail with a typed `protocolMismatch`. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Each call has a deadline by operation class: `control` 5 s (including `Hello`), `interactive` 10 s, `thumbnail` 30 s, `sign` 60 s, `heavy` 120 s and `stream` 120 s between responses. Override a class with `timeouts` (Effect durations). The optional `requestTimeout` sets the deadline for every class without an override in `timeouts`. A deadline fails with `workerTimeout`. `idleTimeoutMs` stops the tools worker after that long with no calls in flight and no open documents; the next call starts a new worker. With a single worker factory that worker also holds the A1 session, so an idle eviction closes the session too: open the certificate again before signing, or use two factories.
 
 To keep signing available during rendering, give the client two factories.
 
@@ -351,8 +351,13 @@ Both runtimes use one schema, `ValidationRuntimeOptionsSchema` from
 
 `localWorker` also takes `wasmLoad: { timeoutMillis }`, the deadline for each WebAssembly
 module and font download in that worker (30000 by default). A download past it aborts and fails
-with `PdfCoreError` `pdfCore.WASM_LOAD_TIMEOUT`, `ParsersError` `wasmLoadTimeout` or
-`ComposeError` `assetLoadTimeout`; the next call retries.
+in the worker with `pdfCore.WASM_LOAD_TIMEOUT`, `wasmLoadTimeout` (parsers) or
+`assetLoadTimeout` (compose); the next call retries. The client receives them as `LocalError`
+with `pdfCode: "pdfCore.WASM_LOAD_TIMEOUT"` (for example `pdfInspectFailed`), `LocalError`
+`pdfComposeFailed` with `composeCode: "assetLoadTimeout"`, or `ParsersError`
+`wasmLoadTimeout`. A call that arrives during the worker's background prefetch shares that
+download and its deadline. The client's request deadline (`timeouts`) still applies: if it is
+shorter than `timeoutMillis`, the call fails first with `workerTimeout`.
 
 `localWorker` takes decoded options (`certificate` is a `Uint8Array`, `notAfter` a `Date`).
 Decode JSON with `LocalWorkerOptionsSchema` and `{ onExcessProperty: "error" }`: without it a

@@ -16,7 +16,7 @@ import {
 } from "../../dist/wasm/config.js";
 import { fetchWasmModule } from "../../dist/wasm/instance.js";
 import { moduleFailed, moduleTimedOut } from "../../dist/wasm/parsers-runtime.js";
-import { compileBrowserModule } from "../../dist/wasm/signing-browser.js";
+import { backgroundLoader, compileBrowserModule } from "../../dist/wasm/signing-browser.js";
 
 type Reply = (response: ServerResponse) => void;
 
@@ -136,6 +136,45 @@ describe("WebAssembly and asset download deadline", () => {
         phase: "fetch",
       });
     }).pipe(Effect.scoped, Effect.provide(wasmLoadLayer({ timeoutMillis: 250 }))),
+  );
+
+  it.effect(
+    "shares an in-flight prefetch deadline with joiners and adopts the caller's on retry",
+    () =>
+      Effect.gen(function* () {
+        const received = yield* Deferred.make<void>();
+        const retried = yield* Deferred.make<void>();
+        const requests = MutableRef.make(0);
+        const url = yield* scopedServer(() => () => {
+          Deferred.doneUnsafe(
+            MutableRef.incrementAndGet(requests) === 1 ? received : retried,
+            Exit.void,
+          );
+        });
+        const load = yield* backgroundLoader(compileBrowserModule(url("/prefetch.wasm"))).pipe(
+          Effect.provide(wasmLoadLayer({ timeoutMillis: 250 })),
+        );
+        yield* Deferred.await(received);
+        const joined = yield* Effect.forkChild(
+          load.pipe(Effect.provide(wasmLoadLayer({ timeoutMillis: 500 }))),
+        );
+        yield* TestClock.adjust("250 millis");
+        expect(yield* Effect.flip(Fiber.join(joined))).toMatchObject({
+          code: PdfCoreErrorCodeValue.wasmLoadTimeout,
+        });
+        expect(MutableRef.get(requests)).toBe(1);
+        const retry = yield* Effect.forkChild(
+          load.pipe(Effect.provide(wasmLoadLayer({ timeoutMillis: 500 }))),
+        );
+        yield* Deferred.await(retried);
+        yield* TestClock.adjust("499 millis");
+        expect(yield* pending(retry)).toBe("pending");
+        yield* TestClock.adjust("1 millis");
+        expect(yield* Effect.flip(Fiber.join(retry))).toMatchObject({
+          code: PdfCoreErrorCodeValue.wasmLoadTimeout,
+        });
+        expect(MutableRef.get(requests)).toBe(2);
+      }).pipe(Effect.scoped),
   );
 
   it.effect("keeps interruption distinct from the deadline and aborts the request", () =>
