@@ -6,7 +6,6 @@ import { Codecs } from "./wasm/codecs.js";
 import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type { PdfCoreError, PdfCoreErrorCode } from "./wasm/config.js";
-import { pdfDocumentFaultCodes } from "./verification-evidence.js";
 import type {
   PdfCoreDisplayList,
   PdfCoreOptimizeOptions,
@@ -82,7 +81,7 @@ import type {
 } from "./rpc.js";
 import { copiedBytes, isArrayBufferBytes, joinBytes, recordCopy } from "./bytes.js";
 import { makeRevisionHash } from "./revision-hash.js";
-import { A1Keys, DocumentStore, PdfRevisions } from "./engine-internals.js";
+import { A1Keys, DocumentStore, PdfRevisions, pdfDocumentFaultCodes } from "./engine-internals.js";
 import type { PdfRevision, SessionCertificate, StoredRevision } from "./engine-internals.js";
 import * as Traced from "./tracing.js";
 

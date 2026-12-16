@@ -5,11 +5,21 @@ import type { makeDetachedSigner } from "./cms/detached.js";
 import type { Handle, LocalError } from "./rpc-signing.js";
 import type { A1SessionBinding, PdfInspection, PdfSplitResult, RevisionRef } from "./rpc.js";
 import type { RevisionBytes, RevisionHash } from "./revision-hash.js";
-import type { PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
+import { PdfCoreErrorCodeValue } from "./wasm/config.js";
+import type { PdfCoreErrorCode, PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
 import type {
   PdfCoreSigningSession,
   PdfCoreSigningVerificationSession,
 } from "./wasm/pdf-bindings.js";
+
+export const pdfDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
+  PdfCoreErrorCodeValue.invalidPdf,
+  PdfCoreErrorCodeValue.encryptedPdf,
+  PdfCoreErrorCodeValue.limitExceeded,
+  PdfCoreErrorCodeValue.unsupportedFeature,
+  PdfCoreErrorCodeValue.damagedXref,
+  PdfCoreErrorCodeValue.incompleteRevision,
+]);
 
 export type StoredRevision =
   | RevisionBytes
