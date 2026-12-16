@@ -1,7 +1,6 @@
 import { Traced, type ObservabilityConfig } from "@signature-kit/engine/rpc";
 import {
   Context,
-  Duration,
   Effect,
   Exit,
   Layer,
@@ -13,31 +12,11 @@ import {
   SynchronizedRef,
   Tracer,
 } from "effect";
-import { FetchHttpClient } from "effect/http";
-import {
-  OtlpExporter,
-  OtlpLogger,
-  OtlpMetrics,
-  OtlpSerialization,
-  OtlpTracer,
-} from "effect/observability";
 
 export class WorkerObservability extends Context.Service<
   WorkerObservability,
   { readonly install: (config: ObservabilityConfig) => Effect.Effect<void> }
 >()("@signature-kit/browser/WorkerObservability") {}
-
-const exporterTransport = Layer.mergeAll(
-  OtlpSerialization.layerJson,
-  OtlpExporter.layerFlusher,
-  FetchHttpClient.layer,
-  Layer.succeed(FetchHttpClient.RequestInit, {
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-    redirect: "error",
-  }),
-  Logger.layer([]),
-);
 
 const consoleLevels = {
   Debug: "Debug",
@@ -55,35 +34,23 @@ const atLeast = <Message, Output>(
   });
 
 const exporters = (config: ObservabilityConfig) => {
-  const options = {
-    resource: {
-      serviceName: config.resource?.serviceName ?? "signature-kit",
-      serviceVersion: config.resource?.serviceVersion,
-      attributes: { ...config.resource?.attributes, "signatureKit.runtime": "worker" },
-    },
-    headers: config.headers,
-    exportInterval:
-      config.exportIntervalMs === undefined ? undefined : Duration.millis(config.exportIntervalMs),
-  };
-  return Layer.mergeAll(
-    config.traces === undefined
-      ? Layer.empty
-      : OtlpTracer.layer({ ...options, url: config.traces }),
-    config.metrics === undefined
-      ? Layer.empty
-      : OtlpMetrics.layer({ ...options, url: config.metrics }),
-    Logger.layer([
-      ...(config.console === undefined
-        ? []
-        : [
-            atLeast(
-              consoleLevels[config.console.level],
-              config.console.format === "json" ? Logger.consoleJson : Logger.consolePrettyBrowser(),
-            ),
-          ]),
-      ...(config.logs === undefined ? [] : [OtlpLogger.make({ ...options, url: config.logs })]),
-    ]),
-  ).pipe(Layer.provide(exporterTransport));
+  const consoleLoggers =
+    config.console === undefined
+      ? []
+      : [
+          atLeast(
+            consoleLevels[config.console.level],
+            config.console.format === "json" ? Logger.consoleJson : Logger.consolePrettyBrowser(),
+          ),
+        ];
+  return config.traces === undefined && config.metrics === undefined && config.logs === undefined
+    ? Logger.layer(consoleLoggers)
+    : Layer.unwrap(
+        Effect.map(
+          Effect.promise(() => import("./observability-otlp.js")),
+          ({ otlpExporters }) => otlpExporters(config, consoleLoggers),
+        ),
+      );
 };
 
 type Installed = {
