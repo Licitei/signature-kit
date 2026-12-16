@@ -1,11 +1,31 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Effect, Exit, Layer, ManagedRuntime, Redacted, Ref, Schema, Scope } from "effect";
+import { promisify } from "node:util";
+import {
+  Cause,
+  Context,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  ManagedRuntime,
+  Path,
+  Redacted,
+  Ref,
+  Schema,
+  Scope,
+} from "effect";
 import { FetchHttpClient } from "effect/http";
 import { afterAll, describe, expect, it } from "vitest";
 import { composeDocument, Document, Page, Text } from "../dist/compose.js";
 import { DocumentValidation, validateDocument } from "../dist/document-validation.js";
+import { signIcpBrasilPdf } from "../dist/icp-brasil.js";
+import { Batches } from "../dist/batches.js";
+import { FontLibrary } from "../dist/fonts.js";
 import { A1Sessions, Documents, LocalRuntime, PdfEngine } from "../dist/engine.js";
 import { PdfSignatures, withA1 } from "../dist/pdf-signatures.js";
 import { PdfVerification } from "../dist/pdf-verification.js";
@@ -13,7 +33,7 @@ import { stampConfig } from "../dist/stamp.js";
 import { PdfFitOptionsSchema } from "../dist/rpc.js";
 import type { LocalError, RevisionRef } from "../dist/rpc.js";
 import type { ComposeError } from "../dist/errors.js";
-import type { ValidationError } from "../dist/document-validation.js";
+import type { TrustStoreSource, ValidationError } from "../dist/document-validation.js";
 import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../dist/evidence-fetcher.js";
 import {
   nodeComposeLayer,
@@ -28,6 +48,10 @@ import {
 } from "../dist/wasm/node.js";
 import type { NodeValidationOptions } from "../dist/wasm/node.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
+import {
+  localEvidenceServers,
+  validationFixture,
+} from "../../../tooling/testing/evidence-servers.js";
 import { runRuntimeContract } from "../../../tooling/testing/runtime-contract.js";
 import { extractTextWithPdf } from "../dist/extract-text.js";
 import type { ParsersError } from "../dist/wasm/parsers.js";
@@ -424,5 +448,281 @@ describe("node layer configuration", () => {
     await using runtime = ManagedRuntime.make(nodeComposeLayer);
     const pdf = await runtime.runPromise(composeDocument(Document(Page([Text("Compose only")]))));
     expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe("%PDF-");
+  });
+});
+
+const run = promisify(execFile);
+
+const trustStore = (id: string, ca: Uint8Array): TrustStoreSource => ({
+  id,
+  version: "1",
+  source: "test",
+  retrievedAt: "2026-12-15",
+  anchors: [
+    {
+      id,
+      name: id,
+      kind: "custom",
+      certificate: Buffer.from(ca).toString("base64"),
+      sha256: createHash("sha256").update(ca).digest("hex"),
+      notAfter: "2036-12-15T00:00:00.000Z",
+    },
+  ],
+});
+
+const loopbackPki = Effect.fn(function* (base: string) {
+  const dir = yield* Effect.acquireRelease(
+    Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-node-layers-"))),
+    (path) => Effect.promise(() => rm(path, { force: true, recursive: true })),
+  );
+  const openssl = (args: ReadonlyArray<string>) => run("openssl", [...args], { cwd: dir });
+  yield* Effect.promise(async () => {
+    await openssl([
+      "req",
+      "-x509",
+      "-days",
+      "30",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-sha256",
+      "-subj",
+      "/CN=Loopback CA",
+      "-addext",
+      "basicConstraints=critical,CA:TRUE",
+      "-addext",
+      "keyUsage=critical,keyCertSign,cRLSign,digitalSignature",
+      "-keyout",
+      "ca.key",
+      "-out",
+      "ca.pem",
+    ]);
+    await openssl([
+      "req",
+      "-new",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-subj",
+      "/CN=Loopback Signer:12345678909",
+      "-keyout",
+      "signer.key",
+      "-out",
+      "signer.csr",
+    ]);
+    await writeFile(
+      join(dir, "leaf.cnf"),
+      [
+        "basicConstraints=critical,CA:FALSE",
+        "keyUsage=critical,digitalSignature,nonRepudiation",
+        "subjectAltName=otherName:2.16.76.1.3.1;UTF8:0101199012345678909",
+        `authorityInfoAccess=OCSP;URI:${base}/ocsp`,
+        `crlDistributionPoints=URI:${base}/crl`,
+        "",
+      ].join("\n"),
+    );
+    await openssl([
+      "x509",
+      "-req",
+      "-days",
+      "30",
+      "-sha256",
+      "-in",
+      "signer.csr",
+      "-CA",
+      "ca.pem",
+      "-CAkey",
+      "ca.key",
+      "-CAcreateserial",
+      "-extfile",
+      "leaf.cnf",
+      "-out",
+      "signer.pem",
+    ]);
+    await openssl([
+      "pkcs12",
+      "-export",
+      "-inkey",
+      "signer.key",
+      "-in",
+      "signer.pem",
+      "-certfile",
+      "ca.pem",
+      "-passout",
+      "pass:changeit",
+      "-out",
+      "signer.p12",
+    ]);
+    await openssl(["x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der"]);
+  });
+  const read = (name: string) =>
+    Effect.promise(() => readFile(join(dir, name)).then((bytes) => new Uint8Array(bytes)));
+  return { ca: yield* read("ca.der"), p12: yield* read("signer.p12") };
+});
+
+class OpenValidation extends Context.Service<OpenValidation, DocumentValidation["Service"]>()(
+  "test/OpenValidation",
+) {}
+class StrictValidation extends Context.Service<StrictValidation, DocumentValidation["Service"]>()(
+  "test/StrictValidation",
+) {}
+
+describe("node layer isolation", () => {
+  it.each(["open first", "strict first"] as const)(
+    "keeps each nodeValidationLayer trust store and private-host policy in one graph (%s)",
+    async (order) => {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const server = yield* localHttpServer(async () => ({ status: 404 }));
+            const { ca, p12 } = yield* loopbackPki(server.baseUrl);
+            const open = Layer.effect(OpenValidation, DocumentValidation).pipe(
+              Layer.provide(
+                nodeValidationLayer({
+                  trustStore: trustStore("open", ca),
+                  network: { allowPrivateHosts: true },
+                }),
+              ),
+            );
+            const strict = Layer.effect(StrictValidation, DocumentValidation).pipe(
+              Layer.provide(
+                nodeValidationLayer({
+                  trustStore: trustStore("strict", ca),
+                  network: { allowPrivateHosts: false },
+                }),
+              ),
+            );
+            const consumers = order === "open first" ? [open, strict] : [strict, open];
+            const runtime = yield* Effect.acquireRelease(
+              Effect.sync(() =>
+                ManagedRuntime.make(Layer.mergeAll(nodePdfSigningLayer(), ...consumers)),
+              ),
+              (runtime) => Effect.promise(() => runtime.dispose()),
+            );
+            const pdf = yield* Effect.promise(() =>
+              fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
+            );
+            const program = Effect.scoped(
+              Effect.gen(function* () {
+                const documents = yield* Documents;
+                const signed = yield* withA1(
+                  { pfx: Redacted.make(p12), password: Redacted.make("changeit") },
+                  (signer) =>
+                    signer.signPdf({
+                      pdf,
+                      field: { kind: "lastPage", size: { width: 220, height: 70 } },
+                      stamp: "classic",
+                    }),
+                );
+                const revision = yield* Effect.acquireRelease(
+                  documents.open(signed.pdf),
+                  ({ handle }) => documents.release(handle).pipe(Effect.orDie),
+                );
+                const online = { mode: "online", network: { hosts: ["127.0.0.1"] } } as const;
+                const strictReport = yield* (yield* StrictValidation).validate(revision, online);
+                const afterStrict = server.requests.length;
+                const openReport = yield* (yield* OpenValidation).validate(revision, online);
+                return {
+                  ids: [strictReport.trustStore.id, openReport.trustStore.id],
+                  afterStrict,
+                  afterOpen: server.requests.length,
+                };
+              }),
+            );
+            const { ids, afterStrict, afterOpen } = yield* Effect.promise(() =>
+              runtime.runPromise(program),
+            );
+            expect(ids).toEqual(["strict", "open"]);
+            expect(afterStrict).toBe(0);
+            expect(afterOpen).toBeGreaterThan(0);
+          }),
+        ),
+      );
+    },
+  );
+
+  it("decodes the trust store at the nodeValidationLayer boundary", async () => {
+    await using runtime = ManagedRuntime.make(
+      nodeValidationLayer({
+        trustStore: {
+          ...trustStore("broken", new Uint8Array([0x30, 0x00])),
+          anchors: trustStore("broken", new Uint8Array([0x30, 0x00])).anchors.map((anchor) => ({
+            ...anchor,
+            certificate: "not base64!",
+          })),
+        },
+      }),
+    );
+    const exit = await runtime.runPromiseExit(Effect.service(DocumentValidation));
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+      _tag: "SchemaError",
+    });
+  });
+
+  it("exposes the public Node services from nodePdfSigningLayer", async () => {
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
+    const services = await runtime.runPromise(
+      Effect.all([
+        Effect.service(FileSystem.FileSystem),
+        Effect.service(Path.Path),
+        Effect.service(FontLibrary),
+        Effect.service(Batches),
+        Effect.service(PdfSignatures),
+        Effect.service(PdfVerification),
+      ]),
+    );
+    expect(services.every((service) => service !== undefined)).toBe(true);
+  });
+
+  it("signs AD-RT through the signing layer fetcher and AD-RB without network", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const servers = yield* localEvidenceServers;
+          const ca = yield* validationFixture("ca.der");
+          const pfx = yield* validationFixture("signer.p12");
+          const pdf = yield* Effect.promise(() =>
+            fixture("tooling/testing/fixtures/cosign/sent.pdf"),
+          );
+          const timestamp = { tsaUrl: servers.tsaUrl, trustedRoots: [ca] } as const;
+          const sign = (policy: "AD-RB" | "AD-RT") =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const session = yield* (yield* A1Sessions).open({
+                  pfx: Redacted.make(pfx),
+                  password: Redacted.make("changeit"),
+                });
+                const source = yield* (yield* Documents).open(pdf);
+                const input = {
+                  session,
+                  field: { kind: "existing", name: "Contratante" },
+                  appearance: { kind: "visible" },
+                } as const;
+                const revision = yield* signIcpBrasilPdf(
+                  source,
+                  policy === "AD-RT" ? { ...input, policy, timestamp } : { ...input, policy },
+                );
+                return yield* (yield* PdfVerification).verify(revision, {
+                  trust: [ca],
+                  tsaTrust: [ca],
+                });
+              }),
+            );
+          const tsaRequests = () =>
+            servers.requests.filter(({ pathname }) => pathname === "/tsa").length;
+          const online = yield* sign("AD-RT").pipe(
+            Effect.provide(nodePdfSigningLayer({ network: { allowPrivateHosts: true } })),
+          );
+          expect(online.signatures[0]).toMatchObject({ integrity: "valid", ltvLevel: "B-T" });
+          const sent = tsaRequests();
+          expect(sent).toBeGreaterThan(0);
+          yield* Effect.flip(sign("AD-RT").pipe(Effect.provide(nodePdfSigningLayer())));
+          expect(tsaRequests()).toBe(sent);
+          const offline = yield* sign("AD-RB").pipe(Effect.provide(nodePdfSigningLayer()));
+          expect(offline.signatures[0]).toMatchObject({ integrity: "valid", ltvLevel: "B-B" });
+          expect(tsaRequests()).toBe(sent);
+        }),
+      ),
+    );
   });
 });

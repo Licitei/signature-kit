@@ -1,15 +1,12 @@
 import { lookup } from "node:dns";
 import type { LookupAddress } from "node:dns";
-import { request as httpRequest } from "node:http";
-import type { IncomingMessage } from "node:http";
-import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
-import { Readable } from "node:stream";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodePath from "@effect/platform-node/NodePath";
-import { Effect, FileSystem, Layer, Path, Schema } from "effect";
+import { Effect, FileSystem, Layer, Option, Path, Schema } from "effect";
 import { Digest } from "effect/crypto";
-import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientError } from "effect/http";
 
 import { batchRuntimeLayer } from "../batches.js";
 import { ComposeError } from "../composition/config.js";
@@ -86,49 +83,20 @@ export const nodePdfCoreLayer = pdfCoreFileLayer.pipe(Layer.provideMerge(nodeFil
 export const nodeEngineLayer = Layer.mergeAll(
   nodeParsersLayer,
   nodeComposeLayer,
-  nodeFontLibraryLayer,
   nodeCodecsLayer,
   nodePdfCoreLayer,
   webCryptoLayer,
 );
 
-const nodePdfBaseLayer = Layer.provideMerge(
-  localRuntimeLayer(),
-  Layer.provideMerge(
-    pdfCoreBackendLayer,
-    Layer.mergeAll(nodeCodecsLayer, nodePdfCoreLayer, webCryptoLayer),
-  ),
+const nodePdfBaseLayer = localRuntimeLayer().pipe(
+  Layer.provideMerge(pdfCoreBackendLayer),
+  Layer.provideMerge(Layer.mergeAll(nodeCodecsLayer, nodePdfCoreLayer, webCryptoLayer)),
 );
 
-export const nodePdfEngineLayer = Layer.provideMerge(
-  pdfVerificationLayer,
-  Layer.provideMerge(pdfEngineLayer, nodePdfBaseLayer),
+export const nodePdfEngineLayer = pdfVerificationLayer.pipe(
+  Layer.provideMerge(pdfEngineLayer),
+  Layer.provideMerge(nodePdfBaseLayer),
 );
-
-export const nodePdfSigningLayer = ({
-  fonts = [],
-}: { readonly fonts?: ReadonlyArray<ComposeFont> } = {}) =>
-  Layer.provideMerge(
-    batchRuntimeLayer(),
-    Layer.provideMerge(
-      Layer.fresh(stampResolverLayer),
-      Layer.provideMerge(
-        pdfSignaturesLayer,
-        Layer.merge(
-          nodePdfEngineLayer,
-          fonts.length === 0
-            ? nodeEngineLayer
-            : Layer.provideMerge(withRegisteredFonts(fonts), nodeEngineLayer),
-        ),
-      ),
-    ),
-  );
-
-export const NodeValidationOptionsSchema = Schema.Struct({
-  trustStore: Schema.optional(Schema.toEncoded(TrustStoreSource)),
-  network: Schema.optional(NetworkPolicyOptionsSchema),
-});
-export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Type;
 
 const lookupHost = (
   hostname: string,
@@ -152,7 +120,7 @@ const resolveHost = (hostname: string) =>
   });
 
 export const nodeNetworkPolicyLayer = ({ allowPrivateHosts = false }: NetworkPolicyOptions = {}) =>
-  Layer.succeed(NetworkPolicy, { allowPrivateHosts, resolveHost });
+  Layer.succeed(NetworkPolicy, { allowPrivateHosts, resolveHost: Option.some(resolveHost) });
 
 const pinnedLookup =
   (policy: NetworkPolicy["Service"]): LookupFunction =>
@@ -171,74 +139,73 @@ const pinnedLookup =
     });
   };
 
-export const nodePinnedHttpClientLayer = Layer.effect(
-  HttpClient.HttpClient,
+const blockedLiteral = (policy: NetworkPolicy["Service"], address: string) => {
+  if (policy.allowPrivateHosts || !URL.canParse(address)) return false;
+  const { hostname } = new URL(address);
+  return isAddressLiteral(hostname) && isPrivateAddress(hostname);
+};
+
+export const nodePinnedHttpClientLayer = Layer.unwrap(
   Effect.map(NetworkPolicy, (policy) =>
-    HttpClient.make((request, url, signal) => {
-      const transport = (cause: unknown) =>
-        new HttpClientError.HttpClientError({
-          reason: new HttpClientError.TransportError({ request, cause }),
-        });
-      if (
-        isAddressLiteral(url.hostname) &&
-        !policy.allowPrivateHosts &&
-        isPrivateAddress(url.hostname)
-      )
-        return Effect.fail(transport(new NetworkPolicyError({ code: "blockedHost" })));
-      const send = url.protocol === "https:" ? httpsRequest : httpRequest;
-      const body = request.body;
-      if (body._tag !== "Empty" && body._tag !== "Uint8Array")
-        return Effect.fail(
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.EncodeError({
-              request,
-              description: "Expected a byte request body",
-            }),
-          }),
-        );
-      return Effect.tryPromise({
-        try: () =>
-          new Promise<IncomingMessage>((resolve, reject) => {
-            const outgoing = send(
-              url,
-              {
-                agent: false,
-                method: request.method,
-                headers: request.headers,
-                signal,
-                lookup: pinnedLookup(policy),
-              },
-              resolve,
-            );
-            outgoing.once("error", reject);
-            outgoing.end(body._tag === "Empty" ? undefined : body.body);
-          }),
-        catch: transport,
-      }).pipe(
-        Effect.flatMap((incoming) =>
-          Effect.try({
-            try: () => {
-              const headers = new Headers();
-              for (const [key, values] of Object.entries(incoming.headersDistinct))
-                for (const value of values ?? []) headers.append(key, value);
-              const status = incoming.statusCode ?? 0;
-              const empty =
-                request.method === "HEAD" || status === 204 || status === 205 || status === 304;
-              if (empty) incoming.resume();
-              const stream = empty ? null : Readable.toWeb(incoming);
-              if (stream !== null) Schema.asserts(Schema.instanceOf(ReadableStream), stream);
-              return HttpClientResponse.fromWeb(request, new Response(stream, { status, headers }));
-            },
-            catch: (cause) => {
-              incoming.destroy();
-              return transport(cause);
-            },
-          }),
+    Layer.effect(
+      HttpClient.HttpClient,
+      Effect.map(HttpClient.HttpClient, (client) =>
+        HttpClient.transform(client, (response, request) =>
+          blockedLiteral(policy, request.url)
+            ? Effect.fail(
+                new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({
+                    request,
+                    cause: new NetworkPolicyError({ code: "blockedHost" }),
+                  }),
+                }),
+              )
+            : response,
         ),
-      );
-    }),
+      ),
+    ).pipe(
+      Layer.provide(
+        NodeHttpClient.layerNodeHttpOptions({ lookup: pinnedLookup(policy), keepAlive: false }),
+      ),
+    ),
   ),
 );
+
+const nodeEvidenceFetcherLayer = (network: NetworkPolicyOptions) =>
+  evidenceFetcherHttpLayer.pipe(
+    Layer.provide(
+      nodePinnedHttpClientLayer.pipe(Layer.provideMerge(nodeNetworkPolicyLayer(network))),
+    ),
+  );
+
+export const nodePdfSigningLayer = ({
+  fonts = [],
+  network = {},
+}: {
+  readonly fonts?: ReadonlyArray<ComposeFont>;
+  readonly network?: NetworkPolicyOptions;
+} = {}) => {
+  const engine =
+    fonts.length === 0
+      ? nodeEngineLayer
+      : Layer.provideMerge(withRegisteredFonts(fonts), nodeEngineLayer);
+  const base = Layer.merge(nodePdfEngineLayer, engine);
+  const signing = pdfSignaturesLayer.pipe(
+    Layer.provide(Layer.fresh(nodeEvidenceFetcherLayer(network))),
+  );
+  const stamps = Layer.fresh(stampResolverLayer);
+  return batchRuntimeLayer().pipe(
+    Layer.provideMerge(stamps),
+    Layer.provideMerge(signing),
+    Layer.provideMerge(base),
+  );
+};
+
+export const NodeValidationOptionsSchema = Schema.Struct({
+  trustStore: Schema.optional(TrustStoreSource),
+  network: Schema.optional(NetworkPolicyOptionsSchema),
+});
+export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Encoded;
 
 const decodeNodeValidationOptions = Schema.decodeUnknownEffect(NodeValidationOptionsSchema, {
   onExcessProperty: "error",
@@ -248,26 +215,19 @@ export const nodeValidationLayer = (options: NodeValidationOptions = {}) =>
   Layer.unwrap(
     decodeNodeValidationOptions(options).pipe(
       Effect.orDie,
-      Effect.map(({ trustStore, network }) =>
-        (network === undefined
-          ? offlineDocumentValidationLayer
-          : documentValidationLayer.pipe(
-              Layer.provide(
-                evidenceFetcherHttpLayer.pipe(
-                  Layer.provide(
-                    nodePinnedHttpClientLayer.pipe(
-                      Layer.provideMerge(nodeNetworkPolicyLayer(network)),
-                    ),
-                  ),
-                ),
-              ),
-            )
-        ).pipe(
-          Layer.provideMerge(
-            trustStore === undefined ? icpBrasilTrustStoreLayer : trustStoreLayer(trustStore),
+      Effect.map(({ network }) =>
+        Layer.fresh(
+          (network === undefined
+            ? offlineDocumentValidationLayer
+            : documentValidationLayer.pipe(Layer.provide(nodeEvidenceFetcherLayer(network)))
+          ).pipe(
+            Layer.provideMerge(
+              options.trustStore === undefined
+                ? icpBrasilTrustStoreLayer
+                : trustStoreLayer(options.trustStore),
+            ),
           ),
-          Layer.provideMerge(nodePdfEngineLayer),
         ),
       ),
     ),
-  );
+  ).pipe(Layer.provideMerge(nodePdfEngineLayer));

@@ -1,11 +1,14 @@
-import { Context, Duration, Effect, Layer, Schedule, Schema, Stream } from "effect";
-import type { Scope } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
-import { joinBytes } from "./bytes.js";
+import { ByteSize, Duration, Effect, Layer, Schedule, Schema, Stream } from "effect";
+import { HttpClient, HttpClientRequest } from "effect/http";
 import { TimeoutMillisSchema } from "./cms/config.js";
-import { checkUrl, NetworkPolicy, NetworkPolicyError } from "./network-policy.js";
+import {
+  checkUrl,
+  NetworkPolicy,
+  NetworkPolicyError,
+  withManualRedirects,
+} from "./network-policy.js";
 import { EvidenceFetchError } from "./validation/config.js";
-import type { EvidenceOperation } from "./validation/config.js";
+import type { EvidenceFetchCode, EvidenceOperation } from "./validation/config.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
 import { Codecs } from "./wasm/codecs.js";
 import * as Traced from "./tracing.js";
@@ -26,7 +29,7 @@ const transientStatuses = new Set([408, 429, 502, 503, 504]);
 export const evidenceFetcherHttpLayer = Layer.effect(
   EvidenceFetcher,
   Effect.gen(function* () {
-    const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+    const client = HttpClient.withScope(withManualRedirects(yield* HttpClient.HttpClient));
     const policy = yield* NetworkPolicy;
     const fetchEvidence = Effect.fn(function* (
       operation: EvidenceOperation,
@@ -47,15 +50,13 @@ export const evidenceFetcherHttpLayer = Layer.effect(
       ) {
         return yield* new EvidenceFetchError({ code: "invalidUrl", operation });
       }
-      yield* checkUrl(policy, url).pipe(
-        Effect.mapError(
-          ({ code }) =>
-            new EvidenceFetchError({
-              code: code === "blockedHost" ? "blockedHost" : "transport",
-              operation,
-            }),
-        ),
-      );
+      if (
+        operation !== "crl" &&
+        operation !== "certificate" &&
+        (request === undefined || request.length === 0 || request.length > MAX_RESPONSE_BYTES)
+      ) {
+        return yield* new EvidenceFetchError({ code: "invalidRequest", operation });
+      }
       const httpRequest =
         operation === "crl" || operation === "certificate"
           ? HttpClientRequest.get(url, {
@@ -73,35 +74,20 @@ export const evidenceFetcherHttpLayer = Layer.effect(
                 operation === "ocsp" ? "application/ocsp-request" : "application/timestamp-query",
               ),
             );
-      if (
-        operation !== "crl" &&
-        operation !== "certificate" &&
-        (request === undefined || request.length === 0 || request.length > MAX_RESPONSE_BYTES)
-      ) {
-        return yield* new EvidenceFetchError({ code: "invalidRequest", operation });
-      }
+      const failure = (code: EvidenceFetchCode) => new EvidenceFetchError({ code, operation });
       const exchange = Effect.scoped(
         Effect.gen(function* () {
           const response = yield* client.execute(httpRequest).pipe(
-            Effect.updateContext((context: Context.Context<Scope.Scope>) =>
-              Context.add(context, FetchHttpClient.RequestInit, {
-                ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
-                redirect: "manual",
-              }),
-            ),
             Effect.withTracerEnabled(false),
-            Effect.mapError(
-              ({ reason }) =>
-                new EvidenceFetchError({
-                  code:
-                    reason._tag !== "TransportError"
-                      ? "invalidRequest"
-                      : Schema.is(NetworkPolicyError)(reason.cause) &&
-                          reason.cause.code === "blockedHost"
-                        ? "blockedHost"
-                        : "transport",
-                  operation,
-                }),
+            Effect.mapError(({ reason }) =>
+              failure(
+                reason._tag !== "TransportError"
+                  ? "invalidRequest"
+                  : Schema.is(NetworkPolicyError)(reason.cause) &&
+                      reason.cause.code === "blockedHost"
+                    ? "blockedHost"
+                    : "transport",
+              ),
             ),
           );
           yield* Effect.annotateCurrentSpan("http.response.status_code", response.status);
@@ -112,35 +98,35 @@ export const evidenceFetcherHttpLayer = Layer.effect(
               status: response.status,
             });
           }
-          const parts: Uint8Array[] = [];
-          const length = yield* response.stream.pipe(
-            Stream.mapError(() => new EvidenceFetchError({ code: "response", operation })),
-            Stream.runFoldEffect(
-              () => 0,
-              (total, part) => {
-                const next = total + part.length;
-                if (next > MAX_RESPONSE_BYTES)
-                  return Effect.fail(new EvidenceFetchError({ code: "response", operation }));
-                parts.push(part);
-                return Effect.succeed(next);
-              },
+          const body = yield* response.stream.pipe(
+            Stream.mapError(() => failure("response")),
+            Stream.limitBytes(ByteSize.bytes(MAX_RESPONSE_BYTES), () =>
+              Stream.fail(failure("response")),
             ),
+            Stream.mkUint8Array,
           );
-          if (length === 0) return yield* new EvidenceFetchError({ code: "response", operation });
-          return joinBytes(parts);
+          if (body.length === 0) return yield* failure("response");
+          return body;
         }),
       );
-      return yield* exchange.pipe(
-        Effect.retry({
-          times: 2,
-          schedule: Schedule.exponential(Duration.millis(100)),
-          while: ({ code, status }) =>
-            code === "transport" ||
-            (code === "status" && status !== undefined && transientStatuses.has(status)),
-        }),
+      return yield* checkUrl(policy, url).pipe(
+        Effect.mapError(({ code }) =>
+          failure(code === "blockedHost" ? "blockedHost" : "transport"),
+        ),
+        Effect.andThen(
+          exchange.pipe(
+            Effect.retry({
+              times: 2,
+              schedule: Schedule.exponential(Duration.millis(100)),
+              while: ({ code, status }) =>
+                code === "transport" ||
+                (code === "status" && status !== undefined && transientStatuses.has(status)),
+            }),
+          ),
+        ),
         Effect.timeoutOrElse({
           duration: Duration.millis(timeout),
-          orElse: () => Effect.fail(new EvidenceFetchError({ code: "timeout", operation })),
+          orElse: () => Effect.fail(failure("timeout")),
         }),
         Traced.withSpan(httpRequest.method, {
           kind: "client",
