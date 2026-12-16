@@ -47,11 +47,11 @@ export const nodeVisionLayer = (
         yield* FileSystem.FileSystem,
         yield* Path.Path,
         wasm,
-        () =>
+        (phase) =>
           new VisionError({
             code: VisionCodeValue.backendUnavailable,
             operation: VisionOperationValue.loadModel,
-            reason: "vision.wasm could not be read or compiled.",
+            phase,
           }),
       );
       return yield* wasmVisionDetector(module, skvmBytes, decoded);

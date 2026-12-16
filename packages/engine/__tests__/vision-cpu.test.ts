@@ -564,6 +564,14 @@ describe("vision.wasm binding", () => {
         (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
       );
       const wasmUrl = pathToFileURL(join(stubPath, "vision.wasm"));
+      const missing = yield* Effect.flip(
+        Effect.provide(
+          Effect.service(VisionDetector),
+          nodeVisionLayer(modelBytes, {}, pathToFileURL(join(stubPath, "missing.wasm"))),
+        ),
+      );
+      expect(missing.code).toBe("vision.BACKEND_UNAVAILABLE");
+      expect(missing.phase).toBe("read");
       for (const wasm of [undefined, wasmUrl]) {
         const accepted = yield* VisionDetector.use((detector) =>
           detector.detectPage(rgbaPage(8, 8)),

@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { WasmLoadPhase } from "./composition/config.js";
 import type { Locale } from "./locale.js";
 
 export const VisionErrorCodeSchema = Schema.Literals([
@@ -56,6 +57,7 @@ export class VisionError extends Schema.TaggedError<
   code: VisionErrorCodeSchema,
   operation: Schema.optional(VisionOperationSchema),
   reason: Schema.optional(Schema.String),
+  phase: Schema.optional(WasmLoadPhase),
   schemaName: Schema.optional(VisionSchemaNameSchema),
   issueMessage: Schema.optional(Schema.String),
 }) {
