@@ -1,7 +1,13 @@
 import * as ts from "typescript";
 import type { Check, CheckContext } from "../model";
-import { allowedEffectProvideSites, lazyChunkBoundaries, nodeBoundaryModules } from "../config";
+import {
+  allowedEffectProvideSites,
+  exactEffectProvideSites,
+  lazyChunkBoundaries,
+  nodeBoundaryModules,
+} from "../config";
 import { hasDirectiveFor } from "../directives";
+import { normalizeSource } from "../normalize";
 
 const librarySourcePathPattern =
   /^packages\/[^/]+\/src\/(?!__tests__\/).+\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
@@ -10,6 +16,11 @@ const forbiddenEffectLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
 const dynamicImportLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
 const directNodeImportLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
 const namedEffectEscapeLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
+const provideReferenceLines = new WeakMap<
+  ts.SourceFile,
+  ReadonlyMap<number, readonly ProvideReference[]>
+>();
+const exactSiteViolationLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
 
 const lineOf = (sourceFile: ts.SourceFile, node: ts.Node): number =>
   sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line;
@@ -238,29 +249,214 @@ const hasLegacyEffectServiceApi = (line: string): boolean =>
 const hasLocalEffectBoundary = (context: CheckContext): boolean =>
   hasDirectiveFor(context.sourceFile, context.path, "provide", context.lineNumber - 1);
 
-const hasEffectProvideCall = (context: CheckContext): boolean =>
-  effectMethodCallOnLine(context, "Effect", [
+const provideApis: Record<string, readonly string[]> = {
+  Effect: [
     "provide",
     "provideContext",
     "provideService",
     "provideServiceEffect",
     "provideLayer",
     "provideMerge",
-  ]) || effectMethodCallOnLine(context, "Layer", ["provide", "provideMerge", "provideLayer"]);
+  ],
+  Layer: ["provide", "provideMerge", "provideLayer"],
+};
+const exactSiteApis: readonly string[] = ["Effect.provideContext", "Effect.provideServiceEffect"];
+
+type ProvideReference = { readonly api: string; readonly site: string };
+
+const effectModuleOf = (specifier: string): string | undefined => {
+  if (specifier === "effect") {
+    return "";
+  }
+  const module = /^effect\/(Effect|Layer)$/.exec(specifier)?.[1];
+  return module;
+};
+
+const importedProvideBindings = (sourceFile: ts.SourceFile) => {
+  const modules = new Map<string, string>([
+    ["Effect", "Effect"],
+    ["Layer", "Layer"],
+  ]);
+  const roots = new Set<string>();
+  const functions = new Map<string, string>();
+  for (const statement of sourceFile.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
+      continue;
+    }
+    const module = effectModuleOf(statement.moduleSpecifier.text);
+    const bindings = statement.importClause?.namedBindings;
+    if (module === undefined || bindings === undefined) {
+      continue;
+    }
+    if (ts.isNamespaceImport(bindings)) {
+      if (module === "") {
+        roots.add(bindings.name.text);
+      } else {
+        modules.set(bindings.name.text, module);
+      }
+      continue;
+    }
+    for (const element of bindings.elements) {
+      const imported = element.propertyName?.text ?? element.name.text;
+      if (module === "") {
+        if (provideApis[imported] !== undefined) {
+          modules.set(element.name.text, imported);
+        }
+      } else if (provideApis[module]?.includes(imported) === true) {
+        functions.set(element.name.text, `${module}.${imported}`);
+      }
+    }
+  }
+  return { modules, roots, functions };
+};
+
+const memberName = (node: ts.Node): string | undefined => {
+  if (ts.isPropertyAccessExpression(node)) {
+    return node.name.text;
+  }
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+    return node.argumentExpression.text;
+  }
+  return undefined;
+};
+
+const memberObject = (node: ts.Node): ts.Expression | undefined =>
+  ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)
+    ? node.expression
+    : undefined;
+
+const enclosingDeclarationName = (node: ts.Node | undefined): string => {
+  if (node === undefined || ts.isSourceFile(node)) {
+    return "<module>";
+  }
+  if (
+    (ts.isVariableDeclaration(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isPropertyAssignment(node) ||
+      ts.isPropertyDeclaration(node)) &&
+    node.name !== undefined &&
+    ts.isIdentifier(node.name)
+  ) {
+    return node.name.text;
+  }
+  return enclosingDeclarationName(node.parent);
+};
+
+const compact = (text: string): string => normalizeSource(text).replace(/\s+/g, "");
+
+const getProvideReferences = (
+  sourceFile: ts.SourceFile,
+): ReadonlyMap<number, readonly ProvideReference[]> => {
+  const cached = provideReferenceLines.get(sourceFile);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const { modules, roots, functions } = importedProvideBindings(sourceFile);
+  const references = new Map<number, ProvideReference[]>();
+  const moduleOf = (expression: ts.Expression): string | undefined => {
+    if (ts.isIdentifier(expression)) {
+      return modules.get(expression.text);
+    }
+    const name = memberName(expression);
+    const object = memberObject(expression);
+    return name !== undefined &&
+      provideApis[name] !== undefined &&
+      object !== undefined &&
+      ts.isIdentifier(object) &&
+      roots.has(object.text)
+      ? name
+      : undefined;
+  };
+  const apiOf = (node: ts.Node): string | undefined => {
+    if (ts.isIdentifier(node)) {
+      return functions.get(node.text);
+    }
+    const name = memberName(node);
+    const object = memberObject(node);
+    if (name === undefined || object === undefined) {
+      return undefined;
+    }
+    const module = moduleOf(object);
+    return module !== undefined && provideApis[module]?.includes(name) === true
+      ? `${module}.${name}`
+      : undefined;
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      return;
+    }
+    const api =
+      ts.isIdentifier(node) &&
+      ts.isPropertyAccessExpression(node.parent) &&
+      node.parent.name === node
+        ? undefined
+        : apiOf(node);
+    if (api !== undefined) {
+      const call =
+        ts.isCallExpression(node.parent) && node.parent.expression === node ? node.parent : node;
+      const line = lineOf(sourceFile, node);
+      const site = `${enclosingDeclarationName(call.parent)}: ${compact(call.getText(sourceFile))}`;
+      references.set(line, [...(references.get(line) ?? []), { api, site }]);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  provideReferenceLines.set(sourceFile, references);
+  return references;
+};
+
+const getExactSiteViolations = (sourceFile: ts.SourceFile, path: string): ReadonlySet<number> => {
+  const cached = exactSiteViolationLines.get(sourceFile);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const remaining = (exactEffectProvideSites[path] ?? []).map(compact);
+  const lines = new Set<number>();
+  for (const [line, references] of getProvideReferences(sourceFile)) {
+    for (const reference of references) {
+      if (!exactSiteApis.includes(reference.api)) {
+        continue;
+      }
+      const index = remaining.indexOf(compact(reference.site));
+      if (index === -1) {
+        lines.add(line);
+      } else {
+        remaining.splice(index, 1);
+      }
+    }
+  }
+  exactSiteViolationLines.set(sourceFile, lines);
+  return lines;
+};
 
 const hasAllowedEffectProvideSite = (context: CheckContext): boolean => {
   const allowedArguments = allowedEffectProvideSites[context.path];
   if (allowedArguments === undefined) {
     return false;
   }
-  return allowedArguments.some((argument) => context.source.includes(argument));
+  const code = context.lines.join("\n");
+  return allowedArguments.some((argument) => code.includes(argument));
 };
 
-const hasHiddenEffectProvide = (context: CheckContext): boolean =>
-  hasEffectProvideCall(context) &&
-  !/\.(?:test|spec)\.tsx?$/.test(context.path) &&
-  !hasLocalEffectBoundary(context) &&
-  !hasAllowedEffectProvideSite(context);
+const hasHiddenEffectProvide = (context: CheckContext): boolean => {
+  if (/\.(?:test|spec)\.tsx?$/.test(context.path) || hasLocalEffectBoundary(context)) {
+    return false;
+  }
+  const line = context.lineNumber - 1;
+  const references = getProvideReferences(context.sourceFile).get(line) ?? [];
+  if (references.length === 0) {
+    return false;
+  }
+  if (getExactSiteViolations(context.sourceFile, context.path).has(line)) {
+    return true;
+  }
+  return (
+    references.some((reference) => !exactSiteApis.includes(reference.api)) &&
+    !hasAllowedEffectProvideSite(context)
+  );
+};
 
 export const effectBoundaryChecks: readonly Check[] = [
   {

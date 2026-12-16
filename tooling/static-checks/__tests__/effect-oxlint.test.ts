@@ -8,6 +8,7 @@ const DiagnosticsSchema = Schema.Struct({
   diagnostics: Schema.Array(
     Schema.Struct({
       code: Schema.String,
+      severity: Schema.String,
       filename: Schema.String,
       labels: Schema.Array(Schema.Struct({ span: Schema.Struct({ line: Schema.Finite }) })),
     }),
@@ -68,12 +69,13 @@ const reportedDiagnostics = (directory: string, files: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const rejected = runOxlint(files, "report");
     expect(rejected.error).toBeUndefined();
+    expect(rejected.status, rejected.stderr).toBe(1);
     const report = yield* Schema.decodeUnknownEffect(DiagnosticsSchema)(
       JSON.parse(rejected.stdout),
     );
     return report.diagnostics.map(
       (diagnostic) =>
-        `${diagnostic.code} ${relative(directory, resolve(root, diagnostic.filename))}:${diagnostic.labels[0]?.span.line}`,
+        `${diagnostic.severity} ${diagnostic.code} ${relative(directory, resolve(root, diagnostic.filename))}:${diagnostic.labels[0]?.span.line}`,
     );
   });
 
@@ -114,21 +116,21 @@ describe("Effect Oxlint integration", () => {
           const found = yield* reportedDiagnostics(rejected.directory, rejected.files);
           expect(found).toEqual(
             expect.arrayContaining([
-              "effecttsgo(floating-effect) fixture.ts:2",
-              "effecttsgo(effect-map-void) fixture.ts:3",
-              "effecttsgo(schema-number) fixture.ts:4",
-              "typescript(consistent-type-assertions) fixture.ts:5",
-              "typescript(no-explicit-any) fixture.ts:7",
-              "effecttsgo(any-unknown-in-error-context) fixture.ts:8",
-              "effecttsgo(prefer-schema-tagged-error) fixture.ts:9",
-              "effecttsgo(effect-try-without-catch) fixture.ts:10",
-              "effecttsgo(process-env) fixture.ts:11",
-              "effecttsgo(process-env-in-effect) fixture.ts:12",
-              "effecttsgo(abort-controller-in-effect) fixture.ts:13",
-              "effecttsgo(global-random) fixture.ts:14",
-              "effecttsgo(crypto-random-uuid) fixture.ts:15",
-              "effecttsgo(global-random-in-effect) fixture.ts:16",
-              "effecttsgo(crypto-random-uuid-in-effect) fixture.ts:17",
+              "error effecttsgo(floating-effect) fixture.ts:2",
+              "error effecttsgo(effect-map-void) fixture.ts:3",
+              "error effecttsgo(schema-number) fixture.ts:4",
+              "error typescript(consistent-type-assertions) fixture.ts:5",
+              "error typescript(no-explicit-any) fixture.ts:7",
+              "error effecttsgo(any-unknown-in-error-context) fixture.ts:8",
+              "error effecttsgo(prefer-schema-tagged-error) fixture.ts:9",
+              "error effecttsgo(effect-try-without-catch) fixture.ts:10",
+              "error effecttsgo(process-env) fixture.ts:11",
+              "error effecttsgo(process-env-in-effect) fixture.ts:12",
+              "error effecttsgo(abort-controller-in-effect) fixture.ts:13",
+              "error effecttsgo(global-random) fixture.ts:14",
+              "error effecttsgo(crypto-random-uuid) fixture.ts:15",
+              "error effecttsgo(global-random-in-effect) fixture.ts:16",
+              "error effecttsgo(crypto-random-uuid-in-effect) fixture.ts:17",
             ]),
           );
           const accepted = yield* fixtureProgram({
@@ -170,16 +172,22 @@ describe("Effect Oxlint integration", () => {
           ].join("\n");
           const rejected = yield* fixtureProgram({
             "packages/fixture/src/library.ts": harness,
+            "packages/fixture/src/nested/deep/library.ts": harness,
             "packages/fixture/__tests__/harness.ts": harness,
+            "packages/fixture/src/nested/__tests__/harness.ts": harness,
           });
           const found = yield* reportedDiagnostics(rejected.directory, rejected.files);
-          expect(found.filter((entry) => !entry.includes("promise-in-effect")).sort()).toEqual([
-            "effecttsgo(global-fetch) packages/fixture/src/library.ts:2",
-            "effecttsgo(global-fetch-in-effect) packages/fixture/src/library.ts:3",
-            "effecttsgo(global-timers) packages/fixture/src/library.ts:4",
-            "effecttsgo(global-timers-in-effect) packages/fixture/src/library.ts:5",
-            "effecttsgo(new-promise) packages/fixture/src/library.ts:6",
-          ]);
+          expect(found.filter((entry) => !entry.includes("promise-in-effect")).sort()).toEqual(
+            ["packages/fixture/src/library.ts", "packages/fixture/src/nested/deep/library.ts"]
+              .flatMap((file) => [
+                `error effecttsgo(global-fetch) ${file}:2`,
+                `error effecttsgo(global-fetch-in-effect) ${file}:3`,
+                `error effecttsgo(global-timers) ${file}:4`,
+                `error effecttsgo(global-timers-in-effect) ${file}:5`,
+                `error effecttsgo(new-promise) ${file}:6`,
+              ])
+              .sort(),
+          );
           const accepted = yield* fixtureProgram({
             "packages/fixture/src/library.ts": [
               'import { Duration, Effect } from "effect";',
@@ -187,6 +195,14 @@ describe("Effect Oxlint integration", () => {
               'export const fetched = HttpClient.HttpClient.use((client) => client.get("https://example.test"));',
               "export const delayed = Effect.sleep(Duration.millis(1));",
               "export const pending = Effect.callback<void>((resume) => resume(Effect.void));",
+              "",
+            ].join("\n"),
+            "packages/fixture/src/nested/__tests__/random.ts": [
+              'import { Effect } from "effect";',
+              "export const randomValue = Math.random();",
+              "export const randomId = crypto.randomUUID();",
+              "export const randomInEffect = Effect.sync(() => Math.random());",
+              "export const randomIdInEffect = Effect.sync(() => crypto.randomUUID());",
               "",
             ].join("\n"),
           });
@@ -225,9 +241,9 @@ describe("Effect Oxlint integration", () => {
           const found = yield* reportedDiagnostics(rejected.directory, rejected.files);
           expect(found).toEqual(
             expect.arrayContaining([
-              "effecttsgo(redundant-or-die) digest.ts:9",
-              "effecttsgo(redundant-map-error) digest.ts:13",
-              "effecttsgo(catch-unfailable-effect) digest.ts:16",
+              "error effecttsgo(redundant-or-die) digest.ts:9",
+              "error effecttsgo(redundant-map-error) digest.ts:13",
+              "error effecttsgo(catch-unfailable-effect) digest.ts:16",
             ]),
           );
           const accepted = yield* fixtureProgram({

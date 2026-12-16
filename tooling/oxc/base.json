@@ -23,6 +23,7 @@
         "fixStyle": "separate-type-imports"
       }
     ],
+    "effecttsgo/floating-effect": "error",
     "effecttsgo/unnecessary-effect-gen": "error",
     "effecttsgo/unnecessary-pipe": "error",
     "effecttsgo/unnecessary-pipe-chain": "error",
@@ -185,7 +186,12 @@
         "effecttsgo/global-random": "off",
         "effecttsgo/global-random-in-effect": "off",
         "effecttsgo/crypto-random-uuid": "off",
-        "effecttsgo/crypto-random-uuid-in-effect": "off"
+        "effecttsgo/crypto-random-uuid-in-effect": "off",
+        "effecttsgo/global-fetch": "off",
+        "effecttsgo/global-fetch-in-effect": "off",
+        "effecttsgo/global-timers": "off",
+        "effecttsgo/global-timers-in-effect": "off",
+        "effecttsgo/new-promise": "off"
       }
     },
     {
