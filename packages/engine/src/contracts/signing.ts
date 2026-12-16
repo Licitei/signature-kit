@@ -7,6 +7,7 @@ import {
   ThemeSchema,
 } from "../composition/config.js";
 import { CmsErrorCodeSchema } from "../cms/config.js";
+import { EvidenceFetchCode } from "../validation/config.js";
 import {
   PdfCoreBoxSchema,
   PdfCoreNewSignatureFieldsSchema,
@@ -666,6 +667,8 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
     zipCode: Schema.optional(ZipErrorCodeSchema),
     asn1Code: Schema.optional(Asn1ErrorCodeSchema),
     cmsCode: Schema.optional(CmsErrorCodeSchema),
+    evidenceCode: Schema.optional(EvidenceFetchCode),
+    status: Schema.optional(Schema.Int),
     composeCode: Schema.optional(ComposeErrorCode),
     detail: Schema.optional(Schema.String),
     check: Schema.optional(SelfVerificationCheck),

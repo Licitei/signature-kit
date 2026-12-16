@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { openA1RawSigner } from "@signature-kit/engine/a1-raw";
 import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
+import type { OfflineDetachedCmsOptions } from "@signature-kit/engine/cades";
 import { formatSignatureKitError, isSignatureKitError } from "@signature-kit/engine/errors";
 import { webCryptoLayer } from "@signature-kit/engine/engine";
 import {
@@ -145,5 +146,49 @@ it.live("signs an empty file with an asynchronous DER ECDSA provider", () =>
       },
     });
     expect(yield* verifyDetachedCms(empty, cms)).toMatchObject({ valid: true, integrity: "valid" });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("signs from the options snapshot it validated when the Effect runs", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const servers = yield* localEvidenceServers;
+      const root = yield* validationFixture("ca.der");
+      const signer = yield* open(yield* validationFixture("signer.p12"));
+      const options: OfflineDetachedCmsOptions = { signer, policy: "AD-RB" };
+      const program = signDetachedCms(content, { signer, policy: "AD-RB" });
+      const mutable = signDetachedCms(content, options);
+      Object.assign(options, {
+        policy: "AD-RT",
+        timestamp: { tsaUrl: servers.tsaUrl, trustedRoots: [root] },
+      });
+      const refused = yield* Effect.flip(mutable);
+      expect(refused).toMatchObject({
+        _tag: "CmsError",
+        code: "cms.POLICY_ERROR",
+        operation: "cms.sign",
+        schemaName: "DetachedCmsOptions",
+      });
+      expect(servers.requests).toHaveLength(0);
+      const cms = yield* program;
+      expect(yield* verifyDetachedCms(content, cms, { trustedRoots: [root] })).toMatchObject({
+        valid: true,
+        policy: { oid: "2.16.76.1.7.1.1.2.4" },
+        timestampEvidence: { kind: "absent" },
+      });
+      expect(servers.requests).toHaveLength(0);
+    }).pipe(Effect.provide(layer)),
+  ),
+);
+
+it.effect("returns a typed CmsError for missing options instead of throwing", () =>
+  Effect.gen(function* () {
+    const missing: OfflineDetachedCmsOptions = JSON.parse("null");
+    const program = signDetachedCms(content, missing);
+    expect(yield* Effect.flip(program)).toMatchObject({
+      _tag: "CmsError",
+      code: "cms.POLICY_ERROR",
+      schemaName: "DetachedCmsOptions",
+    });
   }).pipe(Effect.provide(layer)),
 );

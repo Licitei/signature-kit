@@ -1,4 +1,4 @@
-import { Cache, Effect, Equal, Exit, Hash, Ref } from "effect";
+import { Cache, Effect, Equal, Exit, Hash, SynchronizedRef } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { composeSignatureBadge } from "./composition/runtime.js";
@@ -89,13 +89,36 @@ class BadgeRender implements Equal.Equal {
   }
 }
 
+type BadgeCache = Cache.Cache<BadgeRender, Uint8Array, LocalError>;
+
+type BadgeGeneration = {
+  readonly sessionId: string;
+  readonly generation: number;
+  readonly cache: BadgeCache;
+};
+
+const makeBadgeCache = Cache.makeWith((entry: BadgeRender) => entry.pdf, {
+  capacity: 32,
+  timeToLive: (exit) => (Exit.isSuccess(exit) ? "5 minutes" : 0),
+});
+
 export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeService) {
   const digest = yield* Digest.Digest;
-  const cache = yield* Cache.makeWith((entry: BadgeRender) => entry.pdf, {
-    capacity: 32,
-    timeToLive: (exit) => (Exit.isSuccess(exit) ? "5 minutes" : 0),
-  });
-  const binding = yield* Ref.make<A1SessionBinding | undefined>(undefined);
+  const active = yield* SynchronizedRef.make<BadgeGeneration | undefined>(undefined);
+  const cacheFor = (session: A1SessionBinding) =>
+    SynchronizedRef.modifyEffect(
+      active,
+      (current): Effect.Effect<readonly [BadgeCache | undefined, BadgeGeneration | undefined]> => {
+        if (current?.sessionId === session.sessionId && current.generation === session.generation)
+          return Effect.succeed([current.cache, current]);
+        if (current !== undefined && current.generation > session.generation)
+          return Effect.succeed([undefined, current]);
+        return Effect.map(makeBadgeCache, (cache) => [
+          cache,
+          { sessionId: session.sessionId, generation: session.generation, cache },
+        ]);
+      },
+    );
   return Effect.fn(function* (
     session: A1SessionBinding,
     [width, height]: readonly [number, number],
@@ -137,11 +160,7 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
       badge.theme,
       logo === undefined ? undefined : Base64.encode(yield* digest.digest(Digest.sha256, logo)),
     ]);
-    const rebound = yield* Ref.modify(binding, (current) => [
-      current?.sessionId !== session.sessionId || current.generation !== session.generation,
-      session,
-    ]);
-    if (rebound) yield* Cache.invalidateAll(cache);
+    const cache = yield* cacheFor(session);
     const render = Effect.suspend(() => {
       const detail = legible(full ? Math.max(6, stampType.detail * scale) : 5.4 * scale);
       const tight = full && (width < 215 || height < 68);
@@ -184,9 +203,11 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
         pages: [{ size: [width, height], margins: 0, header: Stack([]), footer: Stack([]), body }],
       };
       return composeSignatureBadge(runtime, document, { theme: badge.theme }).pipe(
-        Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
+        Effect.mapError(
+          ({ code }) => new LocalError({ code: "pdfPrepareFailed", composeCode: code }),
+        ),
       );
     });
-    return yield* Cache.get(cache, new BadgeRender(key, render));
+    return yield* cache === undefined ? render : Cache.get(cache, new BadgeRender(key, render));
   });
 });

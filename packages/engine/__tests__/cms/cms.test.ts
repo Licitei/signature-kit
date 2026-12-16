@@ -8,11 +8,17 @@ import {
 } from "../../src/cms/config";
 import { IcpBrasilPadesPolicy } from "../../src/cms/icp-brasil";
 import { inspectDetachedSignedData } from "../../src/cms/inspect";
+import { makeDetachedSigner } from "../../src/cms/detached";
+import { openA1RawSigner } from "../../src/a1-raw";
+import { ecdsaRawToDer } from "../../src/a1-certificate";
+import { webCryptoLayer } from "../../src/engine";
 import { digestAlgorithm } from "../../src/crypto/config";
 import { Codecs } from "../../src/wasm/codecs";
 import type { CodecsService, DetachedTemplateRequest } from "../../src/wasm/codecs";
-import { Effect, Schema } from "effect";
+import { Effect, Redacted, Schema } from "effect";
+import { Signature } from "effect/crypto";
 import { codecsTestLayer } from "../fixtures/codecs.js";
+import { ecPfx } from "../fixtures/ec-pfx.js";
 
 const signerCertificate = Effect.promise(
   async () =>
@@ -169,5 +175,33 @@ describe("CMS contracts", () => {
         expect(result.revocationStatus).toBe("not_checked");
       }),
     ),
+  );
+
+  it.effect("reports malformed ECDSA CMS as a CmsError and a foreign CMS as not ours", () =>
+    Effect.gen(function* () {
+      const codecs = yield* Codecs;
+      const signature = yield* Signature.Signature;
+      const key = yield* openA1RawSigner({
+        pfx: yield* ecPfx("prime256v1"),
+        password: Redacted.make("changeit"),
+      });
+      const bind = yield* makeDetachedSigner(
+        { certificateDer: key.certificateDer, chainDer: key.chainDer, hashAlgorithm: "sha256" },
+        signature,
+        codecs,
+      );
+      const detachedFor = (fill: number) =>
+        bind({ messageDigest: new Uint8Array(32).fill(fill), signingTime: undefined });
+      const first = yield* detachedFor(0x11);
+      const second = yield* detachedFor(0x22);
+      const sign = (attributes: Uint8Array) =>
+        key.sign(attributes, "sha256").pipe(Effect.flatMap(ecdsaRawToDer));
+      const cms = yield* first.sign(sign);
+      const foreign = yield* second.sign(sign);
+      expect(yield* first.verify(cms)).toBe(true);
+      expect(yield* first.verify(foreign)).toBe(false);
+      const malformed = yield* Effect.flip(first.verify(Uint8Array.of(0x30, 0x03, 1, 2, 3)));
+      expect(malformed).toMatchObject({ _tag: "CmsError", operation: "cms.verify" });
+    }).pipe(Effect.provide([codecsTestLayer, webCryptoLayer])),
   );
 });

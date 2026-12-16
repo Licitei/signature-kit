@@ -5,7 +5,7 @@ import { requestTimestampForImprint, SignatureTimestampSchema } from "./cms/time
 import { Documents } from "./engine.js";
 import { DocumentStore, PdfRevisions } from "./engine-internals.js";
 import { decodeSignatureContents, sliceParts } from "./pdf-contents.js";
-import { PdfSignatures } from "./pdf-signatures.js";
+import { PdfSignatures, PdfTimestamps } from "./pdf-signatures.js";
 import type { PdfSigningInput } from "./pdf-signatures.js";
 import { NetworkPolicy, permitsHost } from "./network-policy.js";
 import { LocalError } from "./rpc-signing.js";
@@ -128,7 +128,9 @@ export const collectValidationData = Effect.fn(function* (
   return { ...entries, vriKey: key.toUpperCase() };
 }, Traced.withSpan("icpBrasil.collectValidationData"));
 
-type ShortTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RB" | "AD-RT" }>;
+type BasicOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RB" }>;
+type TimestampOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RT" }>;
+type ShortTermOptions = BasicOptions | TimestampOptions;
 type LongTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RV" | "AD-RA" }>;
 
 type Commit = <E, R>(step: Effect.Effect<RevisionRef, E, R>) => Effect.Effect<RevisionRef, E, R>;
@@ -187,44 +189,64 @@ const signWith = <E, R>(
 const signShortTerm = (revision: RevisionRef, options: ShortTermOptions) =>
   signWith(revision, options, (signed) => Effect.succeed(signed));
 
+const withTimestamps = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.flatMap(Effect.service(PdfTimestamps), () => effect);
+
+const signTimestamped = (revision: RevisionRef, options: TimestampOptions) =>
+  withTimestamps(signShortTerm(revision, options));
+
 const signLongTerm = (revision: RevisionRef, options: LongTermOptions) =>
-  signWith(
-    revision,
-    options,
-    Effect.fnUntraced(function* (signed, fieldName, commit, restore) {
-      const pdf = yield* PdfSignatures;
-      const evidence = yield* restore(
-        collectValidationData(
-          signed,
-          fieldName,
-          options.validation,
-          options.timestamp.trustedRoots,
-        ),
-      );
-      const longTerm = yield* commit(pdf.addValidationData(signed, evidence));
-      if (options.policy === "AD-RV") return longTerm;
-      const imprint = yield* restore(pdf.prepareDocumentTimestamp(longTerm));
-      const token = yield* restore(
-        requestTimestampForImprint({ ...options.timestamp, imprint, hashAlgorithm: "sha256" }),
-      );
-      return yield* commit(pdf.addDocumentTimestamp(longTerm, token));
-    }),
+  withTimestamps(
+    signWith(
+      revision,
+      options,
+      Effect.fnUntraced(function* (signed, fieldName, commit, restore) {
+        const pdf = yield* PdfSignatures;
+        const evidence = yield* restore(
+          collectValidationData(
+            signed,
+            fieldName,
+            options.validation,
+            options.timestamp.trustedRoots,
+          ),
+        );
+        const longTerm = yield* commit(pdf.addValidationData(signed, evidence));
+        if (options.policy === "AD-RV") return longTerm;
+        const imprint = yield* restore(pdf.prepareDocumentTimestamp(longTerm));
+        const token = yield* restore(
+          requestTimestampForImprint({ ...options.timestamp, imprint, hashAlgorithm: "sha256" }),
+        );
+        return yield* commit(pdf.addDocumentTimestamp(longTerm, token));
+      }),
+    ),
   );
 
-type ShortTermEffect = ReturnType<typeof signShortTerm>;
+type BasicEffect = ReturnType<typeof signShortTerm>;
+type TimestampEffect = ReturnType<typeof signTimestamped>;
 type LongTermEffect = ReturnType<typeof signLongTerm>;
 
-export function signIcpBrasilPdf(revision: RevisionRef, options: ShortTermOptions): ShortTermEffect;
+export function signIcpBrasilPdf(revision: RevisionRef, options: BasicOptions): BasicEffect;
+export function signIcpBrasilPdf(revision: RevisionRef, options: TimestampOptions): TimestampEffect;
+export function signIcpBrasilPdf(
+  revision: RevisionRef,
+  options: ShortTermOptions,
+): Effect.Effect<
+  RevisionRef,
+  Effect.Error<BasicEffect | TimestampEffect>,
+  Effect.Services<BasicEffect | TimestampEffect>
+>;
 export function signIcpBrasilPdf(
   revision: RevisionRef,
   options: IcpBrasilPdfOptions,
 ): Effect.Effect<
   RevisionRef,
-  Effect.Error<ShortTermEffect | LongTermEffect>,
-  Effect.Services<ShortTermEffect | LongTermEffect>
+  Effect.Error<BasicEffect | TimestampEffect | LongTermEffect>,
+  Effect.Services<BasicEffect | TimestampEffect | LongTermEffect>
 >;
 export function signIcpBrasilPdf(revision: RevisionRef, options: IcpBrasilPdfOptions) {
-  return options.policy === "AD-RB" || options.policy === "AD-RT"
+  return options.policy === "AD-RB"
     ? signShortTerm(revision, options)
-    : signLongTerm(revision, options);
+    : options.policy === "AD-RT"
+      ? signTimestamped(revision, options)
+      : signLongTerm(revision, options);
 }

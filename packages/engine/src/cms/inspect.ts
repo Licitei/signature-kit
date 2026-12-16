@@ -2,6 +2,7 @@ import { Clock, Effect, Schema } from "effect";
 import type { CodecsService } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOid, CmsOperationValue } from "./config.js";
 import { verifyIcpBrasilPolicyHash } from "./icp-brasil.js";
+import * as Traced from "../tracing.js";
 
 const InspectDetachedSignedDataInputSchema = Schema.Struct({
   cms: Schema.Uint8Array,
@@ -11,7 +12,7 @@ type InspectDetachedSignedDataInput = (typeof InspectDetachedSignedDataInputSche
 export const unpadSignedData = (padded: Uint8Array, codecs: CodecsService) =>
   codecs.unpad(padded, CmsOperationValue.parse);
 
-export const inspectDetachedSignedData = Effect.fn(CmsOperationValue.parse)(function* (
+export const inspectDetachedSignedData = Effect.fn(function* (
   input: InspectDetachedSignedDataInput,
   codecs: CodecsService,
 ) {
@@ -20,8 +21,9 @@ export const inspectDetachedSignedData = Effect.fn(CmsOperationValue.parse)(func
       (issue) =>
         new CmsError({
           code: CmsErrorCodeValue.decodeError,
-          reason: `Invalid CMS inspection input: ${String(issue)}`,
           operation: CmsOperationValue.attributes,
+          schemaName: "InspectDetachedSignedDataInput",
+          issueMessage: String(issue),
         }),
     ),
   );
@@ -78,4 +80,4 @@ export const inspectDetachedSignedData = Effect.fn(CmsOperationValue.parse)(func
       };
     }),
   };
-});
+}, Traced.withSpan(CmsOperationValue.parse));

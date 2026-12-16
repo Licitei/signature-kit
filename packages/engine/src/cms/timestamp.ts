@@ -1,4 +1,4 @@
-import { Bytes, Clock, Effect, Option, Result, Schema } from "effect";
+import { Bytes, Clock, Effect, Match, Result, Schema } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
@@ -6,10 +6,9 @@ import { Codecs, verifySignatureCheck } from "../wasm/codecs.js";
 import type { CodecsService, SignatureCheck, SignedDataReport } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue, TimeoutMillisSchema } from "./config.js";
 import { EvidenceFetcher } from "../validation/evidence-fetcher.js";
+import * as Traced from "../tracing.js";
 
 const TSA_TST_INFO_CONTENT_TYPE = "1.2.840.113549.1.9.16.1.4";
-const diagnosticTimestampUrl = (url: string): string =>
-  url.replace(/^([a-z][a-z\d+.-]*:\/\/)(?:[^/?#]*@)/i, "$1").replace(/[?#].*$/, "");
 
 const timestampError = (reason: string) =>
   new CmsError({
@@ -47,9 +46,21 @@ const decodeTimestampToken = Effect.fnUntraced(function* (
     .pipe(
       Effect.catchTag("CmsError", (error) =>
         Effect.fail(
-          error.reason === "Failed to parse a TSA trusted root DER."
-            ? error
-            : timestampError("Expected a single RFC 3161 timestamp token with TSTInfo."),
+          Match.value(error).pipe(
+            Match.when(
+              { code: CmsErrorCodeValue.timestampError, asn1Code: Match.defined },
+              (rootFailure) => rootFailure,
+            ),
+            Match.orElse(
+              ({ asn1Code }) =>
+                new CmsError({
+                  code: CmsErrorCodeValue.timestampError,
+                  reason: "Expected a single RFC 3161 timestamp token with TSTInfo.",
+                  operation: CmsOperationValue.timestamp,
+                  ...(asn1Code === undefined ? {} : { asn1Code }),
+                }),
+            ),
+          ),
         ),
       ),
     );
@@ -167,92 +178,83 @@ export const readTimestamp = Effect.fn(function* (
   return { kind: "unverified", reason: "invalidToken" } as const;
 });
 
-export const makeTimestampRequester = Effect.gen(function* () {
-  const codecs = yield* Codecs;
-  const random = yield* SecureRandom.SecureRandom;
-  const signature = yield* Signature.Signature;
-  const fetcher = yield* Effect.serviceOption(EvidenceFetcher);
-  return Effect.fn(CmsOperationValue.timestamp)(function* (input: TimestampImprintRequest) {
-    const valid = yield* Schema.decodeUnknownEffect(TimestampImprintRequest)(input).pipe(
-      Effect.mapError(
-        (issue) =>
-          new CmsError({
-            code: CmsErrorCodeValue.timestampError,
-            reason: `Invalid RFC 3161 timestamp input: ${String(issue)}`,
-            operation: CmsOperationValue.timestamp,
-          }),
-      ),
-    );
-    if (valid.imprint.length !== digestAlgorithm(valid.hashAlgorithm).outputLength)
-      return yield* timestampError("The imprint length does not match its hash algorithm.");
-
-    const request = yield* codecs.timestampRequest(
-      valid.hashAlgorithm,
-      valid.imprint,
-      yield* random.randomBytes(16),
-    );
-
-    if (Option.isNone(fetcher))
-      return yield* new CmsError({
-        code: CmsErrorCodeValue.timestampError,
-        reason: "An explicit evidence fetcher is required to request an RFC 3161 timestamp.",
-        operation: CmsOperationValue.timestamp,
-      });
-    const diagnosticUrl = diagnosticTimestampUrl(valid.tsaUrl);
-    const response = yield* fetcher.value
-      .timestamp(valid.tsaUrl, request.der, valid.timeoutMillis)
-      .pipe(
+export const makeTimestampRequester = () =>
+  Effect.gen(function* () {
+    const codecs = yield* Codecs;
+    const random = yield* SecureRandom.SecureRandom;
+    const signature = yield* Signature.Signature;
+    const fetcher = yield* EvidenceFetcher;
+    return Effect.fn(function* (input: TimestampImprintRequest) {
+      const valid = yield* Schema.decodeUnknownEffect(TimestampImprintRequest)(input).pipe(
         Effect.mapError(
-          ({ code, status }) =>
+          (issue) =>
             new CmsError({
               code: CmsErrorCodeValue.timestampError,
-              reason:
-                code === "timeout"
-                  ? `TSA request to ${diagnosticUrl} timed out.`
-                  : status === undefined
-                    ? `TSA request to ${diagnosticUrl} failed.`
-                    : `TSA request to ${diagnosticUrl} failed with HTTP ${status}.`,
               operation: CmsOperationValue.timestamp,
+              schemaName: "TimestampImprintRequest",
+              issueMessage: String(issue),
             }),
         ),
       );
-    const envelope = yield* codecs.timestampResponse(response);
-    if (envelope.status > 1) {
-      return yield* timestampError(
-        `TSA did not grant a timestamp token; PKIStatus=${envelope.status}.`,
+      if (valid.imprint.length !== digestAlgorithm(valid.hashAlgorithm).outputLength)
+        return yield* timestampError("The imprint length does not match its hash algorithm.");
+
+      const request = yield* codecs.timestampRequest(
+        valid.hashAlgorithm,
+        valid.imprint,
+        yield* random.randomBytes(16),
       );
-    }
-    const der = envelope.token;
-    if (der === undefined)
-      return yield* timestampError("TSA response contains no timestamp token.");
-    const { report, info } = yield* decodeTimestampToken(
-      codecs,
-      der,
-      valid.trustedRoots,
-      new Date(yield* Clock.currentTimeMillis),
-    );
-    if (info.nonce === undefined || !Bytes.Equivalence(info.nonce, request.nonce))
-      return yield* timestampError("TSA timestamp nonce does not match the request.");
-    if (
-      info.hash !== valid.hashAlgorithm ||
-      !Bytes.Equivalence(info.hashedMessage, valid.imprint)
-    ) {
-      return yield* timestampError("TSA timestamp message imprint does not match the request.");
-    }
-    if (info.genTime.getTime() > (yield* Clock.currentTimeMillis))
-      return yield* timestampError("TSA generation time is in the future.");
-    yield* validateTimestampToken(signature, report);
-    return der;
+
+      const response = yield* fetcher
+        .timestamp(valid.tsaUrl, request.der, valid.timeoutMillis)
+        .pipe(
+          Effect.mapError(
+            ({ code, status }) =>
+              new CmsError({
+                code: CmsErrorCodeValue.timestampError,
+                operation: CmsOperationValue.timestamp,
+                evidenceCode: code,
+                ...(status === undefined ? {} : { status }),
+              }),
+          ),
+        );
+      const envelope = yield* codecs.timestampResponse(response);
+      if (envelope.status > 1) {
+        return yield* timestampError(
+          `TSA did not grant a timestamp token; PKIStatus=${envelope.status}.`,
+        );
+      }
+      const der = envelope.token;
+      if (der === undefined)
+        return yield* timestampError("TSA response contains no timestamp token.");
+      const { report, info } = yield* decodeTimestampToken(
+        codecs,
+        der,
+        valid.trustedRoots,
+        new Date(yield* Clock.currentTimeMillis),
+      );
+      if (info.nonce === undefined || !Bytes.Equivalence(info.nonce, request.nonce))
+        return yield* timestampError("TSA timestamp nonce does not match the request.");
+      if (
+        info.hash !== valid.hashAlgorithm ||
+        !Bytes.Equivalence(info.hashedMessage, valid.imprint)
+      ) {
+        return yield* timestampError("TSA timestamp message imprint does not match the request.");
+      }
+      if (info.genTime.getTime() > (yield* Clock.currentTimeMillis))
+        return yield* timestampError("TSA generation time is in the future.");
+      yield* validateTimestampToken(signature, report);
+      return der;
+    }, Traced.withSpan(CmsOperationValue.timestamp));
   });
-});
 
 export const requestTimestampForImprint = (input: TimestampImprintRequest) =>
-  Effect.flatMap(makeTimestampRequester, (request) => request(input));
+  Effect.flatMap(makeTimestampRequester(), (request) => request(input));
 
 export const timestampSignature = Effect.fn(function* (
   cms: Uint8Array,
   options: SignatureTimestamp,
-  request: Effect.Success<typeof makeTimestampRequester>,
+  request: Effect.Success<ReturnType<typeof makeTimestampRequester>>,
   codecs: CodecsService,
   digest: Digest.Digest["Service"],
 ) {
@@ -266,10 +268,7 @@ export const timestampSignature = Effect.fn(function* (
   return yield* codecs.attachSignatureTimestamp(cms, token);
 });
 
-export const attachSignatureTimestamp = Effect.fn(CmsOperationValue.timestamp)(function* (
-  cms: Uint8Array,
-  token: Uint8Array,
-) {
+export const attachSignatureTimestamp = Effect.fn(function* (cms: Uint8Array, token: Uint8Array) {
   const codecs = yield* Codecs;
   return yield* codecs.attachSignatureTimestamp(cms, token);
-});
+}, Traced.withSpan(CmsOperationValue.timestamp));

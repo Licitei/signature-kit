@@ -26,8 +26,6 @@ export const bindExternalSigner = Effect.fn(function* (
   signature: Signature.Signature["Service"],
   codecs: CodecsService,
 ) {
-  if (!Schema.is(ExternalSignerSchema)(signer))
-    return yield* new LocalError({ code: "keyImportFailed" });
   const certificateDer = new Uint8Array(signer.certificateDer);
   const chainDer = signer.chainDer?.map((der) => new Uint8Array(der)) ?? [];
   const { profile, keyKind, bits } = yield* a1SessionCertificate(certificateDer, digest, codecs);

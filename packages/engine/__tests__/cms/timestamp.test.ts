@@ -179,14 +179,52 @@ describe("RFC 3161 timestamps", () => {
       const local = yield* localHttpServer(async () => ({ status: 403, body: "denied" }));
       const transport = new URL("/tsa?token=secret#fragment", local.baseUrl);
       const denied = yield* Effect.flip(requestTimestamp(timestampInput(transport.href, signer)));
-      expect(denied.reason).toBe(`TSA request to ${local.baseUrl}/tsa failed with HTTP 403.`);
+      expect(denied).toMatchObject({
+        code: "cms.TIMESTAMP_ERROR",
+        operation: "cms.timestamp",
+        evidenceCode: "status",
+        status: 403,
+      });
+      expect(denied.reason).toBeUndefined();
+      expect(denied.message).toBe("RFC 3161 timestamp request failed. (status, HTTP 403)");
       transport.username = "alice";
       transport.password = "secret";
       const credentials = yield* Effect.flip(
         requestTimestamp(timestampInput(transport.href, signer)),
       );
-      expect(credentials.reason).toBe(`TSA request to ${local.baseUrl}/tsa failed.`);
+      expect(credentials).toMatchObject({
+        code: "cms.TIMESTAMP_ERROR",
+        operation: "cms.timestamp",
+        evidenceCode: "invalidUrl",
+      });
+      expect(credentials.status).toBeUndefined();
+      for (const error of [denied, credentials]) {
+        const serialized = JSON.stringify(error) + error.message;
+        expect(serialized).not.toContain("/tsa");
+        expect(serialized).not.toContain("secret");
+        expect(serialized).not.toContain("fragment");
+        expect(serialized).not.toContain("alice");
+      }
       expect(local.requests).toHaveLength(1);
+    }).pipe(Effect.provide(httpEvidence)),
+  );
+
+  it.effect("reports invalid timestamp input with its schema and issue", () =>
+    Effect.gen(function* () {
+      const local = yield* localHttpServer(async () => ({ status: 500 }));
+      const signer = yield* Effect.promise(() => createTsaSigner());
+      const error = yield* Effect.flip(
+        requestTimestamp({ ...timestampInput(local.baseUrl, signer), tsaUrl: "" }),
+      );
+      expect(error).toMatchObject({
+        code: "cms.TIMESTAMP_ERROR",
+        operation: "cms.timestamp",
+        schemaName: "TimestampImprintRequest",
+      });
+      expect(error.issueMessage).toEqual(expect.any(String));
+      expect(error.reason).toBeUndefined();
+      expect(error.message).toBe("RFC 3161 timestamp request failed.");
+      expect(local.requests).toEqual([]);
     }).pipe(Effect.provide(httpEvidence)),
   );
 
@@ -198,9 +236,6 @@ describe("RFC 3161 timestamps", () => {
         body: await timestampResponse(bodyBytes, signer),
       }));
       const input = timestampInput(local.baseUrl, signer);
-      const missing = yield* Effect.flip(requestTimestamp(input));
-      expect(missing.reason).toContain("explicit evidence fetcher");
-      expect(local.requests).toEqual([]);
       const token = yield* requestTimestamp(input).pipe(Effect.provide(httpEvidence));
       expect(token.byteLength).toBeGreaterThan(0);
       expect(local.requests[0]).toMatchObject({
@@ -297,7 +332,7 @@ describe("RFC 3161 timestamps", () => {
         },
       }));
       const error = yield* Effect.flip(requestTimestamp(timestampInput(local.baseUrl, signer)));
-      expect(error.reason).toContain("HTTP 503");
+      expect(error).toMatchObject({ evidenceCode: "status", status: 503 });
       expect(local.requests).toHaveLength(3);
       yield* Effect.promise(() => closed.promise);
     }).pipe(Effect.provide(httpEvidence)),
@@ -323,7 +358,7 @@ describe("RFC 3161 timestamps", () => {
       yield* Effect.promise(() => started.promise);
       yield* TestClock.adjust("1 second");
       const error = yield* Fiber.join(pending);
-      expect(error.reason).toContain("timed out");
+      expect(error).toMatchObject({ evidenceCode: "timeout" });
       yield* Effect.promise(() => closed.promise);
       expect(local.requests).toHaveLength(1);
     }).pipe(Effect.provide(httpEvidence)),

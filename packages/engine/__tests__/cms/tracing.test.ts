@@ -6,7 +6,7 @@ import { FetchHttpClient } from "effect/http";
 import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../../src/evidence-fetcher.js";
 
 import { CmsOperationValue } from "../../src/cms/config";
-import { requestTimestampForImprint } from "../../src/cms/timestamp";
+import { attachSignatureTimestamp, requestTimestampForImprint } from "../../src/cms/timestamp";
 import { inspectCms, signDetachedCms } from "../fixtures/detached-cms.js";
 import { verifyDetachedSignedData } from "../../src/cms/verify";
 import { webCryptoLayer } from "../../src/engine.js";
@@ -113,5 +113,41 @@ describe("CMS tracing", () => {
         expect(JSON.stringify(spans.map((span) => span.attributes))).not.toContain("secret-token");
       }),
     ),
+  );
+
+  it.effect(
+    "records one sanitized span carrying the CMS code for each failing low-level call",
+    () =>
+      Effect.gen(function* () {
+        const malformed = Uint8Array.of(0x30, 0x03, 1, 2, 3);
+        const services = Layer.mergeAll(webCryptoLayer, codecsTestLayer);
+        const cases = [
+          [CmsOperationValue.parse, inspectCms({ cms: malformed }).pipe(Effect.asVoid)],
+          [
+            CmsOperationValue.verify,
+            verifyDetachedSignedData({ cms: malformed, content: malformed }).pipe(
+              Effect.asVoid,
+              Effect.provide(services),
+            ),
+          ],
+          [
+            CmsOperationValue.timestamp,
+            attachSignatureTimestamp(malformed, malformed).pipe(
+              Effect.asVoid,
+              Effect.provide(services),
+            ),
+          ],
+        ] as const;
+        for (const [name, effect] of cases) {
+          const { exit, spans } = yield* recordSpans(effect);
+          expect(Exit.isFailure(exit)).toBe(true);
+          const named = spans.filter((span) => span.name === name);
+          expect(named, name).toHaveLength(1);
+          expect(named[0]?.status, name).toEqual({
+            code: "error",
+            message: expect.stringMatching(/^cms\.[A-Z_]+$/),
+          });
+        }
+      }),
   );
 });

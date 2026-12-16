@@ -22,12 +22,15 @@ import { openA1RawSigner } from "../src/a1-raw.js";
 import { A1Keys } from "../src/engine-internals.js";
 import { embedPreparedSignature } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
+import { LocalError } from "../src/rpc-signing.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import {
   badgeVariant,
   formatBadgeDocumentId,
   formatBadgeSigningTime,
+  makeSignatureBadge,
 } from "../src/signature-badge.js";
+import { ComposeRuntime } from "../src/composition/runtime.js";
 import type { A1Hash } from "../src/a1-certificate.js";
 import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
 import type { PdfCoreNewSignatureFields } from "../src/wasm/config.js";
@@ -1205,6 +1208,127 @@ layer(baseLayer, { buildPerTest: true })("local PDF signatures", (it) => {
           ).toBe(true);
         }
         yield* verifyIndependently(yield* documents.export(revision.handle), 3);
+      }),
+    );
+
+    it.effect("reserves the measured prepared payload before copying it out of the PDF core", () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(now.getTime());
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const session = yield* (yield* A1Sessions).open({ pfx: yield* fixture("ecpf"), password });
+        const source = yield* documents.open(yield* readPdfFixture());
+        const owner = Symbol("batch");
+        const sizes: Array<{
+          readonly appendixBytes: number;
+          readonly preparedPayloadBytes: number;
+          readonly previewBytes: number;
+        }> = [];
+        const { exit, spans } = yield* recordSpans(
+          pdf.prepare(source, options(session), {
+            identity: owner,
+            nonce: "refused",
+            reserve: (reservation) => {
+              sizes.push(reservation);
+              return Effect.fail(new LocalError({ code: "itemExceedsBudget" }));
+            },
+          }),
+        );
+        expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+          code: "itemExceedsBudget",
+        });
+        expect(sizes).toHaveLength(1);
+        const [refused] = sizes;
+        expect(refused?.preparedPayloadBytes).toBeGreaterThan(refused?.appendixBytes ?? Infinity);
+        expect(refused?.previewBytes).toBe(source.byteLength + (refused?.appendixBytes ?? 0));
+        expect(
+          spans.filter(
+            ({ name, attributes }) =>
+              name === "pdfCore.wasm.copyOut" &&
+              attributes["signature_kit.pdf_core.operation"] === "pdfCore.prepareSignature",
+          ),
+        ).toEqual([]);
+        const accepted = yield* pdf.prepare(source, options(session), {
+          identity: owner,
+          nonce: "accepted",
+          reserve: (reservation) => Effect.sync(() => sizes.push(reservation)),
+        });
+        expect(sizes[1]).toEqual(refused);
+        expect(accepted.previewRevision.byteLength).toBe(refused?.previewBytes);
+        yield* pdf.release(accepted.preparationId, owner);
+        yield* documents.release(accepted.previewRevision.handle);
+      }),
+    );
+
+    it.effect("keeps the CMS cause of a rejected document timestamp token", () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(now.getTime());
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const session = yield* (yield* A1Sessions).open({ pfx: yield* fixture("ecpf"), password });
+        const source = yield* documents.open(yield* readPdfFixture());
+        const preparation = yield* pdf.prepare(source, options(session));
+        const { signedRevision } = yield* pdf.confirm(preparation.preparationId);
+        const malformed = yield* Effect.flip(
+          pdf.addDocumentTimestamp(signedRevision, Uint8Array.of(0x30, 0x03, 1, 2, 3)),
+        );
+        expect(malformed).toMatchObject({ code: "documentTimestampFailed" });
+        expect(malformed.cmsCode).toEqual(expect.stringMatching(/^cms\./));
+        expect(malformed.pdfCode).toBeUndefined();
+      }),
+    );
+
+    it.effect(
+      "keeps the active generation's badge cache when a stale generation of another session id renders",
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(now.getTime());
+          const render = yield* makeSignatureBadge(yield* ComposeRuntime);
+          const session = yield* (yield* A1Sessions).open({
+            pfx: yield* fixture("ecpf"),
+            password,
+          });
+          const { profile } = yield* (yield* A1Keys).certificate(session);
+          const draw = (generation: number) =>
+            render(
+              { sessionId: `00000000-0000-4000-8000-00000000000${generation}`, generation },
+              [220, 70],
+              { kind: "badge" },
+              profile,
+              now,
+              "electronic",
+            );
+          const current = yield* draw(2);
+          const stale = yield* draw(1);
+          expect(yield* draw(2)).toBe(current);
+          expect(yield* draw(1)).not.toBe(stale);
+          const next = yield* draw(3);
+          expect(yield* draw(3)).toBe(next);
+          expect(yield* draw(2)).not.toBe(current);
+        }),
+    );
+
+    it.effect("snapshots the session binding and signing time at preparation", () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(now.getTime());
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const session = yield* (yield* A1Sessions).open({ pfx: yield* fixture("ecpf"), password });
+        const source = yield* documents.open(yield* readPdfFixture());
+        const binding = { sessionId: session.sessionId, generation: session.generation };
+        const preparation = yield* pdf.prepare(source, { ...options(session), session: binding });
+        binding.sessionId = "00000000-0000-4000-8000-000000000000";
+        binding.generation = session.generation + 7;
+        expect(preparation.binding.session).toEqual({
+          sessionId: session.sessionId,
+          generation: session.generation,
+        });
+        const receipt = yield* pdf.confirm(preparation.preparationId);
+        expect(receipt.signedAt).toEqual(now);
+        receipt.signedAt.setTime(0);
+        const again = yield* pdf.confirm(preparation.preparationId);
+        expect(again.signedAt).toEqual(now);
+        expect(again.receiptId).toBe(receipt.receiptId);
       }),
     );
   });

@@ -28,7 +28,7 @@ import {
 } from "../network-policy.js";
 import type { NetworkPolicyOptions } from "../network-policy.js";
 import { decodedTrustStoreLayer, TrustStoreSource } from "../validation/trust-store.js";
-import { pdfSignaturesLayer } from "../pdf-signatures.js";
+import { pdfTimestampSignaturesLayer } from "../pdf-signatures.js";
 import { stampResolverLayer } from "../pdf-stamps.js";
 import { withRegisteredFonts } from "../fonts.js";
 import type { ComposeFont } from "../composition/schemas.js";
@@ -189,8 +189,8 @@ export const nodePdfSigningLayer = ({
       ? nodeEngineLayer
       : Layer.provideMerge(withRegisteredFonts(fonts), nodeEngineLayer);
   const base = Layer.merge(nodePdfEngineLayer, engine);
-  const signing = pdfSignaturesLayer.pipe(
-    Layer.provide(Layer.fresh(nodeEvidenceFetcherLayer(network))),
+  const signing = Layer.fresh(
+    pdfTimestampSignaturesLayer().pipe(Layer.provide(nodeEvidenceFetcherLayer(network))),
   );
   const stamps = Layer.fresh(stampResolverLayer);
   return batchRuntimeLayer().pipe(

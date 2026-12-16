@@ -24,6 +24,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { composeDocument, Document, Page, Text } from "../dist/compose.js";
 import { DocumentValidation, validateDocument } from "../dist/document-validation.js";
 import { signIcpBrasilPdf } from "../dist/icp-brasil.js";
+import type { IcpBrasilPdfOptions } from "../dist/icp-brasil.js";
 import { Batches } from "../dist/batches.js";
 import { FontLibrary } from "../dist/fonts.js";
 import { A1Sessions, Documents, LocalRuntime, PdfEngine } from "../dist/engine.js";
@@ -577,6 +578,20 @@ class StrictValidation extends Context.Service<StrictValidation, DocumentValidat
   "test/StrictValidation",
 ) {}
 
+const signTimestamped = (
+  revision: RevisionRef,
+  options: Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RT" }>,
+) => signIcpBrasilPdf(revision, options);
+type TimestampSigning = {
+  readonly sign: (
+    ...args: Parameters<typeof signTimestamped>
+  ) => Effect.Effect<RevisionRef, Effect.Error<ReturnType<typeof signTimestamped>>>;
+};
+class OpenSigning extends Context.Service<OpenSigning, TimestampSigning>()("test/OpenSigning") {}
+class StrictSigning extends Context.Service<StrictSigning, TimestampSigning>()(
+  "test/StrictSigning",
+) {}
+
 describe("node layer isolation", () => {
   it.each(["open first", "strict first"] as const)(
     "keeps each nodeValidationLayer trust store and private-host policy in one graph (%s)",
@@ -649,6 +664,85 @@ describe("node layer isolation", () => {
         ),
       );
     },
+  );
+
+  it.each(["open first", "strict first"] as const)(
+    "keeps each nodePdfSigningLayer timestamp policy in one graph (%s)",
+    async (order) => {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const servers = yield* localEvidenceServers;
+            const ca = yield* validationFixture("ca.der");
+            const pfx = yield* validationFixture("signer.p12");
+            const pdf = yield* Effect.promise(() =>
+              fixture("tooling/testing/fixtures/cosign/sent.pdf"),
+            );
+            const signer = <I>(
+              tag: Context.Key<I, TimestampSigning>,
+              network: { readonly allowPrivateHosts: boolean },
+            ) =>
+              Layer.effect(
+                tag,
+                Effect.map(
+                  Effect.context<Effect.Services<ReturnType<typeof signTimestamped>>>(),
+                  (context) => ({
+                    sign: (revision, options) =>
+                      signTimestamped(revision, options).pipe(Effect.provide(context)),
+                  }),
+                ),
+              ).pipe(Layer.provide(nodePdfSigningLayer({ network })));
+            const open = signer(OpenSigning, { allowPrivateHosts: true });
+            const strict = signer(StrictSigning, { allowPrivateHosts: false });
+            const consumers = order === "open first" ? [open, strict] : [strict, open];
+            const runtime = yield* Effect.acquireRelease(
+              Effect.sync(() =>
+                ManagedRuntime.make(Layer.mergeAll(nodePdfEngineLayer, ...consumers)),
+              ),
+              (runtime) => Effect.promise(() => runtime.dispose()),
+            );
+            const tsaRequests = () =>
+              servers.requests.filter(({ pathname }) => pathname === "/tsa").length;
+            const program = Effect.scoped(
+              Effect.gen(function* () {
+                const session = yield* (yield* A1Sessions).open({
+                  pfx: Redacted.make(pfx),
+                  password: Redacted.make("changeit"),
+                });
+                const source = yield* (yield* Documents).open(pdf);
+                const options = {
+                  session,
+                  field: { kind: "existing", name: "Contratante" },
+                  appearance: { kind: "visible" },
+                  policy: "AD-RT",
+                  timestamp: { tsaUrl: servers.tsaUrl, trustedRoots: [ca] },
+                } as const;
+                const blocked = yield* Effect.flip((yield* StrictSigning).sign(source, options));
+                const afterStrict = tsaRequests();
+                const signed = yield* (yield* OpenSigning).sign(source, options);
+                const report = yield* (yield* PdfVerification).verify(signed, {
+                  trust: [ca],
+                  tsaTrust: [ca],
+                });
+                return { blocked, afterStrict, afterOpen: tsaRequests(), report };
+              }),
+            );
+            const { blocked, afterStrict, afterOpen, report } = yield* Effect.promise(() =>
+              runtime.runPromise(program),
+            );
+            expect(blocked).toMatchObject({
+              code: "signFailed",
+              cmsCode: "cms.TIMESTAMP_ERROR",
+              evidenceCode: "blockedHost",
+            });
+            expect(afterStrict).toBe(0);
+            expect(afterOpen).toBeGreaterThan(0);
+            expect(report.signatures[0]).toMatchObject({ integrity: "valid", ltvLevel: "B-T" });
+          }),
+        ),
+      );
+    },
+    60_000,
   );
 
   it("takes decoded options and rejects malformed ones at the decode boundary", async () => {

@@ -14,6 +14,7 @@ import {
   CmsOid,
   CmsOperationValue,
 } from "./config.js";
+import * as Traced from "../tracing.js";
 import type { RevocationReport } from "../validation/config.js";
 import type {
   CmsRevocationStatus,
@@ -130,7 +131,7 @@ const pathRevocationStatus = (links: ReadonlyArray<LinkStatus>): CmsRevocationSt
           ? "partial"
           : "not_checked";
 
-export const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
+export const verifySignedData = Effect.fn(function* (
   input: VerifyDetachedSignedDataEvidenceInput,
   checkRevocation: boolean,
   services: CmsVerifyServices,
@@ -143,8 +144,9 @@ export const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
       (issue) =>
         new CmsError({
           code: CmsErrorCodeValue.verifyError,
-          reason: `Invalid CMS verification input: ${String(issue)}`,
           operation: CmsOperationValue.verify,
+          schemaName: "VerifyDetachedSignedDataEvidenceInput",
+          issueMessage: String(issue),
         }),
     ),
   );
@@ -259,7 +261,7 @@ export const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     signerReport: signer,
     cmsCertificates: report.certificates,
   };
-});
+}, Traced.withSpan(CmsOperationValue.verify));
 
 export const verifyDetachedSignedDataEvidence = (
   input: Omit<VerifyDetachedSignedDataEvidenceInput, "content">,
