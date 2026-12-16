@@ -197,7 +197,7 @@ export const resolveImageBatch = Effect.fn(function* (
   if (missing.length === 0) return known;
   const resolved = yield* Schema.decodeUnknownEffect(ResolvedImages)(yield* resolve(missing)).pipe(
     Effect.mapError(
-      (error) =>
+      ({ issue }) =>
         new ComposeError({
           code: "invalidDocument",
           reason: `resolveImages must return Uint8Array values keyed by source: ${formatIssue(issue)}`,
