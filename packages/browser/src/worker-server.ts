@@ -31,6 +31,7 @@ import {
 import { parsersLoaderBrowserLayer } from "@signature-kit/engine/parsers";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
+import { WasmLoadOptionsSchema } from "@signature-kit/engine/wasm/config";
 import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
 import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages } from "./canvas.js";
 import type { DisplayListImageCache } from "./canvas.js";
@@ -40,6 +41,7 @@ import { scopedOffscreenCanvas } from "./offscreen-canvas.js";
 export const LocalWorkerOptionsSchema = Schema.Struct({
   batchConfig: Schema.optional(BatchConfigSchema),
   validation: Schema.optional(ValidationRuntimeOptionsSchema),
+  wasmLoad: Schema.optional(WasmLoadOptionsSchema),
 });
 export type LocalWorkerOptions = (typeof LocalWorkerOptionsSchema)["Type"];
 
@@ -157,6 +159,7 @@ const runLocalWorker = (options: LocalWorkerOptions) =>
     {
       batchConfig: options.batchConfig,
       onlineValidation: options.validation?.network !== undefined,
+      wasmLoad: options.wasmLoad,
     },
     workerModuleLoaderLayer,
     registeredStampResolverLayer.pipe(Layer.provide(fontLibraryBrowserLayer)),

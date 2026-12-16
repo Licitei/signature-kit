@@ -22,6 +22,8 @@ import {
   codecsPrefetchBrowserLayer,
   composeFromModuleLayer,
 } from "@signature-kit/engine/wasm/signing-browser";
+import { wasmLoadLayer } from "@signature-kit/engine/wasm/config";
+import type { WasmLoadOptions } from "@signature-kit/engine/wasm/config";
 import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
 import type { PdfTools, SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
 import { WorkerObservability, workerObservabilityLayer } from "./observability.js";
@@ -71,6 +73,7 @@ export const localWorkerRuntime = <E, Services, Caches>(
   options: {
     readonly batchConfig?: BatchConfig | undefined;
     readonly onlineValidation?: boolean | undefined;
+    readonly wasmLoad?: WasmLoadOptions | undefined;
   },
   moduleLoader: Layer.Layer<
     SigningPdfCore | SigningModuleLoader | PdfTools | Services,
@@ -121,6 +124,7 @@ export const localWorkerRuntime = <E, Services, Caches>(
         Layer.provide(localRuntimeLayer()),
         Layer.provide(moduleLoader),
         Layer.provide(platform),
+        Layer.provide(wasmLoadLayer(options.wasmLoad ?? {})),
       ),
     );
   });

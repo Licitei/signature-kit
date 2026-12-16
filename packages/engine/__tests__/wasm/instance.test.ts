@@ -364,6 +364,7 @@ describe("WebAssembly instance lifecycle", () => {
         new URL("/font.ttf", server.baseUrl),
         (phase, status) =>
           new ComposeError({ code: "assetLoadFailed", reason: "font", status, phase }),
+        () => new ComposeError({ code: "assetLoadTimeout", reason: "font", phase: "fetch" }),
       );
       expect(yield* Effect.flip(font)).toMatchObject({
         code: "assetLoadFailed",

@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, RcRef, Schema } from "effect";
 import type { Duration, FileSystem, Path, Scope } from "effect";
 import type { WasmLoadPhase } from "../composition/config.js";
+import { WasmLoadTimeout } from "./config.js";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 const compileResponse = (response: Response): Promise<WebAssembly.Module> =>
@@ -17,6 +18,7 @@ const fetchWeb = <A, E>(
   url: URL,
   read: (response: Response) => Promise<A>,
   failed: WasmLoadFailure<E>,
+  timedOut: () => E,
 ): Effect.Effect<A, E> =>
   Effect.gen(function* () {
     const fetchClient = yield* Layer.build(FetchHttpClient.layer);
@@ -30,21 +32,31 @@ const fetchWeb = <A, E>(
       try: () => read(web),
       catch: (cause) => failed(isCompileError(cause) ? "compile" : "fetch"),
     });
-  }).pipe(Effect.scoped, Effect.provideService(HttpClient.TracerPropagationEnabled, false));
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+    (exchange) =>
+      Effect.flatMap(WasmLoadTimeout, (duration) =>
+        Effect.timeoutOrElse(exchange, { duration, orElse: () => Effect.fail(timedOut()) }),
+      ),
+  );
 
 export const fetchWasmModule = <E>(
   url: URL,
   failed: WasmLoadFailure<E>,
-): Effect.Effect<WebAssembly.Module, E> => fetchWeb(url, compileResponse, failed);
+  timedOut: () => E,
+): Effect.Effect<WebAssembly.Module, E> => fetchWeb(url, compileResponse, failed, timedOut);
 
 export const fetchAssetBytes = <E>(
   url: URL,
   failed: WasmLoadFailure<E>,
+  timedOut: () => E,
 ): Effect.Effect<Uint8Array, E> =>
   fetchWeb(
     url,
     (response) => response.arrayBuffer().then((bytes) => new Uint8Array(bytes)),
     failed,
+    timedOut,
   );
 
 export const readWasmModule = <E>(

@@ -349,6 +349,11 @@ ICP-Brasil store and `network` turns online validation on with the `NetworkPolic
 Both runtimes use one schema, `ValidationRuntimeOptionsSchema` from
 `@signature-kit/engine/document-validation`.
 
+`localWorker` also takes `wasmLoad: { timeoutMillis }`, the deadline for each WebAssembly
+module and font download in that worker (30000 by default). A download past it aborts and fails
+with `PdfCoreError` `pdfCore.WASM_LOAD_TIMEOUT`, `ParsersError` `wasmLoadTimeout` or
+`ComposeError` `assetLoadTimeout`; the next call retries.
+
 `localWorker` takes decoded options (`certificate` is a `Uint8Array`, `notAfter` a `Date`).
 Decode JSON with `LocalWorkerOptionsSchema` and `{ onExcessProperty: "error" }`: without it a
 JSON decode drops unknown keys, such as a misspelled network option, before `localWorker` can

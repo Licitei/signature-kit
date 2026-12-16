@@ -67,6 +67,12 @@ export const fetchComposeFont = (url: URL) =>
         status,
         phase,
       }),
+    () =>
+      new ComposeError({
+        code: "assetLoadTimeout",
+        reason: "Timed out loading a bundled font",
+        phase: "fetch",
+      }),
   );
 
 export const compileCompose = (bytes: ArrayBuffer | Uint8Array<ArrayBuffer>) =>

@@ -27,6 +27,12 @@ const fetchEngine = (url: URL, name: string) =>
         status,
         phase,
       }),
+    () =>
+      new ComposeError({
+        code: "assetLoadTimeout",
+        reason: `Timed out loading ${name}`,
+        phase: "fetch",
+      }),
   );
 
 export const composeModuleLayer = (module: WebAssembly.Module) => {

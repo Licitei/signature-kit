@@ -46,6 +46,12 @@ export const compileBrowserModule = (url: URL): Effect.Effect<WebAssembly.Module
         status,
         phase,
       }),
+    () =>
+      new PdfCoreError({
+        code: PdfCoreErrorCodeValue.wasmLoadTimeout,
+        operation: PdfCoreOperationValue.load,
+        phase: "fetch",
+      }),
   ).pipe(Traced.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }));
 
 export const backgroundLoader = <A>(load: Effect.Effect<A, PdfCoreError>) =>
@@ -65,24 +71,30 @@ const zipModuleFailed = () =>
 const zipCreateFailure = (error: ParsersError): PdfCoreError =>
   error.code === "wasmLoadFailed"
     ? zipModuleFailed()
-    : error.code === "invalidOptions"
+    : error.code === "wasmLoadTimeout"
       ? new PdfCoreError({
-          code: PdfCoreErrorCodeValue.invalidOptions,
+          code: PdfCoreErrorCodeValue.wasmLoadTimeout,
           operation: PdfCoreOperationValue.zipCreate,
-          schemaName: PdfCoreSchemaNameValue.zipCreateOptions,
+          phase: "fetch",
         })
-      : error.code === "memoryExhausted"
+      : error.code === "invalidOptions"
         ? new PdfCoreError({
-            code: PdfCoreErrorCodeValue.memoryExhausted,
+            code: PdfCoreErrorCodeValue.invalidOptions,
             operation: PdfCoreOperationValue.zipCreate,
+            schemaName: PdfCoreSchemaNameValue.zipCreateOptions,
           })
-        : error.code === "limitExceeded"
+        : error.code === "memoryExhausted"
           ? new PdfCoreError({
-              code: PdfCoreErrorCodeValue.limitExceeded,
+              code: PdfCoreErrorCodeValue.memoryExhausted,
               operation: PdfCoreOperationValue.zipCreate,
-              reason: "The ZIP creation request exceeds the 32-bit size limit.",
             })
-          : zipFailure(PdfCoreOperationValue.zipCreate)(error);
+          : error.code === "limitExceeded"
+            ? new PdfCoreError({
+                code: PdfCoreErrorCodeValue.limitExceeded,
+                operation: PdfCoreOperationValue.zipCreate,
+                reason: "The ZIP creation request exceeds the 32-bit size limit.",
+              })
+            : zipFailure(PdfCoreOperationValue.zipCreate)(error);
 
 const signingUnavailable = Effect.fail(
   new PdfCoreError({
@@ -165,8 +177,16 @@ export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, P
   makeComposeRuntime(
     load.pipe(
       Effect.mapError(
-        ({ message, status, phase }) =>
-          new ComposeError({ code: "assetLoadFailed", reason: message, status, phase }),
+        ({ code, message, status, phase }) =>
+          new ComposeError({
+            code:
+              code === PdfCoreErrorCodeValue.wasmLoadTimeout
+                ? "assetLoadTimeout"
+                : "assetLoadFailed",
+            reason: message,
+            status,
+            phase,
+          }),
       ),
     ),
     Effect.failSync(
