@@ -168,7 +168,12 @@ import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer } from "effect";
 
-const pdf = await readFile(process.argv[2]);
+const path = process.argv[2];
+if (path === undefined) {
+  console.error("usage: node inspect.mjs <document.pdf>");
+  process.exit(1);
+}
+const pdf = await readFile(path);
 
 const program = Effect.gen(function* () {
   const core = yield* PdfCore;
@@ -320,7 +325,7 @@ Use `Letterhead(h, { design: "customImage", image, safeMargins: [72, 48, 72, 48]
 
 `signer.signPdf` inside `withA1` accepts `rubricConfig` independently of `stamp`. Pass a stamp preset or configuration with `signatoryId` for the corresponding rubric field. For a specific field, use `rubric: { kind: "rubricConfig", name: "rubric-owner", config: "compact" }`. An explicit `rubric` takes precedence over `rubricConfig`.
 
-`@signature-kit/engine/pdf-letterheads` turns a `Brand` into letterhead ("papel timbrado") page furniture. The art designs are `chapada`, `scanline`, `horizon`, `stipple`, `bitmap`, and `riso`. Each is one module under `src/letterheads/` that only combines the public dither and vector pattern primitives with internal letterhead components. Each design has two art zones: a hero at the top of the first page and footer art on every page. The art bleeds 3 pt past the page edges it touches and ends in curves whose dither density falls off into the paper, never in a straight band. `sheet(inset)` gives the art its box (full bleed by default, inside the safe edge when `printSafe.edge` is set), `footMargin(height)` reserves the footer in the page's bottom margin so body text never runs into it, and `Imprint` places the legal name, CNPJ, address, contacts, and page number once on the paper above the footer art. Later pages carry a one-line header. The designs assume A4 pages and put no texture behind body text. `chapada` and `bitmap` take an optional `artwork` photo (PNG or JPEG bytes) and dither it in the brand colours; `chapada` also takes a `highlights` mask. The plain designs are `classic`, `topBand`, `sideStripe`, `minimal`, `formal`, `editorial`, `ledger`, `corner`, and `institutional`. Each puts the full letterhead on page 1 and a slim header on later pages. Its footer carries the legal name, the CNPJ, the address, contacts as `tel:`/`mailto:`/`https:` links, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
+`@signature-kit/engine/pdf-letterheads` turns a `Brand` into letterhead ("papel timbrado") page furniture. The seven art designs are `chapada`, `scanline`, `horizon`, `stipple`, `bitmap`, `riso`, and `ascii`. Each is one module under `src/letterheads/` that only combines the public dither and vector pattern primitives with internal letterhead components. Each design has two art zones: a hero at the top of the first page and footer art on every page. The art bleeds 3 pt past the page edges it touches and ends in curves whose dither density falls off into the paper, never in a straight band. `sheet(inset)` gives the art its box (full bleed by default, inside the safe edge when `printSafe.edge` is set), `footMargin(height)` reserves the footer in the page's bottom margin so body text never runs into it, and `Imprint` places the legal name, CNPJ, address, contacts, and page number once on the paper above the footer art. Later pages carry a one-line header. The designs assume A4 pages and put no texture behind body text. `chapada` and `bitmap` take an optional `artwork` photo (PNG or JPEG bytes) and dither it in the brand colours; `chapada` also takes a `highlights` mask. The ten classic designs are `classic`, `topBand`, `sideStripe`, `minimal`, `formal`, `editorial`, `ledger`, `corner`, `institutional`, and `photo`. Each puts the full letterhead on page 1 and a slim header on later pages. Its footer carries the legal name, the CNPJ, the address, contacts as `tel:`/`mailto:`/`https:` links, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
 
 ```ts
 import { brandTheme, Brand } from "@signature-kit/engine/letterheads";
@@ -700,9 +705,16 @@ The result is `{ bytes, stats }`. Stats include input/output bytes, object and s
 
 ```ts
 import { renderDisplayListImage } from "@signature-kit/browser/canvas";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
+import { Effect, Option } from "effect";
 
-const lists = yield * core.renderPages(pdf, { pageIndexes: [0], scale: 150 / 72 });
-const thumbnail = yield * renderDisplayListImage(lists[0]); // { pageIndex, width, height, diagnostics, image: Blob }
+const firstPageThumbnail = (pdf: Uint8Array) =>
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    const [first] = yield* core.renderPages(pdf, { pageIndexes: [0], scale: 150 / 72 });
+    if (first === undefined) return Option.none();
+    return Option.some(yield* renderDisplayListImage(first)); // { pageIndex, width, height, diagnostics, image: Blob }
+  });
 ```
 
 `scale` is device pixels per PDF point (default `150 / 72`, i.e. 150 DPI). Each display list carries `pageIndex`, `view` (crop box clipped to the media box), `rotate`, `scale`, the `ops` bytes, `blobs` and `diagnostics`. Check `truncated`, `substitutedImages` and `unsupportedFeatures` before using a preview. Canvas painting also reports image failures from the browser decoder. `scale` also bounds image work: images larger than their device footprint are box-filtered down in Rust before they cross the wasm boundary. `renderDisplayListImage(list, { scale, type, quality })` paints into an `OffscreenCanvas` on a white background and encodes a `Blob` (`type` is `image/png` by default, or `image/jpeg` / `image/webp` with an optional `quality`); a page whose canvas would exceed 16 384 px per side or 16 384² px in area is painted at the largest scale that fits, so `width`/`height` report the clamped size. `paintDisplayList(context, list, images, scale)` returns an `Effect` that paints into any 2D context and fails with `pdfCore.PAINT_FAILED` when the display list is malformed (truncated operands, unknown opcodes or path verbs) or the canvas rejects an operation. `prepareDisplayListImages(list)` decodes the page images into a map keyed by blob index; it requires a `Scope`, and every `ImageBitmap` it creates is closed when that scope closes (including when a later image fails).

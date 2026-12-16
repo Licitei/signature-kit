@@ -7,15 +7,20 @@ Um documento assinável declara quem assina. A partir dessa lista o motor gera u
 
 ```ts
 import { DocumentHeader } from "@signature-kit/engine/pdf-blocks";
+import type { Brand } from "@signature-kit/engine/letterheads";
 import { Letterhead } from "@signature-kit/engine/pdf-letterheads";
 import { SignaturePanel } from "@signature-kit/engine/pdf-stamps";
+import type { H } from "@signature-kit/engine/pdf-ui";
+import type { Signatory } from "@signature-kit/engine/signatories";
 
-const signatories = [
+declare const brand: Brand;
+
+const signatories: ReadonlyArray<Signatory> = [
   { id: "contratante", name: "Maria Aparecida de Souza", role: "Contratante", document: "123.456.789-09" },
   { id: "contratada", name: "Axen Engenharia Ltda.", role: "Contratada", document: "11.222.333/0001-81" },
 ];
 
-const view = (h) =>
+const view = (h: H<never>) =>
   h.document(
     Letterhead(h, { design: "chapada", brand, signatories }).children(
       DocumentHeader(h, { title: "Contrato de prestação de serviços" }),
@@ -54,21 +59,30 @@ As rubricas do documento composto ficam exatamente nessas caixas.
 O selo é um componente Effect UI: uma função `(h, { data, size }) => visão` escrita com os elementos do `pdf-ui`. `StampConfig` é a forma em dados, validada por Schema (serializável com `Schema.toCodecJson(StampConfigSchema)`), e `Stamp(config)` gera o componente correspondente.
 
 ```ts
-import { signatoryAppearance, Stamp, stampViews } from "@signature-kit/engine/pdf-stamps";
+import { LocalClient } from "@signature-kit/browser/client";
+import type { Brand } from "@signature-kit/engine/letterheads";
 import { letterheadStamp } from "@signature-kit/engine/pdf-letterheads";
+import { signatoryAppearance } from "@signature-kit/engine/pdf-stamps";
+import type { A1SessionBinding, RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
 
-const look = letterheadStamp("chapada", brand);
+declare const brand: Brand;
 
-const options = yield* signatoryAppearance({
-  report: yield* pdf.fields(revision),
-  id: "contratante",
-  facts: yield* pdf.stampFacts(session),
-  fields: { role: "Contratante" },
-  signatory: { name: "Maria Aparecida de Souza", document: "123.456.789-09" },
-  stamp: look.stamp,
-  rubric: look.rubric,
-});
-const prepared = yield* pdf.prepare(revision, { session, policy: "cades", ...options });
+const prepareContratante = (revision: RevisionRef, session: A1SessionBinding) =>
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const look = letterheadStamp("chapada", brand);
+    const options = yield* signatoryAppearance({
+      report: yield* client.pdfSignatureFields(revision),
+      id: "contratante",
+      facts: yield* client.pdfStampFacts(session),
+      fields: { role: "Contratante" },
+      signatory: { name: "Maria Aparecida de Souza", document: "123.456.789-09" },
+      stamp: look.stamp,
+      rubric: look.rubric,
+    });
+    return yield* client.preparePdf(revision, { session, policy: "cades", ...options });
+  });
 ```
 
 - `stampViews` tem os modelos `classic`, `manuscript`, `seal` e `compact`.

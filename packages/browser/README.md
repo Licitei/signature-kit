@@ -16,21 +16,32 @@ export default defineConfig({ plugins: [signatureKit()] });
 `SignatureKit` is an Effect service. `SignatureKit.layer(options)` provides it together with `LocalClient` and `SignatureKitEvents`. The SDK holds no runtime: build one at your application edge, or provide the layer to your Effect UI app. Building the layer is lazy: the first operation starts a tools worker, and the signing worker starts on the first signing, A1 or prewarm request. Closing the layer stops the workers and clears subscriptions.
 
 ```ts
-import { Effect, ManagedRuntime, Scope } from "effect";
+import { Effect, Exit, ManagedRuntime, Scope } from "effect";
 import { createViewerController, SignatureKit } from "@signature-kit/browser";
 
+declare const file: File;
+declare const element: HTMLElement;
+
 const runtime = ManagedRuntime.make(SignatureKit.layer());
-import.meta.hot?.dispose(() => runtime.dispose());
 
-const show = (file: File, element: HTMLElement) =>
-  Effect.gen(function* () {
-    const viewer = yield* createViewerController({ source: file });
-    yield* viewer.attach(element);
-    return viewer;
-  });
+const show = Effect.gen(function* () {
+  const viewer = yield* createViewerController({ source: file });
+  yield* viewer.attach(element);
+  return viewer;
+});
 
-const viewer = await runtime.runPromise(Scope.provide(show(file, element), runtime.scope));
+const viewerScope = await runtime.runPromise(Scope.make());
+const viewer = await runtime.runPromise(Scope.provide(show, viewerScope));
+const unmount = () => runtime.runPromise(Scope.close(viewerScope, Exit.void));
+
+// Vite HMR: release the viewer, then the workers, when this module is replaced.
+import.meta.hot?.dispose(async () => {
+  await unmount();
+  await runtime.dispose();
+});
 ```
+
+`attach` opens and paints the document; no separate `open` call is needed. The viewer lives until its scope closes, so give each screen or component its own `Scope` and close it on unmount. `runtime.dispose()` stops the application's workers.
 
 Controllers are scoped resources. `createViewerController`, `createThumbnailCache` and `createPlacementController` return an `Effect` that needs a `Scope`; closing that scope releases their documents, DOM nodes and fibers. Later operations fail with `LocalError` code `runtimeClosed`.
 
