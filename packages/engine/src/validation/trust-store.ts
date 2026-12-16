@@ -1,19 +1,17 @@
 import { Context, Effect, Layer, Schema } from "effect";
 import { Digest } from "effect/crypto";
-import { Hex } from "effect/encoding";
+import { Sha256 } from "../contracts/signing.js";
 import * as Traced from "../tracing.js";
 
 export const TrustAnchorKind = Schema.Literals(["icpBrasil", "custom"]);
 export type TrustAnchorKind = (typeof TrustAnchorKind)["Type"];
-
-const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 
 export const TrustAnchorSource = Schema.Struct({
   id: Schema.NonEmptyString,
   name: Schema.NonEmptyString,
   kind: TrustAnchorKind,
   certificate: Schema.Uint8ArrayFromBase64,
-  sha256: Sha256Hex,
+  sha256: Sha256,
   notAfter: Schema.DateFromString,
   source: Schema.optional(Schema.String),
 });
@@ -32,7 +30,7 @@ export const TrustAnchor = Schema.Struct({
   name: Schema.NonEmptyString,
   kind: TrustAnchorKind,
   certificate: Schema.Uint8Array,
-  sha256: Sha256Hex,
+  sha256: Sha256,
   notAfter: Schema.Date,
 });
 export type TrustAnchor = (typeof TrustAnchor)["Type"];
@@ -53,9 +51,7 @@ export const loadTrustStore = Effect.fn(function* (source: unknown) {
   const digest = yield* Digest.Digest;
   const anchors = yield* Effect.forEach(decoded.anchors, (anchor) =>
     Effect.gen(function* () {
-      const actual = Hex.encode(
-        yield* digest.digest(Digest.sha256, anchor.certificate).pipe(Effect.orDie),
-      );
+      const actual = yield* digest.digestHex(Digest.sha256, anchor.certificate);
       if (actual !== anchor.sha256) {
         return yield* Effect.die(`Trust anchor ${anchor.id} does not match its SHA-256 pin.`);
       }

@@ -1,4 +1,5 @@
-import { Clock, Duration, Effect, Exit, Schema } from "effect";
+import { Clock, Duration, Effect, Schema } from "effect";
+import type { Handle } from "./contracts/signing.js";
 import { Digest, Signature } from "effect/crypto";
 import { bytesEqual } from "./bytes.js";
 import { requestTimestampForImprint, SignatureTimestampSchema } from "./cms/timestamp.js";
@@ -15,6 +16,7 @@ import { makeRevocationCaches, resolveRevocation } from "./validation/resolve-re
 import { evaluateRevocation } from "./validation/revocation.js";
 import { readVerification } from "./verification-evidence.js";
 import { Codecs } from "./wasm/codecs.js";
+import type { PdfCoreError } from "./wasm/config.js";
 import * as Traced from "./tracing.js";
 
 const ValidationSourcesSchema = Schema.Struct({
@@ -38,6 +40,8 @@ const IcpBrasilPdfOptionsSchema = Schema.Union([
 export type IcpBrasilPdfOptions = PdfSigningInput & typeof IcpBrasilPdfOptionsSchema.Type;
 
 const failed = () => new LocalError({ code: "validationDataFailed" });
+const codecsUnavailable = ({ code }: PdfCoreError) =>
+  new LocalError({ code: "operationUnavailable", pdfCode: code });
 
 export const collectValidationData = Effect.fn(function* (
   revision: RevisionRef,
@@ -92,9 +96,12 @@ export const collectValidationData = Effect.fn(function* (
       certificates.push(certificate);
       const issuer = path[offset + 1];
       if (issuer === undefined) continue;
-      const { profile } = yield* services.codecs
-        .certificate(certificate)
-        .pipe(Effect.mapError(failed));
+      const { profile } = yield* services.codecs.certificate(certificate).pipe(
+        Effect.catchTags({
+          CertificateError: () => Effect.fail(failed()),
+          PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
+        }),
+      );
       const resolved = yield* resolveRevocation(
         services,
         caches,
@@ -105,24 +112,27 @@ export const collectValidationData = Effect.fn(function* (
         validation.crlUrl ?? profile?.crlUrls.find(allowed),
         validation.timeout ?? Duration.seconds(10),
         () => true,
-      );
+      ).pipe(Effect.mapError(codecsUnavailable));
       if (resolved === undefined) return yield* failed();
       const list = resolved.source === "ocsp" ? ocsp : crls;
       if (!list.some((bytes) => bytesEqual(bytes, resolved.bytes))) list.push(resolved.bytes);
     }
     const status = yield* evaluateRevocation(entries, path, at, services).pipe(
-      Effect.mapError(failed),
+      Effect.mapError(codecsUnavailable),
     );
     if (status.kind !== "verified" || status.result.status !== "good") return yield* failed();
   }
   const [, start, end] = evidence.byteRange;
   const contents = yield* decodeSignatureContents(sliceParts(parts, start + 1, end - 1));
-  const key = yield* services.digest.digestHex(Digest.sha1, contents).pipe(Effect.mapError(failed));
+  const key = yield* services.digest.digestHex(Digest.sha1, contents);
   return { ...entries, vriKey: key.toUpperCase() };
 }, Traced.withSpan("icpBrasil.collectValidationData"));
 
 type ShortTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RB" | "AD-RT" }>;
 type LongTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RV" | "AD-RA" }>;
+
+type Commit = <E, R>(step: Effect.Effect<RevisionRef, E, R>) => Effect.Effect<RevisionRef, E, R>;
+type Restore = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 
 const signWith = <E, R>(
   revision: RevisionRef,
@@ -130,41 +140,49 @@ const signWith = <E, R>(
   extend: (
     signed: RevisionRef,
     fieldName: string,
-    owned: RevisionRef[],
+    commit: Commit,
+    restore: Restore,
   ) => Effect.Effect<RevisionRef, E, R>,
 ) =>
-  Effect.gen(function* () {
-    if (!Schema.is(IcpBrasilPdfOptionsSchema)(options)) return yield* failed();
-    const pdf = yield* PdfSignatures;
-    const documents = yield* Documents;
-    return yield* Effect.acquireUseRelease(
-      pdf
-        .prepare(revision, options)
-        .pipe(Effect.map((prepared) => ({ prepared, owned: [prepared.previewRevision] }))),
-      ({ prepared, owned }) =>
-        pdf.confirm(prepared.preparationId).pipe(
-          Effect.flatMap(({ signedRevision, fieldName }) => {
-            owned.push(signedRevision);
-            return extend(signedRevision, fieldName, owned);
-          }),
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      yield* Schema.decodeUnknownEffect(IcpBrasilPdfOptionsSchema)(options).pipe(
+        Effect.mapError(
+          () => new LocalError({ code: "validationDataFailed", detail: "IcpBrasilPdfOptions" }),
         ),
-      ({ prepared, owned }, exit) =>
-        pdf
-          .release(prepared.preparationId)
-          .pipe(
-            Effect.andThen(
-              Effect.forEach(
-                owned,
-                ({ handle }) =>
-                  Exit.isSuccess(exit) && exit.value.handle === handle
-                    ? Effect.void
-                    : documents.release(handle).pipe(Effect.ignore),
-                { discard: true },
-              ),
-            ),
-          ),
-    );
-  }).pipe(Traced.withSpan("icpBrasil.signPdf"));
+      );
+      const pdf = yield* PdfSignatures;
+      const documents = yield* Documents;
+      const owned: RevisionRef[] = [];
+      const own = (generated: RevisionRef) =>
+        Effect.sync(() => {
+          if (!owned.some(({ handle }) => handle === generated.handle)) owned.push(generated);
+        });
+      const releaseOwned = (keep: Handle | undefined) =>
+        Effect.forEach(
+          owned,
+          ({ handle }) =>
+            handle === keep ? Effect.void : documents.release(handle).pipe(Effect.ignore),
+          { discard: true },
+        );
+      const commit: Commit = (step) => step.pipe(Effect.tap(own));
+      const signed = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const scope = yield* Effect.scope;
+          const prepared = yield* restore(pdf.prepare(revision, options, undefined, scope));
+          const { signedRevision, fieldName } = yield* pdf
+            .confirm(prepared.preparationId)
+            .pipe(Effect.tap(({ signedRevision: generated }) => own(generated)));
+          return yield* extend(signedRevision, fieldName, commit, restore);
+        }),
+      ).pipe(Effect.onError(() => releaseOwned(undefined)));
+      yield* releaseOwned(signed.handle);
+      yield* restore(Effect.void).pipe(
+        Effect.onInterrupt(() => documents.release(signed.handle).pipe(Effect.ignore)),
+      );
+      return signed;
+    }).pipe(Traced.withSpan("icpBrasil.signPdf")),
+  );
 
 const signShortTerm = (revision: RevisionRef, options: ShortTermOptions) =>
   signWith(revision, options, (signed) => Effect.succeed(signed));
@@ -173,26 +191,23 @@ const signLongTerm = (revision: RevisionRef, options: LongTermOptions) =>
   signWith(
     revision,
     options,
-    Effect.fnUntraced(function* (signed, fieldName, owned) {
+    Effect.fnUntraced(function* (signed, fieldName, commit, restore) {
       const pdf = yield* PdfSignatures;
-      const evidence = yield* collectValidationData(
-        signed,
-        fieldName,
-        options.validation,
-        options.timestamp.trustedRoots,
+      const evidence = yield* restore(
+        collectValidationData(
+          signed,
+          fieldName,
+          options.validation,
+          options.timestamp.trustedRoots,
+        ),
       );
-      const longTerm = yield* pdf.addValidationData(signed, evidence);
-      owned.push(longTerm);
+      const longTerm = yield* commit(pdf.addValidationData(signed, evidence));
       if (options.policy === "AD-RV") return longTerm;
-      const imprint = yield* pdf.prepareDocumentTimestamp(longTerm);
-      const token = yield* requestTimestampForImprint({
-        ...options.timestamp,
-        imprint,
-        hashAlgorithm: "sha256",
-      });
-      const archived = yield* pdf.addDocumentTimestamp(longTerm, token);
-      owned.push(archived);
-      return archived;
+      const imprint = yield* restore(pdf.prepareDocumentTimestamp(longTerm));
+      const token = yield* restore(
+        requestTimestampForImprint({ ...options.timestamp, imprint, hashAlgorithm: "sha256" }),
+      );
+      return yield* commit(pdf.addDocumentTimestamp(longTerm, token));
     }),
   );
 

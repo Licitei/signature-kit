@@ -1,46 +1,56 @@
 import { Cache, Clock, Duration, Effect, Option } from "effect";
 import { MAX_NATIVE_TIMEOUT_MILLIS } from "../cms/config.js";
+import type { PdfCoreError } from "../wasm/config.js";
+import type { EvidenceFetchError } from "./config.js";
 import type { EvidenceFetcher } from "./evidence-fetcher.js";
 import { evaluateRevocation } from "./revocation.js";
 import type { RevocationServices } from "./revocation.js";
 import { conclusiveRevocation } from "./decisions.js";
 import * as Traced from "../tracing.js";
 
-type OcspKey = {
-  readonly url: string;
-  readonly request: Uint8Array;
-  readonly timeoutMillis: number;
-};
-type CrlKey = { readonly url: string; readonly timeoutMillis: number };
+type OcspKey = { readonly url: string; readonly request: Uint8Array };
+type CrlKey = { readonly url: string };
 
-const retryStale = Effect.fnUntraced(function* <E, R>(
-  cached: boolean,
-  attempt: Effect.Effect<Uint8Array | "missing" | "stale", E, R>,
-) {
-  const first = yield* attempt;
-  return first === "stale" && cached ? yield* attempt : first;
-});
+export const LOOKUP_CEILING_MILLIS = MAX_NATIVE_TIMEOUT_MILLIS;
 
-export const fetchTimeoutMillis = (timeout: Duration.Duration) =>
-  Math.min(MAX_NATIVE_TIMEOUT_MILLIS, Math.ceil(Duration.toMillis(timeout)));
+const evidenceTimeToLive = (exit: { readonly _tag: "Success" | "Failure" }) =>
+  exit._tag === "Success" ? Duration.minutes(10) : Duration.zero;
 
 export const makeRevocationCaches = Effect.fn(function* (fetcher: EvidenceFetcher["Service"]) {
-  const crls = yield* Cache.makeWith(
-    ({ url, timeoutMillis }: CrlKey) => fetcher.crl(url, timeoutMillis),
-    {
-      capacity: 64,
-      timeToLive: (exit) => (exit._tag === "Success" ? Duration.minutes(10) : Duration.zero),
-    },
-  );
+  const crls = yield* Cache.makeWith(({ url }: CrlKey) => fetcher.crl(url, LOOKUP_CEILING_MILLIS), {
+    capacity: 64,
+    timeToLive: evidenceTimeToLive,
+  });
   const ocsp = yield* Cache.makeWith(
-    ({ url, request, timeoutMillis }: OcspKey) => fetcher.ocsp(url, request, timeoutMillis),
-    {
-      capacity: 64,
-      timeToLive: (exit) => (exit._tag === "Success" ? Duration.minutes(10) : Duration.zero),
-    },
+    ({ url, request }: OcspKey) => fetcher.ocsp(url, request, LOOKUP_CEILING_MILLIS),
+    { capacity: 64, timeToLive: evidenceTimeToLive },
   );
   return { crls, ocsp };
 });
+
+const freshEvidence = <K>(
+  cache: Cache.Cache<K, Uint8Array, EvidenceFetchError>,
+  key: K,
+  fresh: (bytes: Uint8Array) => Effect.Effect<boolean, PdfCoreError>,
+  timeout: Duration.Duration,
+) =>
+  Effect.gen(function* () {
+    const cached = yield* Cache.getSuccess(cache, key);
+    if (Option.isSome(cached)) {
+      if (yield* fresh(cached.value)) return cached.value;
+      yield* Cache.invalidateWhen(cache, key, (current) => current === cached.value);
+    }
+    const bytes = yield* Cache.get(cache, key);
+    if (yield* fresh(bytes)) return bytes;
+    yield* Cache.invalidateWhen(cache, key, (current) => current === bytes);
+    return undefined;
+  }).pipe(
+    Effect.timeout(timeout),
+    Effect.catchTags({
+      EvidenceFetchError: () => Effect.succeed(undefined),
+      TimeoutError: () => Effect.succeed(undefined),
+    }),
+  );
 
 export const resolveRevocation = Effect.fn(function* (
   services: RevocationServices,
@@ -53,54 +63,40 @@ export const resolveRevocation = Effect.fn(function* (
   timeout: Duration.Duration,
   take: () => boolean,
 ) {
-  const timeoutMillis = fetchTimeoutMillis(timeout);
-  const evaluate = (source: "ocsp" | "crl", bytes: Uint8Array, time: Date) =>
+  const conclusive = (source: "ocsp" | "crl", bytes: Uint8Array, time: Date) =>
     evaluateRevocation(
       source === "ocsp" ? { ocsp: [bytes], crls: [] } : { ocsp: [], crls: [bytes] },
       [certificate, issuer],
       time,
       services,
-    ).pipe(
-      Effect.map(conclusiveRevocation),
-      Effect.orElseSucceed(() => false),
-    );
+    ).pipe(Effect.map(conclusiveRevocation));
   if (ocspUrl !== undefined && take()) {
-    const request = yield* services.codecs.ocspRequest(certificate, issuer).pipe(Effect.option);
+    const request = yield* services.codecs.ocspRequest(certificate, issuer).pipe(
+      Effect.asSome,
+      Effect.catchTag("CertificateError", () => Effect.succeedNone),
+    );
     if (Option.isSome(request)) {
-      const key = { url: ocspUrl, request: request.value, timeoutMillis };
-      const cached = yield* Cache.has(caches.ocsp, key);
-      const attempt = Effect.gen(function* () {
-        const response = yield* Cache.get(caches.ocsp, key).pipe(
-          Effect.timeout(timeout),
-          Effect.option,
-        );
-        if (Option.isNone(response)) return "missing" as const;
-        const now = new Date(yield* Clock.currentTimeMillis);
-        if (
-          (yield* evaluate("ocsp", response.value, at)) &&
-          (now <= at || (yield* evaluate("ocsp", response.value, now)))
-        ) {
-          return response.value;
-        }
-        yield* Cache.invalidate(caches.ocsp, key);
-        return "stale" as const;
-      });
-      const bytes = yield* retryStale(cached, attempt);
-      if (typeof bytes !== "string") return { source: "ocsp", bytes } as const;
+      const bytes = yield* freshEvidence(
+        caches.ocsp,
+        { url: ocspUrl, request: request.value },
+        Effect.fnUntraced(function* (response) {
+          if (!(yield* conclusive("ocsp", response, at))) return false;
+          const now = new Date(yield* Clock.currentTimeMillis);
+          return now <= at || (yield* conclusive("ocsp", response, now));
+        }),
+        timeout,
+      );
+      if (bytes !== undefined) return { source: "ocsp", bytes } as const;
     }
   }
   if (crlUrl !== undefined && take()) {
-    const key = { url: crlUrl, timeoutMillis };
-    const cached = yield* Cache.has(caches.crls, key);
-    const attempt = Effect.gen(function* () {
-      const crl = yield* Cache.get(caches.crls, key).pipe(Effect.timeout(timeout), Effect.option);
-      if (Option.isNone(crl)) return "missing" as const;
-      if (yield* evaluate("crl", crl.value, at)) return crl.value;
-      yield* Cache.invalidate(caches.crls, key);
-      return "stale" as const;
-    });
-    const bytes = yield* retryStale(cached, attempt);
-    if (typeof bytes !== "string") return { source: "crl", bytes } as const;
+    const bytes = yield* freshEvidence(
+      caches.crls,
+      { url: crlUrl },
+      (crl) => conclusive("crl", crl, at),
+      timeout,
+    );
+    if (bytes !== undefined) return { source: "crl", bytes } as const;
   }
   return undefined;
 }, Traced.withSpan("validation.resolveRevocation"));

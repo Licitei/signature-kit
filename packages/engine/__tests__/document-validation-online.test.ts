@@ -39,6 +39,8 @@ import {
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 import type { LocalResponse } from "../../../tooling/testing/local-http.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
+import { codecsLayer } from "../src/wasm/codecs.js";
+import { PdfCoreError, PdfCoreErrorCodeValue } from "../src/wasm/config.js";
 
 const run = promisify(execFile);
 
@@ -55,7 +57,11 @@ const runtime = pdfSignaturesLayer.pipe(
   Layer.provideMerge(signingBackendTestLayer),
 );
 
-const pki = Effect.fn(function* (parent?: { readonly config: string }, authority = "127.0.0.1") {
+const pki = Effect.fn(function* (
+  parent?: { readonly config: string },
+  authority = "127.0.0.1",
+  caIssuers?: string,
+) {
   const dir = yield* Effect.acquireRelease(
     Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-online-"))),
     (path) => Effect.promise(() => rm(path, { force: true, recursive: true })),
@@ -66,6 +72,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
     crlOnly: false,
     badOcsp: false,
     unknownOcsp: false,
+    ocspDays: 1,
   };
   const file = (name: string) => join(dir, name);
   const sequence = MutableRef.make(0);
@@ -114,7 +121,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
           reply,
           "-resp_no_certs",
           "-ndays",
-          "1",
+          String(state.ocspDays),
         ],
         { cwd: dir },
       );
@@ -203,7 +210,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
         "basicConstraints=critical,CA:FALSE",
         "keyUsage=critical,digitalSignature,nonRepudiation",
         "subjectAltName=otherName:2.16.76.1.3.1;UTF8:0101199012345678909",
-        `authorityInfoAccess=OCSP;URI:${base}/ocsp`,
+        `authorityInfoAccess=OCSP;URI:${base}/ocsp${caIssuers === undefined ? "" : `,caIssuers;URI:${caIssuers}`}`,
         `crlDistributionPoints=URI:${base}/crl`,
         "",
       ].join("\n"),
@@ -249,8 +256,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
         "signer.key",
         "-in",
         "signer.pem",
-        "-certfile",
-        "ca.pem",
+        ...(caIssuers === undefined ? ["-certfile", "ca.pem"] : []),
         "-passout",
         "pass:changeit",
         "-out",
@@ -660,7 +666,7 @@ it.live("keeps long-term evidence valid after the OCSP response expires", () =>
   ),
 );
 
-it.live("passes the caller's timeout to the transport and refetches a stale cached CRL", () =>
+it.live("keys evidence caches by URL, bounds each lookup and refetches a stale cached CRL", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const fixture = yield* pki();
@@ -694,9 +700,25 @@ it.live("passes the caller's timeout to the transport and refetches a stale cach
         expect(viaCrl.signatures[0]?.revocation).toMatchObject({ status: "good", source: "crl" });
         expect(crls()).toBe(1);
         expect(budgets.length).toBeGreaterThan(0);
-        expect(budgets.every((budget) => budget === 30_000)).toBe(true);
+        expect(new Set(budgets).size).toBe(1);
+        const hurried = yield* validateDocument(pdf, {
+          mode: "online",
+          network: { hosts: ["127.0.0.1"], timeout: Duration.seconds(7) },
+        });
+        expect(hurried.signatures[0]?.revocation).toMatchObject({ status: "good", source: "crl" });
+        expect(crls()).toBe(1);
+        expect(new Set(budgets).size).toBe(1);
         yield* validateDocument(pdf, { ...patient, at: new Date(Date.now() + 2 * 86_400_000) });
         expect(crls()).toBe(2);
+        fixture.state.crlDelayMillis = 2_000;
+        const late = yield* validateDocument(pdf, {
+          mode: "online",
+          at: new Date(Date.now() + 4 * 86_400_000),
+          network: { hosts: ["127.0.0.1"], timeout: Duration.millis(200) },
+        });
+        expect(late.signatures[0]?.issues.map(({ code }) => code)).toContain(
+          "revocationFetchFailed",
+        );
       }).pipe(
         Effect.provide(
           documentValidationLayer.pipe(Layer.provide([anchored(fixture.ca), budgeted])),
@@ -736,6 +758,124 @@ it.live("discards bad OCSP signatures, falls back to CRL and rechecks cached OCS
         expect(expired.signatures[0]?.revocation.status).not.toBe("good");
         expect(fixture.requests.filter(({ pathname }) => pathname === "/ocsp")).toHaveLength(4);
       }).pipe(Effect.provide(validation(fixture.ca)));
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
+
+it.live("shares one refetch between concurrent validations of a stale cached OCSP response", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fixture = yield* pki();
+      const pdf = yield* signed(fixture.p12);
+      const ocspRequests = () =>
+        fixture.requests.filter(({ pathname }) => pathname === "/ocsp").length;
+      yield* Effect.gen(function* () {
+        const first = yield* validateDocument(pdf, online);
+        expect(first.signatures[0]?.revocation).toMatchObject({ status: "good", source: "ocsp" });
+        expect(ocspRequests()).toBe(1);
+        fixture.state.ocspDays = 3;
+        fixture.state.ocspDelayMillis = 200;
+        const later = { ...online, at: new Date(Date.now() + 2 * 86_400_000) };
+        const reports = yield* Effect.all(
+          [validateDocument(pdf, later), validateDocument(pdf, later)],
+          { concurrency: 2 },
+        );
+        expect(ocspRequests()).toBe(2);
+        for (const report of reports) {
+          expect(report.signatures[0]?.revocation).toMatchObject({
+            status: "good",
+            source: "ocsp",
+          });
+        }
+        yield* validateDocument(pdf, later);
+        expect(ocspRequests()).toBe(2);
+      }).pipe(Effect.provide(validation(fixture.ca)));
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
+
+it.live("fails with the codecs error instead of fetching evidence when codecs cannot load", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fixture = yield* pki();
+      const pdf = yield* signed(fixture.p12).pipe(Effect.provide(runtime));
+      const missing = yield* localHttpServer(async () => ({ status: 404 }));
+      const unavailableCodecs = codecsLayer(
+        Effect.tryPromise({
+          try: async () => {
+            const response = await fetch(`${missing.baseUrl}/codecs.wasm`);
+            if (!response.ok) throw new Error(String(response.status));
+            return WebAssembly.compile(await response.arrayBuffer());
+          },
+          catch: () => new PdfCoreError({ code: PdfCoreErrorCodeValue.wasmLoadFailed }),
+        }),
+      );
+      const broken = documentValidationLayer.pipe(
+        Layer.provide(anchored(fixture.ca)),
+        Layer.provide(
+          pdfEngineLayer.pipe(
+            Layer.provideMerge(
+              localRuntimeLayer().pipe(
+                Layer.provideMerge(Layer.mergeAll(webCryptoLayer, unavailableCodecs)),
+              ),
+            ),
+            Layer.provideMerge(signingBackendTestLayer),
+          ),
+        ),
+        Layer.provide(
+          evidenceFetcherHttpLayer.pipe(
+            Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+          ),
+        ),
+      );
+      const failure = yield* Effect.flip(
+        validateDocument(pdf, online).pipe(Effect.provide(broken)),
+      );
+      expect(failure).toMatchObject({
+        _tag: "LocalError",
+        code: "operationUnavailable",
+        pdfCode: PdfCoreErrorCodeValue.wasmLoadFailed,
+      });
+      expect(missing.requests.length).toBeGreaterThan(0);
+      expect(fixture.requests).toHaveLength(0);
+    }),
+  ),
+);
+
+it.live("refetches an undecodable issuer certificate and snapshots the validation time", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const root = yield* pki();
+      const aia: { body: Uint8Array; mutate: Date | undefined } = {
+        body: new TextEncoder().encode("not a certificate"),
+        mutate: undefined,
+      };
+      const issuers = yield* localHttpServer(async () => {
+        aia.mutate?.setTime(Number.NaN);
+        return {
+          status: 200,
+          headers: { "content-type": "application/pkix-cert" },
+          body: aia.body,
+        };
+      });
+      const intermediate = yield* pki(root, "127.0.0.1", `${issuers.baseUrl}/ca.der`);
+      const pdf = yield* signed(intermediate.p12);
+      yield* Effect.gen(function* () {
+        const broken = yield* validateDocument(pdf, online);
+        expect(broken.issues.map(({ code }) => code)).toContain("fetchedEvidenceUnusable");
+        expect(broken.signatures[0]?.trust.status).toBe("untrusted");
+        expect(issuers.requests).toHaveLength(1);
+        aia.body = intermediate.ca;
+        const at = new Date();
+        const original = at.getTime();
+        aia.mutate = at;
+        const fixed = yield* validateDocument(pdf, { ...online, at });
+        expect(issuers.requests).toHaveLength(2);
+        expect(Number.isNaN(at.getTime())).toBe(true);
+        expect(fixed.validatedAt.getTime()).toBe(original);
+        expect(fixed.issues.map(({ code }) => code)).not.toContain("fetchedEvidenceUnusable");
+        expect(fixed.signatures[0]?.trust.status).toBe("trusted");
+      }).pipe(Effect.provide(validation(root.ca)));
     }).pipe(Effect.provide(runtime)),
   ),
 );
