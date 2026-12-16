@@ -15,6 +15,7 @@ import {
   MutableRef,
   Path,
   Redacted,
+  Schema,
 } from "effect";
 import { TestClock } from "effect/testing";
 import { describe } from "vitest";
@@ -26,7 +27,6 @@ import {
 } from "../../dist/wasm/config.js";
 import { codecsFileLayer } from "../../dist/wasm/file.js";
 import {
-  isWasmTrap,
   makeWasmModuleCache,
   wasmInstanceRef,
   withWasmInstance,
@@ -82,8 +82,11 @@ const builtWasm = (name: string) =>
 const exportNames = (module: WebAssembly.Module) =>
   WebAssembly.Module.exports(module).map(({ name }) => name);
 
-const trapped = <A, E>(exit: Exit.Exit<A, E>) =>
-  Exit.isFailure(exit) && isWasmTrap(Cause.squash(exit.cause));
+const trapped = <A, E>(exit: Exit.Exit<A, E>) => {
+  if (Exit.isSuccess(exit) || exit.cause.reasons.some(Cause.isDieReason)) return false;
+  const error = Cause.squash(exit.cause);
+  return Schema.is(PdfCoreError)(error) && error.code === PdfCoreErrorCodeValue.invalidResult;
+};
 
 describe("WebAssembly instance lifecycle", () => {
   it.effect("opens PKCS#12 in a disposable instance and discards trapped shared instances", () =>

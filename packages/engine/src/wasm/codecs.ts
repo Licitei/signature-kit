@@ -1,4 +1,15 @@
-import { Context, Duration, Effect, Exit, Layer, Match, Option, Redacted, Schema } from "effect";
+import {
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Match,
+  Option,
+  Pool,
+  Redacted,
+  Schema,
+} from "effect";
 import { CryptoError as EffectCryptoError, KeyFormat, Signature } from "effect/crypto";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import {
@@ -17,46 +28,53 @@ import {
   HashAlgorithmSchema,
 } from "../crypto/config.js";
 import type { HashAlgorithm, Pkcs12Result } from "../crypto/config.js";
-import { RevocationError, RevocationReason } from "../validation/config.js";
+import { RevocationError, RevocationReason, RevocationVerdict } from "../validation/config.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 import { isBrowserMainThread } from "../main-thread.js";
 import { inputDataView, inputLength, inputView } from "../byte-input.js";
-import { wasmInstanceRef, withWasmInstance } from "./instance.js";
+import { wasmFn } from "./abi.js";
+import { makeWasmHost, withinMemory } from "./host.js";
+import type { WasmHost } from "./host.js";
 
 const HEADER_LEN = 8;
 const MAX_INPUT = 64 * 1024 * 1024;
 const STATUS_OK = 0;
 const STATUS_FAILED = 1;
+const PATH_SKIPPED = 0;
+const PATH_VALID = 1;
+const PATH_FAILED = 2;
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
 
-const Entry = Schema.declare(
-  (value): value is (address: number, length: number) => number => typeof value === "function",
-);
-const Allocate = Schema.declare(
-  (value): value is (length: number) => number => typeof value === "function",
-);
-const Release = Schema.declare(
-  (value): value is (address: number, length: number) => void => typeof value === "function",
-);
+type Entry = (address: number, length: number) => number;
+type Allocate = (length: number) => number;
+type Release = (address: number, length: number) => void;
+
 const CodecsExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
-  sk_alloc: Allocate,
-  sk_free: Release,
-  codecs_wipe: Release,
-  codecs_pkcs12_open: Entry,
-  codecs_x509: Entry,
-  codecs_cms_detached: Entry,
-  codecs_cms_finish: Entry,
-  codecs_cms_attach_timestamp: Entry,
-  codecs_signed_data: Entry,
-  codecs_unpad: Entry,
-  codecs_timestamp_request: Entry,
-  codecs_timestamp_response: Entry,
-  codecs_ocsp: Entry,
-  codecs_crl: Entry,
-  codecs_ocsp_request: Entry,
+  sk_alloc: wasmFn<Allocate>(1, "sk_alloc"),
+  sk_free: wasmFn<Release>(2, "sk_free"),
+  codecs_wipe: wasmFn<Release>(2, "codecs_wipe"),
+  codecs_pkcs12_open: wasmFn<Entry>(2, "codecs_pkcs12_open"),
+  codecs_x509: wasmFn<Entry>(2, "codecs_x509"),
+  codecs_cms_detached: wasmFn<Entry>(2, "codecs_cms_detached"),
+  codecs_cms_finish: wasmFn<Entry>(2, "codecs_cms_finish"),
+  codecs_cms_attach_timestamp: wasmFn<Entry>(2, "codecs_cms_attach_timestamp"),
+  codecs_signed_data: wasmFn<Entry>(2, "codecs_signed_data"),
+  codecs_unpad: wasmFn<Entry>(2, "codecs_unpad"),
+  codecs_timestamp_request: wasmFn<Entry>(2, "codecs_timestamp_request"),
+  codecs_timestamp_response: wasmFn<Entry>(2, "codecs_timestamp_response"),
+  codecs_ocsp: wasmFn<Entry>(2, "codecs_ocsp"),
+  codecs_crl: wasmFn<Entry>(2, "codecs_crl"),
+  codecs_ocsp_request: wasmFn<Entry>(2, "codecs_ocsp_request"),
 });
 type CodecsExports = typeof CodecsExportsSchema.Type;
 type CodecEntry = Exclude<keyof CodecsExports, "memory" | "sk_alloc" | "sk_free" | "codecs_wipe">;
+
+type CodecsInstance = {
+  readonly exports: CodecsExports;
+  readonly host: WasmHost;
+};
 
 type Field =
   | { readonly kind: "bytes"; readonly value: Uint8Array }
@@ -108,47 +126,101 @@ const writeRequest = (fields: ReadonlyArray<Field>, request: Uint8Array) => {
   return end === inputLength(request);
 };
 
+const invalidResult = (reason: string) =>
+  new PdfCoreError({ code: PdfCoreErrorCodeValue.invalidResult, reason });
+
 class Reader {
-  readonly #payload: Uint8Array;
+  readonly #payload: Uint8Array<ArrayBuffer>;
   readonly #view: DataView;
   #offset = 0;
-  constructor(payload: Uint8Array) {
+  #invalid: string | undefined = undefined;
+  constructor(payload: Uint8Array<ArrayBuffer>) {
     this.#payload = payload;
     this.#view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   }
-  readonly u32 = () => {
-    const value = this.#view.getUint32(this.#offset, true);
-    this.#offset += 4;
-    return value;
+  readonly invalid = (reason: string) => {
+    if (this.#invalid === undefined) this.#invalid = reason;
+    this.#offset = this.#payload.byteLength;
   };
-  readonly i64 = () => {
-    const value = Number(this.#view.getBigInt64(this.#offset, true));
-    this.#offset += 8;
-    return value;
-  };
-  readonly flag = () => this.u32() !== 0;
-  readonly bytes = () => {
-    const length = this.u32();
-    if (this.#offset + length > this.#payload.byteLength) {
-      return Effect.die("Malformed codec result.");
+  readonly #take = (size: number): number => {
+    const start = this.#offset;
+    if (this.#invalid !== undefined || size > this.#payload.byteLength - start) {
+      this.invalid("The codecs result is truncated.");
+      return -1;
     }
-    const value = this.#payload.slice(this.#offset, this.#offset + length);
-    this.#offset += length;
-    return Effect.succeed(value);
+    this.#offset = start + size;
+    return start;
   };
-  readonly text = () => Effect.map(this.bytes(), (value) => decoder.decode(value));
-  readonly optionalBytes = () => (this.flag() ? Effect.asSome(this.bytes()) : Effect.succeedNone);
-  readonly optionalText = () =>
-    this.flag()
-      ? Effect.map(this.bytes(), (value) => Option.some(decoder.decode(value)))
-      : Effect.succeedNone;
-  readonly optionalI64 = () => {
+  readonly u32 = (): number => {
+    const at = this.#take(4);
+    return at < 0 ? 0 : this.#view.getUint32(at, true);
+  };
+  readonly i64 = (): number => {
+    const at = this.#take(8);
+    if (at < 0) return 0;
+    const value = this.#view.getBigInt64(at, true);
+    if (value > MAX_SAFE || value < MIN_SAFE) {
+      this.invalid("The codecs result has an integer outside the safe range.");
+      return 0;
+    }
+    return Number(value);
+  };
+  readonly toDate = (millis: number): Date => {
+    const date = new Date(millis);
+    if (!Number.isNaN(date.getTime())) return date;
+    this.invalid("The codecs result has an invalid date.");
+    return new Date(0);
+  };
+  readonly flag = (): boolean => {
+    const value = this.u32();
+    if (value > 1) this.invalid("The codecs result has an invalid flag.");
+    return value === 1;
+  };
+  readonly bytes = (): Uint8Array<ArrayBuffer> => {
+    const length = this.u32();
+    const at = this.#take(length);
+    return at < 0 ? new Uint8Array(0) : this.#payload.slice(at, at + length);
+  };
+  readonly text = (): string => {
+    const length = this.u32();
+    const at = this.#take(length);
+    return at < 0 ? "" : decoder.decode(this.#payload.subarray(at, at + length));
+  };
+  readonly optionalBytes = (): Uint8Array<ArrayBuffer> | undefined =>
+    this.flag() ? this.bytes() : undefined;
+  readonly optionalText = (): string | null => (this.flag() ? this.text() : null);
+  readonly optionalI64 = (): number | undefined => {
     const present = this.flag();
     const value = this.i64();
-    return present ? Option.some(value) : Option.none<number>();
+    return present ? value : undefined;
   };
-  readonly list = <A, E>(read: () => Effect.Effect<A, E>) =>
-    Effect.forEach(Array.from({ length: this.u32() }), read);
+  readonly list = <A>(read: () => A): Array<A> => {
+    const count = this.u32();
+    if (count > (this.#payload.byteLength - this.#offset) / 4) {
+      this.invalid("The codecs result has a list longer than its payload.");
+      return [];
+    }
+    return Array.from({ length: count }, () => read());
+  };
+  readonly coded = <L>(catalog: readonly [L, ...ReadonlyArray<L>], code: number): L => {
+    const value = catalog[code];
+    if (value !== undefined) return value;
+    this.invalid("The codecs result has an unknown discriminant.");
+    return catalog[0];
+  };
+  readonly named = <L extends string>(catalog: readonly [L, ...ReadonlyArray<L>]): L => {
+    const value = this.text();
+    const found = catalog.find((candidate) => candidate === value);
+    if (found !== undefined) return found;
+    this.invalid("The codecs result has an unknown name.");
+    return catalog[0];
+  };
+  readonly finish = (): Effect.Effect<void, PdfCoreError> => {
+    if (this.#invalid !== undefined) return Effect.fail(invalidResult(this.#invalid));
+    return this.#offset === this.#payload.byteLength
+      ? Effect.void
+      : Effect.fail(invalidResult("The codecs result has trailing bytes."));
+  };
 }
 
 type CodecFailure = {
@@ -158,19 +230,19 @@ type CodecFailure = {
   readonly reason: string;
 };
 
-const decodeFailure = Effect.fnUntraced(function* (payload: Uint8Array) {
-  const read = new Reader(payload);
-  const code = yield* read.text();
-  const asn1 = yield* read.text();
-  const operation = yield* read.text();
-  const reason = yield* read.text();
-  return {
-    code,
-    asn1Code: Schema.decodeUnknownOption(Asn1ErrorCodeSchema)(asn1),
-    operation,
-    reason,
-  } satisfies CodecFailure;
-});
+const decodeFailure = (read: Reader): CodecFailure => {
+  const code = read.text();
+  const asn1 = read.text();
+  const operation = read.text();
+  const reason = read.text();
+  const asn1Code = Schema.decodeUnknownOption(Asn1ErrorCodeSchema)(asn1);
+  if (asn1 !== "" && Option.isNone(asn1Code)) {
+    read.invalid("The codecs failure has an unknown ASN.1 code.");
+  }
+  return { code, asn1Code, operation, reason };
+};
+
+const unknownFailureCode = () => invalidResult("The codecs failure code is not in the catalog.");
 
 const loadFailed = (reason: string) =>
   new PdfCoreError({
@@ -179,7 +251,7 @@ const loadFailed = (reason: string) =>
     reason,
   });
 
-const instantiate = (module: WebAssembly.Module) =>
+const instantiate = (module: WebAssembly.Module): Effect.Effect<CodecsInstance, PdfCoreError> =>
   Effect.tryPromise({
     try: () => WebAssembly.instantiate(module),
     catch: () => loadFailed("The codecs WebAssembly module could not be instantiated."),
@@ -189,58 +261,115 @@ const instantiate = (module: WebAssembly.Module) =>
         Effect.mapError(() => loadFailed("The codecs WebAssembly exports are invalid.")),
       ),
     ),
+    Effect.map((exports) => ({ exports, host: makeWasmHost() })),
   );
 
-const run = Effect.fnUntraced(function* (
-  exports: CodecsExports,
-  entry: CodecEntry,
+type RawResult = {
+  readonly status: number;
+  readonly payload: Uint8Array<ArrayBuffer>;
+};
+
+const trapped = () => invalidResult("The codecs module trapped; its instance was discarded.");
+
+const changed = () =>
+  new PdfCoreError({
+    code: PdfCoreErrorCodeValue.invalidOptions,
+    reason: "The codecs input changed during serialization.",
+  });
+
+const limitExceeded = (reason: string) =>
+  new PdfCoreError({ code: PdfCoreErrorCodeValue.limitExceeded, reason });
+
+const quarantine = (host: WasmHost, reason: string) =>
+  Effect.suspend(() => {
+    host.poison();
+    return Effect.fail(invalidResult(reason));
+  });
+
+const guest = <A>({ host }: CodecsInstance, call: () => A): Effect.Effect<A, PdfCoreError> =>
+  Effect.suspend(() =>
+    host.poisoned()
+      ? Effect.fail(trapped())
+      : Effect.try({ try: () => host.enter(call), catch: trapped }),
+  );
+
+const releaseBlock = (
+  { exports, host }: CodecsInstance,
+  secret: boolean,
+  pointer: number,
+  length: number,
+) =>
+  Effect.sync(() =>
+    host.release(() =>
+      secret ? exports.codecs_wipe(pointer, length) : exports.sk_free(pointer, length),
+    ),
+  );
+
+const allocate = (instance: CodecsInstance, length: number, secret: boolean) =>
+  Effect.acquireRelease(
+    guest(instance, () => instance.exports.sk_alloc(length) >>> 0).pipe(
+      Effect.filterOrFail(
+        (pointer) => pointer !== 0,
+        () => limitExceeded("The codecs module could not allocate the request."),
+      ),
+    ),
+    (pointer) => releaseBlock(instance, secret, pointer, length),
+  ).pipe(
+    Effect.tap((pointer) =>
+      withinMemory(pointer, length, instance.exports.memory.buffer.byteLength)
+        ? Effect.void
+        : quarantine(instance.host, "The codecs request allocation is outside WebAssembly memory."),
+    ),
+  );
+
+const readHeader = ({ exports, host }: CodecsInstance, result: number) =>
+  Effect.suspend(() => {
+    const memory = exports.memory.buffer;
+    if (!withinMemory(result, HEADER_LEN, memory.byteLength)) {
+      return quarantine(host, "The codecs result header is outside WebAssembly memory.");
+    }
+    const header = new DataView(memory, result, HEADER_LEN);
+    const total = header.getUint32(0, true);
+    const status = header.getUint32(4, true);
+    if (total < HEADER_LEN || !withinMemory(result, total, memory.byteLength)) {
+      return quarantine(host, "The codecs result length is outside WebAssembly memory.");
+    }
+    return Effect.succeed({ total, status });
+  });
+
+const execute = Effect.fnUntraced(function* (
+  instance: CodecsInstance,
+  name: CodecEntry,
   fields: ReadonlyArray<Field>,
   secret: boolean,
 ) {
   const length = fields.reduce((total, field) => total + fieldLength(field), 0);
   if (length > MAX_INPUT) {
-    return yield* new PdfCoreError({
-      code: PdfCoreErrorCodeValue.limitExceeded,
-      reason: "The encoded codecs request exceeds 64 MiB.",
-    });
+    return yield* limitExceeded("The encoded codecs request exceeds 64 MiB.");
   }
-  const release = secret ? exports.codecs_wipe : exports.sk_free;
-  const input = exports.sk_alloc(length) >>> 0;
-  if (input === 0) {
-    return yield* new PdfCoreError({
-      code: PdfCoreErrorCodeValue.limitExceeded,
-      reason: "The codecs module could not allocate the request.",
-    });
-  }
-  const changed = () =>
-    new PdfCoreError({
-      code: PdfCoreErrorCodeValue.invalidOptions,
-      reason: "The codecs input changed during serialization.",
-    });
-  return yield* Effect.gen(function* () {
-    const complete = yield* Effect.try({
-      try: () => writeRequest(fields, new Uint8Array(exports.memory.buffer, input, length)),
-      catch: changed,
-    });
-    if (!complete) return yield* changed();
-    const result = exports[entry](input, length) >>> 0;
-    if (result === 0)
-      return yield* new PdfCoreError({
-        code: PdfCoreErrorCodeValue.limitExceeded,
-        reason: "The codecs module returned no result.",
-      });
-    const header = new DataView(exports.memory.buffer, result, HEADER_LEN);
-    const total = header.getUint32(0, true);
-    const status = header.getUint32(4, true);
-    const payload = new Uint8Array(
-      exports.memory.buffer,
-      result + HEADER_LEN,
-      total - HEADER_LEN,
-    ).slice();
-    release(result, total);
-    return { status, payload };
-  }).pipe(Effect.ensuring(Effect.sync(() => release(input, length))));
-});
+  const input = yield* allocate(instance, length, secret);
+  const complete = yield* Effect.try({
+    try: () => writeRequest(fields, new Uint8Array(instance.exports.memory.buffer, input, length)),
+    catch: changed,
+  });
+  if (!complete) return yield* changed();
+  const result = yield* guest(instance, () => instance.exports[name](input, length) >>> 0);
+  if (result === 0) return yield* limitExceeded("The codecs module returned no result.");
+  const { total, status } = yield* Effect.acquireRelease(
+    readHeader(instance, result),
+    ({ total }) => releaseBlock(instance, secret, result, total),
+  );
+  const payload = yield* Effect.try({
+    try: () =>
+      new Uint8Array(
+        instance.exports.memory.buffer,
+        result + HEADER_LEN,
+        total - HEADER_LEN,
+      ).slice(),
+    catch: () => invalidResult("The codecs result could not be copied."),
+  });
+  return { status, payload } satisfies RawResult;
+}, Effect.scoped);
 
 const hashCode = (hash: HashAlgorithm): number =>
   Match.value(hash).pipe(
@@ -251,14 +380,20 @@ const hashCode = (hash: HashAlgorithm): number =>
     Match.exhaustive,
   );
 
-const hashOf = (code: number): HashAlgorithm | undefined => HashAlgorithmSchema.literals[code - 1];
+const readHash = (read: Reader): HashAlgorithm | undefined => {
+  const code = read.u32();
+  if (code === 0) return undefined;
+  const hash = HashAlgorithmSchema.literals[code - 1];
+  if (hash === undefined) read.invalid("The codecs result has an unknown hash algorithm.");
+  return hash;
+};
 
 const asn1Of = (failure: CodecFailure) =>
   Option.match(failure.asn1Code, { onNone: () => ({}), onSome: (asn1Code) => ({ asn1Code }) });
 
 const cmsFailure = (operation: CmsOperation) => (failure: CodecFailure) =>
   Schema.decodeUnknownEffect(CmsErrorCodeSchema)(failure.code).pipe(
-    Effect.orDie,
+    Effect.mapError(unknownFailureCode),
     Effect.flatMap((code) =>
       Effect.fail(new CmsError({ code, reason: failure.reason, operation, ...asn1Of(failure) })),
     ),
@@ -266,7 +401,7 @@ const cmsFailure = (operation: CmsOperation) => (failure: CodecFailure) =>
 
 const certificateFailure = (failure: CodecFailure) =>
   Schema.decodeUnknownEffect(CertificateErrorCodeSchema)(failure.code).pipe(
-    Effect.orDie,
+    Effect.mapError(unknownFailureCode),
     Effect.flatMap((code) =>
       Effect.fail(
         new CertificateError({
@@ -286,7 +421,7 @@ const cryptoFailure = (failure: CodecFailure) =>
       failure.operation === "" ? undefined : failure.operation,
     ),
   ]).pipe(
-    Effect.orDie,
+    Effect.mapError(unknownFailureCode),
     Effect.flatMap(([code, operation]) =>
       Effect.fail(
         new CryptoError({
@@ -301,64 +436,69 @@ const cryptoFailure = (failure: CodecFailure) =>
 
 const revocationFailure = (failure: CodecFailure) =>
   Schema.decodeUnknownEffect(RevocationReason)(failure.code).pipe(
-    Effect.orDie,
+    Effect.mapError(unknownFailureCode),
     Effect.flatMap((code) => Effect.fail(new RevocationError({ code }))),
   );
 
-export type CodecName = {
-  readonly commonName: string | null;
-  readonly organization: string | null;
-  readonly organizationalUnit: string | null;
-  readonly country: string | null;
-  readonly state: string | null;
-  readonly locality: string | null;
-  readonly raw: string;
-};
+const OptionalText = Schema.NullOr(Schema.String);
+const OptionalBytes = Schema.UndefinedOr(Schema.Uint8Array);
+const OptionalHash = Schema.UndefinedOr(HashAlgorithmSchema);
 
-export type CodecCertificate = {
-  readonly serialNumber: string;
-  readonly subject: CodecName;
-  readonly issuer: CodecName;
-  readonly notBefore: Date;
-  readonly notAfter: Date;
-  readonly subjectAltName: string | null;
-  readonly publicKeyDer: Uint8Array;
-  readonly holderKind: "e-cnpj" | "e-cpf" | "other";
-  readonly cpf: string | null;
-  readonly cnpj: string | null;
-  readonly profile: CodecCertificateProfile | undefined;
-};
+export const CodecNameSchema = Schema.Struct({
+  commonName: OptionalText,
+  organization: OptionalText,
+  organizationalUnit: OptionalText,
+  country: OptionalText,
+  state: OptionalText,
+  locality: OptionalText,
+  raw: Schema.String,
+});
+export type CodecName = typeof CodecNameSchema.Type;
 
-export type CodecCertificateProfile = {
-  readonly signatureAlgorithmOid: string;
-  readonly publicKey: { readonly kind: "rsa" | "ec" | "unsupported"; readonly bits: number };
-  readonly policies: ReadonlyArray<string>;
-  readonly ocspUrls: ReadonlyArray<string>;
-  readonly caIssuerUrls: ReadonlyArray<string>;
-  readonly crlUrls: ReadonlyArray<string>;
-  readonly keyUsage: number | undefined;
-  readonly certificateAuthority: boolean;
-  readonly selfIssued: boolean;
-};
+const PublicKeyKindSchema = Schema.Literals(["unsupported", "rsa", "ec"]);
 
-export type SignatureCheck = {
-  readonly scheme: "unsupported" | "rsaPkcs1" | "rsaPss" | "ecdsa";
-  readonly hash: HashAlgorithm | undefined;
-  readonly parameter: number;
-  readonly saltLength: number;
-  readonly spki: Uint8Array;
-  readonly signature: Uint8Array;
-  readonly data: Uint8Array | undefined;
-};
+export const CodecCertificateProfileSchema = Schema.Struct({
+  signatureAlgorithmOid: Schema.String,
+  publicKey: Schema.Struct({ kind: PublicKeyKindSchema, bits: Schema.Int }),
+  policies: Schema.Array(Schema.String),
+  ocspUrls: Schema.Array(Schema.String),
+  caIssuerUrls: Schema.Array(Schema.String),
+  crlUrls: Schema.Array(Schema.String),
+  keyUsage: Schema.UndefinedOr(Schema.Int),
+  certificateAuthority: Schema.Boolean,
+  selfIssued: Schema.Boolean,
+});
+export type CodecCertificateProfile = typeof CodecCertificateProfileSchema.Type;
 
-export type CertificationPath =
-  | { readonly kind: "notEvaluated" }
-  | {
-      readonly kind: "valid";
-      readonly chain: ReadonlyArray<Uint8Array>;
-      readonly checks: ReadonlyArray<SignatureCheck>;
-    }
-  | { readonly kind: "failed"; readonly reason: CertificationPathFailure };
+const HolderKindSchema = Schema.Literals(["e-cnpj", "e-cpf", "other"]);
+
+export const CodecCertificateSchema = Schema.Struct({
+  serialNumber: Schema.String,
+  subject: CodecNameSchema,
+  issuer: CodecNameSchema,
+  notBefore: Schema.Date,
+  notAfter: Schema.Date,
+  subjectAltName: OptionalText,
+  publicKeyDer: Schema.Uint8Array,
+  holderKind: HolderKindSchema,
+  cpf: OptionalText,
+  cnpj: OptionalText,
+  profile: Schema.UndefinedOr(CodecCertificateProfileSchema),
+});
+export type CodecCertificate = typeof CodecCertificateSchema.Type;
+
+const SignatureSchemeSchema = Schema.Literals(["unsupported", "rsaPkcs1", "rsaPss", "ecdsa"]);
+
+export const SignatureCheckSchema = Schema.Struct({
+  scheme: SignatureSchemeSchema,
+  hash: OptionalHash,
+  parameter: Schema.Int,
+  saltLength: Schema.Int,
+  spki: Schema.Uint8Array,
+  signature: Schema.Uint8Array,
+  data: OptionalBytes,
+});
+export type SignatureCheck = typeof SignatureCheckSchema.Type;
 
 export const CertificationPathFailure = Schema.Literals([
   "issuerNotFound",
@@ -373,56 +513,75 @@ export const CertificationPathFailure = Schema.Literals([
 ]);
 export type CertificationPathFailure = (typeof CertificationPathFailure)["Type"];
 
-export type SignaturePolicyReport = {
-  readonly oid: string;
-  readonly hashAlgorithm: HashAlgorithm | undefined;
-  readonly hash: Uint8Array | undefined;
-};
+export const CertificationPathSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("notEvaluated") }),
+  Schema.Struct({
+    kind: Schema.Literal("valid"),
+    chain: Schema.Array(Schema.Uint8Array),
+    checks: Schema.Array(SignatureCheckSchema),
+  }),
+  Schema.Struct({ kind: Schema.Literal("failed"), reason: CertificationPathFailure }),
+]);
+export type CertificationPath = typeof CertificationPathSchema.Type;
 
-export type SignedAttributeReport = {
-  readonly type: string;
-  readonly valueOids: ReadonlyArray<string>;
-  readonly policyId: string | null;
-};
+export const SignaturePolicyReportSchema = Schema.Struct({
+  oid: Schema.String,
+  hashAlgorithm: OptionalHash,
+  hash: OptionalBytes,
+});
+export type SignaturePolicyReport = typeof SignaturePolicyReportSchema.Type;
 
-export type SignerReport = {
-  readonly digest: HashAlgorithm | undefined;
-  readonly signedAttributes: Uint8Array | undefined;
-  readonly messageDigest: Uint8Array | undefined;
-  readonly signingTime: Date | undefined;
-  readonly serialNumber: string | null;
-  readonly signature: Uint8Array;
-  readonly timestampTokens: ReadonlyArray<Uint8Array>;
-  readonly certificate: Uint8Array | undefined;
-  readonly commonName: string | null;
-  readonly timestampAuthority: boolean;
-  readonly check: SignatureCheck | undefined;
-  readonly contentDigest: "absent" | "match" | "mismatch";
-  readonly ess: "missing" | "bound" | "unbound";
-  readonly policy: SignaturePolicyReport | undefined;
-  readonly attributes: ReadonlyArray<SignedAttributeReport>;
-  readonly path: CertificationPath;
-};
+export const SignedAttributeReportSchema = Schema.Struct({
+  type: Schema.String,
+  valueOids: Schema.Array(Schema.String),
+  policyId: OptionalText,
+});
+export type SignedAttributeReport = typeof SignedAttributeReportSchema.Type;
 
-export type TimestampInfo = {
-  readonly genTime: Date;
-  readonly hash: HashAlgorithm | undefined;
-  readonly hashedMessage: Uint8Array;
-  readonly nonce: Uint8Array | undefined;
-};
+const ContentDigestSchema = Schema.Literals(["absent", "match", "mismatch"]);
+const EssBindingSchema = Schema.Literals(["missing", "bound", "unbound"]);
 
-export type SignedDataReport = {
-  readonly contentType: string;
-  readonly content: Uint8Array | undefined;
-  readonly timestamp: TimestampInfo | undefined;
-  readonly certificates: ReadonlyArray<Uint8Array>;
-  readonly revocation: {
-    readonly crls: ReadonlyArray<Uint8Array>;
-    readonly ocsp: ReadonlyArray<Uint8Array>;
-  };
-  readonly signerCount: number;
-  readonly signer: SignerReport | undefined;
-};
+export const SignerReportSchema = Schema.Struct({
+  digest: OptionalHash,
+  signedAttributes: OptionalBytes,
+  messageDigest: OptionalBytes,
+  signingTime: Schema.UndefinedOr(Schema.Date),
+  serialNumber: OptionalText,
+  signature: Schema.Uint8Array,
+  timestampTokens: Schema.Array(Schema.Uint8Array),
+  certificate: OptionalBytes,
+  commonName: OptionalText,
+  timestampAuthority: Schema.Boolean,
+  check: Schema.UndefinedOr(SignatureCheckSchema),
+  contentDigest: ContentDigestSchema,
+  ess: EssBindingSchema,
+  policy: Schema.UndefinedOr(SignaturePolicyReportSchema),
+  attributes: Schema.Array(SignedAttributeReportSchema),
+  path: CertificationPathSchema,
+});
+export type SignerReport = typeof SignerReportSchema.Type;
+
+export const TimestampInfoSchema = Schema.Struct({
+  genTime: Schema.Date,
+  hash: OptionalHash,
+  hashedMessage: Schema.Uint8Array,
+  nonce: OptionalBytes,
+});
+export type TimestampInfo = typeof TimestampInfoSchema.Type;
+
+export const SignedDataReportSchema = Schema.Struct({
+  contentType: Schema.String,
+  content: OptionalBytes,
+  timestamp: Schema.UndefinedOr(TimestampInfoSchema),
+  certificates: Schema.Array(Schema.Uint8Array),
+  revocation: Schema.Struct({
+    crls: Schema.Array(Schema.Uint8Array),
+    ocsp: Schema.Array(Schema.Uint8Array),
+  }),
+  signerCount: Schema.Int,
+  signer: Schema.UndefinedOr(SignerReportSchema),
+});
+export type SignedDataReport = typeof SignedDataReportSchema.Type;
 
 export const SignedDataRequestSchema = Schema.Struct({
   cms: Schema.Uint8Array,
@@ -451,33 +610,37 @@ export const DetachedTemplateRequestSchema = Schema.Struct({
 });
 export type DetachedTemplateRequest = (typeof DetachedTemplateRequestSchema)["Type"];
 
-export type DetachedTemplate = {
-  readonly template: Uint8Array;
-  readonly signedAttributes: Uint8Array;
-  readonly signatureOffset: number;
-  readonly signatureLength: number;
-};
+export const DetachedTemplateSchema = Schema.Struct({
+  template: Schema.Uint8Array,
+  signedAttributes: Schema.Uint8Array,
+  signatureOffset: Schema.Int,
+  signatureLength: Schema.Int,
+});
+export type DetachedTemplate = typeof DetachedTemplateSchema.Type;
 
-export type RevocationVerdictReport =
-  | { readonly status: "good" }
-  | { readonly status: "unknown" }
-  | { readonly status: "revoked"; readonly at: Date; readonly reason: number | undefined }
-  | { readonly status: "malformed" };
+export const RevocationVerdictReportSchema = Schema.Union([
+  ...RevocationVerdict.members,
+  Schema.Struct({ status: Schema.Literal("malformed") }),
+]);
+export type RevocationVerdictReport = typeof RevocationVerdictReportSchema.Type;
 
-export type OcspResponder = {
-  readonly delegation: SignatureCheck | undefined;
-  readonly response: SignatureCheck;
-};
+export const OcspResponderSchema = Schema.Struct({
+  delegation: Schema.UndefinedOr(SignatureCheckSchema),
+  response: SignatureCheckSchema,
+});
+export type OcspResponder = typeof OcspResponderSchema.Type;
 
-export type OcspReport = {
-  readonly responders: ReadonlyArray<OcspResponder>;
-  readonly verdict: RevocationVerdictReport;
-};
+export const OcspReportSchema = Schema.Struct({
+  responders: Schema.Array(OcspResponderSchema),
+  verdict: RevocationVerdictReportSchema,
+});
+export type OcspReport = typeof OcspReportSchema.Type;
 
-export type CrlReport = {
-  readonly check: SignatureCheck;
-  readonly verdict: RevocationVerdictReport;
-};
+export const CrlReportSchema = Schema.Struct({
+  check: SignatureCheckSchema,
+  verdict: RevocationVerdictReportSchema,
+});
+export type CrlReport = typeof CrlReportSchema.Type;
 
 export const RevocationEvidenceRequestSchema = Schema.Struct({
   evidence: Schema.Uint8Array,
@@ -487,75 +650,63 @@ export const RevocationEvidenceRequestSchema = Schema.Struct({
 });
 export type RevocationEvidenceRequest = (typeof RevocationEvidenceRequestSchema)["Type"];
 
-const schemes = ["unsupported", "rsaPkcs1", "rsaPss", "ecdsa"] satisfies ReadonlyArray<
-  SignatureCheck["scheme"]
->;
-
-const contentDigests = ["absent", "match", "mismatch"] satisfies ReadonlyArray<
-  SignerReport["contentDigest"]
->;
-const essBindings = ["missing", "bound", "unbound"] satisfies ReadonlyArray<SignerReport["ess"]>;
-
-const readCheck = Effect.fnUntraced(function* (read: Reader) {
-  const scheme = schemes[read.u32()] ?? "unsupported";
-  const hash = hashOf(read.u32());
+const readCheck = (read: Reader): SignatureCheck => {
+  const scheme = read.coded(SignatureSchemeSchema.literals, read.u32());
+  const hash = readHash(read);
   const parameter = read.u32();
   const saltLength = read.u32();
-  const spki = yield* read.bytes();
-  const signature = yield* read.bytes();
-  const data = Option.getOrUndefined(yield* read.optionalBytes());
-  return { scheme, hash, parameter, saltLength, spki, signature, data } satisfies SignatureCheck;
-});
+  const spki = read.bytes();
+  const signature = read.bytes();
+  const data = read.optionalBytes();
+  return { scheme, hash, parameter, saltLength, spki, signature, data };
+};
 
-const readPath = Effect.fnUntraced(function* (read: Reader) {
+const readPath = (read: Reader): CertificationPath => {
   const kind = read.u32();
-  if (kind === 1) {
-    const chain = yield* read.list(read.bytes);
-    const checks = yield* read.list(() => readCheck(read));
-    return { kind: "valid", chain, checks } satisfies CertificationPath;
+  if (kind === PATH_VALID) {
+    const chain = read.list(read.bytes);
+    const checks = read.list(() => readCheck(read));
+    return { kind: "valid", chain, checks };
   }
-  if (kind === 2) {
-    const reason = yield* read
-      .text()
-      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(CertificationPathFailure)), Effect.orDie);
-    return { kind: "failed", reason } satisfies CertificationPath;
+  if (kind === PATH_FAILED) {
+    return { kind: "failed", reason: read.named(CertificationPathFailure.literals) };
   }
-  return { kind: "notEvaluated" } satisfies CertificationPath;
-});
+  if (kind !== PATH_SKIPPED) read.invalid("The codecs result has an unknown certification path.");
+  return { kind: "notEvaluated" };
+};
 
-const readAttribute = Effect.fnUntraced(function* (read: Reader) {
-  const type = yield* read.text();
-  const valueOids = yield* read.list(read.text);
-  const policyId = Option.getOrNull(yield* read.optionalText());
-  return { type, valueOids, policyId } satisfies SignedAttributeReport;
-});
+const readAttribute = (read: Reader): SignedAttributeReport => {
+  const type = read.text();
+  const valueOids = read.list(read.text);
+  const policyId = read.optionalText();
+  return { type, valueOids, policyId };
+};
 
-const readPolicy = Effect.fnUntraced(function* (read: Reader) {
-  const oid = yield* read.text();
-  const hashAlgorithm = hashOf(read.u32());
-  const hash = Option.getOrUndefined(yield* read.optionalBytes());
-  return { oid, hashAlgorithm, hash } satisfies SignaturePolicyReport;
-});
+const readPolicy = (read: Reader): SignaturePolicyReport => {
+  const oid = read.text();
+  const hashAlgorithm = readHash(read);
+  const hash = read.optionalBytes();
+  return { oid, hashAlgorithm, hash };
+};
 
-const readSigner = Effect.fnUntraced(function* (read: Reader, inspect: boolean) {
-  const digest = hashOf(read.u32());
-  const signedAttributes = Option.getOrUndefined(yield* read.optionalBytes());
-  const messageDigest = Option.getOrUndefined(yield* read.optionalBytes());
-  const signingTime = Option.getOrUndefined(
-    Option.map(read.optionalI64(), (millis) => new Date(millis)),
-  );
-  const serialNumber = Option.getOrNull(yield* read.optionalText());
-  const signature = yield* read.bytes();
-  const timestampTokens = yield* read.list(read.bytes);
-  const certificate = Option.getOrUndefined(yield* read.optionalBytes());
-  const commonName = Option.getOrNull(yield* read.optionalText());
+const readSigner = (read: Reader, inspect: boolean): SignerReport => {
+  const digest = readHash(read);
+  const signedAttributes = read.optionalBytes();
+  const messageDigest = read.optionalBytes();
+  const signingMillis = read.optionalI64();
+  const signingTime = signingMillis === undefined ? undefined : read.toDate(signingMillis);
+  const serialNumber = read.optionalText();
+  const signature = read.bytes();
+  const timestampTokens = read.list(read.bytes);
+  const certificate = read.optionalBytes();
+  const commonName = read.optionalText();
   const timestampAuthority = read.flag();
-  const check = read.flag() ? yield* readCheck(read) : undefined;
-  const contentDigest = contentDigests[read.u32()] ?? "absent";
-  const ess = essBindings[read.u32()] ?? "missing";
-  const policy = read.flag() ? yield* readPolicy(read) : undefined;
-  const attributes = inspect ? yield* read.list(() => readAttribute(read)) : [];
-  const path = yield* readPath(read);
+  const check = read.flag() ? readCheck(read) : undefined;
+  const contentDigest = read.coded(ContentDigestSchema.literals, read.u32());
+  const ess = read.coded(EssBindingSchema.literals, read.u32());
+  const policy = read.flag() ? readPolicy(read) : undefined;
+  const attributes = inspect ? read.list(() => readAttribute(read)) : [];
+  const path = readPath(read);
   return {
     digest,
     signedAttributes,
@@ -573,25 +724,26 @@ const readSigner = Effect.fnUntraced(function* (read: Reader, inspect: boolean) 
     policy,
     attributes,
     path,
-  } satisfies SignerReport;
-});
+  };
+};
 
-const readSignedData = Effect.fnUntraced(function* (read: Reader, inspect: boolean) {
-  const contentType = yield* read.text();
-  const content = Option.getOrUndefined(yield* read.optionalBytes());
-  const timestamp = read.flag()
-    ? {
-        genTime: new Date(read.i64()),
-        hash: hashOf(read.u32()),
-        hashedMessage: yield* read.bytes(),
-        nonce: Option.getOrUndefined(yield* read.optionalBytes()),
-      }
-    : undefined;
-  const certificates = yield* read.list(read.bytes);
-  const crls = yield* read.list(read.bytes);
-  const ocsp = yield* read.list(read.bytes);
+const readTimestamp = (read: Reader): TimestampInfo => {
+  const genTime = read.toDate(read.i64());
+  const hash = readHash(read);
+  const hashedMessage = read.bytes();
+  const nonce = read.optionalBytes();
+  return { genTime, hash, hashedMessage, nonce };
+};
+
+const readSignedData = (read: Reader, inspect: boolean): SignedDataReport => {
+  const contentType = read.text();
+  const content = read.optionalBytes();
+  const timestamp = read.flag() ? readTimestamp(read) : undefined;
+  const certificates = read.list(read.bytes);
+  const crls = read.list(read.bytes);
+  const ocsp = read.list(read.bytes);
   const signerCount = read.u32();
-  const signer = read.flag() ? yield* readSigner(read, inspect) : undefined;
+  const signer = read.flag() ? readSigner(read, inspect) : undefined;
   return {
     contentType,
     content,
@@ -600,8 +752,8 @@ const readSignedData = Effect.fnUntraced(function* (read: Reader, inspect: boole
     revocation: { crls, ocsp },
     signerCount,
     signer,
-  } satisfies SignedDataReport;
-});
+  };
+};
 
 const readVerdict = (read: Reader): RevocationVerdictReport => {
   const kind = read.u32();
@@ -613,43 +765,36 @@ const readVerdict = (read: Reader): RevocationVerdictReport => {
     Match.when(1, (): RevocationVerdictReport => ({ status: "unknown" })),
     Match.when(2, (): RevocationVerdictReport => ({
       status: "revoked",
-      at: new Date(at),
-      reason: hasReason ? reason : undefined,
+      at: read.toDate(at),
+      ...(hasReason ? { reason } : {}),
     })),
-    Match.orElse((): RevocationVerdictReport => ({ status: "malformed" })),
+    Match.when(3, (): RevocationVerdictReport => ({ status: "malformed" })),
+    Match.orElse((): RevocationVerdictReport => {
+      read.invalid("The codecs result has an unknown revocation verdict.");
+      return { status: "malformed" };
+    }),
   );
 };
 
-const readCertificateName = Effect.fnUntraced(function* (read: Reader) {
-  const field = () => Effect.map(read.optionalText(), Option.getOrNull);
-  return {
-    commonName: yield* field(),
-    organization: yield* field(),
-    organizationalUnit: yield* field(),
-    country: yield* field(),
-    state: yield* field(),
-    locality: yield* field(),
-    raw: yield* read.text(),
-  } satisfies CodecName;
-});
+const readCertificateName = (read: Reader): CodecName => {
+  const commonName = read.optionalText();
+  const organization = read.optionalText();
+  const organizationalUnit = read.optionalText();
+  const country = read.optionalText();
+  const state = read.optionalText();
+  const locality = read.optionalText();
+  const raw = read.text();
+  return { commonName, organization, organizationalUnit, country, state, locality, raw };
+};
 
-const holderKinds = ["e-cnpj", "e-cpf", "other"] satisfies ReadonlyArray<
-  CodecCertificate["holderKind"]
->;
-
-const publicKeyKinds = ["unsupported", "rsa", "ec"] satisfies ReadonlyArray<
-  CodecCertificateProfile["publicKey"]["kind"]
->;
-
-const readCertificateProfile = Effect.fnUntraced(function* (read: Reader) {
-  const signatureAlgorithmOid = yield* read.text();
-  const kind = publicKeyKinds[read.u32()];
-  if (kind === undefined) return yield* Effect.die("Unknown public key kind in the codec report.");
+const readCertificateProfile = (read: Reader): CodecCertificateProfile => {
+  const signatureAlgorithmOid = read.text();
+  const kind = read.coded(PublicKeyKindSchema.literals, read.u32());
   const bits = read.u32();
-  const policies = yield* read.list(read.text);
-  const ocspUrls = yield* read.list(read.text);
-  const caIssuerUrls = yield* read.list(read.text);
-  const crlUrls = yield* read.list(read.text);
+  const policies = read.list(read.text);
+  const ocspUrls = read.list(read.text);
+  const caIssuerUrls = read.list(read.text);
+  const crlUrls = read.list(read.text);
   const hasKeyUsage = read.flag();
   const usage = read.u32();
   const certificateAuthority = read.flag();
@@ -664,22 +809,21 @@ const readCertificateProfile = Effect.fnUntraced(function* (read: Reader) {
     keyUsage: hasKeyUsage ? usage : undefined,
     certificateAuthority,
     selfIssued,
-  } satisfies CodecCertificateProfile;
-});
+  };
+};
 
-const readCertificate = Effect.fnUntraced(function* (read: Reader) {
-  const serialNumber = yield* read.text();
-  const subject = yield* readCertificateName(read);
-  const issuer = yield* readCertificateName(read);
-  const notBefore = new Date(read.i64() * 1000);
-  const notAfter = new Date(read.i64() * 1000);
-  const subjectAltName = Option.getOrNull(yield* read.optionalText());
-  const publicKeyDer = yield* read.bytes();
-  const kind = yield* read.text();
-  const holderKind = holderKinds.find((candidate) => candidate === kind) ?? "other";
-  const cpf = Option.getOrNull(yield* read.optionalText());
-  const cnpj = Option.getOrNull(yield* read.optionalText());
-  const profile = read.flag() ? yield* readCertificateProfile(read) : undefined;
+const readCertificate = (read: Reader): CodecCertificate => {
+  const serialNumber = read.text();
+  const subject = readCertificateName(read);
+  const issuer = readCertificateName(read);
+  const notBefore = read.toDate(read.i64() * 1000);
+  const notAfter = read.toDate(read.i64() * 1000);
+  const subjectAltName = read.optionalText();
+  const publicKeyDer = read.bytes();
+  const holderKind = read.named(HolderKindSchema.literals);
+  const cpf = read.optionalText();
+  const cnpj = read.optionalText();
+  const profile = read.flag() ? readCertificateProfile(read) : undefined;
   return {
     serialNumber,
     subject,
@@ -692,48 +836,65 @@ const readCertificate = Effect.fnUntraced(function* (read: Reader) {
     cpf,
     cnpj,
     profile,
-  } satisfies CodecCertificate;
-});
+  };
+};
+
+const readOcsp = (read: Reader): OcspReport => {
+  const responders = read.list((): OcspResponder => {
+    const delegation = read.flag() ? readCheck(read) : undefined;
+    const response = readCheck(read);
+    return { delegation, response };
+  });
+  const verdict = readVerdict(read);
+  return { responders, verdict };
+};
+
+const readCrl = (read: Reader): CrlReport => {
+  const check = readCheck(read);
+  const verdict = readVerdict(read);
+  return { check, verdict };
+};
 
 const call = <A, E>(
-  exports: CodecsExports,
-  entry: CodecEntry,
+  instance: CodecsInstance,
+  name: CodecEntry,
   fields: ReadonlyArray<Field>,
-  decode: (read: Reader) => Effect.Effect<A>,
+  decode: (read: Reader) => A,
   fail: (failure: CodecFailure) => Effect.Effect<never, E>,
   secret = false,
 ): Effect.Effect<A, E | PdfCoreError> =>
-  Effect.acquireUseRelease(
-    run(exports, entry, fields, secret),
-    ({ status, payload }) =>
-      Effect.gen(function* () {
-        if (status === STATUS_FAILED) return yield* fail(yield* decodeFailure(payload));
-        if (status !== STATUS_OK) return yield* Effect.die("Unknown codecs result status.");
-        return yield* decode(new Reader(payload));
-      }),
-    ({ payload }) =>
-      Effect.sync(() => {
-        if (secret) payload.fill(0);
-      }),
+  Effect.flatMap(execute(instance, name, fields, secret), ({ status, payload }) =>
+    Effect.suspend((): Effect.Effect<A, E | PdfCoreError> => {
+      const read = new Reader(payload);
+      if (status === STATUS_FAILED) {
+        const failure = decodeFailure(read);
+        return Effect.andThen(
+          read.finish(),
+          Effect.suspend(() => fail(failure)),
+        );
+      }
+      if (status !== STATUS_OK) {
+        return Effect.fail(invalidResult("The codecs result status is unknown."));
+      }
+      const value = decode(read);
+      return Effect.as(read.finish(), value);
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (secret) payload.fill(0);
+        }),
+      ),
+    ),
   );
 
-const pkcs12Open = (exports: CodecsExports, pfx: Uint8Array, phrase: Uint8Array) =>
-  call(
-    exports,
-    "codecs_pkcs12_open",
-    [bytes(pfx), bytes(phrase)],
-    (read) =>
-      Effect.gen(function* () {
-        const certificate = yield* read.bytes();
-        const chain = yield* read.list(read.bytes);
-        const privateKey = yield* read.bytes();
-        return { certificate, chain, privateKey } satisfies Pkcs12Result;
-      }),
-    cryptoFailure,
-    true,
-  );
+const readPkcs12 = (read: Reader) => {
+  const certificate = read.bytes();
+  const chain = read.list(read.bytes);
+  const privateKey = read.bytes();
+  return { certificate, chain, privateKey } satisfies Pkcs12Result;
+};
 
-const wipeMemory = (exports: CodecsExports) =>
+const wipeMemory = ({ exports }: CodecsInstance) =>
   Effect.sync(() => new Uint8Array(exports.memory.buffer).fill(0));
 
 export const makeCodecs = Effect.fnUntraced(function* (
@@ -742,17 +903,32 @@ export const makeCodecs = Effect.fnUntraced(function* (
   const module = yield* Effect.cachedWithTTL(load, (exit) =>
     Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
   );
-  const instance = yield* wasmInstanceRef(Effect.flatMap(module, instantiate));
+  const pool = yield* Pool.makeWithTTL({
+    acquire: Effect.flatMap(module, instantiate),
+    min: 0,
+    max: 1,
+    concurrency: 1,
+    timeToLive: "30 seconds",
+    timeToLiveStrategy: "usage",
+  });
   const shared = <A, E>(
-    entry: CodecEntry,
+    name: CodecEntry,
     fields: ReadonlyArray<Field>,
-    decode: (read: Reader) => Effect.Effect<A>,
+    decode: (read: Reader) => A,
     fail: (failure: CodecFailure) => Effect.Effect<never, E>,
   ): Effect.Effect<A, E | PdfCoreError> =>
-    withWasmInstance(instance, (exports) => call(exports, entry, fields, decode, fail));
+    Pool.use(pool, (instance) =>
+      call(instance, name, fields, decode, fail).pipe(
+        Effect.ensuring(
+          Effect.suspend(() =>
+            instance.host.poisoned() ? Pool.invalidate(pool, instance) : Effect.void,
+          ),
+        ),
+      ),
+    );
   return {
     module,
-    load: withWasmInstance(instance, () => Effect.void),
+    load: Pool.use(pool, () => Effect.void),
     pkcs12: (pfx: Uint8Array, password: Redacted.Redacted<string>) =>
       isBrowserMainThread()
         ? Effect.fail(
@@ -763,10 +939,18 @@ export const makeCodecs = Effect.fnUntraced(function* (
           )
         : Effect.acquireUseRelease(
             Effect.flatMap(module, instantiate),
-            (exports) =>
+            (instance) =>
               Effect.acquireUseRelease(
                 Effect.sync(() => encoder.encode(Redacted.value(password))),
-                (phrase) => pkcs12Open(exports, pfx, phrase),
+                (phrase) =>
+                  call(
+                    instance,
+                    "codecs_pkcs12_open",
+                    [bytes(pfx), bytes(phrase)],
+                    readPkcs12,
+                    cryptoFailure,
+                    true,
+                  ),
                 (phrase) => Effect.sync(() => phrase.fill(0)),
               ),
             wipeMemory,
@@ -789,19 +973,13 @@ export const makeCodecs = Effect.fnUntraced(function* (
           bytes(request.policy?.digest ?? new Uint8Array(0)),
           text(request.policy?.uri ?? ""),
         ],
-        (read) =>
-          Effect.gen(function* () {
-            const template = yield* read.bytes();
-            const signedAttributes = yield* read.bytes();
-            const signatureOffset = read.u32();
-            const signatureLength = read.u32();
-            return {
-              template,
-              signedAttributes,
-              signatureOffset,
-              signatureLength,
-            } satisfies DetachedTemplate;
-          }),
+        (read): DetachedTemplate => {
+          const template = read.bytes();
+          const signedAttributes = read.bytes();
+          const signatureOffset = read.u32();
+          const signatureLength = read.u32();
+          return { template, signedAttributes, signatureOffset, signatureLength };
+        },
         cmsFailure(operation),
       ),
     cmsFinish: (template: Uint8Array, signature: Uint8Array, operation: CmsOperation) =>
@@ -835,31 +1013,33 @@ export const makeCodecs = Effect.fnUntraced(function* (
       shared(
         "codecs_unpad",
         [bytes(padded)],
-        (read) => Effect.succeed(inputView(padded).subarray(0, read.u32())),
+        (read) => {
+          const length = read.u32();
+          if (length > inputLength(padded)) read.invalid("The unpadded length exceeds the input.");
+          return inputView(padded).subarray(0, length);
+        },
         cmsFailure(operation),
       ),
     timestampRequest: (hash: HashAlgorithm, imprint: Uint8Array, random: Uint8Array) =>
       shared(
         "codecs_timestamp_request",
         [u32(hashCode(hash)), bytes(imprint), bytes(random)],
-        (read) =>
-          Effect.gen(function* () {
-            const der = yield* read.bytes();
-            const nonce = yield* read.bytes();
-            return { der, nonce };
-          }),
+        (read) => {
+          const der = read.bytes();
+          const nonce = read.bytes();
+          return { der, nonce };
+        },
         cmsFailure("cms.timestamp"),
       ),
     timestampResponse: (response: Uint8Array) =>
       shared(
         "codecs_timestamp_response",
         [bytes(response)],
-        (read) =>
-          Effect.gen(function* () {
-            const status = read.u32();
-            const token = Option.getOrUndefined(yield* read.optionalBytes());
-            return { status, token };
-          }),
+        (read) => {
+          const status = read.u32();
+          const token = read.optionalBytes();
+          return { status, token };
+        },
         cmsFailure("cms.timestamp"),
       ),
     ocsp: (request: RevocationEvidenceRequest) =>
@@ -871,18 +1051,7 @@ export const makeCodecs = Effect.fnUntraced(function* (
           bytes(request.issuer),
           i64(request.at.getTime()),
         ],
-        (read) =>
-          Effect.gen(function* () {
-            const responders = yield* read.list(() =>
-              Effect.gen(function* () {
-                const delegation = read.flag() ? yield* readCheck(read) : undefined;
-                const response = yield* readCheck(read);
-                return { delegation, response } satisfies OcspResponder;
-              }),
-            );
-            const verdict = readVerdict(read);
-            return { responders, verdict } satisfies OcspReport;
-          }),
+        readOcsp,
         revocationFailure,
       ),
     crl: (request: RevocationEvidenceRequest) =>
@@ -894,12 +1063,7 @@ export const makeCodecs = Effect.fnUntraced(function* (
           bytes(request.issuer),
           i64(request.at.getTime()),
         ],
-        (read) =>
-          Effect.gen(function* () {
-            const check = yield* readCheck(read);
-            const verdict = readVerdict(read);
-            return { check, verdict } satisfies CrlReport;
-          }),
+        readCrl,
         revocationFailure,
       ),
     ocspRequest: (certificate: Uint8Array, issuer: Uint8Array) =>

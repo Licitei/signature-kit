@@ -20,6 +20,7 @@ export const PdfCoreErrorCodeSchema = Schema.Literals([
   "pdfCore.FIELD_SIGNED",
   "pdfCore.PAGE_OUT_OF_RANGE",
   "pdfCore.INCOMPLETE_REVISION",
+  "pdfCore.INVALID_RESULT",
 ]);
 export type PdfCoreErrorCode = (typeof PdfCoreErrorCodeSchema)["Type"];
 
@@ -41,6 +42,7 @@ export const PdfCoreErrorCodeValue = {
   fieldSigned: "pdfCore.FIELD_SIGNED",
   pageOutOfRange: "pdfCore.PAGE_OUT_OF_RANGE",
   incompleteRevision: "pdfCore.INCOMPLETE_REVISION",
+  invalidResult: "pdfCore.INVALID_RESULT",
 } satisfies Record<string, PdfCoreErrorCode>;
 
 export const PdfCoreErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
@@ -70,6 +72,7 @@ const pdfCoreErrorMessagesEnUs = {
   "pdfCore.FIELD_SIGNED": "The signature field is already signed.",
   "pdfCore.PAGE_OUT_OF_RANGE": "The page index is outside the PDF document.",
   "pdfCore.INCOMPLETE_REVISION": "The byte offset does not end a complete PDF revision.",
+  "pdfCore.INVALID_RESULT": "The WebAssembly engine returned an invalid result.",
 } satisfies Record<PdfCoreErrorCode, string>;
 
 export const pdfCoreErrorMessages = {
@@ -94,6 +97,7 @@ export const pdfCoreErrorMessages = {
     "pdfCore.FIELD_SIGNED": "O campo de assinatura já está assinado.",
     "pdfCore.PAGE_OUT_OF_RANGE": "O índice da página está fora do documento PDF.",
     "pdfCore.INCOMPLETE_REVISION": "O deslocamento não termina uma revisão completa do PDF.",
+    "pdfCore.INVALID_RESULT": "O módulo WebAssembly devolveu um resultado inválido.",
   },
 } satisfies Record<PdfCoreErrorMessageLocale, Record<PdfCoreErrorCode, string>>;
 

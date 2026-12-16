@@ -5,8 +5,8 @@ import { a1Profile } from "../../src/a1-certificate";
 import { parseX509 as parseCertificate } from "../../src/certificates/certificate";
 import { parsePkcs12 } from "../../src/crypto/pkcs12";
 import { webCryptoLayer } from "../../src/engine";
-import { Codecs } from "../../src/wasm/codecs";
-import { Effect, Layer, Redacted, Result } from "effect";
+import { CodecCertificateSchema, Codecs } from "../../src/wasm/codecs";
+import { Effect, Layer, Redacted, Result, Schema } from "effect";
 import { codecsTestLayer } from "../fixtures/codecs.js";
 
 const testPassword = Redacted.make("test1234");
@@ -429,6 +429,21 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer))("certificates", (it) => {
         expect(truncated.failure.code).toBe("certificates.X509_PARSE_FAILED");
         expect(truncated.failure.asn1Code).toBe("asn1.DECODE_ERROR");
       }
+    }),
+  );
+
+  it.effect("decodes a codecs certificate report through its schema", () =>
+    Effect.gen(function* () {
+      const codecs = yield* Codecs;
+      const { certificate } = yield* parsePkcs12(
+        yield* readFixture("lacuna-wayne.pfx"),
+        lacunaPassword,
+        codecs,
+      );
+      const report = yield* codecs.certificate(certificate);
+      const decoded = yield* Schema.decodeUnknownEffect(CodecCertificateSchema)(report);
+      expect(decoded.holderKind).toBe("e-cnpj");
+      expect(decoded.cnpj).toBe("34785515000166");
     }),
   );
 

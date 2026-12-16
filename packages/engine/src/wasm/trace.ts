@@ -13,6 +13,8 @@ import {
 } from "effect";
 import { exportingTracer, sanitizingTracer } from "../tracing.js";
 import { WasmTraceMetricNameValue } from "./config.js";
+import { makeWasmHost } from "./host.js";
+import type { WasmHost } from "./host.js";
 
 export const WasmSpanSchema = Schema.Literals([
   "pdf.open",
@@ -220,11 +222,14 @@ const emitTraced = <A>(traced: WasmTraced<A>): Effect.Effect<A> =>
     ? Effect.succeed(traced.value)
     : Effect.as(emit(traced.records, traced.dropped), traced.value);
 
-export const makeWasmTrace = (exports: WasmTraceExports): WasmTrace => {
+export const makeWasmTrace = (
+  exports: WasmTraceExports,
+  host: WasmHost = makeWasmHost(),
+): WasmTrace => {
   const enable = exports.sk_trace_enable;
   const drain = exports.sk_trace_drain;
   const active = MutableRef.make(LEVEL_OFF);
-  const section = <A>(level: number, call: () => A): WasmTraced<A> => {
+  const record = <A>(level: number, call: () => A): WasmTraced<A> => {
     if (enable === undefined || drain === undefined) return untraced(call());
     if (level !== MutableRef.get(active)) {
       enable(level);
@@ -236,6 +241,8 @@ export const makeWasmTrace = (exports: WasmTraceExports): WasmTrace => {
     const { records, dropped } = readRecords(exports.memory, drain() >>> 0);
     return { value, records, dropped };
   };
+  const section = <A>(level: number, call: () => A): WasmTraced<A> =>
+    host.enter(() => record(level, call));
   return {
     level: traceLevel,
     section,
