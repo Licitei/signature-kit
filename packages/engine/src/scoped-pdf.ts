@@ -1,4 +1,4 @@
-import { Cause, Effect, Schema, Semaphore } from "effect";
+import { Cause, Effect, Exit, Schema, Semaphore } from "effect";
 import {
   makeObserver,
   currentEvents,
@@ -40,19 +40,22 @@ const settledCodes: ReadonlySet<LocalError["code"]> = new Set([
   "preparationUnknown",
 ]);
 
+export const failures = (exits: ReadonlyArray<Exit.Exit<void>>): Effect.Effect<void> => {
+  const [first, ...rest] = exits.flatMap((exit) => (Exit.isFailure(exit) ? [exit.cause] : []));
+  return first === undefined
+    ? Effect.void
+    : Effect.failCause(rest.reduce((all, cause) => Cause.combine(all, cause), first));
+};
+
 export const finalizeRelease = <E extends LocalError>(release: Effect.Effect<void, E>) =>
   release.pipe(
-    Effect.catchCause((cause) => {
-      const [reason, ...rest] = cause.reasons;
-      return rest.length === 0 &&
-        reason !== undefined &&
-        Cause.isFailReason(reason) &&
-        settledCodes.has(reason.error.code)
+    Effect.catch((error) =>
+      settledCodes.has(error.code)
         ? Effect.void
         : Effect.logDebug("SignatureKit could not release a scoped resource").pipe(
-            Effect.annotateLogs("signatureKit.code", toEventErrorCode(Cause.squash(cause))),
-          );
-    }),
+            Effect.annotateLogs("signatureKit.code", toEventErrorCode(error)),
+          ),
+    ),
   );
 
 export const PdfFitOptionsSchema = Schema.Struct({
@@ -96,7 +99,10 @@ export const makeFitPdf = (
       return { parts: [{ revision, overBudget }], achieved: !overBudget };
     const result = yield* Effect.acquireRelease(
       split(revision, { kind: "maxBytes", maxBytes }),
-      ({ revisions }) => Effect.forEach(revisions, release, { discard: true }),
+      ({ revisions }) =>
+        Effect.forEach(revisions, (revision) => Effect.exit(release(revision))).pipe(
+          Effect.flatMap(failures),
+        ),
     );
     const flags = new Set(result.overBudget);
     const parts = result.revisions.map((revision, index) => ({

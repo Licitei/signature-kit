@@ -1,6 +1,22 @@
 import { stampingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { expect, it } from "@effect/vitest";
-import { Deferred, Effect, Fiber, Layer, Queue, Redacted, Ref, Stream } from "effect";
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  MutableRef,
+  Queue,
+  Redacted,
+  Ref,
+  Scope,
+  Stream,
+  Tracer,
+} from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
 import { Batches, batchRuntimeLayer, nextBatchState } from "../src/batches.js";
@@ -13,8 +29,15 @@ import {
   webCryptoLayer,
   pdfEngineLayer,
 } from "../src/engine.js";
-import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
-import type { BatchItem, BatchPrepareInput, BatchSelection, RevisionRef } from "../src/rpc.js";
+import { PdfSignatures, pdfSignaturesLayer, StampResolver } from "../src/pdf-signatures.js";
+import type {
+  BatchItem,
+  BatchPrepareInput,
+  BatchSelection,
+  Handle,
+  RevisionRef,
+} from "../src/rpc.js";
+import { localHttpServer } from "../../../tooling/testing/local-http.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 import { rewriteWithQpdf, verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
 
@@ -62,6 +85,62 @@ const base = (options = config) =>
     Layer.provideMerge(pdfSignaturesLayer),
     Layer.provideMerge(pdfEngineLayer),
   );
+
+const runtimeLayer = localRuntimeLayer().pipe(
+  Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+);
+
+const batchesOver = <A, R>(wrappers: Layer.Layer<A, never, R>, options = config) =>
+  batchRuntimeLayer(options).pipe(
+    Layer.provide(wrappers),
+    Layer.provideMerge(stampResolverLayer),
+    Layer.provideMerge(pdfSignaturesLayer),
+    Layer.provideMerge(pdfEngineLayer),
+    Layer.provideMerge(runtimeLayer),
+    Layer.provide(wasm),
+  );
+
+type ReleaseLog = {
+  readonly retained: Array<RevisionRef>;
+  readonly released: Array<Handle>;
+  readonly failNext: MutableRef.MutableRef<boolean>;
+};
+
+const releaseLog = (): ReleaseLog => ({
+  retained: [],
+  released: [],
+  failNext: MutableRef.make(false),
+});
+
+const loggedDocuments = (log: ReleaseLog) =>
+  Layer.effect(
+    Documents,
+    Effect.map(Documents, (documents) =>
+      Documents.of({
+        ...documents,
+        retain: (revision) =>
+          documents
+            .retain(revision)
+            .pipe(Effect.tap((retained) => Effect.sync(() => log.retained.push(retained)))),
+        release: (handle) =>
+          Effect.suspend(() => {
+            log.released.push(handle);
+            return MutableRef.compareAndSet(log.failNext, true, false)
+              ? Effect.die("release defect")
+              : documents.release(handle);
+          }),
+      }),
+    ),
+  );
+
+const recordingTracer = (spans: Array<Tracer.Span>) =>
+  Tracer.make({
+    span: (options) => {
+      const span = Tracer.nativeTracer.span(options);
+      spans.push(span);
+      return span;
+    },
+  });
 
 it.effect(
   "reviews exact selections, rejects direct confirmation, and drains the second admitted signature on cancellation",
@@ -455,5 +534,338 @@ it.effect("rejects invalid batch transitions and advances valid ones", () =>
     expect(nextBatchState("completed", "Retry")).toBe("confirming");
     expect(nextBatchState("cancelled", "Retry")).toBeUndefined();
     expect(nextBatchState("failed", "Retry")).toBeUndefined();
+  }),
+);
+
+const singleRun = (document: BatchPrepareInput["documents"][number], input: BatchPrepareInput) =>
+  Effect.gen(function* () {
+    const batches = yield* Batches;
+    const prepared = yield* batches.prepare({ ...input, documents: [document] });
+    yield* batches.confirm(prepared.batchId, yield* selection(prepared.items));
+    yield* batches.events(prepared.batchId).pipe(Stream.runDrain);
+    const signed = yield* batches.release(prepared.batchId);
+    return {
+      retained: prepared.progress.retainedBytes,
+      working: signed.progress.peakBytes - prepared.progress.retainedBytes,
+    };
+  });
+
+it.effect(
+  "admits a second item only while the largest pending working set still fits the budget",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const shared = yield* Layer.build(runtimeLayer.pipe(Layer.provideMerge(wasm)));
+        const prepared = yield* prepareInput.pipe(Effect.provide(shared));
+        const documents = Context.get(shared, Documents);
+        const larger = yield* documents.open(
+          yield* fixture("../../../crates/pdf/tests/fixtures/pdf/react-pdf-declaration.pdf"),
+        );
+        const anchors = prepared.documents[0].anchors;
+        const big = { itemId: "big", revision: larger, anchors };
+        const small = { itemId: "small", revision: prepared.documents[0].revision, anchors };
+        const input = { ...prepared, documents: [big, small] } satisfies BatchPrepareInput;
+        const standard = base().pipe(Layer.provideMerge(Layer.succeedContext(shared)));
+        const reference = yield* Effect.all([singleRun(big, input), singleRun(small, input)]).pipe(
+          Effect.provide(standard),
+        );
+        const [bigCost, smallCost] = reference;
+        expect(smallCost.working).toBeLessThan(bigCost.working);
+
+        const bigReserved = yield* Deferred.make<void>();
+        const smallReserved = yield* Deferred.make<void>();
+        const ordered = Layer.effect(
+          PdfSignatures,
+          Effect.map(PdfSignatures, (signatures) =>
+            PdfSignatures.of({
+              ...signatures,
+              prepare: (revision, options, allocation, rollback) =>
+                signatures.prepare(
+                  revision,
+                  options,
+                  allocation === undefined
+                    ? undefined
+                    : {
+                        ...allocation,
+                        reserve: (sizes) =>
+                          revision.byteLength === small.revision.byteLength
+                            ? Deferred.await(bigReserved).pipe(
+                                Effect.andThen(allocation.reserve(sizes)),
+                                Effect.ensuring(Deferred.succeed(smallReserved, undefined)),
+                              )
+                            : allocation
+                                .reserve(sizes)
+                                .pipe(
+                                  Effect.ensuring(Deferred.succeed(bigReserved, undefined)),
+                                  Effect.andThen(Deferred.await(smallReserved)),
+                                ),
+                      },
+                  rollback,
+                ),
+            }),
+          ),
+        );
+        const byteBudget = smallCost.retained + bigCost.retained + bigCost.working - 1;
+        yield* Effect.gen(function* () {
+          const batches = yield* Batches;
+          const reviewed = yield* batches.prepare(input);
+          expect(
+            reviewed.items.map(({ itemId, state, reason }) => [itemId, state, reason]),
+          ).toEqual([
+            ["big", "ready", undefined],
+            ["small", "needsAttention", "batchBudgetFull"],
+          ]);
+          yield* batches.confirm(reviewed.batchId, yield* selection(reviewed.items));
+          yield* batches.events(reviewed.batchId).pipe(Stream.runDrain);
+          const released = yield* batches.release(reviewed.batchId);
+          expect(released.state).toBe("completed");
+          expect(released.items[0]?.state).toBe("signed");
+          expect(released.progress.peakBytes).toBeLessThanOrEqual(byteBudget);
+          expect(released.progress.retainedBytes).toBe(0);
+        }).pipe(
+          Effect.provide(
+            batchRuntimeLayer({ ...config, concurrency: 2, byteBudget }).pipe(
+              Layer.provide(ordered),
+              Layer.provideMerge(stampResolverLayer),
+              Layer.provideMerge(pdfSignaturesLayer),
+              Layer.provideMerge(pdfEngineLayer),
+              Layer.provide(Layer.succeedContext(shared)),
+            ),
+          ),
+        );
+      }),
+    ),
+  60_000,
+);
+
+it.effect(
+  "releases every batch resource once even when one release dies, then forgets the batch",
+  () => {
+    const log = releaseLog();
+    return Effect.gen(function* () {
+      const batches = yield* Batches;
+      const documents = yield* Documents;
+      const reviewed = yield* batches.prepare(yield* prepareInput);
+      yield* batches.confirm(reviewed.batchId, yield* selection(reviewed.items));
+      yield* batches.events(reviewed.batchId).pipe(Stream.runDrain);
+      const signed = yield* batches.snapshot(reviewed.batchId);
+      const outputs = signed.items.flatMap(({ receipt }) =>
+        receipt === undefined ? [] : [receipt.signedRevision],
+      );
+      expect(outputs).toHaveLength(3);
+      const before = log.released.length;
+      MutableRef.set(log.failNext, true);
+      const exit = yield* Effect.exit(batches.release(reviewed.batchId));
+      const failed = log.released[before];
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+      expect((yield* Effect.flip(batches.release(reviewed.batchId))).code).toBe("batchUnknown");
+      expect((yield* Effect.flip(batches.snapshot(reviewed.batchId))).code).toBe("batchUnknown");
+      expect(outputs.every(({ handle }) => log.released.includes(handle))).toBe(true);
+      const rest = outputs.filter(({ handle }) => handle !== failed);
+      expect(rest).toHaveLength(2);
+      for (const revision of rest) {
+        expect((yield* Effect.flip(documents.read(revision))).code).toBe("unknownHandle");
+      }
+      expect(failed).toBeDefined();
+      const counts = new Map<Handle, number>();
+      for (const handle of log.released) counts.set(handle, (counts.get(handle) ?? 0) + 1);
+      expect(Array.from(counts.values()).every((count) => count === 1)).toBe(true);
+      expect(log.retained.every(({ handle }) => counts.get(handle) === 1)).toBe(true);
+    }).pipe(Effect.provide(batchesOver(loggedDocuments(log))));
+  },
+  30_000,
+);
+
+it.effect(
+  "reaches a terminal failed state when a consumer dies and its cleanup dies too",
+  () => {
+    const log = releaseLog();
+    const spans: Array<Tracer.Span> = [];
+    const dying = Layer.effect(
+      PdfSignatures,
+      Effect.map(PdfSignatures, (signatures) =>
+        PdfSignatures.of({
+          ...signatures,
+          confirm: () =>
+            Effect.sync(() => MutableRef.set(log.failNext, true)).pipe(
+              Effect.andThen(Effect.die("consumer defect")),
+            ),
+        }),
+      ),
+    );
+    return Effect.gen(function* () {
+      const batches = yield* Batches;
+      const input = yield* prepareInput;
+      const reviewed = yield* batches.prepare({
+        ...input,
+        documents: [input.documents[0], input.documents[1]],
+      });
+      yield* batches.confirm(reviewed.batchId, yield* selection(reviewed.items));
+      const events = yield* batches.events(reviewed.batchId).pipe(Stream.runCollect);
+      expect(events.at(-1)).toMatchObject({
+        _tag: "batchStateChanged",
+        state: "failed",
+        reason: "batchExecutionFailed",
+      });
+      const final = yield* batches.snapshot(reviewed.batchId);
+      expect(final.items.map(({ state, reason }) => [state, reason])).toEqual([
+        ["failed", "batchExecutionFailed"],
+        ["failed", "batchExecutionFailed"],
+      ]);
+      const released = yield* batches.release(reviewed.batchId);
+      expect(released.progress.retainedBytes).toBe(0);
+      const run = spans.find(({ name }) => name === "local.batch.run");
+      expect(run?.status._tag).toBe("Ended");
+      const exit = run?.status._tag === "Ended" ? run.status.exit : undefined;
+      expect(exit !== undefined && Exit.isFailure(exit)).toBe(true);
+      if (exit !== undefined && Exit.isFailure(exit))
+        expect(Cause.squash(exit.cause)).toMatchObject({
+          name: "UnexpectedError",
+          message: "unexpected",
+        });
+    }).pipe(
+      Effect.provideService(Tracer.Tracer, recordingTracer(spans)),
+      Effect.provide(batchesOver(Layer.mergeAll(loggedDocuments(log), dying))),
+    );
+  },
+  30_000,
+);
+
+it.effect("interrupts a batch stalled on a stamp asset and releases what it retained", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const log = releaseLog();
+      const requested = yield* Deferred.make<void>();
+      const aborted = yield* Deferred.make<void>();
+      const server = yield* localHttpServer(async () => {
+        Deferred.doneUnsafe(requested, Effect.void);
+        return {
+          status: 200,
+          body: "partial",
+          keepOpen: true,
+          onClose: () => {
+            Deferred.doneUnsafe(aborted, Effect.void);
+          },
+        };
+      });
+      const stalled = Layer.effect(
+        StampResolver,
+        Effect.gen(function* () {
+          const resolve = yield* StampResolver;
+          const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+          return (revision, options, facts) =>
+            client.get(`${server.baseUrl}/font.ttf`).pipe(
+              Effect.flatMap((response) => response.arrayBuffer),
+              Effect.scoped,
+              Effect.orDie,
+              Effect.andThen(resolve(revision, options, facts)),
+            );
+        }),
+      ).pipe(Layer.provide(FetchHttpClient.layer));
+      yield* Effect.gen(function* () {
+        const batches = yield* Batches;
+        const documents = yield* Documents;
+        const input = yield* prepareInput;
+        const pending = yield* Effect.forkChild(batches.prepare(input));
+        yield* Deferred.await(requested);
+        yield* Fiber.interrupt(pending);
+        expect(Exit.hasInterrupts(yield* Fiber.await(pending))).toBe(true);
+        yield* Deferred.await(aborted);
+        expect(log.retained.length).toBeGreaterThan(0);
+        for (const revision of log.retained) {
+          expect((yield* Effect.flip(documents.read(revision))).code).toBe("unknownHandle");
+        }
+      }).pipe(Effect.provide(batchesOver(Layer.mergeAll(loggedDocuments(log), stalled))));
+    }),
+  ),
+);
+
+it.effect("rejects a malformed direct prepare before touching any document", () => {
+  const log = releaseLog();
+  return Effect.gen(function* () {
+    const batches = yield* Batches;
+    const input: BatchPrepareInput = { ...(yield* prepareInput) };
+    Reflect.deleteProperty(input, "template");
+    const rejected = yield* Effect.flip(batches.prepare(input));
+    expect(rejected.code).toBe("batchSelection");
+    expect(log.retained).toHaveLength(0);
+  }).pipe(Effect.provide(batchesOver(loggedDocuments(log))));
+});
+
+it.effect("fails the batch without signing when discarding an unselected item dies", () => {
+  const log = releaseLog();
+  return Effect.gen(function* () {
+    const batches = yield* Batches;
+    const input = yield* prepareInput;
+    const reviewed = yield* batches.prepare({
+      ...input,
+      documents: [input.documents[0], input.documents[1]],
+    });
+    const [first] = yield* selection(reviewed.items);
+    MutableRef.set(log.failNext, true);
+    const exit = yield* Effect.exit(batches.confirm(reviewed.batchId, [first]));
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    const final = yield* batches.snapshot(reviewed.batchId);
+    expect(final).toMatchObject({ state: "failed", reason: "batchExecutionFailed" });
+    expect(final.items.map(({ state }) => state)).toEqual(["failed", "skipped"]);
+    expect(final.items.every(({ receipt }) => receipt === undefined)).toBe(true);
+    expect(yield* batches.events(reviewed.batchId).pipe(Stream.runCollect)).toEqual([
+      { _tag: "snapshot", seq: final.seq, snapshot: final },
+    ]);
+    expect((yield* batches.release(reviewed.batchId)).progress.retainedBytes).toBe(0);
+  }).pipe(Effect.provide(batchesOver(loggedDocuments(log))));
+});
+
+it.effect("delivers the terminal state to a slow consumer after the batch is released", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const batches = yield* Batches;
+      const reviewed = yield* batches.prepare(yield* prepareInput);
+      const started = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const slow = yield* batches.events(reviewed.batchId).pipe(
+        Stream.tap((event) =>
+          event._tag === "snapshot"
+            ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+            : Effect.void,
+        ),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(started);
+      const cancelled = yield* batches.cancel(reviewed.batchId);
+      expect(cancelled.state).toBe("cancelled");
+      yield* batches.release(reviewed.batchId);
+      yield* Deferred.succeed(resume, undefined);
+      const events = yield* Fiber.join(slow);
+      expect(events.at(-1)).toEqual({
+        _tag: "batchStateChanged",
+        seq: cancelled.seq,
+        state: "cancelled",
+        reason: undefined,
+      });
+    }),
+  ).pipe(Effect.provide(batchesOver(Layer.empty))),
+);
+
+it.effect("reaches a terminal state when the runtime closes right after confirmation", () =>
+  Effect.gen(function* () {
+    const runtime = yield* Scope.make();
+    const context = yield* Layer.buildWithScope(batchesOver(Layer.empty), runtime);
+    const batches = Context.get(context, Batches);
+    const input = yield* prepareInput.pipe(Effect.provide(context));
+    const reviewed = yield* batches.prepare(input);
+    const [first] = yield* selection(reviewed.items);
+    yield* batches.confirm(reviewed.batchId, [first]);
+    yield* Scope.close(runtime, Exit.void);
+    const final = yield* batches.snapshot(reviewed.batchId);
+    expect(["completed", "failed"]).toContain(final.state);
+    if (final.state === "failed") expect(final.reason).toBe("runtimeClosed");
+    expect(
+      final.items.some(
+        ({ state }) => state === "queued" || state === "signing" || state === "ready",
+      ),
+    ).toBe(false);
+    expect(final.progress.retainedBytes).toBe(0);
   }),
 );

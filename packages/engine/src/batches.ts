@@ -21,7 +21,7 @@ import {
 import { SecureRandom } from "effect/crypto";
 import { A1Sessions, Documents } from "./engine.js";
 import { PdfSignatures, StampResolver } from "./pdf-signatures.js";
-import { finalizeRelease } from "./scoped-pdf.js";
+import { failures, finalizeRelease } from "./scoped-pdf.js";
 import { checkAppearanceClaims } from "./contracts/signing.js";
 import {
   batchSigningOptions,
@@ -40,7 +40,6 @@ import type {
   BatchSnapshot,
   BatchState,
   PdfPreparation,
-  RevisionRef,
 } from "./rpc-signing.js";
 import * as Traced from "./tracing.js";
 
@@ -61,7 +60,7 @@ export class Batches extends Context.Service<
 >()("@signature-kit/engine/Batches") {}
 
 type Source = {
-  readonly revision: RevisionRef;
+  readonly scope: Scope.Closeable;
   readonly preparation: PdfPreparation;
   readonly retained: number;
   readonly working: number;
@@ -110,7 +109,42 @@ type Lifecycle = {
   readonly reason: LocalError["code"] | undefined;
   readonly seq: number;
   readonly released: boolean;
+  readonly signed: number;
+  readonly failed: number;
+  readonly cancelled: number;
 };
+
+type Tally = "signed" | "failed" | "cancelled";
+
+const tallyOf = (state: BatchItem["state"] | undefined): Tally | undefined =>
+  state === "signed"
+    ? "signed"
+    : state === "failed" || state === "needsAttention"
+      ? "failed"
+      : state === "cancelled"
+        ? "cancelled"
+        : undefined;
+
+const recount = (current: Lifecycle, previous: Tally | undefined, next: Tally | undefined) => {
+  const count = (tally: Tally) =>
+    current[tally] - (previous === tally ? 1 : 0) + (next === tally ? 1 : 0);
+  return {
+    ...current,
+    signed: count("signed"),
+    failed: count("failed"),
+    cancelled: count("cancelled"),
+  };
+};
+
+type Ledger = {
+  readonly retained: number;
+  readonly inFlight: number;
+  readonly peak: number;
+};
+
+const stopReason = (cause: Cause.Cause<LocalError>): LocalError["code"] =>
+  cause.reasons.find(Cause.isFailReason)?.error.code ??
+  (Cause.hasInterruptsOnly(cause) ? "runtimeClosed" : "batchExecutionFailed");
 
 export const batchRuntimeLayer = (
   options: BatchConfig = {
@@ -140,67 +174,91 @@ export const batchRuntimeLayer = (
       ) {
         const lock = yield* Semaphore.make(1);
         const bytes = yield* Semaphore.make(config.byteBudget);
-        const admission = yield* Semaphore.make(1);
         const updates = yield* PubSub.sliding<BatchEvent>(config.eventCapacity);
-        yield* Effect.addFinalizer(() => PubSub.shutdown(updates));
         const items = new Map<string, BatchItem>(
           input.documents.map(({ itemId }) => [itemId, { itemId, state: "pending" }]),
         );
-        const signedCount = MutableRef.make(0);
-        const failedCount = MutableRef.make(0);
-        const cancelledCount = MutableRef.make(0);
-        const counterFor = (state: BatchItem["state"]) =>
-          state === "signed"
-            ? signedCount
-            : state === "failed" || state === "needsAttention"
-              ? failedCount
-              : state === "cancelled"
-                ? cancelledCount
-                : undefined;
-        const setItem = (item: BatchItem) => {
-          const previous = items.get(item.itemId);
-          const left = previous === undefined ? undefined : counterFor(previous.state);
-          if (left !== undefined) MutableRef.decrement(left);
-          const entered = counterFor(item.state);
-          if (entered !== undefined) MutableRef.increment(entered);
-          items.set(item.itemId, item);
-        };
         const owner = Symbol();
         const sources = new Map<string, Source>();
-        const maxWorking = MutableRef.make(0);
+        const working = new Map<string, number>();
         const subscribers = MutableRef.make(0);
-        const outputs = new Map<string, RevisionRef>();
         const stopped = yield* Deferred.make<void>();
         const lifecycle = yield* Ref.make<Lifecycle>({
           state: "preparing",
           reason: undefined,
           seq: 0,
           released: false,
+          signed: 0,
+          failed: 0,
+          cancelled: 0,
         });
-        const usage = yield* Ref.make({ retained: 0, inFlight: 0, peak: 0 });
-        const nextSeq = Ref.modify(
-          lifecycle,
-          (current: Lifecycle): readonly [number, Lifecycle] => [
-            current.seq + 1,
-            { ...current, seq: current.seq + 1 },
-          ],
+        const ledger = yield* SynchronizedRef.make<Ledger>({ retained: 0, inFlight: 0, peak: 0 });
+        yield* Effect.addFinalizer(() =>
+          Effect.flatMap(Ref.get(lifecycle), ({ state }) =>
+            terminal(state) ? Effect.void : PubSub.shutdown(updates),
+          ),
         );
-        const raisePeak = (extra: number) =>
-          Ref.update(usage, (current) => ({
-            ...current,
-            peak: Math.max(current.peak, current.retained + extra),
-          }));
-        const releaseWork = (working: number) =>
-          Ref.update(usage, (current) => ({ ...current, inFlight: current.inFlight - working }));
-        const progress = Ref.get(usage).pipe(
-          Effect.map(({ retained, peak }): BatchSnapshot["progress"] => ({
-            signed: MutableRef.get(signedCount),
-            failed: MutableRef.get(failedCount),
-            cancelled: MutableRef.get(cancelledCount),
-            total: items.size,
-            retainedBytes: retained,
-            peakBytes: peak,
-          })),
+
+        const commit = (current: Ledger, retainedDelta: number, inFlightDelta = 0, extra = 0) => {
+          const retained = current.retained + retainedDelta;
+          const inFlight = current.inFlight + inFlightDelta;
+          return bytes.resize(config.byteBudget - retained).pipe(
+            Effect.as({
+              retained,
+              inFlight,
+              peak: Math.max(current.peak, retained + inFlight, retained + extra),
+            }),
+          );
+        };
+        const shift = (retainedDelta: number, inFlightDelta = 0, itemId?: string) =>
+          SynchronizedRef.updateEffect(ledger, (current) => {
+            if (itemId !== undefined) working.delete(itemId);
+            return commit(current, retainedDelta, inFlightDelta);
+          }).pipe(Effect.uninterruptible);
+        const admit = (
+          itemId: string,
+          owned: MutableRef.MutableRef<number>,
+          additionalRetainedBytes: number,
+          workingBytes: number,
+          extra = 0,
+        ) =>
+          SynchronizedRef.updateEffect(ledger, (current) => {
+            if (MutableRef.get(owned) + additionalRetainedBytes + workingBytes > config.byteBudget)
+              return Effect.fail(new LocalError({ code: "itemExceedsBudget" }));
+            if (
+              current.retained +
+                additionalRetainedBytes +
+                Math.max(workingBytes, ...working.values()) >
+              config.byteBudget
+            )
+              return Effect.fail(new LocalError({ code: "batchBudgetFull" }));
+            working.set(itemId, Math.max(working.get(itemId) ?? 0, workingBytes));
+            MutableRef.update(owned, (value) => value + additionalRetainedBytes);
+            return commit(current, additionalRetainedBytes, 0, extra);
+          }).pipe(Effect.uninterruptible);
+        yield* Effect.addFinalizer(() =>
+          SynchronizedRef.updateEffect(ledger, (current) => {
+            sources.clear();
+            working.clear();
+            return commit(current, -current.retained);
+          }),
+        );
+
+        const nextSeq = Ref.modify(lifecycle, (current) => [
+          current.seq + 1,
+          { ...current, seq: current.seq + 1 },
+        ]);
+        const progress = Effect.all([Ref.get(lifecycle), SynchronizedRef.get(ledger)]).pipe(
+          Effect.map(
+            ([{ signed, failed, cancelled }, { retained, peak }]): BatchSnapshot["progress"] => ({
+              signed,
+              failed,
+              cancelled,
+              total: items.size,
+              retainedBytes: retained,
+              peakBytes: peak,
+            }),
+          ),
         );
         const snapshot = Effect.all([Ref.get(lifecycle), progress]).pipe(
           Effect.map(([{ seq, state, reason }, current]): BatchSnapshot => ({
@@ -222,23 +280,15 @@ export const batchRuntimeLayer = (
           yield* publish({ _tag: "progress", seq, progress: yield* progress });
         });
         const move = Effect.fn(function* (event: BatchTransition, code?: LocalError["code"]) {
-          const moved = yield* Ref.modify(
-            lifecycle,
-            (
-              current: Lifecycle,
-            ): readonly [
-              { readonly state: BatchState; readonly seq: number } | undefined,
-              Lifecycle,
-            ] => {
-              const state = nextBatchState(current.state, event);
-              if (state === undefined) return [undefined, current];
-              const seq = current.seq + 1;
-              return [
-                { state, seq },
-                { ...current, state, reason: code, seq },
-              ];
-            },
-          );
+          const moved = yield* Ref.modify(lifecycle, (current) => {
+            const state = nextBatchState(current.state, event);
+            if (state === undefined) return [undefined, current];
+            const seq = current.seq + 1;
+            return [
+              { state, seq },
+              { ...current, state, reason: code, seq },
+            ];
+          });
           if (moved === undefined) return yield* new LocalError({ code: "batchTransition" });
           yield* publish({
             _tag: "batchStateChanged",
@@ -247,73 +297,44 @@ export const batchRuntimeLayer = (
             reason: code,
           });
         });
+        const record = (item: BatchItem, step = 0) => {
+          const previous = tallyOf(items.get(item.itemId)?.state);
+          items.set(item.itemId, item);
+          return Ref.modify(lifecycle, (current) => [
+            current.seq + step,
+            { ...recount(current, previous, tallyOf(item.state)), seq: current.seq + step },
+          ]);
+        };
         const change = Effect.fn(function* (item: BatchItem) {
-          setItem(item);
-          const seq = yield* nextSeq;
-          if (MutableRef.get(subscribers) > 0)
-            yield* publish({ _tag: "itemStateChanged", seq, item });
+          const seq = yield* record(item, 1);
+          yield* publish({ _tag: "itemStateChanged", seq, item });
           if (item.state !== "queued" && item.state !== "signing") yield* publishProgress;
         });
-        const account = (delta: number) =>
-          Ref.updateAndGet(usage, (current) => {
-            const retained = current.retained + delta;
-            return {
-              ...current,
-              retained,
-              peak: Math.max(current.peak, retained + current.inFlight),
-            };
-          }).pipe(Effect.flatMap(({ retained }) => bytes.resize(config.byteBudget - retained)));
 
-        const dropSource = Effect.fn(function* (itemId: string, outputBytes = 0) {
-          const source = sources.get(itemId);
-          if (source === undefined) return;
-          yield* signatures.release(source.preparation.preparationId, owner);
-          yield* documents.release(source.preparation.previewRevision.handle);
-          yield* documents.release(source.revision.handle);
-          sources.delete(itemId);
-          if (source.working === MutableRef.get(maxWorking))
-            MutableRef.set(
-              maxWorking,
-              Array.from(sources.values()).reduce(
-                (largest, entry) => Math.max(largest, entry.working),
-                0,
-              ),
+        const dropSource = (itemId: string, outputBytes = 0) =>
+          Effect.suspend(() => {
+            const source = sources.get(itemId);
+            if (source === undefined) return Effect.void;
+            sources.delete(itemId);
+            return Scope.close(source.scope, Exit.void).pipe(
+              Effect.ensuring(shift(outputBytes - source.retained, 0, itemId)),
             );
-          yield* account(outputBytes - source.retained);
-        });
-
-        const cleanup = Effect.gen(function* () {
-          yield* Effect.forEach(sources.keys(), (itemId) => dropSource(itemId), { discard: true });
-          yield* Effect.forEach(outputs.values(), ({ handle }) => documents.release(handle), {
-            discard: true,
-          });
-          outputs.clear();
-          yield* account(-(yield* Ref.get(usage)).retained);
-        });
-        yield* Effect.addFinalizer(() => finalizeRelease(cleanup));
-
-        const reserveReview = (owned: number, working: number, much: number) =>
-          admission.withPermit(
-            Effect.gen(function* () {
-              if (owned + working > config.byteBudget) {
-                return yield* new LocalError({ code: "itemExceedsBudget" });
-              }
-              const largest = Math.max(working, MutableRef.get(maxWorking));
-              if ((yield* Ref.get(usage)).retained + much + largest > config.byteBudget) {
-                return yield* new LocalError({ code: "batchBudgetFull" });
-              }
-              yield* account(much);
-            }),
-          );
+          }).pipe(Effect.uninterruptible);
+        const dropEach = (
+          dropped: ReadonlyArray<BatchItem>,
+          next: (item: BatchItem) => BatchItem,
+        ) =>
+          Effect.forEach(dropped, (item) =>
+            Effect.exit(dropSource(item.itemId)).pipe(Effect.tap(() => change(next(item)))),
+          ).pipe(Effect.map(failures));
 
         const prepareOne = Effect.fn(function* (
           item: WorkerBatchPrepareInput["documents"][number],
         ) {
           const { itemId, revision, rendered } = item;
           const started = yield* Clock.currentTimeMillis;
-          const owned = yield* Ref.make(0);
-          const reservedWork = yield* Ref.make(0);
-          const retainedSource = yield* Ref.make<RevisionRef | undefined>(undefined);
+          const itemScope = yield* Scope.fork(scope, "sequential");
+          const owned = MutableRef.make(0);
           const prepare = Effect.gen(function* () {
             yield* Effect.annotateCurrentSpan(
               "queueWaitMs",
@@ -328,62 +349,61 @@ export const batchRuntimeLayer = (
                     onSuccess: Effect.succeed,
                     onFailure: Effect.fail,
                   });
-            const sourceBytes = revision.byteLength;
-            yield* reserveReview(sourceBytes, 0, sourceBytes);
-            yield* Ref.set(owned, sourceBytes);
-            const source = yield* documents.retain(revision);
-            yield* Ref.set(retainedSource, source);
+            yield* admit(itemId, owned, revision.byteLength, 0);
+            const source = yield* Scope.provide(
+              Effect.acquireRelease(documents.retain(revision), ({ handle }) =>
+                finalizeRelease(documents.release(handle)),
+              ),
+              itemScope,
+            );
             const resolved =
               stamp === undefined
                 ? yield* resolve(source, options)
                 : { ...options, appearance: stamp.appearance, rubric: stamp.rubric };
-            const preparation = yield* signatures.prepare(source, resolved, {
-              identity: owner,
-              nonce: yield* random.uuidV4(),
-              reserve: ({
-                appendixBytes,
-                digestBytes,
-                previewBytes,
-                contentsCapacity,
-                preparedPayloadBytes,
-              }) => {
-                const additional = preparedPayloadBytes + digestBytes + previewBytes;
-                const working = appendixBytes + contentsCapacity * 2 + previewBytes * 2;
-                return Effect.gen(function* () {
-                  yield* Ref.set(reservedWork, working);
-                  yield* reserveReview((yield* Ref.get(owned)) + additional, working, additional);
-                  yield* Ref.update(owned, (current) => current + additional);
-                  yield* raisePeak(preparedPayloadBytes - previewBytes - digestBytes);
-                });
+            const nonce = yield* random.uuidV4();
+            const preparation = yield* signatures.prepare(
+              source,
+              resolved,
+              {
+                identity: owner,
+                nonce,
+                reserve: ({
+                  appendixBytes,
+                  digestBytes,
+                  previewBytes,
+                  contentsCapacity,
+                  preparedPayloadBytes,
+                }) =>
+                  admit(
+                    itemId,
+                    owned,
+                    preparedPayloadBytes + digestBytes + previewBytes,
+                    appendixBytes + contentsCapacity * 2 + previewBytes * 2,
+                    preparedPayloadBytes - previewBytes - digestBytes,
+                  ),
               },
-            });
+              itemScope,
+            );
             sources.set(itemId, {
-              revision: source,
+              scope: itemScope,
               preparation,
-              retained: yield* Ref.get(owned),
-              working: yield* Ref.get(reservedWork),
+              retained: MutableRef.get(owned),
+              working: working.get(itemId) ?? 0,
             });
-            const reserved = yield* Ref.get(reservedWork);
-            if (reserved > MutableRef.get(maxWorking)) MutableRef.set(maxWorking, reserved);
             return preparation;
-          }).pipe(Traced.withSpan("local.batch.item.prepare"), Effect.uninterruptible);
-          const result = yield* Effect.result(
-            prepare.pipe(
-              Effect.onError(() =>
-                Effect.gen(function* () {
-                  const source = yield* Ref.get(retainedSource);
-                  if (source !== undefined)
-                    yield* finalizeRelease(documents.release(source.handle));
-                  yield* account(-(yield* Ref.get(owned)));
-                }),
-              ),
-            ),
+          }).pipe(Traced.withSpan("local.batch.item.prepare"));
+          const rollback = Effect.suspend(() => {
+            sources.delete(itemId);
+            return Scope.close(itemScope, Exit.void).pipe(
+              Effect.ensuring(Effect.suspend(() => shift(-MutableRef.get(owned), 0, itemId))),
+            );
+          });
+          const result = yield* Effect.result(prepare.pipe(Effect.onError(() => rollback)));
+          yield* record(
+            Result.isSuccess(result)
+              ? { itemId, preparation: result.success, state: "ready" }
+              : { itemId, state: "needsAttention", reason: result.failure.code },
           );
-          if (Result.isSuccess(result)) {
-            setItem({ itemId, preparation: result.success, state: "ready" });
-            return;
-          }
-          setItem({ itemId, state: "needsAttention", reason: result.failure.code });
         });
 
         const prepare = Effect.gen(function* () {
@@ -392,10 +412,6 @@ export const batchRuntimeLayer = (
             discard: true,
           });
           yield* move("Review");
-          if ((yield* progress).signed === items.size) {
-            yield* move("Drain");
-            yield* move("Complete");
-          }
           return yield* snapshot;
         });
 
@@ -409,20 +425,16 @@ export const batchRuntimeLayer = (
             Effect.gen(function* () {
               if (yield* Deferred.isDone(stopped)) return false;
               yield* change({ ...item, state: "signing" });
-              yield* Ref.update(usage, (current) => {
-                const inFlight = current.inFlight + source.working;
-                return {
-                  ...current,
-                  inFlight,
-                  peak: Math.max(current.peak, current.retained + inFlight),
-                };
-              });
+              yield* shift(0, source.working);
               return true;
             }),
           );
           const execute = Effect.gen(function* () {
             if (!(yield* begin)) return;
-            const working = yield* Ref.make(source.working);
+            const inFlight = yield* Ref.make(source.working);
+            const releaseWork = Effect.flatMap(Ref.getAndSet(inFlight, 0), (amount) =>
+              shift(0, -amount),
+            );
             yield* Effect.gen(function* () {
               yield* Effect.annotateCurrentSpan(
                 "queueWaitMs",
@@ -438,31 +450,60 @@ export const batchRuntimeLayer = (
                     return;
                   }
                   const receipt = result.success;
-                  outputs.set(itemId, receipt.signedRevision);
-                  const signed: BatchItem = {
-                    itemId,
-                    attemptId: item.attemptId,
-                    state: "signed",
-                    receipt,
-                  };
-                  yield* releaseWork(yield* Ref.getAndSet(working, 0));
-                  yield* dropSource(itemId, receipt.signedRevision.byteLength);
-                  yield* change(signed);
+                  yield* Scope.addFinalizer(
+                    scope,
+                    finalizeRelease(documents.release(receipt.signedRevision.handle)),
+                  );
+                  yield* releaseWork;
+                  yield* dropSource(itemId, receipt.signedRevision.byteLength).pipe(
+                    Effect.ensuring(
+                      change({ itemId, attemptId: item.attemptId, state: "signed", receipt }),
+                    ),
+                  );
                 }),
               );
             }).pipe(
               Traced.withSpan("local.batch.item.confirm"),
-              Effect.ensuring(lock.withPermit(Effect.flatMap(Ref.get(working), releaseWork))),
+              Effect.ensuring(lock.withPermit(releaseWork)),
             );
           });
           yield* Effect.scoped(
-            bytes
-              .takeScoped(source.working)
-              .pipe(Effect.andThen(execute.pipe(Effect.uninterruptible))),
+            Effect.gen(function* () {
+              const admitted = yield* Effect.raceFirst(
+                bytes.takeScoped(source.working).pipe(Effect.as(true)),
+                Deferred.await(stopped).pipe(Effect.as(false)),
+              );
+              if (admitted) yield* execute.pipe(Effect.uninterruptible);
+            }),
           );
         });
 
-        const run = Effect.fn(function* (selected: ReadonlyArray<string>, queuedAt: number) {
+        const finish = (exit: Exit.Exit<void, LocalError>) =>
+          lock
+            .withPermit(
+              Effect.gen(function* () {
+                const stop = yield* Deferred.isDone(stopped);
+                const reason =
+                  Exit.isSuccess(exit) || (stop && Cause.hasInterruptsOnly(exit.cause))
+                    ? undefined
+                    : stopReason(exit.cause);
+                if ((yield* Ref.get(lifecycle)).state === "confirming") yield* move("Drain");
+                const pending = Array.from(items.values()).filter(
+                  ({ state }) => state === "queued" || state === "signing",
+                );
+                const leaks = yield* dropEach(pending, ({ itemId, attemptId }) => ({
+                  itemId,
+                  attemptId,
+                  state: reason === undefined ? "cancelled" : "failed",
+                  reason,
+                }));
+                yield* move(reason !== undefined ? "Fail" : stop ? "Cancel" : "Complete", reason);
+                yield* leaks;
+              }),
+            )
+            .pipe(Effect.uninterruptible);
+
+        const signAll = Effect.fn(function* (selected: ReadonlyArray<string>, queuedAt: number) {
           const queue = yield* Queue.bounded<string, Cause.Done>(config.queueCapacity);
           const offer = Effect.forEach(selected, (itemId) => Queue.offer(queue, itemId), {
             discard: true,
@@ -475,45 +516,21 @@ export const batchRuntimeLayer = (
             Effect.forever,
             Effect.catchTag("Done", () => Effect.void),
           );
-          const result = yield* Effect.exit(
-            Effect.all(
-              [
-                produce,
-                Effect.forEach(Array.from({ length: config.concurrency }), () => consume, {
-                  concurrency: "unbounded",
-                  discard: true,
-                }),
-              ],
-              { concurrency: "unbounded", discard: true },
-            ),
+          yield* Effect.all(
+            [
+              produce,
+              Effect.forEach(Array.from({ length: config.concurrency }), () => consume, {
+                concurrency: "unbounded",
+                discard: true,
+              }),
+            ],
+            { concurrency: "unbounded", discard: true },
           );
-          yield* lock.withPermit(
-            Effect.gen(function* () {
-              if ((yield* Ref.get(lifecycle)).state === "confirming") {
-                yield* move("Drain");
-              }
-              const wasCancelled = yield* Deferred.isDone(stopped);
-              for (const item of items.values()) {
-                if (item.state === "queued" || item.state === "signing") {
-                  yield* dropSource(item.itemId);
-                  const next: BatchItem = {
-                    itemId: item.itemId,
-                    attemptId: item.attemptId,
-                    state: wasCancelled ? "cancelled" : "failed",
-                    reason: wasCancelled ? undefined : "batchExecutionFailed",
-                  };
-                  yield* change(next);
-                }
-              }
-              if (Exit.isFailure(result)) {
-                const failure = result.cause.reasons.find(Cause.isFailReason);
-                yield* move("Fail", failure?.error.code ?? "batchExecutionFailed");
-              } else {
-                yield* move(wasCancelled ? "Cancel" : "Complete");
-              }
-            }),
+        }, Traced.withSpan("local.batch.run"));
+        const run = (selected: ReadonlyArray<string>, queuedAt: number) =>
+          Effect.uninterruptibleMask((restore) =>
+            restore(signAll(selected, queuedAt)).pipe(Effect.onExit(finish)),
           );
-        });
 
         const beginAttempt = Effect.fn(function* (
           selected: ReadonlyArray<string>,
@@ -537,12 +554,25 @@ export const batchRuntimeLayer = (
             );
           });
           yield* move(event);
-          for (const item of skipped) {
-            yield* dropSource(item.itemId);
-            yield* change(item);
+          const discarded = yield* Effect.exit(
+            Effect.flatten(dropEach(skipped, ({ itemId }) => ({ itemId, state: "skipped" }))),
+          );
+          if (Exit.isFailure(discarded)) {
+            const halted = yield* Effect.exit(
+              Effect.flatten(
+                dropEach(queued, ({ itemId }) => ({
+                  itemId,
+                  state: "failed",
+                  reason: "batchExecutionFailed",
+                })),
+              ),
+            );
+            yield* move("Drain");
+            yield* move("Fail", "batchExecutionFailed");
+            return yield* failures([discarded, halted]);
           }
           yield* Effect.forEach(queued, change, { discard: true });
-          yield* run(selected, queuedAt).pipe(Effect.forkIn(scope));
+          yield* run(selected, queuedAt).pipe(Effect.forkIn(scope, { startImmediately: true }));
         });
 
         const confirm = Effect.fn(function* (selection: BatchSelection) {
@@ -560,10 +590,8 @@ export const batchRuntimeLayer = (
           )
             return yield* new LocalError({ code: "batchSelection" });
 
-          const skipped = Array.from(items.values()).flatMap(({ itemId, state }) =>
-            state === "ready" && !selectedIds.has(itemId)
-              ? [{ itemId, state: "skipped" } satisfies BatchItem]
-              : [],
+          const skipped = Array.from(items.values()).filter(
+            ({ itemId, state }) => state === "ready" && !selectedIds.has(itemId),
           );
           yield* beginAttempt(ids, "Confirm", skipped);
           return yield* snapshot;
@@ -572,17 +600,13 @@ export const batchRuntimeLayer = (
         const cancel = Effect.gen(function* () {
           const { state, released } = yield* Ref.get(lifecycle);
           if (released || terminal(state)) return yield* snapshot;
-          const alreadyReviewing = state === "reviewing";
           if (state !== "draining") yield* move("Drain");
           yield* Deferred.succeed(stopped, undefined);
-          if (alreadyReviewing) {
-            for (const item of items.values()) {
-              if (item.state !== "ready") continue;
-              yield* dropSource(item.itemId);
-              yield* change({ itemId: item.itemId, state: "cancelled" });
-            }
-            yield* move("Cancel");
-          }
+          if (state !== "reviewing") return yield* snapshot;
+          const ready = Array.from(items.values()).filter((item) => item.state === "ready");
+          const leaks = yield* dropEach(ready, ({ itemId }) => ({ itemId, state: "cancelled" }));
+          yield* move("Cancel");
+          yield* leaks;
           return yield* snapshot;
         });
 
@@ -637,18 +661,15 @@ export const batchRuntimeLayer = (
           }),
         );
 
-        const release = Effect.gen(function* () {
-          const claimed = yield* Ref.modify(
-            lifecycle,
-            (current: Lifecycle): readonly [boolean, Lifecycle] =>
-              !terminal(current.state) || current.released
-                ? [false, current]
-                : [true, { ...current, released: true }],
-          );
-          if (!claimed) return yield* new LocalError({ code: "batchTransition" });
-          yield* cleanup;
-          return yield* snapshot;
-        });
+        const claimRelease = Ref.modify(lifecycle, (current) =>
+          !terminal(current.state) || current.released
+            ? [false, current]
+            : [true, { ...current, released: true }],
+        ).pipe(
+          Effect.flatMap((claimed) =>
+            claimed ? Effect.void : Effect.fail(new LocalError({ code: "batchTransition" })),
+          ),
+        );
 
         return {
           scope,
@@ -659,7 +680,7 @@ export const batchRuntimeLayer = (
           retry: (ids: BatchItemIds) => lock.withPermit(retry(ids).pipe(Effect.uninterruptible)),
           snapshot: lock.withPermit(snapshot),
           events,
-          release: lock.withPermit(release),
+          claimRelease: lock.withPermit(claimRelease),
         };
       });
 
@@ -677,11 +698,11 @@ export const batchRuntimeLayer = (
         );
       return Batches.of({
         prepare: Effect.fn(function* (input) {
-          if (input.template.appearance !== undefined)
-            yield* checkAppearanceClaims(input.template.appearance);
           const parsed = yield* Schema.decodeUnknownEffect(WorkerBatchPrepareInputSchema)(
             input,
           ).pipe(Effect.mapError(() => new LocalError({ code: "batchSelection" })));
+          if (parsed.template.appearance !== undefined)
+            yield* checkAppearanceClaims(input.template.appearance ?? parsed.template.appearance);
           if (
             new Set(parsed.documents.map(({ itemId }) => itemId)).size !== parsed.documents.length
           ) {
@@ -717,21 +738,21 @@ export const batchRuntimeLayer = (
         retry: (id, ids) => find(id).pipe(Effect.flatMap((batch) => batch.retry(ids))),
         snapshot: (id) => find(id).pipe(Effect.flatMap((batch) => batch.snapshot)),
         events: (id) => Stream.unwrap(find(id).pipe(Effect.map((batch) => batch.events))),
-        release: (id) =>
-          SynchronizedRef.modifyEffect(batches, (current) =>
-            Effect.gen(function* () {
+        release: Effect.fn(function* (id) {
+          const batch = yield* SynchronizedRef.modifyEffect(
+            batches,
+            Effect.fnUntraced(function* (current) {
               const batch = current.get(id);
               if (batch === undefined) return yield* new LocalError({ code: "batchUnknown" });
-              const released = yield* batch.release;
+              yield* batch.claimRelease;
               const next = new Map(current);
               next.delete(id);
-              return [{ batch, released }, next] as const;
+              return [batch, next] as const;
             }),
-          ).pipe(
-            Effect.tap(({ batch }) => Scope.close(batch.scope, Exit.void)),
-            Effect.map(({ released }) => released),
-            Effect.uninterruptible,
-          ),
+          );
+          yield* Scope.close(batch.scope, Exit.void);
+          return yield* batch.snapshot;
+        }, Effect.uninterruptible),
       });
     }),
   );
