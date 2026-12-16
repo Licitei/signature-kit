@@ -45,6 +45,7 @@
         "../../packages/engine/src/signature-placement.ts"
       ],
       "@signature-kit/engine/vision": ["../../packages/engine/src/vision.ts"],
+      "@signature-kit/engine/vision-cpu": ["../../packages/engine/src/vision-cpu.ts"],
       "@signature-kit/engine/extract-text": ["../../packages/engine/src/extract-text.ts"],
       "@signature-kit/engine/rpc-signing": ["../../packages/engine/src/rpc-signing.ts"],
       "@signature-kit/engine/rpc": ["../../packages/engine/src/rpc.ts"],
@@ -73,6 +74,7 @@
       "@signature-kit/engine/evidence-fetcher": ["../../packages/engine/src/evidence-fetcher.ts"],
       "@signature-kit/engine/events": ["../../packages/engine/src/events.ts"],
       "@signature-kit/engine/node": ["../../packages/engine/src/wasm/node.ts"],
+      "@signature-kit/engine/node-vision": ["../../packages/engine/src/wasm/node-vision.ts"],
       "@signature-kit/engine/parsers": ["../../packages/engine/src/wasm/parsers.ts"],
       "@signature-kit/engine/wasm/config": ["../../packages/engine/src/wasm/config.ts"],
       "@signature-kit/engine/wasm/tool-schemas": ["../../packages/engine/src/wasm/tool-schemas.ts"],

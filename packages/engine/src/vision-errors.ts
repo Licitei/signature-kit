@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { WasmLoadPhase } from "./composition/config.js";
 import type { Locale } from "./locale.js";
 
 export const VisionErrorCodeSchema = Schema.Literals([
@@ -17,6 +18,14 @@ export const VisionOperationSchema = Schema.Literals([
   "vision.loadModel",
 ]);
 export type VisionOperation = (typeof VisionOperationSchema)["Type"];
+
+export const VisionSchemaNameSchema = Schema.Literals([
+  "OcrPageInput",
+  "VisionDetectorOptions",
+  "VisionPageResult",
+  "WasmVisionBindings",
+]);
+export type VisionSchemaName = (typeof VisionSchemaNameSchema)["Type"];
 
 const visionErrorMessagesEnUs = {
   "vision.MODEL_NOT_LOADED": "The vision model has not been loaded.",
@@ -48,6 +57,9 @@ export class VisionError extends Schema.TaggedError<
   code: VisionErrorCodeSchema,
   operation: Schema.optional(VisionOperationSchema),
   reason: Schema.optional(Schema.String),
+  phase: Schema.optional(WasmLoadPhase),
+  schemaName: Schema.optional(VisionSchemaNameSchema),
+  issueMessage: Schema.optional(Schema.String),
 }) {
   get message(): string {
     return this.reason ?? visionErrorMessagesEnUs[this.code];

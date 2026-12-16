@@ -82,6 +82,7 @@ export type WebGpuDevice = {
   }) => WebGpuBindGroup;
   readonly createCommandEncoder: () => WebGpuCommandEncoder;
   readonly destroy: () => void;
+  readonly lost?: Promise<unknown>;
 };
 
 export type WebGpuAdapter = {

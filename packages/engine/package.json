@@ -51,6 +51,10 @@
       "types": "./dist/vision.d.ts",
       "import": "./dist/vision.js"
     },
+    "./vision-cpu": {
+      "types": "./dist/vision-cpu.d.ts",
+      "import": "./dist/vision-cpu.js"
+    },
     "./extract-text": {
       "types": "./dist/extract-text.d.ts",
       "import": "./dist/extract-text.js"
@@ -102,6 +106,10 @@
     "./parsers": {
       "types": "./dist/wasm/parsers.d.ts",
       "import": "./dist/wasm/parsers.js"
+    },
+    "./node-vision": {
+      "types": "./dist/wasm/node-vision.d.ts",
+      "import": "./dist/wasm/node-vision.js"
     },
     "./wasm/config": {
       "types": "./dist/wasm/config.d.ts",

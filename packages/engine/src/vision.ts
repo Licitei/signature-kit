@@ -3,6 +3,7 @@ import { Context, Match, Schema } from "effect";
 import type { Effect } from "effect";
 
 import { fromVisible, pageSize, PlacementBox, toVisible } from "./placement.js";
+import { pageIndexSchema } from "./wasm/integers.js";
 import type {
   PlacementContext,
   PlacementField,
@@ -12,7 +13,6 @@ import type {
   PlacementZone,
 } from "./placement.js";
 
-const PageIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 const UnitCoord = Schema.Finite.check(
@@ -35,7 +35,7 @@ export const PageClassSchema = Schema.Literals([
 export type PageClass = (typeof PageClassSchema)["Type"];
 
 export const PageVerdictSchema = Schema.Struct({
-  pageIndex: PageIndex,
+  pageIndex: pageIndexSchema,
   class: PageClassSchema,
   unmappedGlyphs: NonNegativeInt,
   textOps: NonNegativeInt,
@@ -63,7 +63,7 @@ export const OcrWordSchema = Schema.Struct({
 export type OcrWord = (typeof OcrWordSchema)["Type"];
 
 export const OcrPageInputSchema = Schema.Struct({
-  pageIndex: PageIndex,
+  pageIndex: pageIndexSchema,
   width: PositiveInt,
   height: PositiveInt,
   rgba: Schema.Uint8Array,
@@ -72,7 +72,7 @@ export const OcrPageInputSchema = Schema.Struct({
 export type OcrPageInput = (typeof OcrPageInputSchema)["Type"];
 
 export const OcrPageResultSchema = Schema.Struct({
-  pageIndex: PageIndex,
+  pageIndex: pageIndexSchema,
   words: Schema.Array(OcrWordSchema),
   orientation: PageOrientationSchema,
   orientationConfidence: Schema.optional(Confidence),
@@ -91,7 +91,7 @@ export type VisionDetectionKind = (typeof VisionDetectionKindSchema)["Type"];
 
 export const VisionDetectionSchema = Schema.Struct({
   kind: VisionDetectionKindSchema,
-  pageIndex: PageIndex,
+  pageIndex: pageIndexSchema,
   box: NormalizedBoxSchema,
   rect: Schema.optional(PlacementBox),
   confidence: Confidence,
@@ -100,7 +100,7 @@ export const VisionDetectionSchema = Schema.Struct({
 export type VisionDetection = (typeof VisionDetectionSchema)["Type"];
 
 export const VisionPageResultSchema = Schema.Struct({
-  pageIndex: PageIndex,
+  pageIndex: pageIndexSchema,
   detections: Schema.Array(VisionDetectionSchema),
   orientation: PageOrientationSchema,
   orientationConfidence: Schema.optional(Confidence),
