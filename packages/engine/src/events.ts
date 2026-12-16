@@ -342,6 +342,7 @@ const dedupeKey = (event: SignatureKitEvent) => {
 };
 
 const MAX_DEDUPE_KEYS = 256;
+const RATE_WINDOW_MS = Duration.toMillis(Duration.minutes(1));
 
 type AdmissionState = {
   readonly windowStart: number;
@@ -358,7 +359,7 @@ const admit = (
 ): [boolean, AdmissionState] => {
   const last = state.seen.get(key);
   if (last !== undefined && now - last < dedupeWindow) return [false, state];
-  const fresh = now - state.windowStart >= 60_000 || now < state.windowStart;
+  const fresh = now - state.windowStart >= RATE_WINDOW_MS || now < state.windowStart;
   const windowStart = fresh ? now : state.windowStart;
   const windowCount = fresh ? 0 : state.windowCount;
   if (windowCount >= limit) return [false, { ...state, windowStart, windowCount }];
@@ -419,31 +420,29 @@ export const eventsLayer = (config: TelemetryConfig = {}) =>
       });
       return SignatureKitEvents.of({
         enabled: true,
-        emit: (input) =>
-          Effect.gen(function* () {
-            const decoded = decodeEvent({
-              ...input,
-              schemaVersion: EVENT_SCHEMA_VERSION,
-              engineVersion: ENGINE_VERSION,
-              ...(settings.appVersion === undefined ? {} : { appVersion: settings.appVersion }),
-            });
-            if (Option.isNone(decoded)) return false;
-            const event = decoded.value;
-            const error = errorEventTypes.has(event.type);
-            if (sampleUnit(event.operationId) >= (error ? errorSampleRate : sampleRate))
-              return false;
-            const now = yield* Clock.currentTimeMillis;
-            const admitted = yield* Ref.modify(state, (current) =>
-              admit(
-                current,
-                dedupeKey(event),
-                error ? maxEvents : maxEvents - errorReserve,
-                dedupeWindow,
-                now,
-              ),
-            );
-            return admitted && (yield* PubSub.publish(pubsub, [event]));
-          }),
+        emit: Effect.fn(function* (input: SignatureKitEventInput) {
+          const decoded = decodeEvent({
+            ...input,
+            schemaVersion: EVENT_SCHEMA_VERSION,
+            engineVersion: ENGINE_VERSION,
+            ...(settings.appVersion === undefined ? {} : { appVersion: settings.appVersion }),
+          });
+          if (Option.isNone(decoded)) return false;
+          const event = decoded.value;
+          const error = errorEventTypes.has(event.type);
+          if (sampleUnit(event.operationId) >= (error ? errorSampleRate : sampleRate)) return false;
+          const now = yield* Clock.currentTimeMillis;
+          const admitted = yield* Ref.modify(state, (current) =>
+            admit(
+              current,
+              dedupeKey(event),
+              error ? maxEvents : maxEvents - errorReserve,
+              dedupeWindow,
+              now,
+            ),
+          );
+          return admitted && (yield* PubSub.publish(pubsub, [event]));
+        }),
         events: Stream.fromPubSubTake(pubsub),
         subscribe: Effect.map(PubSub.subscribe(pubsub), (subscription) =>
           Stream.flattenTake(Stream.fromSubscription(subscription)),

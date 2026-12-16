@@ -38,6 +38,29 @@ export const RevocationReport = Schema.Union([
 ]);
 export type RevocationReport = (typeof RevocationReport)["Type"];
 
+export const revocationErrorMessages = {
+  "en-US": {
+    untrustedIssuer: "The revocation evidence issuer is not trusted.",
+    malformedEvidence: "The revocation evidence is malformed.",
+    invalidSignature: "The revocation evidence signature is invalid.",
+    unverifiableSignature: "The revocation evidence signature could not be verified.",
+    unauthorizedResponder: "The OCSP responder is not authorized for this certificate.",
+    outsideValidity: "The revocation evidence is outside its validity period.",
+    certificateMismatch: "The revocation evidence does not cover this certificate.",
+    unsupportedScope: "The revocation evidence scope is not supported.",
+  },
+  "pt-BR": {
+    untrustedIssuer: "O emissor da evidência de revogação não é confiável.",
+    malformedEvidence: "A evidência de revogação está malformada.",
+    invalidSignature: "A assinatura da evidência de revogação é inválida.",
+    unverifiableSignature: "Não foi possível verificar a assinatura da evidência de revogação.",
+    unauthorizedResponder: "O respondedor OCSP não está autorizado para este certificado.",
+    outsideValidity: "A evidência de revogação está fora do período de validade.",
+    certificateMismatch: "A evidência de revogação não corresponde a este certificado.",
+    unsupportedScope: "O escopo da evidência de revogação não é suportado.",
+  },
+} satisfies Record<"en-US" | "pt-BR", Record<typeof RevocationReason.Type, string>>;
+
 export class RevocationError extends Schema.TaggedError<
   RevocationError,
   { readonly brand: unique symbol }
