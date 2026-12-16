@@ -6,9 +6,10 @@ import {
   Layer,
   Match,
   Option,
-  Pool,
+  RcRef,
   Redacted,
   Schema,
+  Semaphore,
 } from "effect";
 import { CryptoError as EffectCryptoError, KeyFormat, Signature } from "effect/crypto";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
@@ -903,32 +904,33 @@ export const makeCodecs = Effect.fnUntraced(function* (
   const module = yield* Effect.cachedWithTTL(load, (exit) =>
     Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
   );
-  const pool = yield* Pool.makeWithTTL({
+  const instance = yield* RcRef.make({
     acquire: Effect.flatMap(module, instantiate),
-    min: 0,
-    max: 1,
-    concurrency: 1,
-    timeToLive: "30 seconds",
-    timeToLiveStrategy: "usage",
+    idleTimeToLive: "30 seconds",
   });
+  const exclusive = yield* Semaphore.make(1);
   const shared = <A, E>(
     name: CodecEntry,
     fields: ReadonlyArray<Field>,
     decode: (read: Reader) => A,
     fail: (failure: CodecFailure) => Effect.Effect<never, E>,
   ): Effect.Effect<A, E | PdfCoreError> =>
-    Pool.use(pool, (instance) =>
-      call(instance, name, fields, decode, fail).pipe(
-        Effect.ensuring(
-          Effect.suspend(() =>
-            instance.host.poisoned() ? Pool.invalidate(pool, instance) : Effect.void,
+    exclusive.withPermit(
+      Effect.scoped(
+        Effect.flatMap(RcRef.get(instance), (current) =>
+          call(current, name, fields, decode, fail).pipe(
+            Effect.ensuring(
+              Effect.suspend(() =>
+                current.host.poisoned() ? RcRef.invalidate(instance) : Effect.void,
+              ),
+            ),
           ),
         ),
       ),
     );
   return {
     module,
-    load: Pool.use(pool, () => Effect.void),
+    load: Effect.scoped(Effect.asVoid(RcRef.get(instance))),
     pkcs12: (pfx: Uint8Array, password: Redacted.Redacted<string>) =>
       isBrowserMainThread()
         ? Effect.fail(

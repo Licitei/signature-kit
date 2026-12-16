@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
 import { Cause, Effect, Exit, Redacted } from "effect";
+import { TestClock } from "effect/testing";
 import { describe } from "vitest";
 import { makeCodecs } from "../../dist/wasm/codecs.js";
 import type { CertificateError } from "../../dist/certificates/config.js";
@@ -221,6 +222,16 @@ describe("codecs WebAssembly host", () => {
       expect(opened.certificate).toEqual(new Uint8Array([1, 2, 3]));
       expect(opened.chain).toEqual([]);
       expect(opened.privateKey).toEqual(new Uint8Array([9, 8, 7, 6]));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("releases an idle instance once, without waking per idle window", () =>
+    Effect.gen(function* () {
+      const { probe } = yield* fixture;
+      expect((yield* probe).calls).toBe(1);
+      yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
+      expect((yield* probe).calls).toBe(1);
+      expect((yield* probe).calls).toBe(2);
     }).pipe(Effect.scoped),
   );
 
