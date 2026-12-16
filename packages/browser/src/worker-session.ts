@@ -105,25 +105,23 @@ export const supervise = Effect.fn(function* (
   const idler = yield* FiberHandle.make<void, never>();
   const expire = (generation: number) =>
     ScopedCache.invalidateWhen(sessions, lane, (session) => session.generation === generation);
-  const ended =
-    (generation: number) =>
-    (exit: Exit.Exit<unknown, unknown>): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        yield* Ref.update(
-          current,
-          Option.filter((session) => session.generation !== generation),
+  const ended = (generation: number) =>
+    Effect.fnUntraced(function* (exit: Exit.Exit<unknown, unknown>) {
+      yield* Ref.update(
+        current,
+        Option.filter((session) => session.generation !== generation),
+      );
+      yield* Ref.update(usage, ({ calls }): Usage => ({ calls, handles: new Set() }));
+      if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
+        yield* Ref.set(recovering, true);
+        notify("worker.crashed");
+        yield* Effect.logDebug("SignatureKit worker crashed; respawning").pipe(
+          Effect.annotateLogs("signatureKit.worker", lane),
         );
-        yield* Ref.update(usage, ({ calls }): Usage => ({ calls, handles: new Set() }));
-        if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
-          yield* Ref.set(recovering, true);
-          notify("worker.crashed");
-          yield* Effect.logDebug("SignatureKit worker crashed; respawning").pipe(
-            Effect.annotateLogs("signatureKit.worker", lane),
-          );
-          yield* expire(generation).pipe(Effect.forkIn(scope));
-        }
-        notify("worker.disposed");
-      });
+        yield* expire(generation).pipe(Effect.forkIn(scope));
+      }
+      notify("worker.disposed");
+    });
   const spawn = Effect.acquireRelease(
     Effect.yieldNow.pipe(
       Effect.andThen(

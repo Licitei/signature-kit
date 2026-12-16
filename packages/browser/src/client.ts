@@ -717,20 +717,19 @@ export const localClientLayer = (
           call(
             tools,
             "heavy",
-            (rpc) =>
-              Effect.gen(function* () {
-                if (isBlob(bytes)) return yield* rpc.DocumentsOpenBlob({ blob: bytes });
-                const parsed =
-                  options === undefined
-                    ? undefined
-                    : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
-                        Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
-                      );
-                const transfer = parsed?.transfer !== false && isDedicatedBuffer(bytes);
-                return yield* rpc.DocumentsOpen({
-                  bytes: transfer ? bytes : new Uint8Array(bytes),
-                });
-              }),
+            Effect.fnUntraced(function* (rpc: Rpc) {
+              if (isBlob(bytes)) return yield* rpc.DocumentsOpenBlob({ blob: bytes });
+              const parsed =
+                options === undefined
+                  ? undefined
+                  : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
+                      Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
+                    );
+              const transfer = parsed?.transfer !== false && isDedicatedBuffer(bytes);
+              return yield* rpc.DocumentsOpen({
+                bytes: transfer ? bytes : new Uint8Array(bytes),
+              });
+            }),
             { retain: retainRevision },
           ),
         documentDigest: (revision) =>
