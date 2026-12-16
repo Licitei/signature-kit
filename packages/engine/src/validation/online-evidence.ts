@@ -16,6 +16,7 @@ export type FetchedEvidence = {
   readonly ocsp: Uint8Array[];
   readonly crls: Uint8Array[];
   readonly failures: Set<number>;
+  readonly unusable: boolean;
   readonly fetchedAt: Date;
   readonly remaining: number;
 };
@@ -87,6 +88,7 @@ export const fetchOnline = Effect.fn(function* (
     ocsp: new Array<Uint8Array>(),
     crls: new Array<Uint8Array>(),
     failures: new Set<number>(),
+    unusable: false,
   };
   const remaining = MutableRef.make(budget);
   const take = () => {
@@ -129,6 +131,12 @@ export const fetchOnline = Effect.fn(function* (
               }),
             ),
         )?.certificates ?? []);
+    if (found.length === 0) {
+      yield* Cache.invalidateWhen(network.issuers, { url }, (current) => current === body.value);
+      fetched.unusable = true;
+      fetched.failures.add(index);
+      return undefined;
+    }
     fetched.certificates.push(...found);
     return found.find((candidate) => candidate !== current);
   });

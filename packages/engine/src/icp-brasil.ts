@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Exit, Schema } from "effect";
+import { Clock, Duration, Effect, Schema } from "effect";
 import type { Handle } from "./contracts/signing.js";
 import { Digest, Signature } from "effect/crypto";
 import { bytesEqual } from "./bytes.js";
@@ -132,6 +132,7 @@ type ShortTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RB" 
 type LongTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RV" | "AD-RA" }>;
 
 type Commit = <E, R>(step: Effect.Effect<RevisionRef, E, R>) => Effect.Effect<RevisionRef, E, R>;
+type Restore = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 
 const signWith = <E, R>(
   revision: RevisionRef,
@@ -140,54 +141,48 @@ const signWith = <E, R>(
     signed: RevisionRef,
     fieldName: string,
     commit: Commit,
+    restore: Restore,
   ) => Effect.Effect<RevisionRef, E, R>,
 ) =>
-  Effect.gen(function* () {
-    yield* Schema.decodeUnknownEffect(IcpBrasilPdfOptionsSchema)(options).pipe(
-      Effect.mapError(
-        () => new LocalError({ code: "validationDataFailed", detail: "IcpBrasilPdfOptions" }),
-      ),
-    );
-    const pdf = yield* PdfSignatures;
-    const documents = yield* Documents;
-    const owned: RevisionRef[] = [];
-    const result: { kept: Handle | undefined } = { kept: undefined };
-    const own = (generated: RevisionRef) =>
-      Effect.sync(() => {
-        if (!owned.some(({ handle }) => handle === generated.handle)) owned.push(generated);
-      });
-    const commit: Commit = (step) => step.pipe(Effect.tap(own), Effect.uninterruptible);
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const prepared = yield* Effect.acquireRelease(
-          pdf.prepare(revision, options),
-          (preparation, exit) =>
-            pdf
-              .release(preparation.preparationId)
-              .pipe(
-                Effect.ensuring(
-                  Effect.forEach(
-                    [preparation.previewRevision, ...owned],
-                    ({ handle }) =>
-                      Exit.isSuccess(exit) && handle === result.kept
-                        ? Effect.void
-                        : documents.release(handle).pipe(Effect.ignore),
-                    { discard: true },
-                  ),
-                ),
-              ),
-          { interruptible: true },
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      yield* Schema.decodeUnknownEffect(IcpBrasilPdfOptionsSchema)(options).pipe(
+        Effect.mapError(
+          () => new LocalError({ code: "validationDataFailed", detail: "IcpBrasilPdfOptions" }),
+        ),
+      );
+      const pdf = yield* PdfSignatures;
+      const documents = yield* Documents;
+      const owned: RevisionRef[] = [];
+      const own = (generated: RevisionRef) =>
+        Effect.sync(() => {
+          if (!owned.some(({ handle }) => handle === generated.handle)) owned.push(generated);
+        });
+      const releaseOwned = (keep: Handle | undefined) =>
+        Effect.forEach(
+          owned,
+          ({ handle }) =>
+            handle === keep ? Effect.void : documents.release(handle).pipe(Effect.ignore),
+          { discard: true },
         );
-        const { signedRevision, fieldName } = yield* pdf.confirm(prepared.preparationId).pipe(
-          Effect.tap(({ signedRevision: signed }) => own(signed)),
-          Effect.uninterruptible,
-        );
-        const signed = yield* extend(signedRevision, fieldName, commit);
-        result.kept = signed.handle;
-        return signed;
-      }),
-    );
-  }).pipe(Traced.withSpan("icpBrasil.signPdf"));
+      const commit: Commit = (step) => step.pipe(Effect.tap(own));
+      const signed = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const scope = yield* Effect.scope;
+          const prepared = yield* restore(pdf.prepare(revision, options, undefined, scope));
+          const { signedRevision, fieldName } = yield* pdf
+            .confirm(prepared.preparationId)
+            .pipe(Effect.tap(({ signedRevision: generated }) => own(generated)));
+          return yield* extend(signedRevision, fieldName, commit, restore);
+        }),
+      ).pipe(Effect.onError(() => releaseOwned(undefined)));
+      yield* releaseOwned(signed.handle);
+      yield* restore(Effect.void).pipe(
+        Effect.onInterrupt(() => documents.release(signed.handle).pipe(Effect.ignore)),
+      );
+      return signed;
+    }).pipe(Traced.withSpan("icpBrasil.signPdf")),
+  );
 
 const signShortTerm = (revision: RevisionRef, options: ShortTermOptions) =>
   signWith(revision, options, (signed) => Effect.succeed(signed));
@@ -196,22 +191,22 @@ const signLongTerm = (revision: RevisionRef, options: LongTermOptions) =>
   signWith(
     revision,
     options,
-    Effect.fnUntraced(function* (signed, fieldName, commit) {
+    Effect.fnUntraced(function* (signed, fieldName, commit, restore) {
       const pdf = yield* PdfSignatures;
-      const evidence = yield* collectValidationData(
-        signed,
-        fieldName,
-        options.validation,
-        options.timestamp.trustedRoots,
+      const evidence = yield* restore(
+        collectValidationData(
+          signed,
+          fieldName,
+          options.validation,
+          options.timestamp.trustedRoots,
+        ),
       );
       const longTerm = yield* commit(pdf.addValidationData(signed, evidence));
       if (options.policy === "AD-RV") return longTerm;
-      const imprint = yield* pdf.prepareDocumentTimestamp(longTerm);
-      const token = yield* requestTimestampForImprint({
-        ...options.timestamp,
-        imprint,
-        hashAlgorithm: "sha256",
-      });
+      const imprint = yield* restore(pdf.prepareDocumentTimestamp(longTerm));
+      const token = yield* restore(
+        requestTimestampForImprint({ ...options.timestamp, imprint, hashAlgorithm: "sha256" }),
+      );
       return yield* commit(pdf.addDocumentTimestamp(longTerm, token));
     }),
   );

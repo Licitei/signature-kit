@@ -915,7 +915,7 @@ const validatePdf = Effect.fn(function* (
   if (options.mode === "online" && network === undefined) {
     return yield* new ValidationError({ code: "networkUnavailable" });
   }
-  const validatedAt = options.at ?? new Date(yield* Clock.currentTimeMillis);
+  const validatedAt = new Date(options.at?.getTime() ?? (yield* Clock.currentTimeMillis));
   const { byteLength } = document;
   const revision = ArrayBuffer.isView(document)
     ? {
@@ -949,7 +949,7 @@ const validatePdf = Effect.fn(function* (
   }
   const readOnline = Effect.fnUntraced(function* () {
     if (options.mode !== "online" || network === undefined) {
-      return { pass: first.success, fetched: undefined, unusable: false };
+      return { pass: first.success, fetched: undefined };
     }
     const { timeout, hosts, maxFetches } = options.network;
     const policy = { ...network, timeout: timeout ?? DEFAULT_TIMEOUT, hosts };
@@ -962,7 +962,7 @@ const validatePdf = Effect.fn(function* (
       validatedAt,
     );
     if (initial.certificates.length === 0) {
-      return { pass: first.success, fetched: initial, unusable: false };
+      return { pass: first.success, fetched: initial };
     }
     const second = yield* readVerification(
       signing.success,
@@ -978,7 +978,10 @@ const validatePdf = Effect.fn(function* (
     ).pipe(Effect.result);
     if (Result.isFailure(second)) {
       if (!isDocumentFault(second.failure)) return yield* second.failure;
-      return { pass: first.success, fetched: initial, unusable: true };
+      return {
+        pass: first.success,
+        fetched: { ...initial, certificates: [], unusable: true },
+      };
     }
     const more = yield* fetchOnline(
       policy,
@@ -993,12 +996,13 @@ const validatePdf = Effect.fn(function* (
       ocsp: [...initial.ocsp, ...more.ocsp],
       crls: [...initial.crls, ...more.crls],
       failures: new Set([...initial.failures, ...more.failures]),
+      unusable: initial.unusable || more.unusable,
       fetchedAt: more.fetchedAt,
       remaining: more.remaining,
     };
-    return { pass: second.success, fetched: merged, unusable: false };
+    return { pass: second.success, fetched: merged };
   });
-  const { pass, fetched, unusable } = yield* readOnline();
+  const { pass, fetched } = yield* readOnline();
   const revisions = pass.revisions;
   const firstEnd = revisions[0];
   const allChanges =
@@ -1033,7 +1037,7 @@ const validatePdf = Effect.fn(function* (
   const documentIssues: ValidationCode[] = [];
   const signed = signatures.filter(({ kind }) => kind === "signature");
   if (signed.length === 0) documentIssues.push("noSignatures");
-  if (unusable) documentIssues.push("fetchedEvidenceUnusable");
+  if (fetched?.unusable === true) documentIssues.push("fetchedEvidenceUnusable");
   const lastEnd = revisions.at(-1) ?? 0;
   if (signatures.length > 0 && hasNonWhitespaceFrom(parts, lastEnd)) {
     documentIssues.push("trailingBytes");

@@ -57,7 +57,11 @@ const runtime = pdfSignaturesLayer.pipe(
   Layer.provideMerge(signingBackendTestLayer),
 );
 
-const pki = Effect.fn(function* (parent?: { readonly config: string }, authority = "127.0.0.1") {
+const pki = Effect.fn(function* (
+  parent?: { readonly config: string },
+  authority = "127.0.0.1",
+  caIssuers?: string,
+) {
   const dir = yield* Effect.acquireRelease(
     Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-online-"))),
     (path) => Effect.promise(() => rm(path, { force: true, recursive: true })),
@@ -206,7 +210,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
         "basicConstraints=critical,CA:FALSE",
         "keyUsage=critical,digitalSignature,nonRepudiation",
         "subjectAltName=otherName:2.16.76.1.3.1;UTF8:0101199012345678909",
-        `authorityInfoAccess=OCSP;URI:${base}/ocsp`,
+        `authorityInfoAccess=OCSP;URI:${base}/ocsp${caIssuers === undefined ? "" : `,caIssuers;URI:${caIssuers}`}`,
         `crlDistributionPoints=URI:${base}/crl`,
         "",
       ].join("\n"),
@@ -252,8 +256,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
         "signer.key",
         "-in",
         "signer.pem",
-        "-certfile",
-        "ca.pem",
+        ...(caIssuers === undefined ? ["-certfile", "ca.pem"] : []),
         "-passout",
         "pass:changeit",
         "-out",
@@ -836,5 +839,43 @@ it.live("fails with the codecs error instead of fetching evidence when codecs ca
       expect(missing.requests.length).toBeGreaterThan(0);
       expect(fixture.requests).toHaveLength(0);
     }),
+  ),
+);
+
+it.live("refetches an undecodable issuer certificate and snapshots the validation time", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const root = yield* pki();
+      const aia: { body: Uint8Array; mutate: Date | undefined } = {
+        body: new TextEncoder().encode("not a certificate"),
+        mutate: undefined,
+      };
+      const issuers = yield* localHttpServer(async () => {
+        aia.mutate?.setTime(Number.NaN);
+        return {
+          status: 200,
+          headers: { "content-type": "application/pkix-cert" },
+          body: aia.body,
+        };
+      });
+      const intermediate = yield* pki(root, "127.0.0.1", `${issuers.baseUrl}/ca.der`);
+      const pdf = yield* signed(intermediate.p12);
+      yield* Effect.gen(function* () {
+        const broken = yield* validateDocument(pdf, online);
+        expect(broken.issues.map(({ code }) => code)).toContain("fetchedEvidenceUnusable");
+        expect(broken.signatures[0]?.trust.status).toBe("untrusted");
+        expect(issuers.requests).toHaveLength(1);
+        aia.body = intermediate.ca;
+        const at = new Date();
+        const original = at.getTime();
+        aia.mutate = at;
+        const fixed = yield* validateDocument(pdf, { ...online, at });
+        expect(issuers.requests).toHaveLength(2);
+        expect(Number.isNaN(at.getTime())).toBe(true);
+        expect(fixed.validatedAt.getTime()).toBe(original);
+        expect(fixed.issues.map(({ code }) => code)).not.toContain("fetchedEvidenceUnusable");
+        expect(fixed.signatures[0]?.trust.status).toBe("trusted");
+      }).pipe(Effect.provide(validation(root.ca)));
+    }).pipe(Effect.provide(runtime)),
   ),
 );

@@ -23,7 +23,7 @@ import type {
   PdfCoreNewSignatureFields,
   PdfCoreSignatureFields,
 } from "./wasm/config.js";
-import { Clock, Context, Effect, HashMap, Layer, Ref, Schema, Semaphore } from "effect";
+import { Clock, Context, Effect, HashMap, Layer, Ref, Schema, Scope, Semaphore } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { digestAlgorithm } from "./crypto/config.js";
@@ -165,6 +165,7 @@ export class PdfSignatures extends Context.Service<
       revision: RevisionRef,
       options: PdfSigningOptions,
       allocation?: PreparationAllocation,
+      rollback?: Scope.Scope,
     ) => Effect.Effect<PdfPreparation, LocalError>;
     readonly confirm: (
       preparationId: PreparationId,
@@ -286,6 +287,25 @@ export const pdfSignaturesLayer = Layer.effect(
       HashMap.empty(),
     );
     yield* Effect.addFinalizer(() => Ref.set(entries, undefined));
+    const releasePreparation = Effect.fn(function* (preparationId: PreparationId, owner?: symbol) {
+      const current = yield* Ref.get(entries);
+      if (current === undefined) return;
+      const entry = HashMap.get(current, preparationId);
+      if (entry._tag === "None" || entry.value.owner !== owner) return;
+      yield* entry.value.lock.withPermit(
+        Effect.gen(function* () {
+          yield* Ref.update(entries, (active) => {
+            if (active === undefined) return active;
+            const stored = HashMap.get(active, preparationId);
+            return stored._tag === "Some" && stored.value === entry.value
+              ? HashMap.remove(active, preparationId)
+              : active;
+          });
+          const state = yield* Ref.getAndSet(entry.value.state, undefined);
+          if (state !== undefined && "compute" in state) yield* state.compute.release(state.key);
+        }).pipe(Effect.uninterruptible),
+      );
+    });
     const prepareTimestamp = Effect.fn(function* (source: PdfRevision) {
       const signing = yield* source.signing;
       const prepared = yield* signing.prepareDocumentTimestamp.pipe(
@@ -403,7 +423,7 @@ export const pdfSignaturesLayer = Layer.effect(
         const now = new Date(yield* Clock.currentTimeMillis);
         return signerFacts(certificate.profile, now, yield* icpBrasilChain(certificate, now));
       }, Traced.withSpan("local.pdf.stampFacts")),
-      prepare: Effect.fn(function* (revision, options, allocation) {
+      prepare: Effect.fn(function* (revision, options, allocation, rollback) {
         const { field: requestedField, policy } = options;
         if (!Schema.is(PdfSigningOptionsSchema)(options))
           return yield* new LocalError({ code: "signFailed", cmsCode: "cms.POLICY_ERROR" });
@@ -628,6 +648,18 @@ export const pdfSignaturesLayer = Layer.effect(
                   return yield* new LocalError({ code: "runtimeClosed" });
                 }
                 if (stored === "stored") yield* Ref.set(held, false);
+                if (rollback !== undefined)
+                  yield* Scope.addFinalizer(
+                    rollback,
+                    (stored === "stored"
+                      ? releasePreparation(preparationId, allocation?.identity)
+                      : Effect.void
+                    ).pipe(
+                      Effect.ensuring(
+                        documents.release(previewRevision.handle).pipe(Effect.ignore),
+                      ),
+                    ),
+                  );
                 return {
                   preparationId,
                   previewRevision,
@@ -745,25 +777,7 @@ export const pdfSignaturesLayer = Layer.effect(
           }).pipe(Effect.uninterruptible),
         );
       }, Traced.withSpan("local.pdf.confirm")),
-      release: Effect.fn(function* (preparationId, owner) {
-        const current = yield* Ref.get(entries);
-        if (current === undefined) return;
-        const entry = HashMap.get(current, preparationId);
-        if (entry._tag === "None" || entry.value.owner !== owner) return;
-        yield* entry.value.lock.withPermit(
-          Effect.gen(function* () {
-            yield* Ref.update(entries, (active) => {
-              if (active === undefined) return active;
-              const stored = HashMap.get(active, preparationId);
-              return stored._tag === "Some" && stored.value === entry.value
-                ? HashMap.remove(active, preparationId)
-                : active;
-            });
-            const state = yield* Ref.getAndSet(entry.value.state, undefined);
-            if (state !== undefined && "compute" in state) yield* state.compute.release(state.key);
-          }).pipe(Effect.uninterruptible),
-        );
-      }),
+      release: releasePreparation,
       prewarm: Effect.gen(function* () {
         yield* (composeRuntime.prewarmBadge ?? composeRuntime.fonts).pipe(
           Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),

@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest";
 import { A1Sessions, Documents } from "@signature-kit/engine/engine";
 import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
 import type { Handle } from "@signature-kit/engine/rpc-signing";
-import { Duration, Effect, Fiber, Redacted, Schedule } from "effect";
+import { Deferred, Duration, Effect, Exit, Fiber, Redacted, Schedule, Tracer } from "effect";
 import {
   localEvidenceServers,
   validationFixture,
@@ -131,6 +131,106 @@ it.live("rejects malformed ICP-Brasil options before preparing a revision", () =
       });
       expect(failure.message).toBe("The PDF validation data could not be appended.");
       expect(released).toHaveLength(0);
+    }).pipe(Effect.provide(signingLayer)),
+  ),
+);
+
+const signingHandle = () => {
+  const holder: { fiber: Fiber.Fiber<unknown, unknown> | undefined } = { fiber: undefined };
+  return {
+    holder,
+    interrupt: () => holder.fiber?.interruptUnsafe(),
+  };
+};
+
+class EndHookSpan extends Tracer.NativeSpan {
+  constructor(
+    options: Parameters<Tracer.Tracer["span"]>[0],
+    private readonly onEnd: (name: string, exit: Exit.Exit<unknown, unknown>) => void,
+  ) {
+    super(options);
+  }
+
+  override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>) {
+    super.end(endTime, exit);
+    this.onEnd(this.name, exit);
+  }
+}
+
+const startSigning = <A, E, R>(
+  sign: Effect.Effect<A, E, R>,
+  handle: ReturnType<typeof signingHandle>,
+) =>
+  Effect.gen(function* () {
+    const ready = yield* Deferred.make<void>();
+    const fiber = yield* Deferred.await(ready).pipe(Effect.andThen(sign), Effect.forkChild);
+    handle.holder.fiber = fiber;
+    yield* Deferred.succeed(ready, undefined);
+    return yield* Fiber.await(fiber);
+  });
+
+it.live("rolls back a committed preparation when interruption lands as prepare completes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const released: Handle[] = [];
+      yield* documents.onRelease((handle) => Effect.sync(() => released.push(handle)));
+      const session = yield* (yield* A1Sessions).open({
+        pfx: Redacted.make(yield* validationFixture("signer.p12")),
+        password: Redacted.make("changeit"),
+      });
+      const source = yield* documents.open(yield* sourcePdf);
+      const handle = signingHandle();
+      const tracer = Tracer.make({
+        span: (spanOptions) =>
+          new EndHookSpan(spanOptions, (name, exit) => {
+            if (name === "local.pdf.prepare" && Exit.isSuccess(exit)) handle.interrupt();
+          }),
+      });
+      const exit = yield* startSigning(
+        signIcpBrasilPdf(source, { session, ...options, policy: "AD-RB" }).pipe(
+          Effect.withTracer(tracer),
+          Effect.withTracerEnabled(true),
+        ),
+        handle,
+      );
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+      expect(released).toHaveLength(1);
+      expect(released).not.toContain(source.handle);
+      for (const revision of released) {
+        expect(yield* Effect.flip(documents.export(revision))).toMatchObject({
+          code: "unknownHandle",
+        });
+      }
+    }).pipe(Effect.provide(signingLayer)),
+  ),
+);
+
+it.live("releases the signed revision when interruption lands while the scope closes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const released: Handle[] = [];
+      const handle = signingHandle();
+      yield* documents.onRelease((revision) =>
+        Effect.sync(() => {
+          released.push(revision);
+          if (released.length === 1) handle.interrupt();
+        }),
+      );
+      const session = yield* (yield* A1Sessions).open({
+        pfx: Redacted.make(yield* validationFixture("signer.p12")),
+        password: Redacted.make("changeit"),
+      });
+      const source = yield* documents.open(yield* sourcePdf);
+      const exit = yield* startSigning(
+        signIcpBrasilPdf(source, { session, ...options, policy: "AD-RB" }),
+        handle,
+      );
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+      expect(new Set(released).size).toBe(2);
+      expect(released).not.toContain(source.handle);
+      yield* documents.validate(source);
     }).pipe(Effect.provide(signingLayer)),
   ),
 );
