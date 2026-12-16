@@ -207,12 +207,12 @@ const lowerBound = <A>(
     : lowerBound(items, isAfter, middle + 1, high);
 };
 
-export const findPageMatches = (
+const findMatches = (
   page: Page,
   viewport: ViewerViewport,
   query: string,
-  { accentInsensitive = true, caseInsensitive = true }: SearchOptions = {},
-  measurement: Measurement = lazyMeasurement(),
+  { accentInsensitive = true, caseInsensitive = true }: SearchOptions,
+  measurement: Measurement,
 ): PageMatch[] => {
   const needle = (accentInsensitive ? fold(query) : query).trim();
   if (needle.length === 0) return [];
@@ -260,6 +260,13 @@ export const findPageMatches = (
     .map((match, index) => ({ index, ...match }));
 };
 
+export const findPageMatches = (
+  page: Page,
+  viewport: ViewerViewport,
+  query: string,
+  options: SearchOptions = {},
+): PageMatch[] => findMatches(page, viewport, query, options, lazyMeasurement());
+
 export const searchPage = (
   page: Page,
   viewport: ViewerViewport,
@@ -278,10 +285,10 @@ const position = (element: HTMLElement, { x, y, width, height }: ViewerRect) => 
   });
 };
 
-export const textLayer = (
+const renderTextLayer = (
   page: Page,
   viewport: ViewerViewport,
-  measurement: Measurement = lazyMeasurement(),
+  measurement: Measurement,
 ): DocumentFragment => {
   const fragment = document.createDocumentFragment();
   const geometry = pageGeometry(page, viewport);
@@ -330,6 +337,9 @@ export const textLayer = (
   }
   return fragment;
 };
+
+export const textLayer = (page: Page, viewport: ViewerViewport): DocumentFragment =>
+  renderTextLayer(page, viewport, lazyMeasurement());
 
 export const highlightLayer = (
   matches: ReadonlyArray<ViewerRect | PageMatch>,
@@ -495,14 +505,14 @@ const preparePage = Effect.fnUntraced(function* (
   yield* Effect.sync(() => {
     canvas.style.width = root.style.width = bounds.width + "px";
     canvas.style.height = root.style.height = bounds.height + "px";
-    root.append(textLayer(page, placement, measurement), linkLayer(page, placement, onPage));
+    root.append(renderTextLayer(page, placement, measurement), linkLayer(page, placement, onPage));
   });
   const mounted: MountedPage = {
     viewport,
     diagnostics: viewport.diagnostics,
     search: (query, searchOptions) => {
       if (root.parentNode !== container) return [];
-      const matches = findPageMatches(page, placement, query, searchOptions, measurement);
+      const matches = findMatches(page, placement, query, searchOptions ?? {}, measurement);
       highlights.replaceChildren(highlightLayer(matches, searchOptions?.activeIndex));
       return matches;
     },

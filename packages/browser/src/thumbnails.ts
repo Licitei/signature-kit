@@ -15,7 +15,11 @@ class ThumbnailKey extends Data.Class<{
 }> {}
 type Resident = { readonly key: ThumbnailKey; readonly token: symbol; readonly size: number };
 type Source = { readonly id: number; readonly bytes: Uint8Array | Blob };
-type Admission = { readonly closed: boolean; readonly leases: number };
+type Admission = {
+  readonly closed: boolean;
+  readonly drained: boolean;
+  readonly leases: number;
+};
 
 const encode = (canvas: HTMLCanvasElement, type: string) =>
   Effect.callback<Blob, LocalError>((resume) => {
@@ -105,9 +109,15 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
   const sources = yield* Ref.make<ReadonlyMap<string | symbol, Source>>(new Map());
   const generation = yield* Ref.make(0);
   const resident = yield* Ref.make<ReadonlyArray<Resident>>([]);
-  const admission = yield* Ref.make<Admission>({ closed: false, leases: 0 });
+  const admission = yield* Ref.make<Admission>({ closed: false, drained: false, leases: 0 });
   const store = yield* Scope.make();
-  const closeStore = (idle: boolean) => (idle ? Scope.close(store, Exit.void) : Effect.void);
+  const closeStore = (idle: boolean) =>
+    idle
+      ? Effect.andThen(
+          Effect.andThen(Ref.set(sources, new Map()), Ref.set(resident, [])),
+          Scope.close(store, Exit.void),
+        )
+      : Effect.void;
   const admit = Effect.acquireRelease(
     Ref.modify(admission, (current): [boolean, Admission] =>
       current.closed ? [false, current] : [true, { ...current, leases: current.leases + 1 }],
@@ -117,7 +127,7 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
         ? Effect.flatMap(
             Ref.modify(admission, (current): [boolean, Admission] => {
               const next = { ...current, leases: current.leases - 1 };
-              return [next.closed && next.leases === 0, next];
+              return [next.drained && next.leases === 0, next];
             }),
             closeStore,
           )
@@ -175,12 +185,7 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
   }).pipe(Scope.provide(store));
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
-      const idle = yield* Ref.modify(admission, (current): [boolean, Admission] => [
-        current.leases === 0,
-        { ...current, closed: true },
-      ]);
-      yield* Ref.set(sources, new Map());
-      yield* Ref.set(resident, []);
+      yield* Ref.update(admission, (current) => ({ ...current, closed: true }));
       yield* Effect.forEach(
         yield* RcMap.keys(thumbnails),
         (key) => RcMap.invalidate(thumbnails, key),
@@ -189,7 +194,13 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
       yield* Effect.forEach(yield* RcMap.keys(documents), (id) => RcMap.invalidate(documents, id), {
         discard: true,
       });
-      yield* closeStore(idle);
+      yield* Effect.flatMap(
+        Ref.modify(admission, (current): [boolean, Admission] => [
+          current.leases === 0,
+          { ...current, drained: true },
+        ]),
+        closeStore,
+      );
     }),
   );
   const evict: Effect.Effect<void> = Effect.gen(function* () {

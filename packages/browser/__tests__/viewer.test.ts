@@ -97,15 +97,14 @@ it("clips sub-run matches against the visible crop before rotation and user scal
   expect(searchPage(cropped, { zoom: 1 }, "Pública")).toEqual([]);
 });
 
-effect.effect(
-  "lets callers abandon a claim while its owner awaits the transfer and releases it",
-  () =>
-    Effect.gen(function* () {
-      const owner = yield* Scope.make();
-      const caller = yield* Scope.make();
-      const gate = yield* Deferred.make<void>();
-      const released = yield* Ref.make<ReadonlyArray<string>>([]);
-      const closed = yield* Ref.make(false);
+effect.effect("lets callers abandon a claim while its owner awaits the transfer", () =>
+  Effect.gen(function* () {
+    const owner = yield* Scope.make();
+    const caller = yield* Scope.make();
+    const gate = yield* Deferred.make<void>();
+    const released = yield* Ref.make<ReadonlyArray<string>>([]);
+    const closed = yield* Ref.make(false);
+    yield* Effect.gen(function* () {
       const waiting = yield* claim(
         Option.some(owner),
         Effect.as(Deferred.await(gate), "bitmap"),
@@ -125,5 +124,6 @@ effect.effect(
       yield* Fiber.join(closing);
       expect(yield* Ref.get(closed)).toBe(true);
       expect(yield* Ref.get(released)).toEqual(["bitmap"]);
-    }),
+    }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined)));
+  }),
 );

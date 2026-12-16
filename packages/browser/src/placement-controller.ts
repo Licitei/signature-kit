@@ -145,8 +145,10 @@ export const createPlacementController = Effect.fnUntraced(function* ({
   const closed = yield* Ref.make(false);
   const active = yield* Ref.make(Option.none<Scope.Closeable>());
   const permit = (yield* Semaphore.make(1)).withPermits(1);
-  const release = Effect.flatMap(Ref.getAndSet(active, Option.none()), (current) =>
-    Option.isSome(current) ? Scope.close(current.value, Exit.void) : Effect.void,
+  const release = Effect.uninterruptible(
+    Effect.flatMap(Ref.getAndSet(active, Option.none()), (current) =>
+      Option.isSome(current) ? Scope.close(current.value, Exit.void) : Effect.void,
+    ),
   );
   const rollback = (scope: Scope.Closeable) =>
     Effect.andThen(
