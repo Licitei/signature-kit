@@ -353,7 +353,7 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
         appendix.subarray(secondStart - source.byteLength),
       );
     });
-    const prepareWith = Effect.fnUntraced(function* (
+    const prepareWith = Effect.fn(function* (
       revision: RevisionRef,
       options: PdfSigningOptions,
       allocation: PreparationAllocation | undefined,

@@ -74,19 +74,21 @@ type StampFormatters = {
   readonly dateTime: Intl.DateTimeFormat;
   readonly offset: Intl.DateTimeFormat;
 };
+const makeStampFormatters = (timeZone: StampTimeZone): StampFormatters => ({
+  dateTime: new Intl.DateTimeFormat("pt-BR", {
+    dateStyle: "short",
+    timeStyle: "short",
+    timeZone,
+  }),
+  offset: new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" }),
+});
 const stampFormatterCache = new Map<string, StampFormatters>();
-const stampFormatters = (timeZone: StampTimeZone): StampFormatters => {
+export const stampFormatters = (timeZone: StampTimeZone): StampFormatters => {
   const cached = stampFormatterCache.get(timeZone);
   if (cached !== undefined) return cached;
-  const formatters = {
-    dateTime: new Intl.DateTimeFormat("pt-BR", {
-      dateStyle: "short",
-      timeStyle: "short",
-      timeZone,
-    }),
-    offset: new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" }),
-  };
-  stampFormatterCache.set(timeZone, formatters);
+  const formatters = makeStampFormatters(timeZone);
+  if (timeZone === "UTC" || supportedZones().has(timeZone))
+    stampFormatterCache.set(timeZone, formatters);
   return formatters;
 };
 

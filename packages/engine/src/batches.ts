@@ -332,7 +332,7 @@ export const batchRuntimeLayer = (
             Effect.exit(dropSource(item.itemId)).pipe(Effect.tap(() => change(next(item)))),
           ).pipe(Effect.map(failures));
 
-        const prepareOne = Effect.fnUntraced(function* (
+        const prepareOne = Effect.fn(function* (
           item: WorkerBatchPrepareInput["documents"][number],
         ) {
           const { itemId, revision, rendered } = item;
@@ -419,7 +419,7 @@ export const batchRuntimeLayer = (
           return yield* snapshot;
         });
 
-        const sign = Effect.fnUntraced(function* (itemId: string, queuedAt: number) {
+        const sign = Effect.fn(function* (itemId: string, queuedAt: number) {
           const item = items.get(itemId);
           const source = sources.get(itemId);
           if (item === undefined || item.state !== "queued" || source === undefined) {

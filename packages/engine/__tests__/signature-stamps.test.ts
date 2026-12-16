@@ -42,6 +42,7 @@ import {
   signerFacts,
   freeTextClaims,
   stampTextIssue,
+  stampFormatters,
   stampTime,
   StampTimeZone,
 } from "../src/stamp-facts.js";
@@ -190,6 +191,16 @@ describe("stamp configuration", () => {
     );
     expect(() => stampTime(data.signedAt, "Mars/Olympus")).toThrow(RangeError);
     expect(() => stampTime(data.signedAt, "Mars/Olympus")).toThrow(RangeError);
+  });
+
+  it("caches stamp formatters only for canonical time zones", () => {
+    expect(stampFormatters("America/New_York")).toBe(stampFormatters("America/New_York"));
+    expect(stampFormatters("UTC")).toBe(stampFormatters("UTC"));
+    const spellings = ["america/new_york", "AMERICA/NEW_YORK", "America/New_york"];
+    for (const zone of spellings) {
+      expect(stampFormatters(zone)).not.toBe(stampFormatters(zone));
+      expect(stampTime(data.signedAt, zone)).toBe("08/12/2026, 08:15 (UTC-05:00)");
+    }
   });
 
   it("derives the stamp facts from the certificate identity alone", () => {

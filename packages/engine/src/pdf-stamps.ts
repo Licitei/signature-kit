@@ -898,7 +898,7 @@ export const signatoryAppearance = Effect.fn(function* (input: SignatoryStampPro
   } satisfies Pick<PdfPrepareOptions, "field" | "appearance" | "rubric" | "signatory">;
 }, Traced.withSpan("signatoryAppearance"));
 
-export const resolveStampOptions = Effect.fnUntraced(
+export const resolveStampOptions = Effect.fn(
   function* (
     signatures: Pick<Context.Service.Shape<typeof PdfSignatures>, "stampFacts" | "fields">,
     revision: RevisionRef,
