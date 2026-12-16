@@ -137,7 +137,7 @@ it.effect(
 );
 
 it.effect(
-  "rolls back the preparations of an interrupted batch and prepares the same documents again",
+  "interrupts a batch blocked in signature preparation and prepares the same documents again",
   () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(trustAt.getTime());
@@ -149,10 +149,10 @@ it.effect(
         Effect.map(PdfSignatures, (signatures) =>
           PdfSignatures.of({
             ...signatures,
-            prepare: (revision, options, allocation) =>
+            prepare: (revision, options, allocation, rollback) =>
               Deferred.succeed(entered, undefined).pipe(
                 Effect.andThen(Deferred.await(open)),
-                Effect.andThen(signatures.prepare(revision, options, allocation)),
+                Effect.andThen(signatures.prepare(revision, options, allocation, rollback)),
                 Effect.tap((preparation) => Effect.sync(() => prepared.push(preparation))),
               ),
           }),
@@ -177,11 +177,10 @@ it.effect(
         };
         const pending = yield* Effect.forkChild(batches.prepare(input));
         yield* Deferred.await(entered);
-        const interrupting = yield* Effect.forkChild(Fiber.interrupt(pending));
-        yield* Deferred.succeed(open, undefined);
-        yield* Fiber.join(interrupting);
+        yield* Fiber.interrupt(pending);
         expect(Exit.hasInterrupts(yield* Fiber.await(pending))).toBe(true);
-        expect(prepared).toHaveLength(1);
+        expect(prepared).toHaveLength(0);
+        yield* Deferred.succeed(open, undefined);
         for (const { previewRevision } of prepared) {
           expect((yield* Effect.flip(documents.read(previewRevision))).code).toBe("unknownHandle");
         }

@@ -178,7 +178,6 @@ export const batchRuntimeLayer = (
         const lock = yield* Semaphore.make(1);
         const bytes = yield* Semaphore.make(config.byteBudget);
         const updates = yield* PubSub.sliding<BatchEvent>(config.eventCapacity);
-        yield* Effect.addFinalizer(() => PubSub.shutdown(updates));
         const items = new Map<string, BatchItem>(
           input.documents.map(({ itemId }) => [itemId, { itemId, state: "pending" }]),
         );
@@ -197,6 +196,13 @@ export const batchRuntimeLayer = (
           cancelled: 0,
         });
         const ledger = yield* SynchronizedRef.make<Ledger>({ retained: 0, inFlight: 0, peak: 0 });
+        yield* Effect.addFinalizer(() =>
+          Effect.flatMap(Ref.get(lifecycle), ({ state, seq, reason }) =>
+            terminal(state)
+              ? PubSub.end(updates, { _tag: "batchStateChanged", seq, state, reason })
+              : PubSub.shutdown(updates),
+          ),
+        );
 
         const settle = (update: (current: Ledger) => Ledger) =>
           SynchronizedRef.updateEffect(ledger, (current) => {
@@ -380,32 +386,28 @@ export const batchRuntimeLayer = (
                 ? yield* resolve(source, options)
                 : { ...options, appearance: stamp.appearance, rubric: stamp.rubric };
             const nonce = yield* random.uuidV4();
-            const preparation = yield* Scope.provide(
-              Effect.acquireRelease(
-                signatures.prepare(source, resolved, {
-                  identity: owner,
-                  nonce,
-                  reserve: ({
-                    appendixBytes,
-                    digestBytes,
-                    previewBytes,
-                    contentsCapacity,
-                    preparedPayloadBytes,
-                  }) =>
-                    admit(
-                      itemId,
-                      owned,
-                      preparedPayloadBytes + digestBytes + previewBytes,
-                      appendixBytes + contentsCapacity * 2 + previewBytes * 2,
-                    ).pipe(
-                      Effect.andThen(raisePeak(preparedPayloadBytes - previewBytes - digestBytes)),
-                    ),
-                }),
-                ({ preparationId, previewRevision }) =>
-                  finalizeRelease(signatures.release(preparationId, owner)).pipe(
-                    Effect.ensuring(finalizeRelease(documents.release(previewRevision.handle))),
+            const preparation = yield* signatures.prepare(
+              source,
+              resolved,
+              {
+                identity: owner,
+                nonce,
+                reserve: ({
+                  appendixBytes,
+                  digestBytes,
+                  previewBytes,
+                  contentsCapacity,
+                  preparedPayloadBytes,
+                }) =>
+                  admit(
+                    itemId,
+                    owned,
+                    preparedPayloadBytes + digestBytes + previewBytes,
+                    appendixBytes + contentsCapacity * 2 + previewBytes * 2,
+                  ).pipe(
+                    Effect.andThen(raisePeak(preparedPayloadBytes - previewBytes - digestBytes)),
                   ),
-              ),
+              },
               itemScope,
             );
             sources.set(itemId, {
@@ -527,7 +529,7 @@ export const batchRuntimeLayer = (
             )
             .pipe(Effect.uninterruptible);
 
-        const run = Effect.fn(
+        const signAll = Effect.fn(
           function* (selected: ReadonlyArray<string>, queuedAt: number) {
             const queue = yield* Queue.bounded<string, Cause.Done>(config.queueCapacity);
             const offer = Effect.forEach(selected, (itemId) => Queue.offer(queue, itemId), {
@@ -552,7 +554,6 @@ export const batchRuntimeLayer = (
               { concurrency: "unbounded", discard: true },
             );
           },
-          (effect) => Effect.onExit(effect, finish),
           Effect.tapCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.void
@@ -562,6 +563,10 @@ export const batchRuntimeLayer = (
           ),
           Traced.withSpan("local.batch.run"),
         );
+        const run = (selected: ReadonlyArray<string>, queuedAt: number) =>
+          Effect.uninterruptibleMask((restore) =>
+            restore(signAll(selected, queuedAt)).pipe(Effect.onExit(finish)),
+          );
 
         const beginAttempt = Effect.fn(function* (
           selected: ReadonlyArray<string>,
@@ -585,10 +590,25 @@ export const batchRuntimeLayer = (
             );
           });
           yield* move(event);
-          const leaks = yield* dropEach(skipped, ({ itemId }) => ({ itemId, state: "skipped" }));
+          const discarded = yield* Effect.exit(
+            Effect.flatten(dropEach(skipped, ({ itemId }) => ({ itemId, state: "skipped" }))),
+          );
+          if (Exit.isFailure(discarded)) {
+            const halted = yield* Effect.exit(
+              Effect.flatten(
+                dropEach(queued, ({ itemId }) => ({
+                  itemId,
+                  state: "failed",
+                  reason: "batchExecutionFailed",
+                })),
+              ),
+            );
+            yield* move("Drain");
+            yield* move("Fail", "batchExecutionFailed");
+            return yield* failures([discarded, halted]);
+          }
           yield* Effect.forEach(queued, change, { discard: true });
-          yield* run(selected, queuedAt).pipe(Effect.forkIn(scope));
-          yield* leaks;
+          yield* run(selected, queuedAt).pipe(Effect.forkIn(scope, { startImmediately: true }));
         });
 
         const confirm = Effect.fn(function* (selection: BatchSelection) {

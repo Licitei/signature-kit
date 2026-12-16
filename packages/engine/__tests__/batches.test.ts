@@ -12,6 +12,7 @@ import {
   Queue,
   Redacted,
   Ref,
+  Scope,
   Stream,
   Tracer,
 } from "effect";
@@ -578,7 +579,7 @@ it.effect(
           Effect.map(PdfSignatures, (signatures) =>
             PdfSignatures.of({
               ...signatures,
-              prepare: (revision, options, allocation) =>
+              prepare: (revision, options, allocation, rollback) =>
                 signatures.prepare(
                   revision,
                   options,
@@ -599,6 +600,7 @@ it.effect(
                                   Effect.andThen(Deferred.await(smallReserved)),
                                 ),
                       },
+                  rollback,
                 ),
             }),
           ),
@@ -789,3 +791,81 @@ it.effect("rejects a malformed direct prepare before touching any document", () 
     expect(log.retained).toHaveLength(0);
   }).pipe(Effect.provide(batchesOver(loggedDocuments(log))));
 });
+
+it.effect("fails the batch without signing when discarding an unselected item dies", () => {
+  const log = releaseLog();
+  return Effect.gen(function* () {
+    const batches = yield* Batches;
+    const input = yield* prepareInput;
+    const reviewed = yield* batches.prepare({
+      ...input,
+      documents: [input.documents[0], input.documents[1]],
+    });
+    const [first] = yield* selection(reviewed.items);
+    MutableRef.set(log.failNext, true);
+    const exit = yield* Effect.exit(batches.confirm(reviewed.batchId, [first]));
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    const final = yield* batches.snapshot(reviewed.batchId);
+    expect(final).toMatchObject({ state: "failed", reason: "batchExecutionFailed" });
+    expect(final.items.map(({ state }) => state)).toEqual(["failed", "skipped"]);
+    expect(final.items.every(({ receipt }) => receipt === undefined)).toBe(true);
+    expect(yield* batches.events(reviewed.batchId).pipe(Stream.runCollect)).toEqual([
+      { _tag: "snapshot", seq: final.seq, snapshot: final },
+    ]);
+    expect((yield* batches.release(reviewed.batchId)).progress.retainedBytes).toBe(0);
+  }).pipe(Effect.provide(batchesOver(loggedDocuments(log))));
+});
+
+it.effect("delivers the terminal state to a slow consumer after the batch is released", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const batches = yield* Batches;
+      const reviewed = yield* batches.prepare(yield* prepareInput);
+      const started = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const slow = yield* batches.events(reviewed.batchId).pipe(
+        Stream.tap((event) =>
+          event._tag === "snapshot"
+            ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+            : Effect.void,
+        ),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(started);
+      const cancelled = yield* batches.cancel(reviewed.batchId);
+      expect(cancelled.state).toBe("cancelled");
+      yield* batches.release(reviewed.batchId);
+      yield* Deferred.succeed(resume, undefined);
+      const events = yield* Fiber.join(slow);
+      expect(events.at(-1)).toEqual({
+        _tag: "batchStateChanged",
+        seq: cancelled.seq,
+        state: "cancelled",
+        reason: undefined,
+      });
+    }),
+  ).pipe(Effect.provide(batchesOver(Layer.empty))),
+);
+
+it.effect("reaches a terminal state when the runtime closes right after confirmation", () =>
+  Effect.gen(function* () {
+    const runtime = yield* Scope.make();
+    const context = yield* Layer.buildWithScope(batchesOver(Layer.empty), runtime);
+    const batches = Context.get(context, Batches);
+    const input = yield* prepareInput.pipe(Effect.provide(context));
+    const reviewed = yield* batches.prepare(input);
+    const [first] = yield* selection(reviewed.items);
+    yield* batches.confirm(reviewed.batchId, [first]);
+    yield* Scope.close(runtime, Exit.void);
+    const final = yield* batches.snapshot(reviewed.batchId);
+    expect(["completed", "failed"]).toContain(final.state);
+    if (final.state === "failed") expect(final.reason).toBe("runtimeClosed");
+    expect(
+      final.items.some(
+        ({ state }) => state === "queued" || state === "signing" || state === "ready",
+      ),
+    ).toBe(false);
+    expect(final.progress.retainedBytes).toBe(0);
+  }),
+);
