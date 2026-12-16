@@ -51,7 +51,10 @@ import {
   revocationErrorMessages,
 } from "../dist/validation/config.js";
 import { CryptoErrorCodeSchema, cryptoErrorMessages } from "../dist/crypto/config.js";
-import { NetworkPolicyErrorCode, networkPolicyErrorMessages } from "../dist/network-policy.js";
+import {
+  NetworkPolicyErrorCode,
+  networkPolicyErrorMessages,
+} from "../dist/network-policy-error.js";
 import { VisionError, VisionErrorCodeSchema, visionErrorMessages } from "../dist/vision.js";
 
 const families = [

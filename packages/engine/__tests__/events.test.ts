@@ -16,7 +16,7 @@ import {
 } from "../src/events.js";
 import type { SignatureKitEventInput, TelemetryConfig } from "../src/events.js";
 import { CryptoError } from "../src/crypto/config.js";
-import { NetworkPolicyError } from "../src/network-policy.js";
+import { NetworkPolicyError } from "../src/network-policy-error.js";
 import { EvidenceFetchError, RevocationError } from "../src/validation/config.js";
 import { VisionError } from "../src/vision-errors.js";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";

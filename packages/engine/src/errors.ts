@@ -12,7 +12,7 @@ import {
   NetworkPolicyError,
   NetworkPolicyErrorCode,
   networkPolicyErrorMessages,
-} from "./network-policy.js";
+} from "./network-policy-error.js";
 import {
   EvidenceFetchCode,
   evidenceFetchErrorMessages,

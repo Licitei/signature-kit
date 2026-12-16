@@ -4,7 +4,7 @@ import { CmsErrorCodeSchema } from "./cms/config.js";
 import { ComposeErrorCode } from "./composition/config.js";
 import { CryptoErrorCodeSchema } from "./crypto/config.js";
 import { LocalErrorCode } from "./contracts/signing.js";
-import { NetworkPolicyErrorCode } from "./network-policy.js";
+import { NetworkPolicyErrorCode } from "./network-policy-error.js";
 import { EvidenceFetchCode, RevocationReason } from "./validation/config.js";
 import { ValidationErrorCode } from "./validation/report.js";
 import { VisionErrorCodeSchema } from "./vision-errors.js";

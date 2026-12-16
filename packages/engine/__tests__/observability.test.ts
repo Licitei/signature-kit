@@ -13,7 +13,7 @@ import { withA1 } from "../dist/pdf-signatures.js";
 import { nodePdfSigningLayer } from "../dist/wasm/node.js";
 import { withSpan } from "../dist/tracing.js";
 import { CryptoError, CryptoErrorCodeSchema } from "../dist/crypto/config.js";
-import { NetworkPolicyError, NetworkPolicyErrorCode } from "../dist/network-policy.js";
+import { NetworkPolicyError, NetworkPolicyErrorCode } from "../dist/network-policy-error.js";
 import {
   EvidenceFetchCode,
   EvidenceFetchError,
