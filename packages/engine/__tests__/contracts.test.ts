@@ -52,6 +52,7 @@ const pure = new Set([
   "vision-errors.ts",
   "wasm/config.ts",
   "wasm/integers.ts",
+  "wasm/pdf-schemas.ts",
   "wasm/tool-schemas.ts",
 ]);
 
