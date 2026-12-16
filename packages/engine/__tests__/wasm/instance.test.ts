@@ -26,13 +26,15 @@ import {
   PdfCoreOperationValue,
 } from "../../dist/wasm/config.js";
 import { codecsFileLayer } from "../../dist/wasm/file.js";
+import { ComposeError } from "../../dist/composition/config.js";
 import {
-  makeWasmModuleCache,
+  fetchAssetBytes,
+  readWasmModule,
   wasmInstanceRef,
   withWasmInstance,
 } from "../../dist/wasm/instance.js";
 import { nodeFileSystemLayer } from "../../dist/wasm/node.js";
-import { compileBrowserModule } from "../../dist/wasm/signing-browser.js";
+import { backgroundLoader, compileBrowserModule } from "../../dist/wasm/signing-browser.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http.js";
 
 const codecEntries = [
@@ -131,28 +133,92 @@ describe("WebAssembly instance lifecycle", () => {
       }).pipe(Effect.scoped),
   );
 
-  it.effect("caches compiled Node modules per URL and retries failed loads", () =>
+  it.effect("invalidates an instance after any defect, not only WebAssembly traps", () =>
+    Effect.gen(function* () {
+      const ref = yield* wasmInstanceRef(Effect.sync(() => ({})));
+      const instance = withWasmInstance(ref, Effect.succeed);
+      const first = yield* instance;
+      expect(yield* instance).toBe(first);
+      const broken = yield* Effect.exit(
+        withWasmInstance(ref, () => Effect.die(new RangeError("Offset is outside the bounds"))),
+      );
+      expect(Exit.hasDies(broken)).toBe(true);
+      expect(yield* instance).not.toBe(first);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("prefetches a background loader in its scope and retries a failed prefetch", () =>
+    Effect.gen(function* () {
+      const calls = MutableRef.make(0);
+      const available = MutableRef.make(false);
+      const load = Effect.suspend(() => {
+        const call = MutableRef.incrementAndGet(calls);
+        return MutableRef.get(available)
+          ? Effect.succeed(call)
+          : Effect.fail(
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.wasmLoadFailed,
+                operation: PdfCoreOperationValue.load,
+              }),
+            );
+      });
+      const cached = yield* backgroundLoader(load);
+      yield* Effect.yieldNow;
+      expect(MutableRef.get(calls)).toBe(1);
+      expect((yield* Effect.flip(cached)).code).toBe(PdfCoreErrorCodeValue.wasmLoadFailed);
+      MutableRef.set(available, true);
+      const [first, second] = yield* Effect.all([cached, cached], { concurrency: "unbounded" });
+      expect(first).toBe(3);
+      expect(second).toBe(3);
+      expect(yield* cached).toBe(3);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("reads Node modules with typed failures and caches only successes in their owner", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const directory = yield* fileSystem.makeTempDirectoryScoped();
       const target = path.join(directory, "codecs.wasm");
       const url = yield* path.toFileUrl(target);
-      const failure = (stage: string) =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.wasmLoadFailed,
-          operation: PdfCoreOperationValue.load,
-          reason: stage,
-        });
-      const modules = yield* makeWasmModuleCache;
-      const load = modules.file(fileSystem, path, url).pipe(Effect.mapError(failure));
-      expect((yield* Effect.flip(load)).reason).toBe("read");
+      const reads = MutableRef.make(0);
+      const load = Effect.suspend(() => {
+        MutableRef.increment(reads);
+        return readWasmModule(
+          fileSystem,
+          path,
+          url,
+          (phase) =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.wasmLoadFailed,
+              operation: PdfCoreOperationValue.load,
+              phase,
+            }),
+        );
+      });
+      const codecs = yield* makeCodecs(load);
+      expect(yield* Effect.flip(codecs.module)).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "read",
+      });
       yield* fileSystem.writeFileString(target, "not wasm");
-      expect((yield* Effect.flip(load)).reason).toBe("compile");
+      expect(yield* Effect.flip(codecs.module)).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "compile",
+      });
       yield* fileSystem.copyFile(builtWasm("codecs.wasm"), target);
-      const first = yield* load;
+      const [first, second, third] = yield* Effect.all(
+        [codecs.module, codecs.module, codecs.module],
+        { concurrency: "unbounded" },
+      );
+      expect(second).toBe(first);
+      expect(third).toBe(first);
       yield* fileSystem.remove(target);
-      expect(yield* load).toBe(first);
+      expect(yield* codecs.module).toBe(first);
+      expect(MutableRef.get(reads)).toBe(3);
+      expect(exportNames(first)).toContain("codecs_pkcs12_open");
       const shared = Effect.gen(function* () {
         const { module } = yield* Codecs;
         return [yield* module, yield* module] as const;
@@ -162,46 +228,7 @@ describe("WebAssembly instance lifecycle", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("compiles a Node module once for concurrent cold loads", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fileSystem.makeTempDirectoryScoped();
-      const target = path.join(directory, "concurrent.wasm");
-      yield* fileSystem.copyFile(builtWasm("codecs.wasm"), target);
-      const url = yield* path.toFileUrl(target);
-      const modules = yield* makeWasmModuleCache;
-      const load = modules.file(fileSystem, path, url);
-      const [first, second, third] = yield* Effect.all([load, load, load], {
-        concurrency: "unbounded",
-      });
-      expect(second).toBe(first);
-      expect(third).toBe(first);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect("keeps modules of distinct file platforms for the same URL apart", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fileSystem.makeTempDirectoryScoped();
-      const target = path.join(directory, "engine.wasm");
-      const url = yield* path.toFileUrl(target);
-      yield* fileSystem.copyFile(builtWasm("codecs.wasm"), target);
-      const modules = yield* makeWasmModuleCache;
-      const viaServices = yield* modules.file(fileSystem, path, url);
-      yield* fileSystem.remove(target);
-      yield* fileSystem.copyFile(builtWasm("compose.wasm"), target);
-      const otherFileSystem = FileSystem.FileSystem.of({ ...fileSystem });
-      const viaOther = yield* modules.file(otherFileSystem, path, url);
-      expect(viaOther).not.toBe(viaServices);
-      expect(exportNames(viaServices)).toContain("codecs_pkcs12_open");
-      expect(exportNames(viaOther)).not.toContain("codecs_pkcs12_open");
-      expect(yield* modules.file(fileSystem, path, url)).toBe(viaServices);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-
-  it.live("fetches a module once for concurrent loads and retries transient failures", () =>
+  it.live("fetches a module with its HTTP status, coalesces owner loads and retries failures", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const wasm = yield* fileSystem.readFile(builtWasm("codecs.wasm"));
@@ -215,24 +242,77 @@ describe("WebAssembly instance lifecycle", () => {
               ? { status: 200, headers: { "content-type": "application/wasm" }, body: wasm }
               : { status: 503, body: "unavailable" },
       );
-      const url = new URL("/codecs.wasm", server.baseUrl);
-      const modules = yield* makeWasmModuleCache;
-      const load = modules.fetch(url);
-      expect(yield* Effect.flip(load)).toBe("fetch");
-      MutableRef.set(available, true);
-      const [first, second, third] = yield* Effect.all([load, load, load], {
-        concurrency: "unbounded",
+      const codecs = yield* makeCodecs(
+        compileBrowserModule(new URL("/codecs.wasm", server.baseUrl)),
+      );
+      expect(yield* Effect.flip(codecs.module)).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "fetch",
+        status: 503,
       });
+      MutableRef.set(available, true);
+      const [first, second, third] = yield* Effect.all(
+        [codecs.module, codecs.module, codecs.module],
+        { concurrency: "unbounded" },
+      );
       expect(second).toBe(first);
       expect(third).toBe(first);
-      expect(yield* load).toBe(first);
-      expect(server.requests.filter(({ pathname }) => pathname === "/codecs.wasm")).toHaveLength(2);
-      expect(yield* Effect.flip(modules.fetch(new URL("/broken.wasm", server.baseUrl)))).toBe(
-        "compile",
+      expect(yield* codecs.module).toBe(first);
+      const modules = server.requests.filter(({ pathname }) => pathname === "/codecs.wasm");
+      expect(modules).toHaveLength(2);
+      for (const { headers } of modules) {
+        expect(headers.traceparent).toBeUndefined();
+        expect(headers.b3).toBeUndefined();
+      }
+      const broken = yield* Effect.flip(
+        compileBrowserModule(new URL("/broken.wasm", server.baseUrl)),
       );
-      const mixed = yield* modules.fetch(new URL("/mixed.wasm", server.baseUrl));
+      expect(broken).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "compile",
+      });
+      expect(broken.status).toBeUndefined();
+      const mixed = yield* compileBrowserModule(new URL("/mixed.wasm", server.baseUrl));
       expect(exportNames(mixed)).toContain("codecs_pkcs12_open");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("reports a connection dropped mid-body as a fetch failure, not a compile failure", () =>
+    Effect.gen(function* () {
+      const server = yield* Effect.acquireRelease(
+        Effect.callback<Server>((resume) => {
+          const listening = createServer((_request, response) => {
+            response.writeHead(200, {
+              "content-type": "application/wasm",
+              "content-length": "1048576",
+            });
+            response.write(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]), () =>
+              response.socket?.destroy(),
+            );
+          });
+          listening.listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
+        }),
+        (listening) =>
+          Effect.sync(() => {
+            listening.closeAllConnections();
+            listening.close();
+          }),
+      );
+      const address = server.address();
+      if (address === null || typeof address === "string")
+        return yield* Effect.die("The local server has no TCP port.");
+      const error = yield* Effect.flip(
+        compileBrowserModule(new URL(`http://127.0.0.1:${address.port}/dropped.wasm`)),
+      );
+      expect(error).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "fetch",
+      });
+      expect(error.status).toBeUndefined();
+    }).pipe(Effect.scoped),
   );
 
   it.live("releases the response when a fetch is interrupted mid-body and retries later", () =>
@@ -254,8 +334,7 @@ describe("WebAssembly instance lifecycle", () => {
           onClose: () => closed.resolve(),
         };
       });
-      const modules = yield* makeWasmModuleCache;
-      const load = modules.fetch(new URL("/stall.wasm", server.baseUrl));
+      const load = compileBrowserModule(new URL("/stall.wasm", server.baseUrl));
       const pending = yield* Effect.forkChild(load);
       yield* Effect.promise(() => started.promise);
       yield* Fiber.interrupt(pending);
@@ -264,6 +343,37 @@ describe("WebAssembly instance lifecycle", () => {
       expect(exportNames(yield* load)).toContain("codecs_pkcs12_open");
       expect(server.requests).toHaveLength(2);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("cancels an unsuccessful asset body, keeps its status and retries later", () =>
+    Effect.gen(function* () {
+      const closed = yield* Deferred.make<void>();
+      const available = MutableRef.make(false);
+      const server = yield* localHttpServer(async () =>
+        MutableRef.get(available)
+          ? { status: 200, headers: { "content-type": "font/ttf" }, body: "font" }
+          : {
+              status: 500,
+              headers: { "content-type": "text/plain" },
+              body: "failing",
+              keepOpen: true,
+              onClose: () => Deferred.doneUnsafe(closed, Exit.void),
+            },
+      );
+      const font = fetchAssetBytes(
+        new URL("/font.ttf", server.baseUrl),
+        (phase, status) =>
+          new ComposeError({ code: "assetLoadFailed", reason: "font", status, phase }),
+      );
+      expect(yield* Effect.flip(font)).toMatchObject({
+        code: "assetLoadFailed",
+        phase: "fetch",
+        status: 500,
+      });
+      yield* Deferred.await(closed).pipe(Effect.timeout("2 seconds"));
+      MutableRef.set(available, true);
+      expect(new TextDecoder().decode(yield* font)).toBe("font");
+    }).pipe(Effect.scoped),
   );
 
   it.live("compiles WebAssembly responses with parameterized or generic content types", () =>
@@ -307,7 +417,11 @@ describe("WebAssembly instance lifecycle", () => {
       const error = yield* Effect.flip(
         compileBrowserModule(new URL("/stalled.wasm", server.baseUrl)),
       );
-      expect(error).toMatchObject({ code: PdfCoreErrorCodeValue.wasmLoadFailed, status: 503 });
+      expect(error).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        phase: "fetch",
+        status: 503,
+      });
       yield* Deferred.await(closed).pipe(Effect.timeout("2 seconds"));
     }).pipe(Effect.scoped),
   );

@@ -3,33 +3,18 @@ import { Effect, FileSystem, Layer, Path } from "effect";
 import { codecsLayer } from "./codecs.js";
 import type { Codecs } from "./codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
-import { makeWasmModuleCache } from "./instance.js";
-import type { WasmModuleCache } from "./instance.js";
+import type { WasmLoadPhase } from "../composition/config.js";
+import { readWasmModule } from "./instance.js";
 import { PdfCore, pooledPdfCore } from "./pdf-core.js";
 import type { PdfCoreRangeSource } from "./pdf-core.js";
 
-const readFileWasmModule = (
-  modules: WasmModuleCache,
-  fileSystem: FileSystem.FileSystem,
-  path: Path.Path,
-  url: URL,
-  label: string,
-) =>
-  modules.file(fileSystem, path, url).pipe(
-    Effect.mapError(
-      (stage) =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.wasmLoadFailed,
-          operation: PdfCoreOperationValue.load,
-          reason:
-            stage === "location"
-              ? `The ${label} WebAssembly location is not a file URL.`
-              : stage === "read"
-                ? `The ${label} WebAssembly module could not be read.`
-                : `The ${label} WebAssembly module could not be compiled.`,
-        }),
-    ),
-  );
+const readFailed = (label: string) => (phase: WasmLoadPhase) =>
+  new PdfCoreError({
+    code: PdfCoreErrorCodeValue.wasmLoadFailed,
+    operation: PdfCoreOperationValue.load,
+    phase,
+    reason: `The ${label} WebAssembly module could not be ${phase === "read" ? "read" : "compiled"}.`,
+  });
 
 export const pdfCoreFileLayer: Layer.Layer<
   PdfCore,
@@ -40,12 +25,11 @@ export const pdfCoreFileLayer: Layer.Layer<
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const module = yield* readFileWasmModule(
-      yield* makeWasmModuleCache,
+    const module = yield* readWasmModule(
       fileSystem,
       path,
       new URL("./signature-kit.wasm", import.meta.url),
-      "PDF core",
+      readFailed("PDF core"),
     );
     return yield* pooledPdfCore(Effect.succeed(module));
   }),
@@ -56,14 +40,12 @@ export const codecsFileLayer: Layer.Layer<Codecs, never, FileSystem.FileSystem |
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const modules = yield* makeWasmModuleCache;
       return codecsLayer(
-        readFileWasmModule(
-          modules,
+        readWasmModule(
           fileSystem,
           path,
           new URL("./codecs.wasm", import.meta.url),
-          "codecs",
+          readFailed("codecs"),
         ),
       );
     }),

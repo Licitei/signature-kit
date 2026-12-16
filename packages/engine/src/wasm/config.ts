@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { WasmLoadPhase } from "../composition/config.js";
 import { Locale } from "../locale.js";
 import * as Transferable from "effect/workers/Transferable";
 import { byteOffsetSchema, maxUint32, pageIndexSchema, safeOffsetSchema } from "./integers.js";
@@ -541,6 +542,7 @@ export class PdfCoreError extends Schema.TaggedError<
   operation: Schema.optional(PdfCoreOperationSchema),
   reason: Schema.optional(Schema.String),
   status: Schema.optional(Schema.Int),
+  phase: Schema.optional(WasmLoadPhase),
   zipCode: Schema.optional(ZipErrorCodeSchema),
   schemaName: Schema.optional(PdfCoreSchemaNameSchema),
   issueMessage: Schema.optional(Schema.String),

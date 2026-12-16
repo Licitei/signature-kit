@@ -12,7 +12,7 @@ import {
 } from "./config.js";
 import type { ParsersError } from "./config.js";
 import { isBrowserMainThread } from "../main-thread.js";
-import { compileWasmResponse, wasmInstanceRef } from "./instance.js";
+import { fetchWasmModule, wasmInstanceRef } from "./instance.js";
 import { Parsers, parsersBrowserLayer } from "./parsers.js";
 import { livePdfCoreInstance, pooledPdfCoreInstance, zipFailure } from "./pdf-bindings.js";
 import type { SigningPdfCoreService } from "./pdf-bindings.js";
@@ -35,59 +35,22 @@ export const regularComposeFont: BundledFontSpec = {
   url: new URL("./IBMPlexSans-Regular.ttf", import.meta.url),
 };
 
-type BrowserModuleResponse =
-  | { readonly _tag: "Compiled"; readonly module: WebAssembly.Module }
-  | { readonly _tag: "Status"; readonly status: number };
-
-const fetchAndCompile = (url: URL, signal: AbortSignal): Promise<BrowserModuleResponse> =>
-  fetch(url, { signal }).then((response) =>
-    response.ok
-      ? compileWasmResponse(response, signal).then((module) => ({
-          _tag: "Compiled" as const,
-          module,
-        }))
-      : (response.body?.cancel() ?? Promise.resolve()).then(
-          () => ({ _tag: "Status" as const, status: response.status }),
-          () => ({ _tag: "Status" as const, status: response.status }),
-        ),
-  );
-
 export const compileBrowserModule = (url: URL): Effect.Effect<WebAssembly.Module, PdfCoreError> =>
-  Effect.tryPromise({
-    try: (signal) => fetchAndCompile(url, signal),
-    catch: () =>
+  fetchWasmModule(
+    url,
+    (phase, status) =>
       new PdfCoreError({
         code: PdfCoreErrorCodeValue.wasmLoadFailed,
         operation: PdfCoreOperationValue.load,
-        reason: "The PDF core WebAssembly module could not be fetched or compiled.",
+        status,
+        phase,
       }),
-  }).pipe(
-    Effect.flatMap((result) =>
-      result._tag === "Compiled"
-        ? Effect.succeed(result.module)
-        : Effect.fail(
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.wasmLoadFailed,
-              operation: PdfCoreOperationValue.load,
-              status: result.status,
-              reason: "The PDF core WebAssembly module request failed.",
-            }),
-          ),
-    ),
-    Traced.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }),
-  );
+  ).pipe(Traced.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }));
 
 export const backgroundLoader = <A>(load: Effect.Effect<A, PdfCoreError>) =>
   Effect.cachedWithTTL(load, (exit) =>
     Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
-  ).pipe(
-    Effect.tap((load) =>
-      Effect.gen(function* () {
-        const scope = yield* Effect.scope;
-        yield* load.pipe(Effect.ignore, Effect.forkIn(scope));
-      }),
-    ),
-  );
+  ).pipe(Effect.tap((cached) => Effect.forkScoped(Effect.ignore(cached))));
 
 export const signingPdfCoreBrowserModule = compileBrowserModule(signingWasm);
 
@@ -184,7 +147,6 @@ export const signingWorkerModuleLoaderLayer: Layer.Layer<
         Context.add(SigningPdfCore, signingUnavailable),
         Context.add(PdfTools, { _tag: "Unavailable" }),
       );
-    const scope = yield* Effect.scope;
     const parsers = yield* ParsersLoader;
     const zipCreate: SigningPdfCoreService["zipCreate"] = (entries, options) =>
       parsers.pipe(
@@ -195,7 +157,7 @@ export const signingWorkerModuleLoaderLayer: Layer.Layer<
       );
     const load = yield* backgroundLoader(signingPdfCoreBrowserModule);
     const { service, warm } = yield* pooledSigningPdfCore(load, zipCreate);
-    yield* warm.pipe(Effect.ignore, Effect.forkIn(scope));
+    yield* Effect.forkScoped(Effect.ignore(warm));
     return Context.make(SigningModuleLoader, load).pipe(
       Context.add(SigningPdfCore, Effect.as(load, service)),
       Context.add(PdfTools, { _tag: "Unavailable" }),
@@ -212,19 +174,17 @@ export const codecsBrowserLayer: Layer.Layer<Codecs> = Layer.effect(
 
 export const codecsPrefetchBrowserLayer: Layer.Layer<Codecs> = Layer.effect(
   Codecs,
-  Effect.flatMap(backgroundLoader(codecsBrowserModule), makeCodecs),
+  makeCodecs(codecsBrowserModule).pipe(
+    Effect.tap((codecs) => Effect.forkScoped(Effect.ignore(codecs.module))),
+  ),
 );
 
 export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, PdfCoreError>) =>
   makeComposeRuntime(
     load.pipe(
       Effect.mapError(
-        ({ reason, status }) =>
-          new ComposeError({
-            code: "assetLoadFailed",
-            reason: reason ?? "Could not load the signing module",
-            ...(status === undefined ? {} : { status }),
-          }),
+        ({ message, status, phase }) =>
+          new ComposeError({ code: "assetLoadFailed", reason: message, status, phase }),
       ),
     ),
     Effect.failSync(
