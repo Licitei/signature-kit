@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Schema, Scope, Semaphore } from "effect";
+import { Cause, Effect, Exit, Scope, Semaphore } from "effect";
 import {
   makeObserver,
   currentEvents,
@@ -23,7 +23,7 @@ import type {
   WorkerPrepareOptions,
 } from "./rpc-signing.js";
 import type { PdfOptimizeToTargetResult, PdfSplitResult } from "./rpc.js";
-import { PdfCoreOptimizeOptionsSchema } from "./wasm/tool-schemas.js";
+import type { PdfFitOptions } from "./pdf-fit-options.js";
 
 type Documents = {
   readonly open: (bytes: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
@@ -74,19 +74,6 @@ const acquireWithRollback = <A, E, R>(
       return exit.value;
     }),
   );
-
-export const PdfFitOptionsSchema = Schema.Struct({
-  maxBytes: Schema.Int.check(Schema.isGreaterThan(0)),
-  reserveSignature: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  split: Schema.optional(Schema.Boolean),
-  options: Schema.optional(PdfCoreOptimizeOptionsSchema),
-}).check(
-  Schema.makeFilter(
-    ({ maxBytes, reserveSignature = 0 }) =>
-      reserveSignature < maxBytes || "reserveSignature must leave room below maxBytes",
-  ),
-);
-export type PdfFitOptions = typeof PdfFitOptionsSchema.Type;
 
 export const makeFitPdf = (
   documents: Pick<Documents, "release">,

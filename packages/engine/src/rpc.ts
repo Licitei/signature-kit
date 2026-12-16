@@ -41,8 +41,9 @@ export { isArrayBufferBytes } from "./composition/config.js";
 export type { Matrix } from "./wasm/display-list.js";
 export { pdfToViewer } from "./placement.js";
 export type { PlacementViewport, ViewerRect } from "./placement.js";
-export { makeFitPdf, makeWithA1, PdfFitOptionsSchema } from "./scoped-pdf.js";
-export type { PdfFitOptions } from "./scoped-pdf.js";
+export { makeFitPdf, makeWithA1 } from "./scoped-pdf.js";
+export { PdfFitOptionsSchema } from "./pdf-fit-options.js";
+export type { PdfFitOptions } from "./pdf-fit-options.js";
 export * as Traced from "./tracing.js";
 export {
   makeObserver,
