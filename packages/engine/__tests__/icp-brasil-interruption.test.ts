@@ -121,8 +121,8 @@ it.live("rejects malformed ICP-Brasil options before preparing a revision", () =
           session,
           ...options,
           policy: "AD-RT",
-          timestamp: { tsaUrl: "", trustedRoots: [] },
-        } as never),
+          timestamp: { tsaUrl: "", trustedRoots: [yield* validationFixture("ca.der")] },
+        }),
       );
       expect(failure).toMatchObject({
         _tag: "LocalError",
