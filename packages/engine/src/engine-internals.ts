@@ -1,4 +1,4 @@
-import { Context } from "effect";
+import { Context, Duration, Exit } from "effect";
 import type { Effect } from "effect";
 import type { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import type { makeDetachedSigner } from "./cms/detached.js";
@@ -19,6 +19,9 @@ export const retainedDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set
   PdfCoreErrorCodeValue.damagedXref,
   PdfCoreErrorCodeValue.incompleteRevision,
 ]);
+
+export const successTimeToLive = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
 
 export type StoredRevision =
   | RevisionBytes

@@ -1,8 +1,9 @@
-import { Cache, Duration, Effect, Exit, Option } from "effect";
+import { Cache, Effect, Option } from "effect";
 import { Digest } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { A1Hash } from "./a1-certificate.js";
 import { joinBytes, recordCopy } from "./bytes.js";
+import { successTimeToLive } from "./engine-internals.js";
 import { digestAlgorithm } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
 import type { PdfCoreError } from "./wasm/config.js";
@@ -12,8 +13,6 @@ type HashBackend = Effect.Effect<Pick<SigningPdfCoreService, "sha2">, PdfCoreErr
 
 const checkpointMinBytes = 128 * 1024;
 
-const successTimeToLive = (exit: Exit.Exit<unknown, unknown>) =>
-  Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
 const checkpointChunkBytes = 512 * 1024;
 
 type Checkpoint = {
