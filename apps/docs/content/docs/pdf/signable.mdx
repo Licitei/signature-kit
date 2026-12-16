@@ -7,15 +7,20 @@ Um documento assinável declara quem assina. A partir dessa lista o motor gera u
 
 ```ts
 import { DocumentHeader } from "@signature-kit/engine/pdf-blocks";
+import type { Brand } from "@signature-kit/engine/letterheads";
 import { Letterhead } from "@signature-kit/engine/pdf-letterheads";
 import { SignaturePanel } from "@signature-kit/engine/pdf-stamps";
+import type { H } from "@signature-kit/engine/pdf-ui";
+import type { Signatory } from "@signature-kit/engine/signatories";
 
-const signatories = [
+declare const brand: Brand;
+
+const signatories: ReadonlyArray<Signatory> = [
   { id: "contratante", name: "Maria Aparecida de Souza", role: "Contratante", document: "123.456.789-09" },
   { id: "contratada", name: "Axen Engenharia Ltda.", role: "Contratada", document: "11.222.333/0001-81" },
 ];
 
-const view = (h) =>
+const view = (h: H<never>) =>
   h.document(
     Letterhead(h, { design: "chapada", brand, signatories }).children(
       DocumentHeader(h, { title: "Contrato de prestação de serviços" }),
@@ -54,24 +59,33 @@ As rubricas do documento composto ficam exatamente nessas caixas.
 O selo é um componente Effect UI: uma função `(h, { data, size }) => visão` escrita com os elementos do `pdf-ui`. `StampConfig` é a forma em dados, validada por Schema (serializável com `Schema.toCodecJson(StampConfigSchema)`), e `Stamp(config)` gera o componente correspondente.
 
 ```ts
-import { signatoryAppearance, Stamp, stampViews } from "@signature-kit/engine/pdf-stamps";
+import { LocalClient } from "@signature-kit/browser/client";
+import type { Brand } from "@signature-kit/engine/letterheads";
 import { letterheadStamp } from "@signature-kit/engine/pdf-letterheads";
+import { signatoryAppearance } from "@signature-kit/engine/pdf-stamps";
+import type { A1SessionBinding, RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
 
-const look = letterheadStamp("chapada", brand);
+declare const brand: Brand;
 
-const options = yield* signatoryAppearance({
-  report: yield* pdf.fields(revision),
-  id: "contratante",
-  facts: yield* pdf.stampFacts(session),
-  fields: { role: "Contratante" },
-  signatory: { name: "Maria Aparecida de Souza", document: "123.456.789-09" },
-  stamp: look.stamp,
-  rubric: look.rubric,
-});
-const prepared = yield* pdf.prepare(revision, { session, policy: "cades", ...options });
+const prepareContratante = (revision: RevisionRef, session: A1SessionBinding) =>
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const look = letterheadStamp("chapada", brand);
+    const options = yield* signatoryAppearance({
+      report: yield* client.pdfSignatureFields(revision),
+      id: "contratante",
+      facts: yield* client.pdfStampFacts(session),
+      fields: { role: "Contratante" },
+      signatory: { name: "Maria Aparecida de Souza", document: "123.456.789-09" },
+      stamp: look.stamp,
+      rubric: look.rubric,
+    });
+    return yield* client.preparePdf(revision, { session, policy: "cades", ...options });
+  });
 ```
 
-- `stampViews` tem os modelos `classic`, `manuscript`, `seal` e `compact`.
+- `stampViews` tem os quatro modelos padrão (`classic`, `manuscript`, `seal` e `compact`) e os nove artísticos (`chapada`, `horizon`, `scanline`, `stipple`, `riso`, `bitmap`, `ascii`, `portrait` e `guilloche`).
 - `letterheadStamp(design, brand, overrides)` deriva o selo do timbrado: cores e fonte da marca e um detalhe da arte do modelo.
 - `StampConfig` escolhe o layout (`horizontal`, `vertical`, `compact`, `rubric`), os campos exibidos, a assinatura manuscrita (traços desenhados, imagem ou texto em `Sacramento` ou `Mr Dafoe`), cores, fonte, moldura, largura e proporção. Cores sem contraste suficiente são rejeitadas.
 - `StampConfig.art` liga o selo artístico: `style` (`chapada`, `horizon`, `scanline`, `stipple`, `riso`, `bitmap`, `ascii`, `portrait`, `guilloche`), `intensity` (0 a 1), `fade` (`linear`, `radial`, `moon`), `second` (segunda cor) e `photo` (foto em duotone no estilo `portrait`). A arte usa os mesmos primitivos do timbrado e é composta como fundo da página do selo, sob uma guarda de cobertura: se a arte cobrir mais de 4% da área do texto, a composição falha com `printCoverageExceeded`. O texto continua texto real por cima. `stampSource(config)` e `rubricSource(config)` escolhem o componente certo, e `letterheadStamp(design, brand)` devolve o selo artístico do timbrado.

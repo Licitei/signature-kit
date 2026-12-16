@@ -1,9 +1,48 @@
 ---
 title: Catálogo de erros
-description: "Códigos de LocalError e PdfCoreError, o que cada um significa e quando ele aparece."
+description: "Famílias de erro públicas, mensagens localizadas e os códigos de LocalError e PdfCoreError."
 ---
 
-O SignatureKit tem dois catálogos de erro. `LocalError` (`@signature-kit/engine/rpc`) cobre o runtime local: worker, documentos, sessões A1, assinatura e lotes. `PdfCoreError` (`@signature-kit/engine/wasm/config`) cobre o motor de PDF em WebAssembly. Os dois são `Schema.TaggedError` com um campo `code` estável, então você trata cada código sem comparar mensagens.
+Os erros das famílias abaixo, reconhecidos por `SignatureKitErrorSchema`, são `Schema.TaggedError` com `_tag` e um campo `code` estável. Trate cada código sem comparar mensagens. Erros de validação de Schema, como o `SchemaError` de `exportComparisonReport`, não têm `code` e ficam fora das famílias.
+
+## Famílias de erro [#families]
+
+`@signature-kit/engine/errors` agrupa esses erros em famílias. `SignatureKitErrorSchema` reconhece qualquer um deles, `isSignatureKitError` testa um valor desconhecido e `formatSignatureKitError(error, locale)` devolve a mensagem em `pt-BR` (padrão) ou `en-US`:
+
+| Família | `_tag` incluídos | Mensagens |
+| --- | --- | --- |
+| Certificado | `CertificateError`; `LocalError` de PKCS#12, sessão A1 e validade do certificado | `CertificateError` |
+| PDF | `PdfCoreError`; `LocalError` de leitura, renderização, senha, otimização e ZIP | `PdfError` |
+| Assinatura | `CmsError`, `ValidationError`; `LocalError` de preparação, campos, selo e posicionamento | `SigningError` |
+| Composição | `ComposeError` | `ComposeError` |
+| Parsers | `ParsersError` | `ParserError` |
+| Runtime | `VisionError`, `EvidenceFetchError`; `LocalError` de worker, handles e lotes | `RuntimeError` |
+| Criptografia | `CryptoError` | `CryptoError` |
+| Revogação | `RevocationError` | `RevocationError` |
+| Política de rede | `NetworkPolicyError` | `NetworkPolicyError` |
+
+A coluna Mensagens é o grupo do catálogo `signatureKitErrorMessages[locale]`, indexado pelo `code`:
+
+```ts
+import {
+  formatSignatureKitError,
+  signatureKitErrorMessages,
+} from "@signature-kit/engine/errors";
+
+declare const error: unknown;
+
+const shown = formatSignatureKitError(error, "pt-BR");
+const wrongPassword = signatureKitErrorMessages["pt-BR"].CertificateError.wrongPassword;
+const signed = signatureKitErrorMessages["en-US"].PdfError["pdfCore.SIGNED_PDF"];
+```
+
+Um `LocalError` com `pdfCode` `pdfCore.ENCRYPTED_PDF` é formatado como `pdfPasswordRequired`, exceto quando o código já é `pdfWrongPassword`.
+
+Falhas internas ficam fora desses catálogos: defeitos, interrupções e qualquer valor que não pertença a uma família. Para eles, `formatSignatureKitError` devolve uma mensagem genérica ("Ocorreu um erro inesperado.") e não expõe detalhes. Na telemetria, registre só o `_tag` e o código: `toEventErrorCode(error)`, de `@signature-kit/engine/events`, devolve o código de uma família conhecida ou `unexpected`, e os spans do SDK já saem sanitizados (veja [Observabilidade](/docs/concepts/observability)). Não registre a `Cause` completa: mensagens, detalhes e defeitos podem carregar dados do documento ou do certificado.
+
+## Catálogos por classe [#catalogs]
+
+As tabelas abaixo listam os códigos de `LocalError` (`@signature-kit/engine/rpc`), o runtime local de worker, documentos, sessões A1, assinatura e lotes, e de `PdfCoreError` (`@signature-kit/engine/wasm/config`), o motor de PDF em WebAssembly. Cada classe também tem o próprio catálogo em `pt-BR` e `en-US`:
 
 ```ts
 import { localErrorMessages } from "@signature-kit/engine/rpc";
@@ -13,7 +52,7 @@ const local = localErrorMessages["pt-BR"].wrongPassword;
 const core = pdfCoreErrorMessages["pt-BR"]["pdfCore.SIGNED_PDF"];
 ```
 
-Os dois catálogos oferecem mensagens em `pt-BR` e `en-US`. Use o código para escolher o texto exibido na sua interface. Quando o worker não responde, `LocalError` também carrega `workerReason` (por exemplo `requestDeadline` ou `workerCreation`).
+Quando o worker não responde, `LocalError` também carrega `workerReason` (por exemplo `requestDeadline` ou `workerCreation`).
 
 ## Runtime e documentos [#local-runtime]
 
@@ -23,6 +62,7 @@ Os dois catálogos oferecem mensagens em `pt-BR` e `en-US`. Use o código para e
 | `unknownHandle` | O handle do documento não está mais disponível. |
 | `protocolMismatch` | As versões do protocolo da página e do worker não batem. |
 | `workerUnavailable` | O worker local não respondeu. Veja `workerReason`. |
+| `workerTimeout` | A chamada passou do prazo da classe da operação. `detail` traz a classe, por exemplo `heavy`. |
 | `operationUnavailable` | Esta entrada do worker não inclui a operação, como compor no worker só de assinatura. |
 | `runtimeClosed` | O runtime local está fechado. |
 | `digestFailed` | Não foi possível calcular o resumo do documento. |
@@ -32,6 +72,8 @@ Os dois catálogos oferecem mensagens em `pt-BR` e `en-US`. Use o código para e
 | `pdfSplitFailed` | Não foi possível dividir o PDF. |
 | `pdfComposeFailed` | Não foi possível compor o PDF. |
 | `pdfRenderFailed` | Não foi possível renderizar a página. |
+| `pdfPasswordRequired` | O PDF é protegido por senha. Informe a senha para abri-lo. |
+| `pdfWrongPassword` | A senha do PDF está incorreta. |
 | `invalidPageIndex` | O índice de página está fora do documento. |
 | `renderTooLarge` | A página passa do limite de pixels nesta escala. Tente uma escala menor. |
 | `canvasUnavailable` | Não foi possível desenhar os pixels no canvas. |
@@ -73,6 +115,7 @@ Os dois catálogos oferecem mensagens em `pt-BR` e `en-US`. Use o código para e
 | `fieldSigned` | O campo de assinatura já está assinado. |
 | `documentLocked` | A certificação do documento ou um bloqueio de campo impede a assinatura. |
 | `signatoryMismatch` | O certificado não pertence ao signatário informado. |
+| `stampNameMissing` | O selo precisa mostrar o nome do titular do certificado. |
 | `stampIdentityMismatch` | O selo indica identidade, horário ou nível legal que o certificado não comprova. |
 | `stampTimeOutOfRange` | O horário do selo está fora do intervalo permitido. Solicite novos dados do selo. |
 | `stampNeedsVisibleField` | O selo exige um campo de assinatura visível. |

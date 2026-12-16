@@ -39,9 +39,16 @@ Fora do worker, `PdfCore.renderPages(pdf, { pageIndexes, scale })` devolve lista
 
 ```ts
 import { renderDisplayListImage } from "@signature-kit/browser/canvas";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
+import { Effect, Option } from "effect";
 
-const lists = yield* core.renderPages(pdf, { pageIndexes: [0], scale: 150 / 72 });
-const thumbnail = yield* renderDisplayListImage(lists[0]);
+const firstPageThumbnail = (pdf: Uint8Array) =>
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    const [first] = yield* core.renderPages(pdf, { pageIndexes: [0], scale: 150 / 72 });
+    if (first === undefined) return Option.none();
+    return Option.some(yield* renderDisplayListImage(first));
+  });
 ```
 
 `renderDisplayListImage` pinta em um `OffscreenCanvas` com fundo branco e gera um `Blob` PNG por padrão (ou JPEG e WebP com `quality`). O renderizador cobre caminhos, recortes, todos os espaços de cor do PDF, Form XObjects, imagens, sombreamentos axiais e radiais, fontes TrueType, CFF, OpenType, Type 1 e Type 3 incorporadas e as aparências das anotações.

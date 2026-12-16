@@ -22,15 +22,30 @@ Campos `/Sig` vazios entram como zonas `signature`. Você pode somar zonas do se
 O visualizador trabalha em pixels de tela, com a origem no canto superior esquerdo da página como a pessoa a vê. `pdfToViewer` e `viewerToPdf` fazem a conversão exata nos dois sentidos, considerando CropBox deslocada, `/Rotate` 0, 90, 180 e 270, `UserUnit` e o zoom:
 
 ```ts
-import { pageSize, pdfToViewer, viewerToPdf } from "@signature-kit/engine/placement";
+import {
+  pageSize,
+  pdfToViewer,
+  viewerToPdf,
+  type PlacementContext,
+  type SignaturePlacement,
+} from "@signature-kit/engine/placement";
 
-const page = context.pages[pageIndex];
-const zoom = image.clientWidth / pageSize(page).width;
-const box = pdfToViewer(page, { zoom }, placement.rect);
-const rect = viewerToPdf(page, { zoom }, { x: 40, y: 60, width: 175, height: 56 });
+declare const context: PlacementContext;
+declare const placement: SignaturePlacement;
+declare const image: HTMLImageElement;
+const pageIndex = placement.page;
+
+const page = context.pages.find((candidate) => candidate.pageIndex === pageIndex);
+if (page !== undefined) {
+  const zoom = image.clientWidth / pageSize(page, { includeUserUnit: true }).width;
+  const box = pdfToViewer(page, { zoom }, placement.rect);
+  const rect = viewerToPdf(page, { zoom }, { x: 40, y: 60, width: 175, height: 56 });
+}
 ```
 
-Para desenhar em um `<canvas>`, `viewerToDevice` multiplica pelo `devicePixelRatio`. O pdf-core ainda não lê `/UserUnit`: se o seu PDF usa, preencha `userUnit` na página antes de converter. A conversão é testada contra a matriz do próprio renderizador do pdf-core.
+`pages` traz a geometria de todas as páginas, mesmo quando `pdfPlacementContext` recebe `pageIndexes`: esse filtro limita só a leitura de texto e gráficos. Procurar a página pelo `pageIndex` mantém o código certo se você filtrar ou reordenar `pages`. Com `includeUserUnit: true`, `pageSize` devolve o tamanho visível em unidades de tela, a mesma escala que `pdfToViewer` usa para páginas com `/UserUnit`.
+
+Para desenhar em um `<canvas>`, `viewerToDevice` multiplica pelo `devicePixelRatio`. O pdf-core lê o `/UserUnit` de cada página e o devolve em `userUnit`, então a conversão já o considera. A conversão é testada contra a matriz do próprio renderizador do pdf-core.
 
 ## Arrastar, redimensionar e encaixar [#edit]
 

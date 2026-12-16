@@ -52,9 +52,11 @@ A renderização tem lacunas documentadas. Imagens JPX e JBIG2 aparecem como um 
 A [página do pdf-core](/pdf-core) tem uma demonstração que extrai o texto de um PDF seu no navegador e mostra o tempo medido no seu dispositivo. O exemplo abaixo usa o worker local do navegador.
 
 ```ts
-import { Effect, ManagedRuntime } from "effect"
+import { ManagedRuntime } from "effect"
 import LocalWorker from "@signature-kit/browser/worker?worker"
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client"
+
+declare const pdf: Uint8Array
 
 await using runtime = ManagedRuntime.make(localClientLayer(() => new LocalWorker()))
 const text = await runtime.runPromise(

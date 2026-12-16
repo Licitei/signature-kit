@@ -195,7 +195,11 @@ const risingSun = Dither(
 Uma foto vira duotone com duas camadas, e um letreiro vira hachura de varredura com a fonte `text`:
 
 ```ts
-const riso = Layer([
+import { Dither, Layer as ComposeLayer } from "@signature-kit/engine/compose";
+
+declare const photo: Uint8Array;
+
+const riso = ComposeLayer([
   Dither(
     { source: { kind: "image", bytes: photo }, palette: ["#f0642d", "#ffffff"], method: "halftoneDots", cell: 1.15, period: 4.6, angle: 75, knockout: true },
     { width: 560, height: 200 },

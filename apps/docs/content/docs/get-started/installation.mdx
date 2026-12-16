@@ -55,12 +55,20 @@ const pdf = await Effect.runPromise(readBack(bytes).pipe(Effect.provide(runtime)
 
 ```ts
 import { createViewerController, SignatureKit } from "@signature-kit/browser";
-import { Effect, ManagedRuntime, Scope } from "effect";
+import { Effect, Exit, ManagedRuntime, Scope } from "effect";
 
 declare const bytes: Uint8Array;
 declare const element: HTMLElement;
 
 const runtime = ManagedRuntime.make(SignatureKit.layer());
+const viewerScope = Scope.makeUnsafe();
+const unmount = () => runtime.runPromise(Scope.close(viewerScope, Exit.void));
+
+// Vite HMR: fecha o visualizador e depois o runtime quando o módulo é substituído.
+import.meta.hot?.dispose(async () => {
+  await unmount();
+  await runtime.dispose();
+});
 
 const pageCount = Effect.gen(function* () {
   const { documents } = yield* SignatureKit;
@@ -78,18 +86,37 @@ const show = Effect.gen(function* () {
   return viewer;
 });
 
-const viewer = await runtime.runPromise(Scope.provide(show, runtime.scope));
+const viewer = await runtime.runPromise(
+  show.pipe(
+    Scope.provide(viewerScope),
+    Effect.onError((cause) => Scope.close(viewerScope, Exit.failCause(cause))),
+  ),
+);
 ```
+
+`attach` já abre e desenha o documento. O visualizador vive até o escopo dele fechar, então crie um `Scope` para cada tela ou componente e feche-o ao desmontar. Se `attach` falhar, `Effect.onError` fecha o escopo e libera o documento já aberto. Registre o descarte no HMR antes do primeiro `await`, para que uma inicialização em andamento também seja encerrada. `runtime.dispose()` encerra os workers da aplicação.
 
 Os controladores de visualização, miniaturas e posicionamento são recursos com escopo: eles retornam um `Effect` que precisa de um `Scope`, e fechar esse escopo libera documentos, nós do DOM e fibers. Depois disso, as operações falham com `LocalError` de código `runtimeClosed`. Em um app Effect UI, forneça a layer ao app e crie os controladores no escopo do componente.
 
 ## Ciclo de vida do worker [#lifecycle]
 
-O cliente confere a versão do protocolo quando a layer inicia. Mantenha a layer aberta enquanto você precisar dos handles de documento e da sessão A1: ao fechar o escopo, o cliente espera as chamadas em andamento dentro do prazo de cada uma e encerra o worker. Cada chamada tem prazo padrão de 30 segundos, configurável com um `Duration` do Effect:
+O cliente cria cada worker sob demanda: a primeira chamada inicia o worker e confere a versão do protocolo com um `Hello`, e a conferência se repete sempre que o worker é recriado, depois de uma falha ou de `idleTimeoutMs`. Mantenha a layer aberta enquanto você precisar dos handles de documento e da sessão A1: ao fechar o escopo, o cliente espera as chamadas em andamento dentro do prazo de cada uma e encerra o worker.
+
+Cada chamada tem um prazo pela classe da operação: `control` 5 s (inclusive o `Hello`), `interactive` 10 s, `thumbnail` 30 s, `sign` 60 s, `heavy` 120 s e `stream` 120 s. Quando o prazo passa, a chamada falha com `LocalError` de código `workerTimeout`. `timeouts` muda o prazo de uma classe, `requestTimeout` muda o de todas as classes sem prazo próprio em `timeouts`, e as demais ficam com o padrão. Os prazos são `Duration` do Effect:
 
 ```ts
-const runtime = localClientLayer(() => new LocalWorker(), { requestTimeout: "1 minute" });
+import LocalWorker from "@signature-kit/browser/worker?worker";
+import { localClientLayer } from "@signature-kit/browser/client";
+import { Duration } from "effect";
+
+const runtime = localClientLayer(() => new LocalWorker(), {
+  requestTimeout: Duration.minutes(1),
+  timeouts: { heavy: Duration.minutes(5) },
+  idleTimeoutMs: 60_000,
+});
 ```
+
+`idleTimeoutMs` encerra o worker de ferramentas depois desse tempo sem chamadas em andamento e sem documentos abertos. A próxima chamada cria outro worker. Com uma única fábrica de worker, o mesmo worker guarda a sessão A1, então encerrá-lo por ociosidade também fecha a sessão: abra o certificado de novo antes de assinar, ou use duas fábricas. Sem a opção, o worker fica ativo até a layer fechar.
 
 `prewarm()` aquece o motor de PDF e a assinatura antes do primeiro documento. Para fazer isso no tempo ocioso do navegador, passe `{ prewarmOnIdle: true }`: o cliente agenda um único `requestIdleCallback` e o cancela se o runtime fechar antes.
 

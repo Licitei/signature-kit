@@ -16,21 +16,37 @@ export default defineConfig({ plugins: [signatureKit()] });
 `SignatureKit` is an Effect service. `SignatureKit.layer(options)` provides it together with `LocalClient` and `SignatureKitEvents`. The SDK holds no runtime: build one at your application edge, or provide the layer to your Effect UI app. Building the layer is lazy: the first operation starts a tools worker, and the signing worker starts on the first signing, A1 or prewarm request. Closing the layer stops the workers and clears subscriptions.
 
 ```ts
-import { Effect, ManagedRuntime, Scope } from "effect";
+import { Effect, Exit, ManagedRuntime, Scope } from "effect";
 import { createViewerController, SignatureKit } from "@signature-kit/browser";
 
+declare const file: File;
+declare const element: HTMLElement;
+
 const runtime = ManagedRuntime.make(SignatureKit.layer());
-import.meta.hot?.dispose(() => runtime.dispose());
+const viewerScope = Scope.makeUnsafe();
+const unmount = () => runtime.runPromise(Scope.close(viewerScope, Exit.void));
 
-const show = (file: File, element: HTMLElement) =>
-  Effect.gen(function* () {
-    const viewer = yield* createViewerController({ source: file });
-    yield* viewer.attach(element);
-    return viewer;
-  });
+// Vite HMR: release the viewer, then the workers, when this module is replaced.
+import.meta.hot?.dispose(async () => {
+  await unmount();
+  await runtime.dispose();
+});
 
-const viewer = await runtime.runPromise(Scope.provide(show(file, element), runtime.scope));
+const show = Effect.gen(function* () {
+  const viewer = yield* createViewerController({ source: file });
+  yield* viewer.attach(element);
+  return viewer;
+});
+
+const viewer = await runtime.runPromise(
+  show.pipe(
+    Scope.provide(viewerScope),
+    Effect.onError((cause) => Scope.close(viewerScope, Exit.failCause(cause))),
+  ),
+);
 ```
+
+`attach` opens and paints the document; no separate `open` call is needed. The viewer lives until its scope closes, so give each screen or component its own `Scope` and close it on unmount. If `attach` fails, `Effect.onError` closes the scope and releases the document it already opened. Register the HMR disposal before the first `await` so an initialization in progress is also torn down. `runtime.dispose()` stops the application's workers.
 
 Controllers are scoped resources. `createViewerController`, `createThumbnailCache` and `createPlacementController` return an `Effect` that needs a `Scope`; closing that scope releases their documents, DOM nodes and fibers. Later operations fail with `LocalError` code `runtimeClosed`.
 
@@ -164,7 +180,7 @@ const runtime = localClientLayer(() => new LocalWorker());
 const result = readBack(new Uint8Array([1, 2, 3])).pipe(Effect.provide(runtime));
 ```
 
-The client checks the protocol version when the layer starts. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Control calls have five seconds, interactive work ten seconds, signing sixty seconds and heavy jobs two minutes. Streams allow two minutes between responses. Set `timeouts` with Effect durations for `control`, `interactive`, `sign`, `heavy` or `stream`. The optional `requestTimeout` sets the default for classes without an override. A deadline fails with `workerTimeout`.
+Each worker starts on first use and checks the protocol version with a `Hello`; the check runs again for every new worker generation, after a crash or an idle eviction. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Each call has a deadline by operation class: `control` 5 s (including `Hello`), `interactive` 10 s, `thumbnail` 30 s, `sign` 60 s, `heavy` 120 s and `stream` 120 s between responses. Override a class with `timeouts` (Effect durations). The optional `requestTimeout` sets the deadline for every class without an override in `timeouts`. A deadline fails with `workerTimeout`. `idleTimeoutMs` stops the tools worker after that long with no calls in flight and no open documents; the next call starts a new worker. With a single worker factory that worker also holds the A1 session, so an idle eviction closes the session too: open the certificate again before signing, or use two factories.
 
 To keep signing available during rendering, give the client two factories.
 
