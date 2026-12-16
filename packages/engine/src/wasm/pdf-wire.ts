@@ -1,20 +1,53 @@
 import { Cursor } from "../cursor.js";
-import { Match, Schema } from "effect";
-import { PdfCoreOperationValue, PdfCoreDiffChangeKindSchema } from "./config.js";
-import { PdfCorePageDiffStatusSchema } from "./tool-schemas.js";
-import type { PdfCoreObjectRef } from "./config.js";
+import { Effect, Match, Schema } from "effect";
+import {
+  PDF_CORE_MAX_PAGES,
+  PdfCoreDiffChangeKindSchema,
+  PdfCoreError,
+  PdfCoreErrorCodeValue,
+  PdfCoreOperationValue,
+  PdfCoreSchemaNameValue,
+} from "./config.js";
+import type { PdfCoreObjectRef, PdfCoreOperation } from "./config.js";
+import {
+  PdfCoreBookRangeSchema,
+  PdfCoreDisplayListsSchema,
+  PdfCoreDocumentSchema,
+  PdfCoreFieldNameFailureSchema,
+  PdfCorePageDiagnosticsSchema,
+  PdfCorePageDiffStatusSchema,
+  PdfCoreSignatureSlotFailureSchema,
+  PdfCoreTablesSchema,
+  PdfCoreTextLayerSchema,
+  PdfCoreTextSchema,
+} from "./tool-schemas.js";
 import type {
+  PdfCoreBook,
+  PdfCoreBookRange,
+  PdfCoreDisplayLists,
+  PdfCoreDocument,
   PdfCoreEditOperation,
   PdfCoreEditTarget,
   PdfCoreOptimizeOptions,
+  PdfCorePageDiagnostics,
   PdfCorePageNumberPosition,
   PdfCoreSplitDocuments,
   PdfCoreSplitPlan,
+  PdfCoreTables,
+  PdfCoreText,
   PdfCoreTransformStep,
 } from "./tool-schemas.js";
 import type { PayloadWriter } from "./signing-payload.js";
 import { payloadWriter } from "./signing-payload.js";
-import { utf8 } from "./pdf-bindings.js";
+import {
+  RESULT_HEADER_BYTES,
+  invalidOptions,
+  invalidResult,
+  malformedResult,
+  utf8,
+} from "./pdf-result.js";
+import type { ResultDecoder } from "./pdf-result.js";
+import { align8 } from "./result-reader.js";
 import { maxUint32 } from "./integers.js";
 
 export const FLAG_MARKDOWN = 8;
@@ -481,3 +514,348 @@ export const diffPages = (result: Uint8Array, view: DataView, pageCount: number)
   }
   return pages;
 };
+
+export const decodeText: ResultDecoder<PdfCoreText> = (reader) => {
+  const operation = PdfCoreOperationValue.text;
+  const base = RESULT_HEADER_BYTES;
+  if (!reader.header(base, TEXT_MAGIC, TEXT_VERSION)) {
+    return Effect.fail(invalidResult(operation));
+  }
+  const offsetsAt = base + TEXT_HEADER_BYTES;
+  const pageCount = reader.count(reader.u32(base + 8), 4, offsetsAt + 4);
+  const blobAt = align8(offsetsAt + (pageCount + 1) * Uint32Array.BYTES_PER_ELEMENT);
+  const textBytes = reader.u32(base + 12);
+  reader.require(
+    reader.u32(offsetsAt) === 0 &&
+      reader.u32(offsetsAt + pageCount * 4) === textBytes &&
+      reader.fits(blobAt, textBytes),
+  );
+  const pages = Array.from({ length: reader.valid ? pageCount : 0 }, (_, index) => {
+    const start = reader.u32(offsetsAt + index * 4);
+    const end = reader.u32(offsetsAt + (index + 1) * 4);
+    return reader.require(end >= start) ? reader.text(blobAt + start, end - start) : "";
+  });
+  return Schema.decodeUnknownEffect(PdfCoreTextSchema)(pages).pipe(
+    Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.text)),
+  );
+};
+
+export const decodeBook: ResultDecoder<PdfCoreBook> = (reader) => {
+  const payload = RESULT_HEADER_BYTES + 8;
+  const pages = reader.u32(RESULT_HEADER_BYTES);
+  const nonemptyPages = reader.u32(RESULT_HEADER_BYTES + 4);
+  if (!reader.require(nonemptyPages <= pages)) {
+    return Effect.fail(invalidResult(PdfCoreOperationValue.book));
+  }
+  return Effect.succeed({
+    pages,
+    nonemptyPages,
+    markdown: reader.text(payload, reader.length - payload),
+  });
+};
+
+export const decodeBookRange = (range: PdfCoreBookRange) =>
+  Schema.decodeUnknownEffect(PdfCoreBookRangeSchema)(range).pipe(
+    Effect.mapError(invalidOptions(PdfCoreOperationValue.book)),
+    Effect.filterOrFail(
+      ({ start, end }) => start < end,
+      () =>
+        new PdfCoreError({
+          code: PdfCoreErrorCodeValue.invalidOptions,
+          operation: PdfCoreOperationValue.book,
+          reason: "The book page range must contain at least one page.",
+        }),
+    ),
+  );
+
+export const decodeTables: ResultDecoder<PdfCoreTables> = (reader) => {
+  const operation = PdfCoreOperationValue.tables;
+  const base = RESULT_HEADER_BYTES;
+  if (!reader.header(base, TABLES_MAGIC, TABLES_VERSION)) {
+    return Effect.fail(invalidResult(operation));
+  }
+  const recordsAt = base + TABLES_HEADER_BYTES;
+  const tableCount = reader.u32(base + 8);
+  const cellCount = reader.u32(base + 12);
+  const blobAt = recordsAt + tableCount * TABLE_RECORD_BYTES + cellCount * CELL_RECORD_BYTES;
+  const blobLength = reader.require(blobAt <= reader.length) ? reader.length - blobAt : 0;
+  const cursor = new Cursor(recordsAt);
+  const spanned = new Cursor(0);
+  const tables = Array.from({ length: reader.valid ? tableCount : 0 }, () => {
+    const at = cursor.position;
+    const cellsAt = at + TABLE_RECORD_BYTES;
+    const cellsInTable = reader.count(reader.u32(at + 12), CELL_RECORD_BYTES, cellsAt);
+    const pageIndex = reader.u32(at);
+    const lastPageIndex = reader.u32(at + 48);
+    const span = lastPageIndex > pageIndex ? lastPageIndex - pageIndex + 1 : 0;
+    spanned.advance(span);
+    const pages =
+      span > 0 && reader.require(spanned.position <= PDF_CORE_MAX_PAGES)
+        ? Array.from({ length: span }, (_, offset) => pageIndex + offset)
+        : undefined;
+    const cells = Array.from({ length: cellsInTable }, (_, cell) => {
+      const cellAt = cellsAt + cell * CELL_RECORD_BYTES;
+      const textAt = reader.u32(cellAt + 48);
+      const cellPage = reader.u32(cellAt + 56);
+      reader.require(pages === undefined || (cellPage >= pageIndex && cellPage <= lastPageIndex));
+      const textLength = reader.u32(cellAt + 52);
+      return {
+        ...(pages === undefined ? {} : { pageIndex: cellPage }),
+        row: reader.u32(cellAt),
+        col: reader.u32(cellAt + 4),
+        rowSpan: reader.u32(cellAt + 8),
+        colSpan: reader.u32(cellAt + 12),
+        bbox: reader.box(cellAt + 16),
+        text: reader.fitsWithin(textAt, textLength, blobLength)
+          ? reader.text(blobAt + textAt, textLength)
+          : "",
+      };
+    });
+    cursor.moveTo(cellsAt + cellsInTable * CELL_RECORD_BYTES);
+    return {
+      pageIndex,
+      ...(pages === undefined ? {} : { pages }),
+      rows: reader.u32(at + 4),
+      cols: reader.u32(at + 8),
+      bbox: reader.box(at + 16),
+      cells,
+    };
+  });
+  return reader.require(cursor.position <= blobAt)
+    ? Schema.decodeUnknownEffect(PdfCoreTablesSchema)(tables).pipe(
+        Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.tables)),
+      )
+    : Effect.fail(invalidResult(operation));
+};
+
+export const decodeDocument: ResultDecoder<PdfCoreDocument> = (reader) => {
+  const operation = PdfCoreOperationValue.document;
+  const base = RESULT_HEADER_BYTES;
+  if (!reader.header(base, DOCUMENT_MAGIC, DOCUMENT_VERSION)) {
+    return Effect.fail(invalidResult(operation));
+  }
+  const nextObjectNumber = reader.u32(base + 16);
+  const flags = reader.u32(base + 20);
+  const fieldFailure = reader.u32(base + 24);
+  const nameLength = reader.u32(base + 28);
+  const ref = (at: number) => {
+    const number = reader.u32(at);
+    return number === 0 ? {} : { ref: { number, generation: reader.u32(at + 4) } };
+  };
+  const pagesAt = base + DOCUMENT_HEADER_BYTES;
+  const pageCount = reader.count(reader.u32(base + 8), DOCUMENT_PAGE_RECORD_BYTES, pagesAt);
+  const pages = Array.from({ length: pageCount }, (_, index) => {
+    const at = pagesAt + index * DOCUMENT_PAGE_RECORD_BYTES;
+    return {
+      mediaBox: reader.box(at),
+      cropBox: reader.box(at + 32),
+      rotate: reader.i32(at + 64),
+      ...ref(at + 68),
+      annotationCount: reader.u32(at + 76),
+      userUnit: reader.f64(at + 80),
+    };
+  });
+  const annotationsAt = pagesAt + pageCount * DOCUMENT_PAGE_RECORD_BYTES;
+  const annotationCount = reader.count(
+    reader.u32(base + 12),
+    DOCUMENT_ANNOTATION_RECORD_BYTES,
+    annotationsAt,
+  );
+  const urisAt = annotationsAt + annotationCount * DOCUMENT_ANNOTATION_RECORD_BYTES;
+  const uriBytes = Array.from({ length: annotationCount }).reduce<number>(
+    (total, _, index) =>
+      total + reader.u32(annotationsAt + index * DOCUMENT_ANNOTATION_RECORD_BYTES + 68),
+    0,
+  );
+  const annotations = Array.from({ length: annotationCount }, (_, index) => {
+    const at = annotationsAt + index * DOCUMENT_ANNOTATION_RECORD_BYTES;
+    const annotationFlags = reader.u32(at + 16);
+    const slot = reader.u32(at + 20);
+    const first = reader.u32(at + 24);
+    const second = reader.u32(at + 28);
+    const uriOffset = reader.u32(at + 64);
+    const uriLength = reader.u32(at + 68);
+    const signatureSlot = Match.value(slot).pipe(
+      Match.when(1, () => ({ kind: "open", field: { kind: "widget" } })),
+      Match.when(2, () => ({
+        kind: "open",
+        field: { kind: "object", ref: { number: first, generation: second } },
+      })),
+      Match.when(3, () => ({ kind: "open", field: { kind: "widgetParent" } })),
+      Match.when(4, () => ({
+        kind: "malformed",
+        reason: PdfCoreSignatureSlotFailureSchema.literals[first - 1],
+      })),
+      Match.orElse(() => ({ kind: "none" })),
+    );
+    return {
+      pageIndex: reader.u32(at),
+      index: reader.u32(at + 4),
+      ...ref(at + 8),
+      widget: (annotationFlags & 1) !== 0,
+      titled: (annotationFlags & 4) !== 0,
+      ...((annotationFlags & 2) === 0 ? {} : { rect: reader.box(at + 32) }),
+      ...((annotationFlags & 8) === 0
+        ? {}
+        : {
+            uri: reader.fitsWithin(uriOffset, uriLength, uriBytes)
+              ? reader.text(urisAt + uriOffset, uriLength)
+              : "",
+          }),
+      signatureSlot,
+    };
+  });
+  const nameAt = urisAt + uriBytes;
+  const fieldName =
+    (flags & 2) !== 0
+      ? { _tag: "available", name: reader.text(nameAt, nameLength) }
+      : (flags & 4) !== 0
+        ? {
+            _tag: "failed",
+            reason: PdfCoreFieldNameFailureSchema.literals[fieldFailure - 1],
+          }
+        : undefined;
+  return Schema.decodeUnknownEffect(PdfCoreDocumentSchema)({
+    nextObjectNumber,
+    acroForm: (flags & 1) !== 0,
+    pages,
+    annotations,
+    ...(fieldName === undefined ? {} : { fieldName }),
+  }).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.document)));
+};
+
+export const decodeRender =
+  (scale: number, collectCopySizes: boolean): ResultDecoder<PdfCoreDisplayLists> =>
+  (reader) => {
+    const operation = PdfCoreOperationValue.render;
+    const base = RESULT_HEADER_BYTES;
+    if (!reader.header(base, RENDER_MAGIC, RENDER_VERSION)) {
+      return Effect.fail(invalidResult(operation));
+    }
+    const pagesAt = base + RENDER_HEADER_BYTES;
+    const pageCount = reader.count(reader.u32(base + 8), RENDER_PAGE_HEADER_BYTES, pagesAt);
+    const pageCursor = new Cursor(pagesAt);
+    const pages = Array.from({ length: pageCount }, () => {
+      const cursor = pageCursor.position;
+      const pageBytes = reader.u32(cursor + 48);
+      const pageEnd = cursor + pageBytes;
+      const opsLength = reader.u32(cursor + 8);
+      const opsAt = cursor + RENDER_PAGE_HEADER_BYTES;
+      const tableAt = align8(opsAt + opsLength);
+      const blobsAt = align8(tableAt + reader.u32(cursor + 12) * 8);
+      const blobCount = reader.fitsWithin(cursor, pageBytes, reader.length)
+        ? reader.count(reader.u32(cursor + 12), 8, tableAt)
+        : 0;
+      const blobEnd = new Cursor(blobsAt);
+      const blobs = Array.from({ length: blobCount }, (_, blob) => {
+        const at = blobsAt + reader.u32(tableAt + blob * 8);
+        const length = reader.u32(tableAt + blob * 8 + 4);
+        const ordered = reader.require(at >= blobEnd.position);
+        blobEnd.moveTo(at + length);
+        return ordered && reader.fitsWithin(at, length, pageEnd)
+          ? reader.copy(at, length)
+          : new Uint8Array(0);
+      });
+      const ops = reader.fitsWithin(opsAt, opsLength, pageEnd)
+        ? reader.copy(opsAt, opsLength)
+        : new Uint8Array(0);
+      const unsupported = reader.u32(cursor + 60);
+      reader.require(unsupported < 8 && reader.u32(cursor + 52) < 2);
+      pageCursor.moveTo(reader.require(pageBytes >= RENDER_PAGE_HEADER_BYTES) ? pageEnd : cursor);
+      return {
+        diagnostics: {
+          truncated: reader.u32(cursor + 52) !== 0,
+          substitutedImages: reader.u32(cursor + 56),
+          unsupportedFeatures: ["contentStream", "xObject", "shading"].filter(
+            (_, bit) => (unsupported & (1 << bit)) !== 0,
+          ),
+        },
+        pageIndex: reader.u32(cursor),
+        rotate: reader.i32(cursor + 4),
+        view: reader.box(cursor + 16),
+        scale,
+        ops,
+        blobs,
+      };
+    });
+    const decoded = Schema.decodeUnknownEffect(PdfCoreDisplayListsSchema)(pages).pipe(
+      Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.displayLists)),
+    );
+    if (!collectCopySizes) return decoded;
+    const copiedBytes = pages.reduce(
+      (total, { ops, blobs }) =>
+        total + ops.byteLength + blobs.reduce((sum, blob) => sum + blob.byteLength, 0),
+      0,
+    );
+    return Effect.andThen(
+      Effect.annotateCurrentSpan("signature_kit.wasm.output_bytes", copiedBytes),
+      decoded,
+    );
+  };
+
+export const decodePageDiagnostics: ResultDecoder<PdfCorePageDiagnostics> = (reader) => {
+  const operation = PdfCoreOperationValue.pageDiagnostics;
+  const base = RESULT_HEADER_BYTES;
+  const records = base + 16;
+  const count = reader.count(reader.u32(base + 8), DIAGNOSTICS_RECORD_BYTES, records);
+  if (
+    !reader.header(base, DIAGNOSTICS_MAGIC, DIAGNOSTICS_VERSION) ||
+    reader.length !== records + count * DIAGNOSTICS_RECORD_BYTES
+  ) {
+    return Effect.fail(invalidResult(operation));
+  }
+  const pages = Array.from({ length: count }, (_, index) => {
+    const at = records + index * DIAGNOSTICS_RECORD_BYTES;
+    return {
+      pageIndex: reader.u32(at),
+      textLayer: PdfCoreTextLayerSchema.literals[reader.u32(at + 4)],
+      glyphs: reader.u32(at + 8),
+      usableChars: reader.u32(at + 12),
+      unmapped: reader.u32(at + 16),
+      imageCount: reader.u32(at + 20),
+    };
+  });
+  return Schema.decodeUnknownEffect(PdfCorePageDiagnosticsSchema)(pages).pipe(
+    Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.pageDiagnostics)),
+  );
+};
+
+export type PdfCoreLazyPlan = {
+  readonly status: number;
+  readonly ranges: ReadonlyArray<{ readonly offset: number; readonly length: number }>;
+};
+
+export const decodeLazyPlan =
+  (
+    operation: PdfCoreOperation,
+    size: number,
+    maxRoundBytes: number,
+  ): ResultDecoder<PdfCoreLazyPlan> =>
+  (reader) => {
+    const payload = reader.length - RESULT_HEADER_BYTES;
+    const status = payload >= 4 ? reader.u32(RESULT_HEADER_BYTES) : -1;
+    if ((status === 0 || status === 2) && payload === 4) {
+      return Effect.succeed({ status, ranges: [] });
+    }
+    if ((status !== 1 && status !== 3) || payload < 12 || (payload - 4) % 8 !== 0) {
+      return Effect.fail(invalidResult(operation));
+    }
+    const ranges = Array.from({ length: (payload - 4) / 8 }, (_, index) => ({
+      offset: reader.u32(RESULT_HEADER_BYTES + 4 + index * 8),
+      length: reader.u32(RESULT_HEADER_BYTES + 8 + index * 8),
+    }));
+    const orderedEnd = ranges.reduce<number | undefined>(
+      (previousEnd, { offset, length }) =>
+        previousEnd !== undefined &&
+        length !== 0 &&
+        offset >= previousEnd &&
+        offset + length <= size
+          ? offset + length
+          : undefined,
+      0,
+    );
+    const totalBytes = ranges.reduce((total, { length }) => total + length, 0);
+    return orderedEnd === undefined || totalBytes > maxRoundBytes
+      ? Effect.fail(invalidResult(operation))
+      : Effect.succeed({ status, ranges });
+  };

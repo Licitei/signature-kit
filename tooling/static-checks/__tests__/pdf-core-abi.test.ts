@@ -53,7 +53,7 @@ const writeWorkspace = async (files: {
   await writeFile(join(root, "packages/engine/src/wasm/pdf-core.ts"), files.decoder);
   await writeFile(join(root, "packages/engine/src/wasm/pdf-wire.ts"), "");
   await writeFile(
-    join(root, "packages/engine/src/wasm/pdf-bindings.ts"),
+    join(root, "packages/engine/src/wasm/pdf-signing-wire.ts"),
     files.signingDecoder ?? signingDecoder,
   );
   await writeFile(join(root, "packages/engine/README.md"), files.readme);

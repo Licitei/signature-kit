@@ -1,11 +1,9 @@
 import { byteParts, inputLength } from "../byte-input.js";
-import { Cursor } from "../cursor.js";
 import { decodeZipCreate, decodeZipExtract, zipCreateRequest, zipExtractRequest } from "./zip.js";
 import type { ZipCreateInputEntry } from "./zip.js";
-import { Duration, Effect, Exit, Layer, Match, Redacted, Ref, Schema, Semaphore } from "effect";
+import { Duration, Effect, Exit, Layer, Match, Redacted, Schema } from "effect";
 import type { Scope } from "effect";
 import {
-  PDF_CORE_MAX_PAGES,
   PdfCoreError,
   PdfCoreErrorCodeValue,
   PdfCoreOperationValue,
@@ -14,17 +12,12 @@ import {
   ZipLimitsSchema,
 } from "./config.js";
 import {
-  PdfCoreBookRangeSchema,
   PdfCoreCreateOptionsSchema,
-  PDF_CORE_DEFAULT_RENDER_SCALE,
   PdfCoreDiffOptionsSchema,
   PdfCoreDiffReportSchema,
-  PdfCoreDisplayListsSchema,
   PdfCoreDocumentOptionsSchema,
-  PdfCoreDocumentSchema,
   PdfCoreEditOperationsSchema,
   PdfCoreEditOptionsSchema,
-  PdfCoreFieldNameFailureSchema,
   PdfCoreMergeOptionsSchema,
   PdfCoreMergeSourcesSchema,
   PdfCoreOcrLayerOptionsSchema,
@@ -41,18 +34,6 @@ import {
   PdfCoreTargetSizeResultSchema,
   PdfCoreTransformOptionsSchema,
   PdfCoreTransformStepsSchema,
-  PDF_CORE_MAX_LAZY_BYTES,
-  PdfCoreLazyOptionsSchema,
-  PdfCorePageDiagnosticsOptionsSchema,
-  PdfCorePageDiagnosticsSchema,
-  PdfCoreRangeSizeSchema,
-  PdfCoreRenderOptionsSchema,
-  PdfCoreSignatureSlotFailureSchema,
-  PdfCoreTablesOptionsSchema,
-  PdfCoreTablesSchema,
-  PdfCoreTextLayerSchema,
-  PdfCoreTextOptionsSchema,
-  PdfCoreTextSchema,
   PdfCoreWinAnsiFontSchema,
 } from "./tool-schemas.js";
 import { PdfCoreExportsSchema } from "./abi.js";
@@ -64,6 +45,7 @@ import type {
   PdfCoreOperation,
   ZipCreateOptions,
   ZipExtractedEntry,
+  ParsersError,
   ZipLimits,
 } from "./config.js";
 import type {
@@ -109,32 +91,28 @@ import type {
   PdfCoreWinAnsiFont,
 } from "./tool-schemas.js";
 import { payloadWriter } from "./signing-payload.js";
+import { livePdfCoreInstance, makeSigningBindings, pooledPdfCoreInstance } from "./pdf-bindings.js";
 import {
-  livePdfCoreInstance,
-  makeSigningBindings,
-  pooledPdfCoreInstance,
-  FLAG_PAGE_INDEXES,
   RESULT_HEADER_BYTES,
-  STATUS_OK,
+  invalidOptions,
+  invalidResult,
+  malformedResult,
   utf8Encoder,
-} from "./pdf-bindings.js";
-import type { Allocation, BlockReader, ResultDecoder } from "./pdf-bindings.js";
+  zipFailure,
+} from "./pdf-result.js";
+import { FLAG_PAGE_INDEXES } from "./pdf-signing-wire.js";
+import { makeOpenLazy } from "./pdf-lazy.js";
+import { makePdfReads } from "./pdf-reads.js";
 import type { SigningPdfCoreService } from "./pdf-signing-session.js";
 import { makeWasmHost } from "./host.js";
 import type { WasmHost } from "./host.js";
-import { ResultReader, align8 } from "./result-reader.js";
+import type { ResultReader } from "./result-reader.js";
 import { wasmInstanceRef } from "./instance.js";
 import { maxUint32 } from "./integers.js";
 import { PdfCore } from "./pdf-signing-core.js";
 import type { PdfCoreRangeSource } from "./pdf-range.js";
 import * as Traced from "../tracing.js";
 import {
-  FLAG_MARKDOWN,
-  FLAG_DROP_RUNNING,
-  FLAG_MERGE_TABLES,
-  FLAG_PAGE_LIMIT,
-  FLAG_LAZY_RECOVER,
-  LAZY_ROUND_SLACK,
   OPTIMIZE_RESULT_MAGIC,
   OPTIMIZE_RESULT_VERSION,
   OPTIMIZE_TARGET_RESULT_VERSION,
@@ -154,26 +132,6 @@ import {
   SANITIZE_RESULT_HEADER,
   PAGE_NUMBER_POSITIONS,
   TargetMaxBytesSchema,
-  TEXT_MAGIC,
-  TEXT_VERSION,
-  TEXT_HEADER_BYTES,
-  TABLES_MAGIC,
-  TABLES_VERSION,
-  TABLES_HEADER_BYTES,
-  TABLE_RECORD_BYTES,
-  CELL_RECORD_BYTES,
-  DIAGNOSTICS_MAGIC,
-  DIAGNOSTICS_VERSION,
-  DIAGNOSTICS_RECORD_BYTES,
-  RENDER_MAGIC,
-  RENDER_VERSION,
-  RENDER_HEADER_BYTES,
-  RENDER_PAGE_HEADER_BYTES,
-  DOCUMENT_MAGIC,
-  DOCUMENT_VERSION,
-  DOCUMENT_HEADER_BYTES,
-  DOCUMENT_PAGE_RECORD_BYTES,
-  DOCUMENT_ANNOTATION_RECORD_BYTES,
   EDIT_MAGIC,
   EDIT_VERSION,
   EDIT_INCREMENTAL,
@@ -188,13 +146,15 @@ import {
   MERGE_OBJECT_STREAMS,
   ALL_PAGES,
   writeOperation,
-  lazyProfiles,
   writeRanges,
   writeStep,
   writeSplitPlan,
   optimizeRequest,
   splitParts,
   diffPages,
+  decodeBook,
+  decodeBookRange,
+  decodeDocument,
 } from "./pdf-wire.js";
 
 export { PdfCore, SigningModuleLoader } from "./pdf-signing-core.js";
@@ -333,16 +293,14 @@ export const makePdfCore = (
   Effect.gen(function* () {
     const {
       service: signing,
-      ensureLive,
-      wasmCall,
-      wasmRelease,
-      runInspect,
-      runFindText,
-      collectCopySizes,
       core,
+      runtime,
+      operations: { runInspect, runFindText },
+    } = yield* makeSigningBindings(module, PdfCoreExportsSchema, host);
+    const {
+      exclusive,
       requireExport,
       allocate,
-      readBlock,
       decodeResult,
       copyIn,
       copyPages,
@@ -350,95 +308,29 @@ export const makePdfCore = (
       resultBlock,
       payloadBytes,
       copyOut,
-      runZip,
-      invalidOptions,
-      malformedResult,
-      invalidResult,
-    } = yield* makeSigningBindings(module, PdfCoreExportsSchema, host);
-    const decodeText: ResultDecoder<PdfCoreText> = (reader) => {
-      const operation = PdfCoreOperationValue.text;
-      const base = RESULT_HEADER_BYTES;
-      if (!reader.header(base, TEXT_MAGIC, TEXT_VERSION)) {
-        return Effect.fail(invalidResult(operation));
-      }
-      const offsetsAt = base + TEXT_HEADER_BYTES;
-      const pageCount = reader.count(reader.u32(base + 8), 4, offsetsAt + 4);
-      const blobAt = align8(offsetsAt + (pageCount + 1) * Uint32Array.BYTES_PER_ELEMENT);
-      const textBytes = reader.u32(base + 12);
-      reader.require(
-        reader.u32(offsetsAt) === 0 &&
-          reader.u32(offsetsAt + pageCount * 4) === textBytes &&
-          reader.fits(blobAt, textBytes),
-      );
-      const pages = Array.from({ length: reader.valid ? pageCount : 0 }, (_, index) => {
-        const start = reader.u32(offsetsAt + index * 4);
-        const end = reader.u32(offsetsAt + (index + 1) * 4);
-        return reader.require(end >= start) ? reader.text(blobAt + start, end - start) : "";
-      });
-      return Schema.decodeUnknownEffect(PdfCoreTextSchema)(pages).pipe(
-        Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.text)),
-      );
-    };
-
-    const runText = Effect.fn(function* (read: BlockReader, rawOptions: PdfCoreTextOptions = {}) {
-      const options = yield* Schema.decodeUnknownEffect(PdfCoreTextOptionsSchema)(rawOptions).pipe(
-        Effect.mapError(
-          invalidOptions(PdfCoreOperationValue.text, PdfCoreSchemaNameValue.textOptions),
+    } = runtime;
+    const runZip = <A>(
+      operation: PdfCoreOperation,
+      entry: (pointer: number, length: number) => number,
+      { totalLength, write }: ReturnType<typeof zipCreateRequest>,
+      decode: (payload: Uint8Array) => Effect.Effect<A, ParsersError>,
+    ) =>
+      exclusive.withPermit(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const input = yield* allocate(operation, totalLength);
+            yield* writeInput(operation, () =>
+              write(new Uint8Array(core.memory.buffer, input.pointer, totalLength)),
+            );
+            const block = yield* resultBlock(operation, () => entry(input.pointer, totalLength));
+            const payload = yield* payloadBytes(operation, block);
+            return yield* decode(payload).pipe(Effect.mapError(zipFailure(operation)));
+          }),
         ),
       );
-      const pageIndexes = options.pageIndexes ?? [];
-      const flags =
-        (options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES) |
-        (options.format === "markdown" ? FLAG_MARKDOWN : 0) |
-        (options.dropRunningHeaders === false ? 0 : FLAG_DROP_RUNNING) |
-        (options.mergeAcrossPages === true ? FLAG_MERGE_TABLES : 0);
-      yield* Effect.annotateCurrentSpan({
-        "signature_kit.pdf.output_format": options.format ?? "text",
-        "signature_kit.pdf.merge_across_pages": options.mergeAcrossPages === true,
-      });
-      const textEntry = yield* requireExport(
-        PdfCoreOperationValue.text,
-        core.pdf_core_text,
-        "The PDF core does not include text extraction.",
-      );
-      const pages = yield* read(
-        PdfCoreOperationValue.text,
-        textEntry,
-        flags,
-        pageIndexes,
-        decodeText,
-      );
-      yield* Effect.annotateCurrentSpan("signature_kit.pdf.page_count", pages.length);
-      return pages;
-    }, Traced.withSpan(PdfCoreOperationValue.text));
-
-    const decodeBook: ResultDecoder<PdfCoreBook> = (reader) => {
-      const payload = RESULT_HEADER_BYTES + 8;
-      const pages = reader.u32(RESULT_HEADER_BYTES);
-      const nonemptyPages = reader.u32(RESULT_HEADER_BYTES + 4);
-      if (!reader.require(nonemptyPages <= pages)) {
-        return Effect.fail(invalidResult(PdfCoreOperationValue.book));
-      }
-      return Effect.succeed({
-        pages,
-        nonemptyPages,
-        markdown: reader.text(payload, reader.length - payload),
-      });
-    };
-
-    const decodeBookRange = (range: PdfCoreBookRange) =>
-      Schema.decodeUnknownEffect(PdfCoreBookRangeSchema)(range).pipe(
-        Effect.mapError(invalidOptions(PdfCoreOperationValue.book)),
-        Effect.filterOrFail(
-          ({ start, end }) => start < end,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.invalidOptions,
-              operation: PdfCoreOperationValue.book,
-              reason: "The book page range must contain at least one page.",
-            }),
-        ),
-      );
+    const reads = makePdfReads(core, runtime);
+    const { runText, runTables, runPageDiagnostics, runRenderPages, full } = reads;
+    const openLazy = makeOpenLazy(core, runtime, reads, { runInspect, runFindText });
 
     const book = Effect.fn(function* (pdf: Uint8Array, range?: PdfCoreBookRange) {
       const operation = PdfCoreOperationValue.book;
@@ -524,200 +416,6 @@ export const makePdfCore = (
         }),
       );
     }, Traced.withSpan("PdfCore.bookPlanned"));
-
-    const decodeTables: ResultDecoder<PdfCoreTables> = (reader) => {
-      const operation = PdfCoreOperationValue.tables;
-      const base = RESULT_HEADER_BYTES;
-      if (!reader.header(base, TABLES_MAGIC, TABLES_VERSION)) {
-        return Effect.fail(invalidResult(operation));
-      }
-      const recordsAt = base + TABLES_HEADER_BYTES;
-      const tableCount = reader.u32(base + 8);
-      const cellCount = reader.u32(base + 12);
-      const blobAt = recordsAt + tableCount * TABLE_RECORD_BYTES + cellCount * CELL_RECORD_BYTES;
-      const blobLength = reader.require(blobAt <= reader.length) ? reader.length - blobAt : 0;
-      const cursor = new Cursor(recordsAt);
-      const spanned = new Cursor(0);
-      const tables = Array.from({ length: reader.valid ? tableCount : 0 }, () => {
-        const at = cursor.position;
-        const cellsAt = at + TABLE_RECORD_BYTES;
-        const cellsInTable = reader.count(reader.u32(at + 12), CELL_RECORD_BYTES, cellsAt);
-        const pageIndex = reader.u32(at);
-        const lastPageIndex = reader.u32(at + 48);
-        const span = lastPageIndex > pageIndex ? lastPageIndex - pageIndex + 1 : 0;
-        spanned.advance(span);
-        const pages =
-          span > 0 && reader.require(spanned.position <= PDF_CORE_MAX_PAGES)
-            ? Array.from({ length: span }, (_, offset) => pageIndex + offset)
-            : undefined;
-        const cells = Array.from({ length: cellsInTable }, (_, cell) => {
-          const cellAt = cellsAt + cell * CELL_RECORD_BYTES;
-          const textAt = reader.u32(cellAt + 48);
-          const cellPage = reader.u32(cellAt + 56);
-          reader.require(
-            pages === undefined || (cellPage >= pageIndex && cellPage <= lastPageIndex),
-          );
-          const textLength = reader.u32(cellAt + 52);
-          return {
-            ...(pages === undefined ? {} : { pageIndex: cellPage }),
-            row: reader.u32(cellAt),
-            col: reader.u32(cellAt + 4),
-            rowSpan: reader.u32(cellAt + 8),
-            colSpan: reader.u32(cellAt + 12),
-            bbox: reader.box(cellAt + 16),
-            text: reader.fitsWithin(textAt, textLength, blobLength)
-              ? reader.text(blobAt + textAt, textLength)
-              : "",
-          };
-        });
-        cursor.moveTo(cellsAt + cellsInTable * CELL_RECORD_BYTES);
-        return {
-          pageIndex,
-          ...(pages === undefined ? {} : { pages }),
-          rows: reader.u32(at + 4),
-          cols: reader.u32(at + 8),
-          bbox: reader.box(at + 16),
-          cells,
-        };
-      });
-      return reader.require(cursor.position <= blobAt)
-        ? Schema.decodeUnknownEffect(PdfCoreTablesSchema)(tables).pipe(
-            Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.tables)),
-          )
-        : Effect.fail(invalidResult(operation));
-    };
-
-    const runTables = Effect.fn(function* (
-      read: BlockReader,
-      rawOptions: PdfCoreTablesOptions = {},
-    ) {
-      const options = yield* Schema.decodeUnknownEffect(PdfCoreTablesOptionsSchema)(
-        rawOptions,
-      ).pipe(
-        Effect.mapError(
-          invalidOptions(PdfCoreOperationValue.tables, PdfCoreSchemaNameValue.tablesOptions),
-        ),
-      );
-      const pageIndexes = options.pageIndexes ?? [];
-      const flags =
-        (options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES) |
-        (options.mergeAcrossPages === true ? FLAG_MERGE_TABLES : 0) |
-        (options.dropRunningHeaders === false ? 0 : FLAG_DROP_RUNNING);
-      yield* Effect.annotateCurrentSpan(
-        "signature_kit.pdf.merge_across_pages",
-        options.mergeAcrossPages === true,
-      );
-      const tablesEntry = yield* requireExport(
-        PdfCoreOperationValue.tables,
-        core.pdf_core_tables,
-        "The PDF core does not include table extraction.",
-      );
-      const tables = yield* read(
-        PdfCoreOperationValue.tables,
-        tablesEntry,
-        flags,
-        pageIndexes,
-        decodeTables,
-      );
-      yield* Effect.annotateCurrentSpan("signature_kit.pdf.table_count", tables.length);
-      return tables;
-    }, Traced.withSpan(PdfCoreOperationValue.tables));
-
-    const decodeDocument: ResultDecoder<PdfCoreDocument> = (reader) => {
-      const operation = PdfCoreOperationValue.document;
-      const base = RESULT_HEADER_BYTES;
-      if (!reader.header(base, DOCUMENT_MAGIC, DOCUMENT_VERSION)) {
-        return Effect.fail(invalidResult(operation));
-      }
-      const nextObjectNumber = reader.u32(base + 16);
-      const flags = reader.u32(base + 20);
-      const fieldFailure = reader.u32(base + 24);
-      const nameLength = reader.u32(base + 28);
-      const ref = (at: number) => {
-        const number = reader.u32(at);
-        return number === 0 ? {} : { ref: { number, generation: reader.u32(at + 4) } };
-      };
-      const pagesAt = base + DOCUMENT_HEADER_BYTES;
-      const pageCount = reader.count(reader.u32(base + 8), DOCUMENT_PAGE_RECORD_BYTES, pagesAt);
-      const pages = Array.from({ length: pageCount }, (_, index) => {
-        const at = pagesAt + index * DOCUMENT_PAGE_RECORD_BYTES;
-        return {
-          mediaBox: reader.box(at),
-          cropBox: reader.box(at + 32),
-          rotate: reader.i32(at + 64),
-          ...ref(at + 68),
-          annotationCount: reader.u32(at + 76),
-          userUnit: reader.f64(at + 80),
-        };
-      });
-      const annotationsAt = pagesAt + pageCount * DOCUMENT_PAGE_RECORD_BYTES;
-      const annotationCount = reader.count(
-        reader.u32(base + 12),
-        DOCUMENT_ANNOTATION_RECORD_BYTES,
-        annotationsAt,
-      );
-      const urisAt = annotationsAt + annotationCount * DOCUMENT_ANNOTATION_RECORD_BYTES;
-      const uriBytes = Array.from({ length: annotationCount }).reduce<number>(
-        (total, _, index) =>
-          total + reader.u32(annotationsAt + index * DOCUMENT_ANNOTATION_RECORD_BYTES + 68),
-        0,
-      );
-      const annotations = Array.from({ length: annotationCount }, (_, index) => {
-        const at = annotationsAt + index * DOCUMENT_ANNOTATION_RECORD_BYTES;
-        const annotationFlags = reader.u32(at + 16);
-        const slot = reader.u32(at + 20);
-        const first = reader.u32(at + 24);
-        const second = reader.u32(at + 28);
-        const uriOffset = reader.u32(at + 64);
-        const uriLength = reader.u32(at + 68);
-        const signatureSlot = Match.value(slot).pipe(
-          Match.when(1, () => ({ kind: "open", field: { kind: "widget" } })),
-          Match.when(2, () => ({
-            kind: "open",
-            field: { kind: "object", ref: { number: first, generation: second } },
-          })),
-          Match.when(3, () => ({ kind: "open", field: { kind: "widgetParent" } })),
-          Match.when(4, () => ({
-            kind: "malformed",
-            reason: PdfCoreSignatureSlotFailureSchema.literals[first - 1],
-          })),
-          Match.orElse(() => ({ kind: "none" })),
-        );
-        return {
-          pageIndex: reader.u32(at),
-          index: reader.u32(at + 4),
-          ...ref(at + 8),
-          widget: (annotationFlags & 1) !== 0,
-          titled: (annotationFlags & 4) !== 0,
-          ...((annotationFlags & 2) === 0 ? {} : { rect: reader.box(at + 32) }),
-          ...((annotationFlags & 8) === 0
-            ? {}
-            : {
-                uri: reader.fitsWithin(uriOffset, uriLength, uriBytes)
-                  ? reader.text(urisAt + uriOffset, uriLength)
-                  : "",
-              }),
-          signatureSlot,
-        };
-      });
-      const nameAt = urisAt + uriBytes;
-      const fieldName =
-        (flags & 2) !== 0
-          ? { _tag: "available", name: reader.text(nameAt, nameLength) }
-          : (flags & 4) !== 0
-            ? {
-                _tag: "failed",
-                reason: PdfCoreFieldNameFailureSchema.literals[fieldFailure - 1],
-              }
-            : undefined;
-      return Schema.decodeUnknownEffect(PdfCoreDocumentSchema)({
-        nextObjectNumber,
-        acroForm: (flags & 1) !== 0,
-        pages,
-        annotations,
-        ...(fieldName === undefined ? {} : { fieldName }),
-      }).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.document)));
-    };
 
     const document = Effect.fn(function* (
       pdf: Uint8Array,
@@ -1492,558 +1190,6 @@ export const makePdfCore = (
       if (size.width === 0 || size.height === 0) return yield* invalidResult(operation);
       return size;
     }, Traced.withSpan(PdfCoreOperationValue.pngSize));
-
-    const decodeRender =
-      (scale: number): ResultDecoder<PdfCoreDisplayLists> =>
-      (reader) => {
-        const operation = PdfCoreOperationValue.render;
-        const base = RESULT_HEADER_BYTES;
-        if (!reader.header(base, RENDER_MAGIC, RENDER_VERSION)) {
-          return Effect.fail(invalidResult(operation));
-        }
-        const pagesAt = base + RENDER_HEADER_BYTES;
-        const pageCount = reader.count(reader.u32(base + 8), RENDER_PAGE_HEADER_BYTES, pagesAt);
-        const pageCursor = new Cursor(pagesAt);
-        const pages = Array.from({ length: pageCount }, () => {
-          const cursor = pageCursor.position;
-          const pageBytes = reader.u32(cursor + 48);
-          const pageEnd = cursor + pageBytes;
-          const opsLength = reader.u32(cursor + 8);
-          const opsAt = cursor + RENDER_PAGE_HEADER_BYTES;
-          const tableAt = align8(opsAt + opsLength);
-          const blobsAt = align8(tableAt + reader.u32(cursor + 12) * 8);
-          const blobCount = reader.fitsWithin(cursor, pageBytes, reader.length)
-            ? reader.count(reader.u32(cursor + 12), 8, tableAt)
-            : 0;
-          const blobEnd = new Cursor(blobsAt);
-          const blobs = Array.from({ length: blobCount }, (_, blob) => {
-            const at = blobsAt + reader.u32(tableAt + blob * 8);
-            const length = reader.u32(tableAt + blob * 8 + 4);
-            const ordered = reader.require(at >= blobEnd.position);
-            blobEnd.moveTo(at + length);
-            return ordered && reader.fitsWithin(at, length, pageEnd)
-              ? reader.copy(at, length)
-              : new Uint8Array(0);
-          });
-          const ops = reader.fitsWithin(opsAt, opsLength, pageEnd)
-            ? reader.copy(opsAt, opsLength)
-            : new Uint8Array(0);
-          const unsupported = reader.u32(cursor + 60);
-          reader.require(unsupported < 8 && reader.u32(cursor + 52) < 2);
-          pageCursor.moveTo(
-            reader.require(pageBytes >= RENDER_PAGE_HEADER_BYTES) ? pageEnd : cursor,
-          );
-          return {
-            diagnostics: {
-              truncated: reader.u32(cursor + 52) !== 0,
-              substitutedImages: reader.u32(cursor + 56),
-              unsupportedFeatures: ["contentStream", "xObject", "shading"].filter(
-                (_, bit) => (unsupported & (1 << bit)) !== 0,
-              ),
-            },
-            pageIndex: reader.u32(cursor),
-            rotate: reader.i32(cursor + 4),
-            view: reader.box(cursor + 16),
-            scale,
-            ops,
-            blobs,
-          };
-        });
-        const decoded = Schema.decodeUnknownEffect(PdfCoreDisplayListsSchema)(pages).pipe(
-          Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.displayLists)),
-        );
-        if (!collectCopySizes) return decoded;
-        const copiedBytes = pages.reduce(
-          (total, { ops, blobs }) =>
-            total + ops.byteLength + blobs.reduce((sum, blob) => sum + blob.byteLength, 0),
-          0,
-        );
-        return Effect.andThen(
-          Effect.annotateCurrentSpan("signature_kit.wasm.output_bytes", copiedBytes),
-          decoded,
-        );
-      };
-
-    const runPageDiagnostics = Effect.fn(function* (
-      read: BlockReader,
-      rawOptions: PdfCorePageDiagnosticsOptions = {},
-    ) {
-      const operation = PdfCoreOperationValue.pageDiagnostics;
-      const options = yield* Schema.decodeUnknownEffect(PdfCorePageDiagnosticsOptionsSchema)(
-        rawOptions,
-      ).pipe(
-        Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.pageDiagnosticsOptions)),
-      );
-      const diagnosticsEntry = yield* requireExport(
-        operation,
-        core.pdf_core_page_diagnostics,
-        "The PDF core does not include page diagnostics.",
-      );
-      return yield* read(
-        operation,
-        diagnosticsEntry,
-        options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES,
-        options.pageIndexes ?? [],
-        (reader) => {
-          const base = RESULT_HEADER_BYTES;
-          const records = base + 16;
-          const count = reader.count(reader.u32(base + 8), DIAGNOSTICS_RECORD_BYTES, records);
-          if (
-            !reader.header(base, DIAGNOSTICS_MAGIC, DIAGNOSTICS_VERSION) ||
-            reader.length !== records + count * DIAGNOSTICS_RECORD_BYTES
-          ) {
-            return Effect.fail(invalidResult(operation));
-          }
-          const pages = Array.from({ length: count }, (_, index) => {
-            const at = records + index * DIAGNOSTICS_RECORD_BYTES;
-            return {
-              pageIndex: reader.u32(at),
-              textLayer: PdfCoreTextLayerSchema.literals[reader.u32(at + 4)],
-              glyphs: reader.u32(at + 8),
-              usableChars: reader.u32(at + 12),
-              unmapped: reader.u32(at + 16),
-              imageCount: reader.u32(at + 20),
-            };
-          });
-          return Schema.decodeUnknownEffect(PdfCorePageDiagnosticsSchema)(pages).pipe(
-            Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.pageDiagnostics)),
-          );
-        },
-      );
-    }, Traced.withSpan(PdfCoreOperationValue.pageDiagnostics));
-
-    const runRenderPages = Effect.fn(function* (
-      read: BlockReader,
-      rawOptions: PdfCoreRenderOptions = {},
-    ) {
-      const options = yield* Schema.decodeUnknownEffect(PdfCoreRenderOptionsSchema)(
-        rawOptions,
-      ).pipe(
-        Effect.mapError(
-          invalidOptions(PdfCoreOperationValue.render, PdfCoreSchemaNameValue.renderOptions),
-        ),
-      );
-      const scale = options.scale ?? PDF_CORE_DEFAULT_RENDER_SCALE;
-      const pageIndexes = options.pageIndexes ?? [];
-      const flags = options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES;
-      const renderEntry = yield* requireExport(
-        PdfCoreOperationValue.render,
-        core.pdf_core_render,
-        "The PDF core does not include page rendering.",
-      );
-      const displayLists = yield* read(
-        PdfCoreOperationValue.render,
-        (pdfPointer, pdfLength, entryFlags, pagesPointer, pagesLength) =>
-          renderEntry(pdfPointer, pdfLength, entryFlags, pagesPointer, pagesLength, scale),
-        flags,
-        pageIndexes,
-        decodeRender(scale),
-        scale,
-      );
-      yield* Effect.annotateCurrentSpan("signature_kit.pdf.page_count", displayLists.length);
-      return displayLists;
-    }, Traced.withSpan(PdfCoreOperationValue.render));
-
-    const full =
-      (pdf: Uint8Array): BlockReader =>
-      (operation, entry, flags, indexes, decode) =>
-        readBlock(operation, entry, pdf, flags, indexes, decode);
-
-    const openLazy = Effect.fn(function* (
-      source: PdfCoreRangeSource,
-      options?: PdfCoreLazyOptions,
-    ) {
-      const operation = PdfCoreOperationValue.openLazy;
-      const lazyOpen = yield* requireExport(
-        operation,
-        core.pdf_core_lazy_open,
-        "The PDF core does not include lazy documents.",
-      );
-      const lazyClose = yield* requireExport(
-        operation,
-        core.pdf_core_lazy_close,
-        "The PDF core does not include lazy documents.",
-      );
-      const lazyFeed = yield* requireExport(
-        operation,
-        core.pdf_core_lazy_feed,
-        "The PDF core does not include lazy documents.",
-      );
-      const lazyPlan = yield* requireExport(
-        operation,
-        core.pdf_core_lazy_plan,
-        "The PDF core does not include lazy documents.",
-      );
-      const lazyTrim = yield* requireExport(
-        operation,
-        core.pdf_core_lazy_trim,
-        "The PDF core does not include lazy documents.",
-      );
-      const lazyFullBytes = yield* requireExport(
-        operation,
-        core.pdf_core_lazy_full_bytes,
-        "The PDF core does not include lazy documents.",
-      );
-      const lazyRun = yield* requireExport(
-        operation,
-        core.pdf_core_lazy_run,
-        "The PDF core does not include lazy documents.",
-      );
-      const size = yield* Schema.decodeUnknownEffect(PdfCoreRangeSizeSchema)(source.size).pipe(
-        Effect.mapError(invalidOptions(operation)),
-      );
-      const tuning = yield* Schema.decodeUnknownEffect(PdfCoreLazyOptionsSchema)(
-        options === undefined ? {} : options,
-      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.lazyOptions)));
-      if (size > PDF_CORE_MAX_LAZY_BYTES) {
-        return yield* new PdfCoreError({
-          code: PdfCoreErrorCodeValue.limitExceeded,
-          operation,
-          reason: "Lazy PDF sources may contain at most 512 MiB.",
-        });
-      }
-      yield* Effect.annotateCurrentSpan("signature_kit.pdf.bytes", size);
-      const maxRoundBytes = tuning.maxRoundBytes ?? 2 * 1024 * 1024;
-      const maxCachedBytes = tuning.maxCachedBytes ?? 2 * 1024 * 1024;
-      const maxLazyRounds = LAZY_ROUND_SLACK + 4 * Math.ceil(size / maxRoundBytes);
-      const lock = yield* Semaphore.make(1);
-      type LazyState = PdfCoreLazyStats & { readonly closed: boolean };
-      const state = yield* Ref.make<LazyState>({
-        closed: false,
-        bytesRead: 0,
-        cachedBytes: 0,
-        rounds: 0,
-        strategy: "lazy",
-      });
-      const handle = yield* Effect.acquireRelease(
-        wasmCall(
-          operation,
-          () =>
-            lazyOpen(
-              size,
-              tuning.probeBytes ?? 64 * 1024,
-              tuning.gapBytes ?? 32 * 1024,
-              maxRoundBytes,
-            ) >>> 0,
-        ).pipe(
-          Effect.filterOrFail(
-            (opened) => opened !== 0,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.memoryExhausted,
-                operation,
-                reason: "This WebAssembly instance exhausted its lazy document handles.",
-              }),
-          ),
-        ),
-        (opened) =>
-          Ref.update(state, (current) => ({ ...current, closed: true, cachedBytes: 0 })).pipe(
-            Effect.andThen(wasmRelease(() => lazyClose(opened))),
-          ),
-      );
-
-      const closed = () =>
-        Ref.getUnsafe(state).closed
-          ? new PdfCoreError({ code: PdfCoreErrorCodeValue.documentClosed, operation })
-          : undefined;
-      const ensureOpen = Effect.suspend(() => {
-        const precise = closed();
-        return precise === undefined ? Effect.void : Effect.fail(precise);
-      });
-      const openCall = <A>(callOperation: PdfCoreOperation, call: () => A) =>
-        wasmCall(callOperation, () =>
-          Ref.getUnsafe(state).closed ? undefined : { value: call() },
-        ).pipe(
-          Effect.flatMap((entered) =>
-            entered === undefined
-              ? Effect.fail(
-                  new PdfCoreError({
-                    code: PdfCoreErrorCodeValue.documentClosed,
-                    operation: callOperation,
-                  }),
-                )
-              : Effect.succeed(entered.value),
-          ),
-        );
-
-      const fetchRange = Effect.fn(function* (offset: number, length: number) {
-        yield* ensureOpen;
-        const bytes = yield* source.read(offset, length);
-        yield* Ref.update(state, (current) => ({
-          ...current,
-          bytesRead: current.bytesRead + inputLength(bytes),
-        }));
-        yield* ensureOpen;
-        if (inputLength(bytes) !== length) {
-          return yield* new PdfCoreError({
-            code: PdfCoreErrorCodeValue.rangeReadFailed,
-            operation: PdfCoreOperationValue.readRange,
-            reason: `Expected ${length} bytes at offset ${offset}, received ${inputLength(bytes)}.`,
-          });
-        }
-        return bytes;
-      }, Traced.withSpan(PdfCoreOperationValue.readRange));
-
-      const startRound = Ref.update(state, (current) => ({
-        ...current,
-        rounds: current.rounds + 1,
-      }));
-      const supply = Effect.fn(function* (
-        ranges: ReadonlyArray<{ offset: number; length: number }>,
-      ) {
-        yield* Effect.annotateCurrentSpan({
-          "signature_kit.pdf.range_count": ranges.length,
-          "signature_kit.pdf.range_bytes": ranges.reduce((sum, range) => sum + range.length, 0),
-        });
-        yield* startRound;
-        const fetched = yield* Effect.forEach(
-          ranges,
-          ({ offset, length }) =>
-            fetchRange(offset, length).pipe(Effect.map((bytes) => ({ offset, length, bytes }))),
-          { concurrency: 4 },
-        );
-        yield* Effect.uninterruptible(
-          Effect.forEach(
-            fetched,
-            ({ offset, length, bytes }) =>
-              Effect.scoped(
-                Effect.gen(function* () {
-                  const input = yield* copyIn(PdfCoreOperationValue.readRange, bytes);
-                  if (input.length !== length) {
-                    return yield* new PdfCoreError({
-                      code: PdfCoreErrorCodeValue.rangeReadFailed,
-                      operation: PdfCoreOperationValue.readRange,
-                      reason: "The byte range changed before it could be loaded.",
-                    });
-                  }
-                  const fed = yield* openCall(PdfCoreOperationValue.readRange, () =>
-                    lazyFeed(handle, offset, input.pointer, input.length),
-                  );
-                  if (fed !== 1) return yield* invalidResult(PdfCoreOperationValue.readRange);
-                }),
-              ),
-            { discard: true },
-          ),
-        );
-      }, Traced.withSpan("pdfCore.lazy.supply"));
-
-      const plan = Effect.fn(function* (
-        operation: PdfCoreOperation,
-        profile: number,
-        flags: number,
-        pages: Allocation,
-      ) {
-        return yield* Effect.scoped(
-          Effect.gen(function* () {
-            const result = yield* resultBlock(
-              operation,
-              () =>
-                lazyPlan(
-                  handle,
-                  flags,
-                  pages.pointer,
-                  pages.length / Uint32Array.BYTES_PER_ELEMENT,
-                  profile,
-                ),
-              closed,
-            );
-            return yield* decodeResult(operation, result, (reader) => {
-              const payload = reader.length - RESULT_HEADER_BYTES;
-              const status = payload >= 4 ? reader.u32(RESULT_HEADER_BYTES) : -1;
-              if ((status === 0 || status === 2) && payload === 4) {
-                return Effect.succeed({ status, ranges: [] });
-              }
-              if ((status !== 1 && status !== 3) || payload < 12 || (payload - 4) % 8 !== 0) {
-                return Effect.fail(invalidResult(operation));
-              }
-              const ranges = Array.from({ length: (payload - 4) / 8 }, (_, index) => ({
-                offset: reader.u32(RESULT_HEADER_BYTES + 4 + index * 8),
-                length: reader.u32(RESULT_HEADER_BYTES + 8 + index * 8),
-              }));
-              const orderedEnd = ranges.reduce<number | undefined>(
-                (previousEnd, { offset, length }) =>
-                  previousEnd !== undefined &&
-                  length !== 0 &&
-                  offset >= previousEnd &&
-                  offset + length <= size
-                    ? offset + length
-                    : undefined,
-                0,
-              );
-              const totalBytes = ranges.reduce((total, { length }) => total + length, 0);
-              return orderedEnd === undefined || totalBytes > maxRoundBytes
-                ? Effect.fail(invalidResult(operation))
-                : Effect.succeed({ status, ranges });
-            });
-          }),
-        );
-      }, Traced.withSpan("pdfCore.lazy.plan"));
-
-      const trim = openCall(operation, () => lazyTrim(handle, maxCachedBytes) >>> 0).pipe(
-        Effect.flatMap((cachedBytes) =>
-          Ref.update(state, (current) => (current.closed ? current : { ...current, cachedBytes })),
-        ),
-        Effect.ignore,
-      );
-
-      const read: BlockReader = (operation, entry, flags, indexes, decode, scale, runLazy) =>
-        lock.withPermits(1)(
-          Effect.andThen(
-            ensureLive(operation),
-            Effect.scoped(
-              Effect.gen(function* () {
-                const profile =
-                  operation === PdfCoreOperationValue.text ||
-                  operation === PdfCoreOperationValue.tables ||
-                  operation === PdfCoreOperationValue.pageDiagnostics ||
-                  operation === PdfCoreOperationValue.render ||
-                  operation === PdfCoreOperationValue.inspect ||
-                  operation === PdfCoreOperationValue.findText ||
-                  operation === PdfCoreOperationValue.book
-                    ? lazyProfiles[operation]
-                    : undefined;
-                if (profile === undefined) {
-                  return yield* Effect.die("Invalid lazy PDF operation.");
-                }
-                yield* ensureOpen;
-                const limit = (flags & FLAG_PAGE_INDEXES) === 0 ? tuning.pageLimit : undefined;
-                const selection = limit === undefined ? indexes : [limit];
-                const readFlags =
-                  limit === undefined ? flags : flags | FLAG_PAGE_INDEXES | FLAG_PAGE_LIMIT;
-                const pages = yield* copyPages(operation, selection);
-                yield* Effect.annotateCurrentSpan({
-                  "signature_kit.pdf.bytes": size,
-                  "signature_kit.pdf.lazy": true,
-                  "signature_kit.pdf.requested_pages": indexes.length,
-                  ...(collectCopySizes ? { "signature_kit.wasm.input_bytes": pages.length } : {}),
-                });
-                const attempt = (
-                  rounds: number,
-                  carried: number,
-                ): Effect.Effect<Effect.Success<ReturnType<typeof decode>>, PdfCoreError> =>
-                  Effect.gen(function* () {
-                    if (rounds > 2 * maxLazyRounds) {
-                      return yield* new PdfCoreError({
-                        code: PdfCoreErrorCodeValue.limitExceeded,
-                        operation,
-                        reason: `The lazy PDF plan did not settle within ${2 * maxLazyRounds} rounds.`,
-                      });
-                    }
-                    const recovery = rounds > maxLazyRounds ? FLAG_LAZY_RECOVER : carried;
-                    const next = yield* plan(operation, profile, readFlags | recovery, pages);
-                    const fallback = next.status === 2 || next.status === 3;
-                    if (fallback && tuning.allowFullRead === false) {
-                      return yield* new PdfCoreError({
-                        code: PdfCoreErrorCodeValue.unsupportedFeature,
-                        operation,
-                        reason:
-                          "This PDF requires full-file recovery, which is disabled for this source.",
-                      });
-                    }
-                    if (fallback && Ref.getUnsafe(state).strategy !== "fallback") {
-                      yield* Ref.update(state, (current): LazyState => ({
-                        ...current,
-                        strategy: "fallback",
-                      }));
-                    }
-                    if (next.status === 1 || next.status === 3) {
-                      yield* Effect.yieldNow;
-                      yield* supply(next.ranges);
-                      return yield* attempt(rounds + 1, recovery);
-                    }
-                    const decoded = yield* Effect.scoped(
-                      Effect.gen(function* () {
-                        const result = yield* resultBlock(
-                          operation,
-                          () => {
-                            if (!fallback) {
-                              return (
-                                runLazy?.(handle) ?? lazyRun(handle, profile, readFlags, scale ?? 1)
-                              );
-                            }
-                            const pointer = lazyFullBytes(handle) >>> 0;
-                            return pointer === 0
-                              ? invalidResult(operation)
-                              : entry(pointer, size, readFlags, pages.pointer, pages.count);
-                          },
-                          closed,
-                        );
-                        const recovery = fallback
-                          ? undefined
-                          : yield* Effect.suspend(() => {
-                              const reader = new ResultReader(
-                                core.memory.buffer,
-                                result.pointer,
-                                result.length,
-                              );
-                              if (reader.u32(4) !== STATUS_OK) return Effect.succeed(undefined);
-                              if (reader.length === RESULT_HEADER_BYTES) {
-                                return Effect.succeed(FLAG_LAZY_RECOVER);
-                              }
-                              if (reader.length !== RESULT_HEADER_BYTES + 4) {
-                                return Effect.succeed(undefined);
-                              }
-                              return reader.u32(RESULT_HEADER_BYTES) === 1
-                                ? Effect.succeed(0)
-                                : Effect.fail(invalidResult(operation));
-                            });
-                        if (recovery !== undefined) return { recovery };
-                        return { value: yield* decodeResult(operation, result, decode) };
-                      }),
-                    );
-                    if ("value" in decoded) {
-                      const stats = Ref.getUnsafe(state);
-                      yield* Effect.annotateCurrentSpan({
-                        "signature_kit.pdf.lazy_strategy": stats.strategy,
-                        "signature_kit.pdf.lazy_rounds": stats.rounds,
-                        "signature_kit.pdf.lazy_bytes_read": stats.bytesRead,
-                      });
-                      return decoded.value;
-                    }
-                    return yield* attempt(rounds + 1, decoded.recovery);
-                  });
-                return yield* attempt(1, 0);
-              }),
-            ),
-          ).pipe(Effect.ensuring(trim)),
-        );
-
-      const lazyBook = Effect.fn(function* (range: PdfCoreBookRange) {
-        const operation = PdfCoreOperationValue.book;
-        const eager = core.pdf_core_book;
-        const sparse = core.pdf_core_lazy_book;
-        if (eager === undefined || sparse === undefined) {
-          return yield* new PdfCoreError({
-            code: PdfCoreErrorCodeValue.unsupportedFeature,
-            operation,
-            reason: "The PDF core does not support lazy book extraction.",
-          });
-        }
-        const { start, end } = yield* decodeBookRange(range);
-        return yield* read(
-          operation,
-          (pointer, length) => eager(pointer, length, start, end),
-          FLAG_PAGE_INDEXES,
-          [start, end],
-          decodeBook,
-          1,
-          (opened) => sparse(opened, start, end),
-        );
-      }, Traced.withSpan(PdfCoreOperationValue.book));
-
-      return {
-        text: (options?: PdfCoreTextOptions) => runText(read, options),
-        book: lazyBook,
-        inspect: (options: PdfCoreInspectOptions) => runInspect(read, options),
-        findText: (options: PdfCoreFindTextOptions) =>
-          runFindText(read, options, core.pdf_core_lazy_find_text),
-        tables: (options?: PdfCoreTablesOptions) => runTables(read, options),
-        pageDiagnostics: (options?: PdfCorePageDiagnosticsOptions) =>
-          runPageDiagnostics(read, options),
-        renderPages: (options?: PdfCoreRenderOptions) => runRenderPages(read, options),
-        stats: Ref.get(state).pipe(Effect.map(({ closed: _closed, ...stats }) => stats)),
-      };
-    }, Traced.withSpan(PdfCoreOperationValue.openLazy));
 
     const zipCreate = Effect.fn(function* (
       entries: ReadonlyArray<ZipCreateInputEntry>,

@@ -53,9 +53,9 @@ const literalOffset = (text: string, schema: string) => {
   return match === null ? undefined : Number(match[1] ?? 0);
 };
 
-const pdfCoreTs = source("packages/engine/src/wasm/pdf-core.ts");
 const pdfWireTs = source("packages/engine/src/wasm/pdf-wire.ts");
-const signingCoreTs = source("packages/engine/src/wasm/pdf-bindings.ts");
+const signingWireTs = source("packages/engine/src/wasm/pdf-signing-wire.ts");
+const pdfResultTs = source("packages/engine/src/wasm/pdf-result.ts");
 const signingPayloadTs = source("packages/engine/src/wasm/signing-payload.ts");
 const codecsTs = source("packages/engine/src/wasm/codecs.ts");
 const composeTs = source("packages/engine/src/composition/runtime.ts");
@@ -69,7 +69,7 @@ const indexCatalogs = [
     rust: source("crates/pdf/src/revision.rs"),
     rustEnum: "Reason",
     literals: PdfCoreSignatureFailureSchema.literals,
-    decoder: signingCoreTs,
+    decoder: signingWireTs,
     schema: "PdfCoreSignatureFailureSchema",
   },
   {
@@ -85,7 +85,7 @@ const indexCatalogs = [
     rust: abiRs,
     rustEnum: "TextLayer",
     literals: PdfCoreTextLayerSchema.literals,
-    decoder: pdfCoreTs,
+    decoder: pdfWireTs,
     schema: "PdfCoreTextLayerSchema",
     variants: source("crates/pdf/src/diagnostics.rs"),
   },
@@ -137,14 +137,14 @@ export const checkWasmBoundary = () => {
   const status = rustArms(failureRs, "FailureCode");
   assert.deepEqual([...status.keys()].sort(), rustVariants(failureRs, "FailureCode").sort());
   const constants = new Map(
-    [
-      ...signingCoreTs.matchAll(/const (STATUS_\w+) = (\d+);/gu),
-      ...pdfCoreTs.matchAll(/const (STATUS_\w+) = (\d+);/gu),
-    ].map((match) => [match[1] ?? "", Number(match[2])]),
+    [...pdfResultTs.matchAll(/const (STATUS_\w+) = (\d+);/gu)].map((match) => [
+      match[1] ?? "",
+      Number(match[2]),
+    ]),
   );
-  const failStatus = signingCoreTs.slice(
-    signingCoreTs.indexOf("const failureStatusCodes"),
-    signingCoreTs.indexOf("]);", signingCoreTs.indexOf("const failureStatusCodes")),
+  const failStatus = pdfResultTs.slice(
+    pdfResultTs.indexOf("const failureStatusCodes"),
+    pdfResultTs.indexOf("]);", pdfResultTs.indexOf("const failureStatusCodes")),
   );
   const decoded = new Map(
     [...failStatus.matchAll(/\[\s*(\w+),\s*PdfCoreErrorCodeValue\.(\w+)\s*\]/gu)].map((match) => {

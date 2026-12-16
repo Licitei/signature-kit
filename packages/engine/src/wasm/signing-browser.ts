@@ -14,7 +14,8 @@ import type { ParsersError } from "./config.js";
 import { isBrowserMainThread } from "../main-thread.js";
 import { fetchWasmModule, wasmInstanceRef } from "./instance.js";
 import { Parsers, parsersBrowserLayer } from "./parsers.js";
-import { livePdfCoreInstance, pooledPdfCoreInstance, zipFailure } from "./pdf-bindings.js";
+import { livePdfCoreInstance, pooledPdfCoreInstance } from "./pdf-bindings.js";
+import { zipFailure } from "./pdf-result.js";
 import type { SigningPdfCoreService } from "./pdf-signing-session.js";
 import {
   makeSigningPdfCore,
