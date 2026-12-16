@@ -13,8 +13,8 @@ SKVM parsing, CPU inference, detection decoding and the `vision.wasm` backend no
 Breaking changes in `@signature-kit/browser/vision`:
 
 - WebGPU comes from the new `WebGpu` service. Provide `WebGpu.layerNavigator` (it reads `navigator.gpu` and reports no adapter when WebGPU is missing) or `WebGpu.layer(provider)`. `visionDetectorWebGpuLayer` requires `WebGpu`. `visionDetectorBrowserLayer` uses it when provided and runs on the CPU otherwise.
-- The third argument of `visionDetectorBrowserLayer` and `visionDetectorCpuLayer` is the compiled `vision.wasm` module instead of a `{ gpu, wasmModule }` bag.
-- `parseSkvmModel`, `inferSkvmChwCpu`, `inferSkvmSlotChwCpu`, `decodeSkvmDetections`, `decodeSkvmOrientation`, `VisionDetectorOptionsSchema` and `VisionBackendSelectionSchema` are imported from `@signature-kit/engine/vision-cpu`.
+- The third argument of `visionDetectorBrowserLayer` and `visionDetectorCpuLayer` is the compiled `vision.wasm` module instead of a `{ gpu, wasmModule }` bag, and the `VisionBrowserRuntime` type is removed. `visionDetectorWebGpuLayer` no longer takes a third argument; its GPU comes from `WebGpu`.
+- `parseSkvmModel`, `inferSkvmChwCpu`, `inferSkvmSlotChwCpu`, `decodeSkvmDetections`, `decodeSkvmOrientation`, `VisionDetectorOptionsSchema`, `VisionBackendSelectionSchema` and the `VisionDetectorOptions` and `VisionBackendSelection` types are imported from `@signature-kit/engine/vision-cpu`.
 
 Fixes:
 

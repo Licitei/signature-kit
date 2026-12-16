@@ -670,23 +670,44 @@ const gpuDetector = (
       );
     }
     const staging = yield* Semaphore.make(1);
-    const detectPage = (input: OcrPageInput): Effect.Effect<VisionPageResult, VisionError> =>
-      Effect.suspend(() => {
-        if (!MutableRef.get(lost)) {
-          return staging.withPermit(runWebGpuInference(bundle, model, input, options));
-        }
-        return Option.match(fallback, {
-          onNone: () =>
-            Effect.fail(
-              new VisionError({
-                code: VisionCodeValue.backendUnavailable,
-                operation: VisionOperationValue.detectPage,
-                reason: "The WebGPU device was lost.",
-              }),
-            ),
-          onSome: (cpu) => cpu.detectPage(input),
-        });
+    const whenLost = (input: OcrPageInput): Effect.Effect<VisionPageResult, VisionError> => {
+      MutableRef.set(lost, true);
+      return Option.match(fallback, {
+        onNone: () =>
+          Effect.fail(
+            new VisionError({
+              code: VisionCodeValue.backendUnavailable,
+              operation: VisionOperationValue.detectPage,
+              reason: "The WebGPU device was lost.",
+            }),
+          ),
+        onSome: (cpu) => cpu.detectPage(input),
       });
+    };
+    const lostAlready =
+      deviceLost === undefined
+        ? Effect.succeed(false)
+        : Effect.promise(() => {
+            const pending = {};
+            return Promise.race([deviceLost, Promise.resolve(pending)]).then(
+              (settled) => settled !== pending,
+              () => false,
+            );
+          });
+    const detectPage = (input: OcrPageInput): Effect.Effect<VisionPageResult, VisionError> =>
+      staging.withPermit(
+        Effect.suspend(() =>
+          MutableRef.get(lost)
+            ? whenLost(input)
+            : runWebGpuInference(bundle, model, input, options).pipe(
+                Effect.catch((error) =>
+                  Effect.flatMap(lostAlready, (isLost) =>
+                    isLost ? whenLost(input) : Effect.fail(error),
+                  ),
+                ),
+              ),
+        ),
+      );
     return VisionDetector.of({ detectPage });
   });
 

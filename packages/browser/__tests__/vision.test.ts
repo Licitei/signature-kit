@@ -251,7 +251,10 @@ const overlapArea = (
   Math.max(0, Math.min(left[2], right[2]) - Math.max(left[0], right[0])) *
   Math.max(0, Math.min(left[3], right[3]) - Math.max(left[1], right[1]));
 
-const fakeGpu = (lost?: Promise<unknown>): WebGpuProvider => ({
+const fakeGpu = (
+  lost?: Promise<unknown>,
+  mapAsync: () => Promise<void> = () => Promise.resolve(),
+): WebGpuProvider => ({
   requestAdapter: () =>
     Promise.resolve({
       requestDevice: () =>
@@ -268,7 +271,7 @@ const fakeGpu = (lost?: Promise<unknown>): WebGpuProvider => ({
             return {
               size: desc.size,
               destroy: () => undefined,
-              mapAsync: () => Promise.resolve(),
+              mapAsync,
               getMappedRange: () => backing,
               unmap: () => undefined,
             };
@@ -666,6 +669,44 @@ describe("@signature-kit/browser/vision", () => {
           expect(failure.code).toBe("vision.INVALID_INPUT");
           expect(failure.schemaName).toBe("VisionDetectorOptions");
         }
+      }).pipe(Effect.provide(digestLayer)),
+  );
+
+  it.effect(
+    "routes queued and in-flight pages to the loss path when the device is lost mid-readback",
+    () =>
+      Effect.gen(function* () {
+        const modelBytes = yield* buildPlacementAwareMiniatureModel();
+        const losingGpu = () => {
+          const lost = Promise.withResolvers<unknown>();
+          const mapAsync = () => {
+            lost.resolve({ reason: "unknown" });
+            return Promise.reject(new Error("Device is lost"));
+          };
+          return fakeGpu(lost.promise, mapAsync);
+        };
+        const twoPages = Effect.all([detectBlank, detectBlank], { concurrency: 2 });
+        const auto = yield* twoPages.pipe(
+          Effect.provide(
+            visionDetectorBrowserLayer(modelBytes).pipe(
+              Layer.provide([digestLayer, WebGpu.layer(losingGpu())]),
+            ),
+          ),
+        );
+        expect(auto.map((result) => result.backend)).toEqual(["js-cpu", "js-cpu"]);
+        const forced = yield* Effect.all([Effect.flip(detectBlank), Effect.flip(detectBlank)], {
+          concurrency: 2,
+        }).pipe(
+          Effect.provide(
+            visionDetectorWebGpuLayer(modelBytes).pipe(
+              Layer.provide([digestLayer, WebGpu.layer(losingGpu())]),
+            ),
+          ),
+        );
+        expect(forced.map((failure) => failure.code)).toEqual([
+          "vision.BACKEND_UNAVAILABLE",
+          "vision.BACKEND_UNAVAILABLE",
+        ]);
       }).pipe(Effect.provide(digestLayer)),
   );
 });

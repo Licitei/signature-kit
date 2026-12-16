@@ -1835,6 +1835,9 @@ const acquireVisionWasm = (
             ),
         ),
       );
+      if (host.poisoned()) {
+        return yield* trapped(VisionOperationValue.loadModel);
+      }
       if (handle < 1) {
         return yield* visionFailure(
           handle === -2 ? VisionCodeValue.unsupportedFormat : VisionCodeValue.modelCorrupt,
@@ -1890,6 +1893,7 @@ export const decodeWasmVisionResult = (
   pointer: number,
   length: number,
   pageIndex: number,
+  maxDetections: number,
 ): Effect.Effect<VisionPageResult, VisionError> =>
   Effect.gen(function* () {
     if (!withinMemory(pointer, length, buffer.byteLength)) {
@@ -1918,6 +1922,13 @@ export const decodeWasmVisionResult = (
     }
     const orientationConfidence = view.getFloat32(4, true);
     const count = view.getUint32(8, true);
+    if (count > maxDetections) {
+      return yield* visionFailure(
+        VisionCodeValue.inferenceFailed,
+        VisionOperationValue.detectPage,
+        `vision.wasm returned ${count} detections above the limit of ${maxDetections}.`,
+      );
+    }
     if (length !== WASM_RESULT_HEADER + count * WASM_RESULT_RECORD) {
       return yield* visionFailure(
         VisionCodeValue.inferenceFailed,
@@ -1990,6 +2001,7 @@ const inferWasm = (
         resultPointer,
         resultLength,
         input.pageIndex,
+        thresholds.maxDetections,
       );
     }),
   );

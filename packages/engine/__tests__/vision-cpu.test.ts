@@ -542,6 +542,19 @@ describe("vision.wasm binding", () => {
     }).pipe(Effect.scoped, Effect.provide(digestLayer)),
   );
 
+  it.effect("fails acquisition when the model upload release traps", () =>
+    Effect.gen(function* () {
+      const module = yield* compileStub(
+        visionStubFunctions({
+          vision_dealloc: { name: "vision_dealloc", params: 2, returns: false, body: [0x00] },
+        }),
+      );
+      const failure = yield* Effect.flip(Effect.scoped(wasmDetector(module)));
+      expect(failure.code).toBe("vision.INFERENCE_FAILED");
+      expect(failure.operation).toBe("vision.loadModel");
+    }).pipe(Effect.provide(digestLayer)),
+  );
+
   it.effect("releases the input allocation when inference reports a failure", () =>
     Effect.gen(function* () {
       const detector = yield* wasmDetector(yield* compileStub());
@@ -638,7 +651,7 @@ describe("decodeWasmVisionResult", () => {
         [3, 0.8, 0.1, 0.1, 0.2, 0.2],
         [0, 0.5, 0.3, 0.3, 0.6, 0.4],
       ]);
-      const result = yield* decodeWasmVisionResult(buffer, pointer, length, 1);
+      const result = yield* decodeWasmVisionResult(buffer, pointer, length, 1, 64);
       expect(result.orientation).toBe(90);
       expect(result.detections.map((d) => d.kind)).toEqual(["stampObstacle", "signatureSlot"]);
     }),
@@ -656,12 +669,21 @@ describe("decodeWasmVisionResult", () => {
         resultBuffer(0, [[1, 1.5, 0.1, 0.1, 0.2, 0.2]]),
       ];
       for (const { buffer, pointer, length } of cases) {
-        const failure = yield* Effect.flip(decodeWasmVisionResult(buffer, pointer, length, 0));
+        const failure = yield* Effect.flip(decodeWasmVisionResult(buffer, pointer, length, 0, 64));
         expect(failure.code).toBe("vision.INFERENCE_FAILED");
       }
+      const twoRecords = resultBuffer(0, [
+        [1, 0.8, 0.1, 0.1, 0.2, 0.2],
+        [0, 0.7, 0.3, 0.3, 0.4, 0.4],
+      ]);
+      const overLimit = yield* Effect.flip(
+        decodeWasmVisionResult(twoRecords.buffer, twoRecords.pointer, twoRecords.length, 0, 1),
+      );
+      expect(overLimit.code).toBe("vision.INFERENCE_FAILED");
+      expect(overLimit.reason).toContain("limit of 1");
       const outside = resultBuffer(0, []);
       const failure = yield* Effect.flip(
-        decodeWasmVisionResult(outside.buffer, outside.buffer.byteLength - 4, 12, 0),
+        decodeWasmVisionResult(outside.buffer, outside.buffer.byteLength - 4, 12, 0, 64),
       );
       expect(failure.code).toBe("vision.INFERENCE_FAILED");
     }),
