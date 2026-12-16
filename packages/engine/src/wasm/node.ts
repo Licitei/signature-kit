@@ -15,7 +15,6 @@ import {
   documentValidationLayer,
   icpBrasilTrustStoreLayer,
   offlineDocumentValidationLayer,
-  TrustStore,
 } from "../document-validation.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
 import { evidenceFetcherHttpLayer } from "../evidence-fetcher.js";
@@ -28,7 +27,7 @@ import {
   NetworkPolicyOptionsSchema,
 } from "../network-policy.js";
 import type { NetworkPolicyOptions } from "../network-policy.js";
-import { TrustStoreSource } from "../validation/trust-store.js";
+import { decodedTrustStoreLayer, TrustStoreSource } from "../validation/trust-store.js";
 import { pdfSignaturesLayer } from "../pdf-signatures.js";
 import { stampResolverLayer } from "../pdf-stamps.js";
 import { withRegisteredFonts } from "../fonts.js";
@@ -212,24 +211,6 @@ const checkNodeValidationOptions = Schema.decodeUnknownEffect(
   { onExcessProperty: "error" },
 );
 
-const pinnedTrustStoreLayer = ({ id, version, anchors }: typeof TrustStoreSource.Type) =>
-  Layer.effect(
-    TrustStore,
-    Effect.gen(function* () {
-      const digest = yield* Digest.Digest;
-      const pinned = yield* Effect.forEach(
-        anchors,
-        ({ id, name, kind, certificate, sha256, notAfter }) =>
-          Effect.flatMap(digest.digestHex(Digest.sha256, certificate), (actual) =>
-            actual === sha256
-              ? Effect.succeed({ id, name, kind, certificate, sha256, notAfter })
-              : Effect.die(`Trust anchor ${id} does not match its SHA-256 pin.`),
-          ),
-      );
-      return TrustStore.of({ id, version, anchors: pinned });
-    }),
-  );
-
 export const nodeValidationLayer = (options: NodeValidationOptions = {}) =>
   Layer.unwrap(
     checkNodeValidationOptions(options).pipe(
@@ -243,7 +224,7 @@ export const nodeValidationLayer = (options: NodeValidationOptions = {}) =>
             Layer.provideMerge(
               trustStore === undefined
                 ? icpBrasilTrustStoreLayer
-                : pinnedTrustStoreLayer(trustStore),
+                : decodedTrustStoreLayer(trustStore),
             ),
           ),
         ),

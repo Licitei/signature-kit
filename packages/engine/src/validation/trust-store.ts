@@ -46,10 +46,11 @@ export class TrustStore extends Context.Service<TrustStore, TrustStoreData>()(
   "@signature-kit/engine/TrustStore",
 ) {}
 
-export const loadTrustStore = Effect.fn(function* (source: unknown) {
-  const decoded = yield* Schema.decodeUnknownEffect(TrustStoreSource)(source).pipe(Effect.orDie);
+export type DecodedTrustStoreSource = (typeof TrustStoreSource)["Type"];
+
+export const pinTrustStore = Effect.fn(function* (source: DecodedTrustStoreSource) {
   const digest = yield* Digest.Digest;
-  const anchors = yield* Effect.forEach(decoded.anchors, (anchor) =>
+  const anchors = yield* Effect.forEach(source.anchors, (anchor) =>
     Effect.gen(function* () {
       const actual = yield* digest.digestHex(Digest.sha256, anchor.certificate);
       if (actual !== anchor.sha256) {
@@ -65,8 +66,16 @@ export const loadTrustStore = Effect.fn(function* (source: unknown) {
       } satisfies TrustAnchor;
     }),
   );
-  return TrustStore.of({ id: decoded.id, version: decoded.version, anchors });
+  return TrustStore.of({ id: source.id, version: source.version, anchors });
 }, Traced.withSpan("validation.trustStore"));
+
+export const loadTrustStore = Effect.fn(function* (source: unknown) {
+  const decoded = yield* Schema.decodeUnknownEffect(TrustStoreSource)(source).pipe(Effect.orDie);
+  return yield* pinTrustStore(decoded);
+});
+
+export const decodedTrustStoreLayer = (source: DecodedTrustStoreSource) =>
+  Layer.effect(TrustStore, pinTrustStore(source));
 
 export const trustStoreLayer = (source: TrustStoreSource) =>
   Layer.effect(TrustStore, loadTrustStore(source));
