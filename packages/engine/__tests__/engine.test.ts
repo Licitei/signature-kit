@@ -1,16 +1,24 @@
 import { pdfBackendTestLayer } from "./fixtures/pdf-backend.js";
-import { A1Keys } from "../src/engine-internals.js";
+import { A1Keys, PdfRevisions } from "../src/engine-internals.js";
+import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
+import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { describe, expect, it } from "@effect/vitest";
 import { TestClock } from "effect/testing";
 import { parsePkcs12 } from "../src/crypto/pkcs12.js";
-import { Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Deferred, Effect, Fiber, Layer, Option, Redacted, Schema } from "effect";
 import { createHash, verify, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { readSigningFixture } from "../../../tooling/testing/fixtures.ts";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
 import { readA1Certificate } from "../src/a1-raw.js";
 import { importA1SigningKey } from "../src/a1-certificate.js";
-import { A1Sessions, Documents, localRuntimeLayer, webCryptoLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  pdfEngineLayer,
+  webCryptoLayer,
+} from "../src/engine.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 import { Codecs } from "../src/wasm/codecs.js";
 
@@ -80,6 +88,62 @@ describe("local documents", () => {
       Effect.provide(
         localRuntimeLayer().pipe(
           Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer)),
+        ),
+      ),
+    ),
+  );
+});
+
+describe("leased revisions", () => {
+  it.effect("keeps the leased snapshot when the document is released mid-use", () =>
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const revisions = yield* PdfRevisions;
+      const verification = yield* PdfVerification;
+      const bytes = createPages(2);
+      const revision = yield* documents.open(bytes);
+      const entered = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      const leased = yield* revisions
+        .withRevision(revision, (source) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(entered, undefined);
+            yield* Deferred.await(proceed);
+            const { fields } = yield* source.fields;
+            return { parts: source.parts, fields };
+          }),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      yield* documents.release(revision.handle);
+      expect(yield* Effect.flip(documents.validate(revision))).toMatchObject({
+        code: "unknownHandle",
+      });
+      yield* Deferred.succeed(proceed, undefined);
+      const { parts, fields } = yield* Fiber.join(leased);
+      expect(fields).toEqual([]);
+      expect(Buffer.concat(parts)).toEqual(Buffer.from(bytes));
+      expect(yield* Effect.flip(verification.verify(revision))).toMatchObject({
+        code: "unknownHandle",
+      });
+
+      const kept = yield* documents.open(bytes);
+      expect((yield* verification.verify(kept)).signatures).toEqual([]);
+      expect(yield* verification.compare(kept, kept)).toMatchObject({
+        sentPreserved: true,
+        signatures: [],
+      });
+    }).pipe(
+      Effect.provide(
+        pdfVerificationLayer.pipe(
+          Layer.provideMerge(pdfEngineLayer),
+          Layer.provideMerge(
+            localRuntimeLayer().pipe(
+              Layer.provideMerge(
+                Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer),
+              ),
+            ),
+          ),
         ),
       ),
     ),
@@ -253,6 +317,45 @@ describe("local A1 sessions", () => {
       );
       expect(error).toMatchObject({ name: "InvalidAccessError" });
     }),
+  );
+
+  it.effect("isolates returned profiles and details from caller date mutation", () =>
+    Effect.gen(function* () {
+      const a1 = yield* A1Sessions;
+      const a1Keys = yield* A1Keys;
+      const session = yield* a1.open({
+        pfx: Redacted.make(yield* readSanFixture("ecpf")),
+        password,
+      });
+      expect(Object.keys(session.profile).sort()).toEqual([
+        "fingerprintSha256",
+        "holderKind",
+        "issuerName",
+        "notAfter",
+        "notBefore",
+        "subjectName",
+      ]);
+      const notBefore = session.profile.notBefore.getTime();
+      const notAfter = session.profile.notAfter.getTime();
+      session.profile.notBefore.setTime(0);
+      session.profile.notAfter.setTime(0);
+      const details = yield* a1.details(session);
+      expect(details.notBefore.getTime()).toBe(notBefore);
+      expect(details.notAfter.getTime()).toBe(notAfter);
+      details.notBefore.setTime(0);
+      const certificate = yield* a1Keys.certificate(session);
+      certificate.profile.notAfter.setTime(0);
+      const again = yield* a1.details(session);
+      expect(again.notBefore.getTime()).toBe(notBefore);
+      expect(again.notAfter.getTime()).toBe(notAfter);
+      expect((yield* a1Keys.certificate(session)).profile.notAfter.getTime()).toBe(notAfter);
+    }).pipe(
+      Effect.provide(
+        localRuntimeLayer().pipe(
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer)),
+        ),
+      ),
+    ),
   );
 
   it.effect("drops the active key when its layer scope closes", () =>

@@ -4,6 +4,7 @@ import { Clock, Effect, Match, Schema } from "effect";
 import { Digest, Signature, WebCrypto } from "effect/crypto";
 import { BrazilianFieldsSchema } from "./certificates/config.js";
 import { CryptoErrorCodeValue, digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
+import type { HashAlgorithm } from "./crypto/config.js";
 import type { A1Details } from "./rpc-signing.js";
 import { A1Profile, LocalError } from "./rpc-signing.js";
 import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
@@ -22,6 +23,15 @@ export const a1Details = ({ brazilian, ...profile }: A1SigningProfile): A1Detail
   ...brazilian,
   notBefore: new Date(profile.notBefore),
   notAfter: new Date(profile.notAfter),
+});
+
+export const a1PublicProfile = (profile: A1Profile): A1Profile => ({
+  holderKind: profile.holderKind,
+  subjectName: profile.subjectName,
+  notBefore: new Date(profile.notBefore),
+  notAfter: new Date(profile.notAfter),
+  issuerName: profile.issuerName,
+  fingerprintSha256: profile.fingerprintSha256,
 });
 
 export const validateA1Validity = Effect.fnUntraced(function* (profile: A1Profile) {
@@ -159,7 +169,7 @@ export const a1SessionCertificate = Effect.fn(function* (
 
 export const signingKey = (
   key: CryptoKey,
-  hash: A1Hash,
+  hash: HashAlgorithm,
   keyKind: A1KeyKind,
 ): Effect.Effect<A1SigningKey, LocalError> =>
   Match.value(keyKind).pipe(
@@ -179,19 +189,31 @@ export const signingKey = (
     Effect.mapError(() => new LocalError({ code: "keyImportFailed" })),
   );
 
-export const importA1SigningKey = (pkcs8: Uint8Array, hash: A1Hash, keyKind: A1KeyKind) =>
-  Effect.gen(function* () {
-    const crypto = yield* WebCrypto.WebCrypto;
-    const owned = new Uint8Array(pkcs8);
-    const algorithm =
-      keyKind.kind === "rsa"
-        ? { name: "RSASSA-PKCS1-v1_5", hash: digestAlgorithm(hash).name }
-        : { name: "ECDSA", namedCurve: keyKind.namedCurve };
-    return yield* Effect.tryPromise({
-      try: () => crypto.subtle.importKey("pkcs8", owned, algorithm, false, ["sign"]),
-      catch: () => new LocalError({ code: "keyImportFailed" }),
-    }).pipe(Effect.uninterruptible, Effect.ensuring(Effect.sync(() => owned.fill(0))));
-  });
+export const importA1SigningKey = Effect.fnUntraced(function* (
+  pkcs8: Uint8Array,
+  hash: HashAlgorithm,
+  keyKind: A1KeyKind,
+) {
+  const crypto = yield* WebCrypto.WebCrypto;
+  const owned = new Uint8Array(pkcs8);
+  const algorithm =
+    keyKind.kind === "rsa"
+      ? { name: "RSASSA-PKCS1-v1_5", hash: digestAlgorithm(hash).name }
+      : { name: "ECDSA", namedCurve: keyKind.namedCurve };
+  return yield* Effect.tryPromise({
+    try: () => crypto.subtle.importKey("pkcs8", owned, algorithm, false, ["sign"]),
+    catch: () => new LocalError({ code: "keyImportFailed" }),
+  }).pipe(Effect.uninterruptible, Effect.ensuring(Effect.sync(() => owned.fill(0))));
+});
+
+export const importA1PrivateKey = Effect.fnUntraced(function* (
+  pkcs8: Uint8Array,
+  hash: HashAlgorithm,
+  keyKind: A1KeyKind,
+) {
+  const key = yield* importA1SigningKey(pkcs8, hash, keyKind);
+  return yield* signingKey(key, hash, keyKind);
+});
 
 const derInteger = (component: Uint8Array): Uint8Array => {
   const start = component.findIndex(

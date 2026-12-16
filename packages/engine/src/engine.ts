@@ -5,7 +5,8 @@ import { isBrowserMainThread } from "./main-thread.js";
 import { Codecs } from "./wasm/codecs.js";
 import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
-import type { PdfCoreError } from "./wasm/config.js";
+import type { PdfCoreError, PdfCoreErrorCode } from "./wasm/config.js";
+import { pdfDocumentFaultCodes } from "./verification-evidence.js";
 import type {
   PdfCoreDisplayList,
   PdfCoreOptimizeOptions,
@@ -32,8 +33,8 @@ import {
   Ref,
   Schema,
   Scope,
+  RcMap,
   ScopedCache,
-  ScopedRef,
   Semaphore,
 } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
@@ -45,8 +46,8 @@ import {
   a1SessionCertificate,
   openA1Pkcs12,
   ecdsaRawToDer,
-  importA1SigningKey,
-  signingKey,
+  importA1PrivateKey,
+  a1PublicProfile,
 } from "./a1-certificate.js";
 import type { A1KeyKind, A1SigningKey, A1SigningProfile } from "./a1-certificate.js";
 import { Handle, LocalError, isDedicatedBuffer } from "./rpc-signing.js";
@@ -86,6 +87,23 @@ import type { PdfRevision, SessionCertificate, StoredRevision } from "./engine-i
 import * as Traced from "./tracing.js";
 
 const signingDigestSpareBytes = 128 * 1024;
+
+const successTimeToLive = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
+
+const documentFaultTimeToLive =
+  <E>(pdfCode: (error: E) => PdfCoreErrorCode | undefined) =>
+  (exit: Exit.Exit<unknown, E>) =>
+    Exit.isSuccess(exit) ||
+    Option.exists(Exit.findErrorOption(exit), (error) => {
+      const code = pdfCode(error);
+      return code !== undefined && pdfDocumentFaultCodes.has(code);
+    })
+      ? Duration.infinity
+      : Duration.zero;
+
+const localDocumentFault = documentFaultTimeToLive((error: LocalError) => error.pdfCode);
+const coreDocumentFault = documentFaultTimeToLive((error: PdfCoreError) => error.code);
 
 export class Documents extends Context.Service<
   Documents,
@@ -174,12 +192,10 @@ const documentsLayer = (instanceId: InstanceId) =>
       const storeBatch = Effect.fnUntraced(function* (
         revisions: readonly [StoredRevision, ...ReadonlyArray<StoredRevision>],
       ) {
-        const entries = yield* Effect.all(
-          Arr.map(revisions, (revision) =>
-            random
-              .uuidV4()
-              .pipe(Effect.map((id) => ({ handle: Handle.make(`${prefix}${id}`), revision }))),
-          ),
+        const entries = yield* Effect.forEach(revisions, (revision) =>
+          random
+            .uuidV4()
+            .pipe(Effect.map((id) => ({ handle: Handle.make(`${prefix}${id}`), revision }))),
         );
         const stored = yield* Ref.modify(documents, (current) => {
           if (current === undefined) return [false, current];
@@ -211,15 +227,16 @@ const documentsLayer = (instanceId: InstanceId) =>
       });
 
       const store = DocumentStore.of({
-        storeRevision: Effect.fnUntraced(function* (source, appendix) {
+        storeRevision: Effect.fn(function* (source, appendix) {
           const parts = [...source.parts, new Uint8Array(appendix)];
           const byteLength = source.byteLength + appendix.byteLength;
           const hash = yield* makeRevisionHash(core, digest, parts, byteLength, source.hash);
           return yield* storeOne({ parts, byteLength, hash });
         }),
-        storeDocuments: Effect.fnUntraced(function* (bytes) {
-          const revisions = yield* Effect.forEach(bytes, (pdf) =>
-            Effect.gen(function* () {
+        storeDocuments: Effect.fn(function* (bytes) {
+          const revisions = yield* Effect.forEach(
+            bytes,
+            Effect.fnUntraced(function* (pdf) {
               const parts = [pdf];
               const byteLength = pdf.byteLength;
               const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
@@ -235,7 +252,7 @@ const documentsLayer = (instanceId: InstanceId) =>
       const service = Documents.of({
         openBlob: Effect.fn(function* (blob) {
           const byteLength = blob.size;
-          const materialize = yield* Effect.cached(
+          const materialize = yield* Effect.cachedWithTTL(
             Effect.gen(function* () {
               const bytes = yield* Effect.tryPromise({
                 try: async () => new Uint8Array(await blob.arrayBuffer()),
@@ -248,6 +265,7 @@ const documentsLayer = (instanceId: InstanceId) =>
                 hash: yield* makeRevisionHash(core, digest, parts, byteLength),
               };
             }),
+            successTimeToLive,
           );
           return yield* storeOne({ blob, byteLength, materialize });
         }),
@@ -302,17 +320,8 @@ const documentsLayer = (instanceId: InstanceId) =>
           );
           const totalBytes = resolved.reduce((sum, item) => sum + item.byteLength, 0);
           yield* Effect.annotateCurrentSpan("byteLength", totalBytes);
-          const backend = yield* core.pipe(
-            Effect.mapError(
-              ({ code, zipCode }) =>
-                new LocalError({
-                  code: "zipCreateFailed",
-                  pdfCode: code,
-                  ...(zipCode === undefined ? {} : { zipCode }),
-                }),
-            ),
-          );
-          return yield* backend.zipCreate(resolved, options).pipe(
+          return yield* core.pipe(
+            Effect.flatMap((backend) => backend.zipCreate(resolved, options)),
             Effect.mapError(
               ({ code, zipCode }) =>
                 new LocalError({
@@ -353,7 +362,6 @@ const documentsLayer = (instanceId: InstanceId) =>
 
 type ActiveSession = SessionCertificate & {
   readonly id: string;
-  readonly key: CryptoKey;
   readonly keyKind: A1KeyKind;
   readonly signingKey: A1SigningKey;
 };
@@ -371,33 +379,40 @@ const a1SessionsLayer = (hash: A1Hash) =>
       const digest = yield* Digest.Digest;
       const codecs = yield* Codecs;
       const { observe } = makeObserver(yield* currentEvents);
-      const state = yield* ScopedRef.make<SessionState | undefined>(() => ({ generation: 0 }));
-      const update = yield* Semaphore.make(1);
-      yield* Effect.addFinalizer(() => update.withPermit(ScopedRef.set(state, Effect.undefined)));
-      const advance = (expected?: number) =>
-        update.withPermit(
-          Effect.gen(function* () {
-            const current = yield* ScopedRef.get(state);
-            if (current === undefined) return yield* new LocalError({ code: "runtimeClosed" });
+      const state = yield* Ref.make<SessionState | undefined>({ generation: 0 });
+      yield* Effect.addFinalizer(() => Ref.set(state, undefined));
+      const advance = Effect.fnUntraced(function* (expected?: number) {
+        const generation = yield* Ref.modify(
+          state,
+          (current): readonly [number | undefined, SessionState | undefined] => {
+            if (current === undefined) return [undefined, current];
             if (expected !== undefined && expected !== current.generation)
-              return current.generation;
-            const generation = current.generation + 1;
-            yield* ScopedRef.set(state, Effect.succeed({ generation }));
-            return generation;
-          }),
+              return [current.generation, current];
+            const next = current.generation + 1;
+            return [next, { generation: next }];
+          },
         );
-      const install = (generation: number, active: ActiveSession) =>
-        update.withPermit(
-          Effect.gen(function* () {
-            const current = yield* ScopedRef.get(state);
-            if (current === undefined) return yield* new LocalError({ code: "runtimeClosed" });
-            if (current.generation !== generation)
-              return yield* new LocalError({ code: "staleGeneration" });
-            yield* ScopedRef.set(state, Effect.succeed({ generation, active }));
-          }),
+        if (generation === undefined) return yield* new LocalError({ code: "runtimeClosed" });
+        return generation;
+      });
+      const install = Effect.fnUntraced(function* (generation: number, active: ActiveSession) {
+        const rejected = yield* Ref.modify(
+          state,
+          (
+            current,
+          ): readonly [
+            "runtimeClosed" | "staleGeneration" | undefined,
+            SessionState | undefined,
+          ] => {
+            if (current === undefined) return ["runtimeClosed", current];
+            if (current.generation !== generation) return ["staleGeneration", current];
+            return [undefined, { generation, active }];
+          },
         );
-      const activeSession = Effect.fn(function* (sessionId: string, generation: number) {
-        const current = yield* ScopedRef.get(state);
+        if (rejected !== undefined) return yield* new LocalError({ code: rejected });
+      });
+      const activeSession = Effect.fnUntraced(function* (sessionId: string, generation: number) {
+        const current = yield* Ref.get(state);
         if (current === undefined) return yield* new LocalError({ code: "runtimeClosed" });
         if (generation !== current.generation)
           return yield* new LocalError({ code: "staleGeneration" });
@@ -406,41 +421,45 @@ const a1SessionsLayer = (hash: A1Hash) =>
         return current.active;
       });
 
-      const activate = (session: {
+      const activate = Effect.fnUntraced(function* (session: {
         readonly sessionId: string;
-        readonly key: CryptoKey;
         readonly keyKind: A1KeyKind;
+        readonly signingKey: A1SigningKey;
         readonly hash: A1Hash;
         readonly profile: A1SigningProfile;
         readonly certificateDer: Uint8Array;
         readonly chainDer: readonly Uint8Array[];
         readonly signatureBytes: number;
-      }) =>
-        Effect.all({
-          signer: makeDetachedSigner(
-            {
-              certificateDer: session.certificateDer,
-              chainDer: session.chainDer,
-              hashAlgorithm: session.hash,
-            },
-            signature,
-            codecs,
-          ).pipe(Effect.mapError(() => new LocalError({ code: "signFailed" }))),
-          signingKey: signingKey(session.key, session.hash, session.keyKind),
-        }).pipe(
-          Effect.map(({ signer, signingKey }): ActiveSession => ({
-            id: session.sessionId,
-            cms: Effect.succeed(signer),
-            key: session.key,
-            keyKind: session.keyKind,
-            signingKey,
-            hash: session.hash,
-            profile: session.profile,
+      }) {
+        const signer = yield* makeDetachedSigner(
+          {
             certificateDer: session.certificateDer,
             chainDer: session.chainDer,
-            signatureBytes: session.signatureBytes,
-          })),
+            hashAlgorithm: session.hash,
+          },
+          signature,
+          codecs,
+        ).pipe(
+          Effect.mapError(
+            (error) =>
+              new LocalError({
+                code: "signFailed",
+                ...(error._tag === "CmsError" ? { cmsCode: error.code } : { pdfCode: error.code }),
+              }),
+          ),
         );
+        return {
+          id: session.sessionId,
+          cms: Effect.succeed(signer),
+          keyKind: session.keyKind,
+          signingKey: session.signingKey,
+          hash: session.hash,
+          profile: session.profile,
+          certificateDer: session.certificateDer,
+          chainDer: session.chainDer,
+          signatureBytes: session.signatureBytes,
+        } satisfies ActiveSession;
+      });
 
       const exclusive = yield* Semaphore.make(1);
       const sessions = A1Sessions.of({
@@ -451,7 +470,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
             const generation = yield* advance();
             const owned = new Uint8Array(Redacted.value(pfx));
 
-            const { certificate, chain, profile, keyKind, sessionHash, key, signatureBytes } =
+            const { certificate, chain, profile, keyKind, sessionHash, imported, signatureBytes } =
               yield* openA1Pkcs12(owned, password, codecs, ({ certificate, chain, privateKey }) =>
                 Effect.gen(function* () {
                   const { profile, keyKind } = yield* a1SessionCertificate(
@@ -461,8 +480,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
                   );
                   if (validateValidity === true) yield* validateA1Validity(profile);
                   const sessionHash = a1KeyHash(keyKind, hash);
-                  const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind);
-                  const imported = yield* signingKey(key, sessionHash, keyKind);
+                  const imported = yield* importA1PrivateKey(privateKey, sessionHash, keyKind);
                   const signatureBytes =
                     imported.algorithm._tag === "RsaPkcs1v15"
                       ? Math.ceil(imported.algorithm.modulusLength / 8)
@@ -475,7 +493,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
                     profile,
                     keyKind,
                     sessionHash,
-                    key,
+                    imported,
                     signatureBytes,
                   };
                 }),
@@ -483,7 +501,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
             const sessionId = yield* random.uuidV4();
             const active = yield* activate({
               sessionId,
-              key,
+              signingKey: imported,
               keyKind,
               hash: sessionHash,
               profile,
@@ -494,12 +512,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
 
             yield* install(generation, active);
             yield* Effect.annotateCurrentSpan("holderKind", profile.holderKind);
-            const {
-              brazilian: _brazilian,
-              organization: _organization,
-              ...publicProfile
-            } = profile;
-            return { sessionId, generation, profile: publicProfile };
+            return { sessionId, generation, profile: a1PublicProfile(profile) };
           },
           (effect, _input) =>
             observe(
@@ -621,8 +634,6 @@ export class PdfEngine extends Context.Service<
   }
 >()("@signature-kit/engine/PdfEngine") {}
 
-type Lease = { readonly count: number; readonly released: boolean };
-
 export const pdfEngineLayer = Layer.effectContext(
   Effect.gen(function* () {
     const documents = yield* Documents;
@@ -634,15 +645,15 @@ export const pdfEngineLayer = Layer.effectContext(
         ? tools.load
         : Effect.failSync(() => new LocalError({ code: "operationUnavailable" }));
     const lock = (yield* Semaphore.make(1)).withPermits(1);
-    const cache = yield* ScopedCache.makeWith({
-      capacity: Infinity,
+    const cache = yield* RcMap.make({
+      idleTimeToLive: Duration.infinity,
       lookup: Effect.fn(function* (handle: Handle) {
         const source = yield* store.loadRevision(handle);
         const { parts, byteLength } = source;
         const scope = yield* Effect.scope;
         const bytes = () =>
           parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
-        const inspection = yield* Effect.cached(
+        const inspection = yield* Effect.cachedWithTTL(
           core.pipe(
             Effect.flatMap((backend) => backend.inspect(bytes(), { links: false, text: false })),
             Effect.map(({ pages }) => ({ pageCount: pages.length, pages })),
@@ -650,17 +661,23 @@ export const pdfEngineLayer = Layer.effectContext(
               ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
             ),
           ),
+          localDocumentFault,
         );
-        const signing = yield* Effect.cached(
-          core.pipe(
-            Effect.flatMap((backend) =>
-              backend.openSigningDocument(parts, signingDigestSpareBytes),
+        const signing = yield* Effect.cachedWithTTL(
+          Effect.flatMap(Scope.fork(scope), (attempt) =>
+            core.pipe(
+              Effect.flatMap((backend) =>
+                backend.openSigningDocument(parts, signingDigestSpareBytes),
+              ),
+              Scope.provide(attempt),
+              Effect.onError((cause) => Scope.close(attempt, Exit.failCause(cause))),
             ),
-            Scope.provide(scope),
+          ).pipe(
             Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
           ),
+          localDocumentFault,
         );
-        const fields = yield* Effect.cached(
+        const fields = yield* Effect.cachedWithTTL(
           signing.pipe(
             Effect.flatMap(({ fields }) =>
               fields.pipe(
@@ -670,6 +687,7 @@ export const pdfEngineLayer = Layer.effectContext(
               ),
             ),
           ),
+          localDocumentFault,
         );
         const layouts = yield* Cache.makeWith(
           (key: string) => {
@@ -700,10 +718,7 @@ export const pdfEngineLayer = Layer.effectContext(
               ),
             );
           },
-          {
-            capacity: 64,
-            timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-          },
+          { capacity: 64, timeToLive: localDocumentFault },
         );
         const layout: PdfRevision["layout"] = (pageIndexes) =>
           Cache.get(
@@ -751,6 +766,8 @@ export const pdfEngineLayer = Layer.effectContext(
         return {
           prefersCheckpoint: (hash: A1Hash) =>
             Effect.map(source.hash.ready(hash), (state) => state !== undefined),
+          parts,
+          hash: source.hash,
           byteLength,
           read: Effect.sync(() => joinBytes(parts)),
           inspection,
@@ -764,17 +781,8 @@ export const pdfEngineLayer = Layer.effectContext(
       }, Traced.withSpan("local.pdf.open")),
     });
 
-    const leases = yield* Ref.make(HashMap.empty<Handle, Lease>());
     const getDocument = (handle: Handle) =>
-      Ref.get(leases).pipe(
-        Effect.flatMap((current) =>
-          Option.exists(HashMap.get(current, handle), ({ released }) => released)
-            ? Effect.fail(new LocalError({ code: "unknownHandle" }))
-            : ScopedCache.get(cache, handle).pipe(
-                Effect.onError(() => ScopedCache.invalidate(cache, handle)),
-              ),
-        ),
-      );
+      RcMap.get(cache, handle).pipe(Effect.onError(() => RcMap.invalidate(cache, handle)));
 
     const views = yield* ScopedCache.makeWith({
       capacity: Infinity,
@@ -790,10 +798,11 @@ export const pdfEngineLayer = Layer.effectContext(
                   : joinBytes(source.parts),
               );
         const pdf = yield* backend.openLazy(range);
-        const inspection = yield* Effect.cached(
+        const inspection = yield* Effect.cachedWithTTL(
           pdf
             .inspect({ links: false, text: false })
             .pipe(Effect.map(({ pages }) => ({ pageCount: pages.length, pages }))),
+          coreDocumentFault,
         );
         const searches = yield* Cache.makeWith(
           (key: Omit<PdfFindTextInput, "handle"> & { readonly pageIndex: number }) =>
@@ -806,7 +815,7 @@ export const pdfEngineLayer = Layer.effectContext(
                 pageIndexes: [key.pageIndex],
               })
               .pipe(Effect.map(({ matches }) => matches.map(({ text }) => text))),
-          { capacity: 2048 },
+          { capacity: 2048, timeToLive: coreDocumentFault },
         );
         return { pdf, inspection, searches };
       }),
@@ -873,51 +882,18 @@ export const pdfEngineLayer = Layer.effectContext(
           return { revision: yield* documents.open(bytes, { transfer: true }), ...report };
         }),
       );
-    const invalidate = (handle: Handle) => ScopedCache.invalidate(cache, handle);
-    const lease = (handle: Handle) =>
-      Effect.acquireRelease(
-        Ref.update(leases, (current) => {
-          const held = Option.getOrUndefined(HashMap.get(current, handle));
-          return HashMap.set(current, handle, {
-            count: (held?.count ?? 0) + 1,
-            released: held?.released ?? false,
-          });
-        }),
-        () =>
-          Ref.modify(leases, (current): readonly [boolean, HashMap.HashMap<Handle, Lease>] => {
-            const held = Option.getOrUndefined(HashMap.get(current, handle));
-            if (held === undefined) return [false, current];
-            return held.count <= 1
-              ? [held.released, HashMap.remove(current, handle)]
-              : [false, HashMap.set(current, handle, { ...held, count: held.count - 1 })];
-          }).pipe(
-            Effect.flatMap((released) => (released ? lock(invalidate(handle)) : Effect.void)),
-          ),
-      );
     yield* documents.onRelease((handle) =>
       lock(
-        Ref.modify(leases, (current): readonly [boolean, HashMap.HashMap<Handle, Lease>] => {
-          const held = Option.getOrUndefined(HashMap.get(current, handle));
-          return held === undefined
-            ? [true, current]
-            : [false, HashMap.set(current, handle, { ...held, released: true })];
-        }).pipe(
-          Effect.flatMap((idle) => (idle ? invalidate(handle) : Effect.void)),
-          Effect.andThen(ScopedCache.invalidate(views, handle)),
-        ),
+        RcMap.invalidate(cache, handle).pipe(Effect.andThen(ScopedCache.invalidate(views, handle))),
       ),
     );
     const withRevision: PdfRevisions["Service"]["withRevision"] = (revision, use) =>
-      Effect.flatMap(Scope.make(), (scope) =>
+      Effect.scopedWith((scope) =>
         lock(
-          documents.validate(revision).pipe(
-            Effect.andThen(getDocument(revision.handle)),
-            Effect.tap(() => lease(revision.handle).pipe(Scope.provide(scope))),
-          ),
-        ).pipe(
-          Effect.flatMap(use),
-          Effect.onExit((exit) => Scope.close(scope, exit)),
-        ),
+          documents
+            .validate(revision)
+            .pipe(Effect.andThen(getDocument(revision.handle)), Scope.provide(scope)),
+        ).pipe(Effect.flatMap(use)),
       );
 
     return Context.make(
@@ -931,7 +907,12 @@ export const pdfEngineLayer = Layer.effectContext(
         ),
         inspect: (handle) =>
           (tools._tag === "Unavailable"
-            ? lock(getDocument(handle).pipe(Effect.flatMap(({ inspection }) => inspection)))
+            ? lock(
+                getDocument(handle).pipe(
+                  Effect.flatMap(({ inspection }) => inspection),
+                  Effect.scoped,
+                ),
+              )
             : tool("pdfInspectFailed", () =>
                 getView(handle).pipe(Effect.flatMap(({ inspection }) => inspection)),
               )
@@ -1084,7 +1065,8 @@ export const pdfEngineLayer = Layer.effectContext(
         ),
         extractZip: Effect.fn(function* (bytes, limits) {
           yield* Effect.annotateCurrentSpan("byteLength", bytes.byteLength);
-          const backend = yield* useTools.pipe(
+          return yield* useTools.pipe(
+            Effect.flatMap((backend) => backend.zipExtract(bytes, limits)),
             Effect.catchTag("PdfCoreError", ({ code, zipCode }) =>
               Effect.fail(
                 new LocalError({
@@ -1093,16 +1075,6 @@ export const pdfEngineLayer = Layer.effectContext(
                   ...(zipCode === undefined ? {} : { zipCode }),
                 }),
               ),
-            ),
-          );
-          return yield* backend.zipExtract(bytes, limits).pipe(
-            Effect.mapError(
-              ({ code, zipCode }) =>
-                new LocalError({
-                  code: "zipExtractFailed",
-                  pdfCode: code,
-                  ...(zipCode === undefined ? {} : { zipCode }),
-                }),
             ),
           );
         }, Traced.withSpan("local.zip.extract")),

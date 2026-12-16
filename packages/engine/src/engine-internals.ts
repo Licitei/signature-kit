@@ -4,7 +4,7 @@ import type { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import type { makeDetachedSigner } from "./cms/detached.js";
 import type { Handle, LocalError } from "./rpc-signing.js";
 import type { A1SessionBinding, PdfInspection, PdfSplitResult, RevisionRef } from "./rpc.js";
-import type { RevisionBytes } from "./revision-hash.js";
+import type { RevisionBytes, RevisionHash } from "./revision-hash.js";
 import type { PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
 import type {
   PdfCoreSigningSession,
@@ -66,6 +66,8 @@ export type PdfLayout = Pick<PdfCoreInspection, "pages" | "text" | "graphics"> &
 
 export type PdfRevision = {
   readonly prefersCheckpoint: (hash: A1Hash) => Effect.Effect<boolean>;
+  readonly parts: RevisionBytes["parts"];
+  readonly hash: RevisionHash;
   readonly read: Effect.Effect<Uint8Array<ArrayBuffer>>;
   readonly byteLength: number;
   readonly digest: (

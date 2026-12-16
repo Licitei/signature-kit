@@ -1,14 +1,16 @@
 import { observe, a1Failed } from "./events.js";
 import { Effect } from "effect";
 import type { Redacted } from "effect";
-import { Digest, KeyFormat, Signature, WebCrypto } from "effect/crypto";
+import { Digest, KeyFormat, Signature } from "effect/crypto";
 import {
+  a1KeyHash,
   a1Profile,
   a1SessionCertificate,
+  importA1PrivateKey,
   openA1Pkcs12,
   validateA1Validity,
 } from "./a1-certificate.js";
-import { digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
+import { HashAlgorithmSchema } from "./crypto/config.js";
 import { isBrowserMainThread } from "./main-thread.js";
 import { LocalError } from "./rpc-signing.js";
 import { Codecs } from "./wasm/codecs.js";
@@ -41,50 +43,25 @@ const openSigner = Effect.fnUntraced(function* (
   const codecs = yield* Codecs;
   const digest = yield* Digest.Digest;
   const signature = yield* Signature.Signature;
-  const crypto = yield* WebCrypto.WebCrypto;
-  const { profile, keyKind, publicKeyDer, bits } = yield* a1SessionCertificate(
+  const { profile, keyKind, publicKeyDer } = yield* a1SessionCertificate(
     certificateDer,
     digest,
     codecs,
   );
-  const curve =
-    keyKind.kind === "rsa"
-      ? undefined
-      : keyKind.namedCurve === "P-256"
-        ? Signature.ecdsaP256
-        : Signature.ecdsaP384;
   const allowed: readonly RawA1Hash[] =
-    curve === undefined
-      ? RawA1Hash.literals
-      : curve.namedCurve === "P-256"
-        ? ["sha256"]
-        : ["sha384"];
+    keyKind.kind === "rsa" ? RawA1Hash.literals : [a1KeyHash(keyKind, "sha256")];
   const selected = Array.from(new Set(hashes ?? allowed));
-  if (
-    bits === undefined ||
-    selected.length === 0 ||
-    selected.some((hash) => !allowed.includes(hash))
-  )
+  if (selected.length === 0 || selected.some((hash) => !allowed.includes(hash)))
     return yield* importFailed();
   const keys = yield* Effect.forEach(
     selected,
     Effect.fnUntraced(function* (hash) {
-      const algorithm =
-        curve ?? Signature.rsaPkcs1v15({ hash: digestAlgorithm(hash), modulusLength: bits });
-      const params =
-        curve === undefined
-          ? { name: "RSASSA-PKCS1-v1_5", hash: algorithm.hash.name }
-          : { name: "ECDSA", namedCurve: curve.namedCurve };
-      const key = yield* Effect.tryPromise({
-        try: () => crypto.subtle.importKey("pkcs8", pkcs8, params, false, ["sign"]),
-        catch: importFailed,
-      }).pipe(Effect.uninterruptible);
-      const privateKey = yield* Signature.privateKeyFromCryptoKey(algorithm, key).pipe(
-        Effect.mapError(importFailed),
-      );
-      const publicKey = yield* KeyFormat.decodePublic(KeyFormat.spki, algorithm, publicKeyDer).pipe(
-        Effect.mapError(importFailed),
-      );
+      const privateKey = yield* importA1PrivateKey(pkcs8, hash, keyKind);
+      const publicKey = yield* KeyFormat.decodePublic(
+        KeyFormat.spki,
+        privateKey.algorithm,
+        publicKeyDer,
+      ).pipe(Effect.mapError(importFailed));
       return { hash, privateKey, publicKey };
     }),
   );
@@ -134,7 +111,7 @@ export const openA1RawSignerFromBundle = (bundle: RawA1Bundle) =>
     }),
   );
 
-export const openA1RawSigner = ({
+export const openA1RawSigner = Effect.fnUntraced(function* ({
   pfx,
   password,
   hashes,
@@ -142,17 +119,16 @@ export const openA1RawSigner = ({
   readonly pfx: Uint8Array;
   readonly password: Redacted.Redacted<string>;
   readonly hashes?: readonly RawA1Hash[];
-}) =>
-  Effect.gen(function* () {
-    yield* workerOnly;
-    const codecs = yield* Codecs;
-    return yield* openA1Pkcs12(
-      new Uint8Array(pfx),
-      password,
-      codecs,
-      ({ certificate, chain, privateKey }) => openSigner(certificate, chain, privateKey, hashes),
-    );
-  });
+}) {
+  yield* workerOnly;
+  const codecs = yield* Codecs;
+  return yield* openA1Pkcs12(
+    new Uint8Array(pfx),
+    password,
+    codecs,
+    ({ certificate, chain, privateKey }) => openSigner(certificate, chain, privateKey, hashes),
+  );
+});
 
 export { a1Details } from "./a1-certificate.js";
 
