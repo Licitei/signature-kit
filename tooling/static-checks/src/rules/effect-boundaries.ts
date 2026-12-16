@@ -83,9 +83,8 @@ const getDynamicImportLines = (sourceFile: ts.SourceFile, path: string): Readonl
     if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments.length === 1 &&
       argument !== undefined &&
-      ts.isStringLiteral(argument) &&
+      ts.isStringLiteralLike(argument) &&
       /^(?:\.{1,2}\/|node:|effect(?:\/|$)|@effect\/|@signature-kit\/)/.test(argument.text) &&
       !lazyChunks.includes(argument.text)
     ) {

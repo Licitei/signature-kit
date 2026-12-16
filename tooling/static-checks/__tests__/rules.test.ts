@@ -328,6 +328,27 @@ Effect.provide(Layer.empty);
         'const module = import("./observability-otlp.js");',
       ),
     ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/client.ts",
+        "const module = import(`./observability-otlp.js`);",
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/client.ts",
+        'const module = import("./observability-otlp.js", {});',
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/observability.ts",
+        'const module = import("./observability-otlp.js", {});',
+      ),
+    ).toBe(false);
   });
 
   it("rejects named Effect escapes and direct Node platform imports only in library source", () => {
