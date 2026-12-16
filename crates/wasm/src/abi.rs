@@ -401,7 +401,7 @@ fn page_request(flags: u32, indexes: Option<&[u32]>) -> Outcome<PageRequest<&[u3
 
 fn done(out: Writer) -> Outcome<Writer> {
     if out.failed() {
-        return Err(Failure::limit("result allocation failed"));
+        return Err(Failure::memory("result allocation failed"));
     }
     let _: u32 = len32(out.len())?;
     Ok(out)
@@ -960,7 +960,7 @@ where
     let (pages, nonempty) = run(&mut |markdown| {
         out.bytes(markdown.as_bytes());
         if out.failed() {
-            return Err(Failure::limit("book result allocation failed"));
+            return Err(Failure::memory("book result allocation failed"));
         }
         Ok(())
     })?;

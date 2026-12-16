@@ -64,6 +64,18 @@ describe("PdfCore tracing", () => {
     }),
   );
 
+  it.effect("records one sanitized operation span for a failing direct call", () =>
+    Effect.gen(function* () {
+      const core = yield* makePdfCore(yield* compile);
+      const { exit, spans } = yield* recordSpans(core.text(new TextEncoder().encode("not a pdf")));
+      expect(Exit.isFailure(exit)).toBe(true);
+      const operation = spans.filter((span) => span.name === PdfCoreOperationValue.text);
+      expect(operation).toHaveLength(1);
+      expect(operation[0]?.status.code).toBe("error");
+      expect(operation[0]?.status.message).toMatch(/^pdfCore\.[A-Z_]+$/u);
+    }),
+  );
+
   it.effect("records the failure on the operation span", () =>
     Effect.gen(function* () {
       const module = yield* compile;

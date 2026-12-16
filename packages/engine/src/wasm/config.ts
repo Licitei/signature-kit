@@ -22,6 +22,7 @@ export const PdfCoreErrorCodeSchema = Schema.Literals([
   "pdfCore.PAGE_OUT_OF_RANGE",
   "pdfCore.INCOMPLETE_REVISION",
   "pdfCore.INVALID_RESULT",
+  "pdfCore.MEMORY_EXHAUSTED",
 ]);
 export type PdfCoreErrorCode = (typeof PdfCoreErrorCodeSchema)["Type"];
 
@@ -44,6 +45,7 @@ export const PdfCoreErrorCodeValue = {
   pageOutOfRange: "pdfCore.PAGE_OUT_OF_RANGE",
   incompleteRevision: "pdfCore.INCOMPLETE_REVISION",
   invalidResult: "pdfCore.INVALID_RESULT",
+  memoryExhausted: "pdfCore.MEMORY_EXHAUSTED",
 } satisfies Record<string, PdfCoreErrorCode>;
 
 export const PdfCoreErrorMessagesSchema = Schema.Record(
@@ -72,6 +74,7 @@ const pdfCoreErrorMessagesEnUs = {
   "pdfCore.PAGE_OUT_OF_RANGE": "The page index is outside the PDF document.",
   "pdfCore.INCOMPLETE_REVISION": "The byte offset does not end a complete PDF revision.",
   "pdfCore.INVALID_RESULT": "The WebAssembly engine returned an invalid result.",
+  "pdfCore.MEMORY_EXHAUSTED": "The PDF core ran out of WebAssembly memory or document slots.",
 } satisfies Record<PdfCoreErrorCode, string>;
 
 export const pdfCoreErrorMessages = {
@@ -97,6 +100,8 @@ export const pdfCoreErrorMessages = {
     "pdfCore.PAGE_OUT_OF_RANGE": "O índice da página está fora do documento PDF.",
     "pdfCore.INCOMPLETE_REVISION": "O deslocamento não termina uma revisão completa do PDF.",
     "pdfCore.INVALID_RESULT": "O módulo WebAssembly devolveu um resultado inválido.",
+    "pdfCore.MEMORY_EXHAUSTED":
+      "O núcleo PDF ficou sem memória WebAssembly ou sem vagas para documentos.",
   },
 } satisfies Record<Locale, Record<PdfCoreErrorCode, string>>;
 
@@ -368,6 +373,7 @@ export const ParsersErrorCode = Schema.Literals([
   "invalidOptions",
   "invalidResult",
   "limitExceeded",
+  "memoryExhausted",
   "csv.DOCUMENT_TOO_LARGE",
   "csv.INVALID_UTF8",
   "csv.TOO_MANY_COLUMNS",
@@ -409,6 +415,7 @@ const parsersErrorMessagesEnUs = {
   invalidOptions: "Invalid parser options.",
   invalidResult: "The parser returned an invalid result.",
   limitExceeded: "The file exceeds a parser limit.",
+  memoryExhausted: "The parser ran out of WebAssembly memory.",
   "csv.DOCUMENT_TOO_LARGE": "The CSV file is too large.",
   "csv.INVALID_UTF8": "The CSV file is not valid UTF-8.",
   "csv.TOO_MANY_COLUMNS": "The CSV file has too many columns.",
@@ -463,6 +470,7 @@ export const parsersErrorMessages = {
     invalidOptions: "Opções de leitura inválidas.",
     invalidResult: "O leitor devolveu um resultado inválido.",
     limitExceeded: "O arquivo excede um limite de leitura.",
+    memoryExhausted: "O leitor ficou sem memória WebAssembly.",
     "csv.DOCUMENT_TOO_LARGE": "O arquivo CSV é grande demais.",
     "csv.INVALID_UTF8": "O arquivo CSV não está em UTF-8 válido.",
     "csv.TOO_MANY_COLUMNS": "O arquivo CSV tem colunas demais.",
@@ -707,6 +715,8 @@ export const PdfCoreObjectRefSchema = Schema.Struct({
 export type PdfCoreObjectRef = (typeof PdfCoreObjectRefSchema)["Type"];
 
 export const MAX_PDF_CORE_SIGNATURE_CONTENTS = 16 * 1024 * 1024;
+export const PDF_CORE_MAX_PDF_BYTES = 512 * 1024 * 1024;
+export const PDF_CORE_MAX_PAGES = 1_000_000;
 
 const pdfSignatureNameSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const pdfSignaturePermissionSchema = Schema.Literals([1, 2, 3]);
