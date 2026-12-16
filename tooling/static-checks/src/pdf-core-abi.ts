@@ -18,7 +18,11 @@ const rustAbiPaths = [
 const rustCodecs = "crates/wasm/src/codecs.rs";
 const tsCodecs = "packages/engine/src/wasm/codecs.ts";
 const rustParsers = "crates/wasm/src/parsers.rs";
-const tsParsers = "packages/engine/src/wasm/parsers.ts";
+const tsParsers = [
+  "packages/engine/src/wasm/parsers.ts",
+  "packages/engine/src/wasm/parsers-runtime.ts",
+  "packages/engine/src/wasm/parsers-zip.ts",
+];
 const decoderPaths = [
   "packages/engine/src/wasm/zip.ts",
   "packages/engine/src/wasm/pdf-signing-wire.ts",
@@ -94,7 +98,7 @@ export const collectPdfCoreAbiDiagnostics = (
     rustCodecs,
     tsCodecs,
     rustParsers,
-    tsParsers,
+    ...tsParsers,
   ];
   const missing = files.filter((path) => !existsSync(join(rootDirectory, path)));
   if (missing.length > 0) {
@@ -135,7 +139,7 @@ export const collectPdfCoreAbiDiagnostics = (
     return decoder;
   };
   const decoder = compare(rustAbiPaths, decoderPaths, isAbiConstant);
-  compare([rustParsers], [tsParsers], () => true);
+  compare([rustParsers], tsParsers, () => true);
   compare([rustCodecs], [tsCodecs], (name) => name === "HEADER_LEN" || name.startsWith("STATUS_"));
 
   const readme = readFileSync(join(rootDirectory, readmePath), "utf8");

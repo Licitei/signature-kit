@@ -8,9 +8,9 @@ import {
 import { A1Sessions, localRuntimeLayer, webCryptoLayer } from "@signature-kit/engine/engine";
 import { Codecs } from "@signature-kit/engine/wasm/codecs";
 import { SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
+import { parsersZipBrowserLayer } from "@signature-kit/engine/wasm/parsers-zip";
 import {
   codecsBrowserLayer,
-  parsersLoaderBrowserLayer,
   signingWorkerModuleLoaderLayer,
 } from "@signature-kit/engine/wasm/signing-browser";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
@@ -22,7 +22,7 @@ const createSigningWorker = () =>
 
 const pageLayer = localRuntimeLayer().pipe(
   Layer.provideMerge(signingWorkerModuleLoaderLayer),
-  Layer.provideMerge(Layer.mergeAll(codecsBrowserLayer, webCryptoLayer, parsersLoaderBrowserLayer)),
+  Layer.provideMerge(Layer.mergeAll(codecsBrowserLayer, webCryptoLayer, parsersZipBrowserLayer)),
 );
 
 it("refuses private keys on the page and signs through the dedicated worker", async () => {

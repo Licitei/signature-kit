@@ -192,7 +192,7 @@ const baseFiles: Files = {
   "crates/wasm/scripts/build-wasm.sh": buildScript,
   "packages/engine/src/wasm/abi.ts": abiTs,
   "packages/engine/src/composition/runtime.ts": runtimeTs,
-  "packages/engine/src/wasm/parsers.ts": parsersTs,
+  "packages/engine/src/wasm/parsers-runtime.ts": parsersTs,
   "packages/engine/src/wasm/codecs.ts": codecsTs,
 };
 
@@ -255,7 +255,7 @@ describe("WASM export lockstep", () => {
 
   it("rejects an arity that differs from the Rust signature", async () => {
     const root = await writeWorkspace({
-      "packages/engine/src/wasm/parsers.ts": parsersTs.replace("operation: number, ", ""),
+      "packages/engine/src/wasm/parsers-runtime.ts": parsersTs.replace("operation: number, ", ""),
     });
     expect(messages(root)).toEqual([
       "parsers_run takes 3 argument(s) in Rust but its parsers (ParsersExportsSchema) schema declares 2.",

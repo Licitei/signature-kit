@@ -1,5 +1,12 @@
+import { Cause, Effect, Exit, Option } from "effect";
 import { describe, expect, it } from "vitest";
-import { hasNonWhitespaceFrom, partsHavePrefix } from "../dist/verification-evidence.js";
+import {
+  contentEvidence,
+  hasNonWhitespaceFrom,
+  partsHavePrefix,
+} from "../dist/verification-evidence.js";
+import { PdfCoreError, PdfCoreErrorCodeValue } from "../dist/wasm/config.js";
+import type { PdfCoreErrorCode } from "../dist/wasm/config.js";
 
 describe("byte part comparisons", () => {
   it("compares thousands of one-byte sent parts against one contiguous returned part", () => {
@@ -20,5 +27,38 @@ describe("byte part comparisons", () => {
     late[150_000] = 0x80;
     expect(hasNonWhitespaceFrom([late], 70_000)).toBe(true);
     expect(hasNonWhitespaceFrom([late], 150_001)).toBe(false);
+  });
+});
+
+describe("content evidence faults", () => {
+  const evidence = (code: PdfCoreErrorCode) =>
+    Effect.runSync(
+      Effect.exit(contentEvidence(Effect.fail(new PdfCoreError({ code, reason: code })))),
+    );
+
+  it("treats only broken-document faults as missing evidence", () => {
+    for (const code of [
+      PdfCoreErrorCodeValue.invalidPdf,
+      PdfCoreErrorCodeValue.damagedXref,
+      PdfCoreErrorCodeValue.incompleteRevision,
+    ]) {
+      expect(evidence(code)).toEqual(Exit.succeed(Option.none()));
+    }
+  });
+
+  it("fails resource limits as technical read failures", () => {
+    for (const code of [
+      PdfCoreErrorCodeValue.limitExceeded,
+      PdfCoreErrorCodeValue.memoryExhausted,
+    ]) {
+      const exit = evidence(code);
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit))
+        expect(Cause.squash(exit.cause)).toMatchObject({
+          _tag: "LocalError",
+          code: "pdfReadFailed",
+          pdfCode: code,
+        });
+    }
   });
 });

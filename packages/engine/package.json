@@ -107,6 +107,10 @@
       "types": "./dist/wasm/parsers.d.ts",
       "import": "./dist/wasm/parsers.js"
     },
+    "./wasm/parsers-zip": {
+      "types": "./dist/wasm/parsers-zip.d.ts",
+      "import": "./dist/wasm/parsers-zip.js"
+    },
     "./node-vision": {
       "types": "./dist/wasm/node-vision.d.ts",
       "import": "./dist/wasm/node-vision.js"

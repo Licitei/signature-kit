@@ -48,6 +48,8 @@ const writeWorkspace = async (files: {
     join(root, "packages/engine/src/wasm/parsers.ts"),
     files.parsers ?? parserDecoder,
   );
+  await writeFile(join(root, "packages/engine/src/wasm/parsers-runtime.ts"), "");
+  await writeFile(join(root, "packages/engine/src/wasm/parsers-zip.ts"), "");
   await writeFile(join(root, "packages/engine/src/wasm/zip.ts"), "");
   await writeFile(join(root, "crates/pdf/src/edit.rs"), "const EDIT_VERSION: u32 = 1;\n");
   await writeFile(join(root, "packages/engine/src/wasm/pdf-core.ts"), files.decoder);

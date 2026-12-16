@@ -100,7 +100,7 @@ export const hasPdfContent = (bytes: Uint8Array): boolean => PDF_CONTENT.test(la
 export const isPdfWhitespace = (byte: number): boolean =>
   byte === 0 || byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32;
 
-export const signaturePartsContents = Effect.fnUntraced(function* (
+export const signaturePartsContents = /*#__PURE__*/ Effect.fnUntraced(function* (
   parts: ReadonlyArray<Uint8Array>,
   byteLength: number,
   { byteRangeValues, contents }: PdfCoreSignatureDictionary,
@@ -140,7 +140,9 @@ export const signaturePartsContents = Effect.fnUntraced(function* (
 export const signatureContents = (pdf: Uint8Array, dictionary: PdfCoreSignatureDictionary) =>
   signaturePartsContents([pdf], pdf.byteLength, dictionary);
 
-export const decodeSignatureContents = Effect.fnUntraced(function* (contents: Uint8Array) {
+export const decodeSignatureContents = /*#__PURE__*/ Effect.fnUntraced(function* (
+  contents: Uint8Array,
+) {
   const capacity = Math.min(MAX_PDF_CORE_SIGNATURE_CONTENTS, Math.ceil(contents.byteLength / 2));
   const digits = latin1.decode(contents).replace(PDF_WHITESPACE, "");
   if (digits.length > capacity * 2 || !HEX_DIGITS.test(digits)) {
@@ -151,7 +153,7 @@ export const decodeSignatureContents = Effect.fnUntraced(function* (contents: Ui
   return decoded.success;
 });
 
-export const embedPreparedSignature = Effect.fnUntraced(function* (
+export const embedPreparedSignature = /*#__PURE__*/ Effect.fnUntraced(function* (
   {
     pdf,
     contentsStart,

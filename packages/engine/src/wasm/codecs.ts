@@ -41,6 +41,7 @@ const HEADER_LEN = 8;
 const MAX_INPUT = 64 * 1024 * 1024;
 const STATUS_OK = 0;
 const STATUS_FAILED = 1;
+const STATUS_MEMORY_EXHAUSTED = 16;
 const PATH_SKIPPED = 0;
 const PATH_VALID = 1;
 const PATH_FAILED = 2;
@@ -289,6 +290,9 @@ const changed = () =>
 const limitExceeded = (reason: string) =>
   new PdfCoreError({ code: PdfCoreErrorCodeValue.limitExceeded, reason });
 
+const memoryExhausted = (reason: string) =>
+  new PdfCoreError({ code: PdfCoreErrorCodeValue.memoryExhausted, reason });
+
 const quarantine = (host: WasmHost, reason: string) =>
   Effect.suspend(() => {
     host.poison();
@@ -318,7 +322,7 @@ const allocate = (instance: CodecsInstance, length: number) =>
   guest(instance, () => instance.exports.sk_alloc(length) >>> 0).pipe(
     Effect.flatMap((pointer) => {
       if (pointer === 0) {
-        return Effect.fail(limitExceeded("The codecs module could not allocate the request."));
+        return Effect.fail(memoryExhausted("The codecs module could not allocate the request."));
       }
       return withinMemory(pointer, length, instance.exports.memory.buffer.byteLength)
         ? Effect.succeed(pointer)
@@ -329,7 +333,8 @@ const allocate = (instance: CodecsInstance, length: number) =>
 const invoke = (instance: CodecsInstance, name: CodecEntry, input: number, length: number) =>
   guest(instance, () => instance.exports[name](input, length) >>> 0).pipe(
     Effect.flatMap((pointer): Effect.Effect<ResultBlock, PdfCoreError> => {
-      if (pointer === 0) return Effect.fail(limitExceeded("The codecs module returned no result."));
+      if (pointer === 0)
+        return Effect.fail(memoryExhausted("The codecs module could not allocate the result."));
       const memory = instance.exports.memory.buffer;
       if (!withinMemory(pointer, HEADER_LEN, memory.byteLength)) {
         return quarantine(instance.host, "The codecs result header is outside WebAssembly memory.");
@@ -356,6 +361,11 @@ const decodeBlock = <A>(
     if (status === STATUS_FAILED) {
       const failure = decodeFailure(read);
       return Effect.as(read.finish(), { _tag: "failed", failure } as const);
+    }
+    if (status === STATUS_MEMORY_EXHAUSTED) {
+      return Effect.fail(
+        memoryExhausted("The codecs module ran out of memory writing the result."),
+      );
     }
     if (status !== STATUS_OK) {
       return Effect.fail(invalidResult("The codecs result status is unknown."));

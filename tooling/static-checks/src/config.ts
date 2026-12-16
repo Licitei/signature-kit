@@ -71,6 +71,12 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   ],
 };
 
+export const pureEffectFnModules: readonly string[] = [
+  "packages/engine/src/a1-raw.ts",
+  "packages/engine/src/cms/timestamp.ts",
+  "packages/engine/src/pdf-contents.ts",
+];
+
 export const exactEffectProvideSites: Record<string, readonly string[]> = {
   "packages/browser/src/client.ts": ["connectWorker: Effect.provideContext(context)"],
 };

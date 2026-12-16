@@ -40,42 +40,38 @@ export {
   RtfLimits,
   RtfDocument,
 } from "../parser-schemas.js";
-import { Clock, Context, Effect, FileSystem, Layer, Path, RcRef, Schema, Semaphore } from "effect";
+import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect";
 import {
   ParsersError,
   ParsersErrorCode,
   parsersErrorMessages,
   ParsersErrorMessagesSchema,
-  ZipCreateOptionsSchema,
   ZipCompressionMethodSchema,
   ZipLimitsSchema,
 } from "./config.js";
-import type {
-  ParsersErrorMessages,
-  ParsersSchemaName,
-  ZipCreateOptions,
-  ZipLimits,
-} from "./config.js";
-import { wasmFn } from "./abi.js";
-import { makeWasmHost, withinMemory } from "./host.js";
-import type { WasmHost } from "./host.js";
-import { fetchWasmModule, readWasmModule, wasmInstanceRef, withWasmInstance } from "./instance.js";
-import type { WasmLoadFailure } from "./instance.js";
+import type { ParsersErrorMessages, ParsersSchemaName, ZipLimits } from "./config.js";
+import { successTimeToLive } from "../engine-internals.js";
+import { fetchWasmModule, readWasmModule } from "./instance.js";
 import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { maxUint32 } from "./integers.js";
-import { makeWasmTrace, wasmTraceImports } from "./trace.js";
-import type { WasmTrace } from "./trace.js";
 import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
-  decodeZipCreate,
+  compileParsers,
+  invalidOptions,
+  invalidResult,
+  limitExceeded,
+  makeParsersRun,
+  moduleFailed,
+} from "./parsers-runtime.js";
+import type { ParsersWrite } from "./parsers-runtime.js";
+import { makeZipCreate } from "./parsers-zip.js";
+import {
   decodeZipExtract,
   writeZipLimits,
-  zipCreateRequest,
   zipExtractRequest,
   ZipCreateDataEntry,
   ZipCreateEntry,
   ZipCreateInputEntry,
-  zipParts,
 } from "./zip.js";
 
 export {
@@ -180,8 +176,7 @@ export function xlsxRows(
     (max, row) => row.cells.reduce((rowMax, cell) => Math.max(rowMax, cell.column + 1), max),
     0,
   );
-  if (height * Math.max(width, 1) > maxCells)
-    return Effect.fail(new ParsersError({ code: "limitExceeded" }));
+  if (height * Math.max(width, 1) > maxCells) return Effect.fail(limitExceeded());
   const grid = Array.from({ length: height }, (): XlsxRawValue[] =>
     Array.from({ length: width }, () => empty),
   );
@@ -194,14 +189,10 @@ export function xlsxRows(
 }
 export type { ParsersErrorMessages };
 
-const HEADER_LEN = 8;
-const STATUS_OK = 0;
-const STATUS_FAILED = 1;
 const CSV = 1;
 const XLSX = 2;
 const DOCX = 3;
 const RTF = 4;
-const ZIP_CREATE = 5;
 const ZIP_EXTRACT = 6;
 const WRITE_CSV = 7;
 const WRITE_XLSX = 8;
@@ -403,30 +394,6 @@ const binaryRequest = (payload: Uint8Array) => ({
 });
 const copyOutput = (payload: Uint8Array<ArrayBuffer>) => Effect.succeed(payload.slice());
 
-const ParsersExportsSchema = Schema.Struct({
-  memory: Schema.instanceOf(WebAssembly.Memory),
-  sk_alloc: wasmFn<(length: number) => number>(1, "sk_alloc"),
-  sk_free: wasmFn<(pointer: number, length: number) => void>(2, "sk_free"),
-  parsers_run: wasmFn<(operation: number, pointer: number, length: number) => number>(
-    3,
-    "parsers_run",
-  ),
-  sk_trace_enable: Schema.optional(wasmFn<(level: number) => void>(1, "sk_trace_enable")),
-  sk_trace_drain: Schema.optional(wasmFn<() => number>(0, "sk_trace_drain")),
-});
-type ParsersCore = typeof ParsersExportsSchema.Type & {
-  readonly host: WasmHost;
-  readonly trace: WasmTrace;
-};
-const loadFailed = () => new ParsersError({ code: "wasmLoadFailed" });
-const moduleFailed: WasmLoadFailure<ParsersError> = (phase, status) =>
-  new ParsersError({ code: "wasmLoadFailed", phase, status });
-const invalidResult = () => new ParsersError({ code: "invalidResult" });
-const limitExceeded = () => new ParsersError({ code: "limitExceeded" });
-const memoryExhausted = () => new ParsersError({ code: "memoryExhausted" });
-const changedInput = () => new ParsersError({ code: "invalidOptions" });
-const invalidOptions = (schemaName: ParsersSchemaName) => (issue: unknown) =>
-  new ParsersError({ code: "invalidOptions", schemaName, issueMessage: String(issue) });
 const decodeBytes = (bytes: Uint8Array) =>
   Schema.decodeUnknownEffect(Schema.Uint8Array)(bytes).pipe(
     Effect.mapError(invalidOptions("ParserBytes")),
@@ -462,131 +429,14 @@ const xmlOptions = (xml?: typeof XmlLimits.Type) => [
 const officeRequest = (bytes: Uint8Array, { xml, zip }: typeof OfficeLimits.Type) =>
   documentRequest(bytes, xmlOptions(xml), zip ?? {});
 
-const instantiate = (module: WebAssembly.Module) =>
-  Effect.flatMap(Clock.Clock, (clock) =>
-    Effect.tryPromise({
-      try: () => WebAssembly.instantiate(module, wasmTraceImports(clock)),
-      catch: loadFailed,
-    }),
-  ).pipe(
-    Effect.flatMap((instance) =>
-      Schema.decodeUnknownEffect(ParsersExportsSchema)(instance.exports).pipe(
-        Effect.mapError(loadFailed),
-      ),
-    ),
-    Effect.map((core): ParsersCore => {
-      const host = makeWasmHost();
-      return { ...core, host, trace: makeWasmTrace(core, host) };
-    }),
-  );
-
-const isParsersErrorCode = Schema.is(ParsersErrorCode);
-
-const allocate = (core: ParsersCore, length: number) =>
-  core.trace
-    .run(() => core.sk_alloc(length) >>> 0, invalidResult)
-    .pipe(
-      Effect.flatMap((pointer) => {
-        if (pointer === 0) return Effect.fail(memoryExhausted());
-        if (withinMemory(pointer, length, core.memory.buffer.byteLength))
-          return Effect.succeed(pointer);
-        core.host.poison();
-        return Effect.fail(invalidResult());
-      }),
-    );
-
-const invoke = (core: ParsersCore, operation: number, pointer: number, length: number) =>
-  core.trace
-    .run(() => core.parsers_run(operation, pointer, length) >>> 0, invalidResult)
-    .pipe(
-      Effect.flatMap((result) => {
-        if (result === 0) return Effect.fail(memoryExhausted());
-        const view = new DataView(core.memory.buffer);
-        const total = withinMemory(result, HEADER_LEN, view.byteLength)
-          ? view.getUint32(result, true)
-          : Number.NaN;
-        if (total >= HEADER_LEN && withinMemory(result, total, view.byteLength))
-          return Effect.succeed({ result, total, status: view.getUint32(result + 4, true) });
-        core.host.poison();
-        return Effect.fail(invalidResult());
-      }),
-    );
-
-const release = (core: ParsersCore, pointer: number, length: number) =>
-  Effect.try({
-    try: () => core.host.release(() => core.sk_free(pointer, length)),
-    catch: invalidResult,
-  });
-
-const execute = <A>(
-  core: ParsersCore,
-  operation: number,
-  request: ReturnType<typeof documentRequest>,
-  decode: (bytes: Uint8Array<ArrayBuffer>) => Effect.Effect<A, ParsersError>,
-): Effect.Effect<A, ParsersError> => {
-  const length = request.totalLength;
-  return Effect.acquireUseRelease(
-    allocate(core, length),
-    (pointer) =>
-      Effect.try({
-        try: () => request.write(new Uint8Array(core.memory.buffer, pointer, length)),
-        catch: changedInput,
-      }).pipe(
-        Effect.filterOrFail((complete) => complete, changedInput),
-        Effect.andThen(
-          Effect.acquireUseRelease(
-            invoke(core, operation, pointer, length),
-            ({ result, total, status }) => {
-              const bytes = new Uint8Array(
-                core.memory.buffer,
-                result + HEADER_LEN,
-                total - HEADER_LEN,
-              );
-              if (status === STATUS_OK) return decode(bytes);
-              if (status !== STATUS_FAILED) return Effect.fail(invalidResult());
-              const reader = new PayloadReader(bytes);
-              const code = reader.text();
-              return Effect.fail(
-                reader.done() && isParsersErrorCode(code)
-                  ? new ParsersError({ code })
-                  : invalidResult(),
-              );
-            },
-            ({ result, total }) => release(core, result, total),
-          ),
-        ),
-      ),
-    (pointer) => release(core, pointer, length),
-  );
-};
-
 const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
-  const instance = yield* wasmInstanceRef(instantiate(module));
-  const semaphore = yield* Semaphore.make(1);
-  const run = <A>(
-    operation: number,
-    request: ReturnType<typeof documentRequest>,
-    decode: (bytes: Uint8Array<ArrayBuffer>) => Effect.Effect<A, ParsersError>,
-  ) =>
-    request.totalLength > maxUint32
-      ? Effect.fail(limitExceeded())
-      : semaphore.withPermit(
-          withWasmInstance(instance, (core) =>
-            execute(core, operation, request, decode).pipe(
-              Effect.ensuring(
-                Effect.suspend(() =>
-                  core.host.poisoned() ? RcRef.invalidate(instance) : Effect.void,
-                ),
-              ),
-            ),
-          ),
-        );
+  const run = yield* makeParsersRun(Effect.succeed(module));
   const parse = <O, A>(
     format: ParserFormat,
     operation: number,
     options: Schema.Decoder<O>,
     schemaName: ParsersSchemaName,
-    request: (bytes: Uint8Array, options: O) => ReturnType<typeof documentRequest>,
+    request: (bytes: Uint8Array, options: O) => ParsersWrite,
     schema: Schema.Decoder<A>,
     read: (reader: PayloadReader) => unknown,
   ) =>
@@ -727,22 +577,7 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       RtfDocument,
       readRtf,
     ),
-    zipCreate: Effect.fn(
-      function* (entries: ReadonlyArray<ZipCreateEntry>, options: ZipCreateOptions = {}) {
-        const input = yield* Schema.decodeUnknownEffect(Schema.Array(ZipCreateEntry))(entries).pipe(
-          Effect.mapError(invalidOptions("ZipCreateEntries")),
-        );
-        const validated = yield* Schema.decodeUnknownEffect(ZipCreateOptionsSchema)(options).pipe(
-          Effect.mapError(invalidOptions("ZipCreateOptions")),
-        );
-        return yield* run(
-          ZIP_CREATE,
-          zipCreateRequest(input.map(zipParts), validated),
-          decodeZipCreate,
-        );
-      },
-      (effect, _entries, _options?) => observeParser(effect, "zip"),
-    ),
+    zipCreate: makeZipCreate(run),
     zipExtract: Effect.fn(
       function* (bytes: Uint8Array, limits: ZipLimits = {}) {
         const input = yield* decodeBytes(bytes);
@@ -764,15 +599,10 @@ export const parsersLayer = <R>(
   load: Effect.Effect<WebAssembly.Module, ParsersError, R>,
 ): Layer.Layer<Parsers, ParsersError, R> =>
   Layer.effect(Parsers, Effect.flatMap(load, makeParsers));
-const compile = (bytes: Uint8Array) =>
-  Effect.tryPromise({
-    try: () => WebAssembly.compile(new Uint8Array(bytes)),
-    catch: () => moduleFailed("compile"),
-  });
 export const parsersModuleLayer = (module: WebAssembly.Module) =>
   parsersLayer(Effect.succeed(module));
 
-export const parsersBytesLayer = (bytes: Uint8Array) => parsersLayer(compile(bytes));
+export const parsersBytesLayer = (bytes: Uint8Array) => parsersLayer(compileParsers(bytes));
 const wasm = new URL("./parsers.wasm", import.meta.url);
 export const parsersFileLayer = parsersLayer(
   Effect.gen(function* () {
@@ -782,3 +612,19 @@ export const parsersFileLayer = parsersLayer(
   }),
 );
 export const parsersBrowserLayer = parsersLayer(fetchWasmModule(wasm, moduleFailed));
+
+export class ParsersLoader extends Context.Service<
+  ParsersLoader,
+  Effect.Effect<Parsers["Service"], ParsersError>
+>()("@signature-kit/engine/ParsersLoader") {}
+
+export const parsersLoaderBrowserLayer: Layer.Layer<ParsersLoader> = Layer.effect(
+  ParsersLoader,
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    return yield* Effect.cachedWithTTL(
+      Layer.buildWithScope(parsersBrowserLayer, scope).pipe(Effect.map(Context.get(Parsers))),
+      successTimeToLive,
+    );
+  }),
+);

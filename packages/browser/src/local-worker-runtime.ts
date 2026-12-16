@@ -16,12 +16,12 @@ import {
 } from "@signature-kit/engine/rpc-signing-handlers";
 import type { RegisteredFonts } from "@signature-kit/engine/rpc-signing-handlers";
 import type { BatchConfig, ToolMethod } from "@signature-kit/engine/rpc-signing";
+import { parsersZipBrowserLayer } from "@signature-kit/engine/wasm/parsers-zip";
+import type { ParsersZip } from "@signature-kit/engine/wasm/parsers-zip";
 import {
   codecsPrefetchBrowserLayer,
   composeFromModuleLayer,
-  parsersLoaderBrowserLayer,
 } from "@signature-kit/engine/wasm/signing-browser";
-import type { ParsersLoader } from "@signature-kit/engine/wasm/signing-browser";
 import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
 import type { PdfTools, SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
 import { WorkerObservability, workerObservabilityLayer } from "./observability.js";
@@ -59,7 +59,7 @@ type WorkerContext<Services, Caches> =
   | SigningModuleLoader
   | PdfTools
   | Services
-  | Layer.Success<typeof parsersLoaderBrowserLayer>
+  | Layer.Success<typeof parsersZipBrowserLayer>
   | Layer.Success<typeof codecsPrefetchBrowserLayer>
   | Layer.Success<typeof webCryptoLayer>
   | RpcServer.Protocol
@@ -75,7 +75,7 @@ export const localWorkerRuntime = <E, Services, Caches>(
   moduleLoader: Layer.Layer<
     SigningPdfCore | SigningModuleLoader | PdfTools | Services,
     never,
-    ParsersLoader
+    ParsersZip
   >,
   workerServices: Layer.Layer<
     StampResolver | Caches,
@@ -104,7 +104,7 @@ export const localWorkerRuntime = <E, Services, Caches>(
     const services = Layer.mergeAll(workerServices, browserPlatformLayer);
     const engine = Layer.mergeAll(composeLayer, pdfEngineLayer);
     const platform = Layer.mergeAll(
-      parsersLoaderBrowserLayer,
+      parsersZipBrowserLayer,
       codecsPrefetchBrowserLayer,
       webCryptoLayer,
       RpcServer.layerProtocolWorkerRunner.pipe(Layer.provide(BrowserWorkerRunner.layer)),

@@ -12,13 +12,19 @@ import type {
   PdfCoreSigningVerificationSession,
 } from "./wasm/pdf-signing-session.js";
 
-export const retainedDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
+const documentFaults = [
   PdfCoreErrorCodeValue.invalidPdf,
   PdfCoreErrorCodeValue.encryptedPdf,
-  PdfCoreErrorCodeValue.limitExceeded,
   PdfCoreErrorCodeValue.unsupportedFeature,
   PdfCoreErrorCodeValue.damagedXref,
   PdfCoreErrorCodeValue.incompleteRevision,
+] as const;
+
+export const pdfDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set(documentFaults);
+
+export const retainedDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
+  ...documentFaults,
+  PdfCoreErrorCodeValue.limitExceeded,
 ]);
 
 export const successTimeToLive = (exit: Exit.Exit<unknown, unknown>) =>

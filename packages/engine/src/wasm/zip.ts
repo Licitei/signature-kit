@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Exit, Schema } from "effect";
 import {
   ZipCompressionMethodSchema,
   ZipErrorCodeSchema,
@@ -42,6 +42,7 @@ const ZIP_EXTRACT_HEADER_BYTES = 56;
 export { ZipCreateDataEntry, ZipCreateEntry, ZipCreateInputEntry } from "../contracts/zip.js";
 
 const isDataEntry = Schema.is(ZipCreateDataEntry);
+const isZipErrorCode = Schema.is(ZipErrorCodeSchema);
 export const zipParts = (entry: ZipCreateEntry): ZipCreateInputEntry => {
   if (!isDataEntry(entry)) return entry;
   const { data, ...rest } = entry;
@@ -137,6 +138,8 @@ export const zipExtractRequest = (zip: Uint8Array, limits: ZipLimits) => ({
   },
 });
 
+const invalidZipResult = () => Exit.fail(new ParsersError({ code: "invalidResult" }));
+
 const decodeZip =
   <A>(
     magic: number,
@@ -144,26 +147,23 @@ const decodeZip =
     schema: Schema.Decoder<A>,
     read: (reader: PayloadReader) => unknown,
   ) =>
-  (bytes: Uint8Array) =>
-    Effect.gen(function* () {
-      const reader = new PayloadReader(bytes);
-      if (reader.u32() !== magic || reader.u32() !== version)
-        return yield* new ParsersError({ code: "invalidResult" });
-      const status = reader.u32();
-      if (status === 1) {
-        const code = reader.text();
-        const reason = reader.text();
-        if (!reader.done() || !Schema.is(ZipErrorCodeSchema)(code))
-          return yield* new ParsersError({ code: "invalidResult" });
-        return yield* new ParsersError({ code, reason });
-      }
-      if (status !== 0) return yield* new ParsersError({ code: "invalidResult" });
-      const result = read(reader);
-      if (!reader.done()) return yield* new ParsersError({ code: "invalidResult" });
-      return yield* Schema.decodeUnknownEffect(schema)(result).pipe(
-        Effect.mapError(() => new ParsersError({ code: "invalidResult" })),
-      );
-    });
+  (bytes: Uint8Array): Exit.Exit<A, ParsersError> => {
+    const reader = new PayloadReader(bytes);
+    if (reader.u32() !== magic || reader.u32() !== version) return invalidZipResult();
+    const status = reader.u32();
+    if (status === 1) {
+      const code = reader.text();
+      const reason = reader.text();
+      return reader.done() && isZipErrorCode(code)
+        ? Exit.fail(new ParsersError({ code, reason }))
+        : invalidZipResult();
+    }
+    if (status !== 0) return invalidZipResult();
+    const result = read(reader);
+    if (!reader.done()) return invalidZipResult();
+    const decoded = Schema.decodeUnknownExit(schema)(result);
+    return Exit.isSuccess(decoded) ? Exit.succeed(decoded.value) : invalidZipResult();
+  };
 
 export const decodeZipCreate = decodeZip(
   ZIP_CREATE_MAGIC,

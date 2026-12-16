@@ -12,7 +12,6 @@ import type { RevisionHash } from "./revision-hash.js";
 import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
 import { isSigningChangeKind, PdfCoreError, PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type {
-  PdfCoreErrorCode,
   PdfCorePreparedSignature,
   PdfCoreRevisionChanges,
   PdfCoreSignatureFields,
@@ -38,6 +37,7 @@ import type {
   PdfVerifyOptions,
 } from "./rpc.js";
 import * as Traced from "./tracing.js";
+import { pdfDocumentFaultCodes } from "./engine-internals.js";
 
 const countObjects = (changes: PdfCoreRevisionChanges["changes"]) =>
   new Set(changes.map(({ ref }) => ref.number)).size;
@@ -71,15 +71,6 @@ const equalRange = (
   }
   return true;
 };
-
-export const pdfDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
-  PdfCoreErrorCodeValue.invalidPdf,
-  PdfCoreErrorCodeValue.encryptedPdf,
-  PdfCoreErrorCodeValue.limitExceeded,
-  PdfCoreErrorCodeValue.unsupportedFeature,
-  PdfCoreErrorCodeValue.damagedXref,
-  PdfCoreErrorCodeValue.incompleteRevision,
-]);
 
 const technicalFailure = (error: CmsError | PdfCoreError) =>
   new LocalError({
