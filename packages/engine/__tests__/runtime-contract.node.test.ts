@@ -24,6 +24,7 @@ import type {
 } from "../dist/rpc.js";
 import type { ParsersError } from "../dist/wasm/parsers.js";
 import { webCryptoLayer } from "../dist/engine.js";
+import type { NodeValidationOptions } from "../dist/wasm/node.js";
 import {
   nodeCodecsLayer,
   nodeNetworkPolicyLayer,
@@ -109,6 +110,8 @@ const workerClient = Effect.gen(function* () {
     splitPdf: (revision, plan) => local(client.PdfSplit({ revision, plan })),
     withA1: makeWithA1({ withPermit: (effect) => effect }, documents, sessions, signatures),
     openA1: sessions.open,
+    readA1: (input) => local(client.A1Read(input)),
+    a1Details: sessions.details,
     closeA1: sessions.close,
     preparePdf: signatures.prepare,
     confirmPdf: signatures.confirm,
@@ -121,6 +124,8 @@ const workerClient = Effect.gen(function* () {
         .pipe(Stream.catchTag("RpcClientError", (error) => Stream.die(error))),
     batchSnapshot: (batchId) => local(client.BatchSnapshot({ batchId })),
     releaseBatch: (batchId) => local(client.BatchRelease({ batchId })),
+    cancelBatch: (batchId) => local(client.BatchCancel({ batchId })),
+    retryBatch: (batchId, itemIds) => local(client.BatchRetry({ batchId, itemIds })),
     verifyPdf: (revision, options = {}) => local(client.PdfVerify({ revision, options })),
     validatePdf: (revision, options) => local(client.PdfValidate({ revision, options })),
     addPdfValidationData: (revision, evidence) =>
@@ -133,54 +138,59 @@ const workerClient = Effect.gen(function* () {
   return contract;
 });
 
-const nodeWorkerLayer = RpcClient.layerProtocolWorker({ size: 1 }).pipe(
-  Layer.provide(
-    NodeWorker.layer(
-      () =>
-        new Worker(new URL("./rpc-server.worker.ts", import.meta.url), {
-          workerData: { network: { allowPrivateHosts: true } },
-        }),
+const nodeWorker = (workerData: NodeValidationOptions | undefined) =>
+  RpcClient.layerProtocolWorker({ size: 1 }).pipe(
+    Layer.provide(
+      NodeWorker.layer(
+        () => new Worker(new URL("./rpc-server.worker.ts", import.meta.url), { workerData }),
+      ),
     ),
-  ),
-);
+  );
+const nodeWorkerLayer = nodeWorker({ network: { allowPrivateHosts: true } });
 
 describe("shared runtime contract over a Node worker thread", () => {
-  it("negotiates the protocol and advertises the Node capabilities", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const client = yield* RpcClient.make(LocalServerRpcs);
-        expect(
-          yield* Effect.flip(local(client.Hello({ version: PROTOCOL_VERSION + 1 }))),
-        ).toMatchObject({ _tag: "LocalError", code: "protocolMismatch" });
-        expect(yield* local(client.Hello({ version: PROTOCOL_VERSION, init: {} }))).toMatchObject({
-          capabilities: nodeCapabilities,
-          offscreenCanvas: false,
-          onlineValidation: true,
-        });
-      }).pipe(Effect.scoped, Effect.provide(nodeWorkerLayer)),
-    ));
-
-  it.each(runtimeContractCases)(
-    "%s",
-    (_, run) =>
+  it.each([
+    ["default options", undefined, false],
+    ["a validation network", { network: { allowPrivateHosts: true } }, true],
+  ] as const)(
+    "negotiates the protocol and advertises the Node capabilities with %s",
+    (_, options, onlineValidation) =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const [ecpf, brandFont] = yield* Effect.all([
-            fixture("tooling/testing/fixtures/local/ecpf.p12"),
-            fixture("packages/engine/assets/fonts/Geist-Regular.ttf"),
-          ]);
-          const client = yield* workerClient;
-          yield* run(client, {
-            ecpf,
-            brandFont,
-            evidence,
-            pki: Effect.map(runtimeContractPki("127.0.0.1"), (pki) => ({
-              ...pki,
-              requests: Effect.sync(pki.requests),
-            })),
-          });
-        }).pipe(Effect.scoped, Effect.provide(nodeWorkerLayer)),
+          const client = yield* RpcClient.make(LocalServerRpcs);
+          expect(
+            yield* Effect.flip(local(client.Hello({ version: PROTOCOL_VERSION + 1 }))),
+          ).toMatchObject({ _tag: "LocalError", code: "protocolMismatch" });
+          expect(yield* local(client.Hello({ version: PROTOCOL_VERSION, init: {} }))).toMatchObject(
+            {
+              capabilities: nodeCapabilities,
+              offscreenCanvas: false,
+              onlineValidation,
+            },
+          );
+        }).pipe(Effect.scoped, Effect.provide(nodeWorker(options))),
       ),
-    60_000,
+  );
+
+  it.for(runtimeContractCases)("%s", { timeout: 60_000 }, ([, run], { signal }) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const [ecpf, brandFont] = yield* Effect.all([
+          fixture("tooling/testing/fixtures/local/ecpf.p12"),
+          fixture("packages/engine/assets/fonts/Geist-Regular.ttf"),
+        ]);
+        const client = yield* workerClient;
+        yield* run(client, {
+          ecpf,
+          brandFont,
+          evidence,
+          pki: Effect.map(runtimeContractPki("127.0.0.1"), (pki) => ({
+            ...pki,
+            requests: Effect.sync(pki.requests),
+          })),
+        });
+      }).pipe(Effect.scoped, Effect.provide(nodeWorkerLayer)),
+      { signal },
+    ),
   );
 });

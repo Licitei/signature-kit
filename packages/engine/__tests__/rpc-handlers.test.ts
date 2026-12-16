@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import {
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -7,22 +8,23 @@ import {
   Layer,
   ManagedRuntime,
   Redacted,
-  Result,
   Scope,
 } from "effect";
 import type * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcTest from "effect/rpc/RpcTest";
+import * as TestClock from "effect/testing/TestClock";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { describe, expect, it } from "vitest";
 import { composeDocumentInput } from "../dist/compose-input.js";
 import { Document, Page, Text } from "../dist/compose.js";
 import { LocalServerRpcs } from "../dist/rpc.js";
-import type { RegisteredFont } from "../dist/rpc.js";
+import type { PdfReceipt, PreparationId, RegisteredFont } from "../dist/rpc.js";
+import { PdfSignatures, pdfSignaturesLayer } from "../dist/pdf-signatures.js";
 import { Documents } from "../dist/engine.js";
 import { extractTextWithPdf } from "../dist/extract-text.js";
 import { signingOptions } from "../dist/rpc-signing.js";
 import { nodeComposeLayer, nodeParsersLayer, nodePdfCoreLayer } from "../dist/wasm/node.js";
-import { nodeHandlersLayer } from "./node-rpc-server.ts";
+import { nodeHandlers, nodeHandlersLayer } from "./node-rpc-server.ts";
 
 const fixture = (path: string) =>
   readFile(new URL(`../../../${path}`, import.meta.url)).then((bytes) => new Uint8Array(bytes));
@@ -156,31 +158,96 @@ describe("signing handler ownership", () => {
       return { open, options };
     });
 
-  it("abandons only undelivered receipts when a confirm is interrupted", () =>
-    serve((client, { documents, pdf }) =>
+  const gatedConfirm = Effect.gen(function* () {
+    const confirmed = yield* Deferred.make<{
+      readonly fiber: Fiber.Fiber<unknown, unknown>;
+      readonly receipt: PdfReceipt;
+    }>();
+    const proceed = yield* Deferred.make<void>();
+    const layer = Layer.effect(
+      PdfSignatures,
       Effect.gen(function* () {
+        const base = yield* PdfSignatures;
+        return PdfSignatures.of({
+          ...base,
+          confirm: (preparationId, owner) =>
+            base.confirm(preparationId, owner).pipe(
+              Effect.tap((receipt) =>
+                Effect.withFiber((fiber) => Deferred.succeed(confirmed, { fiber, receipt })),
+              ),
+              Effect.tap(() => Deferred.await(proceed)),
+            ),
+        });
+      }),
+    ).pipe(Layer.provide(pdfSignaturesLayer));
+    return { confirmed, proceed, layer };
+  });
+  const serveGated = <A, E>(
+    body: (
+      client: RpcClient.FromGroup<typeof LocalServerRpcs>,
+      services: {
+        readonly documents: Documents["Service"];
+        readonly gate: Effect.Success<typeof gatedConfirm>;
+        readonly preparationId: PreparationId;
+      },
+    ) => Effect.Effect<A, E, Scope.Scope>,
+  ) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.UTC(2026, 11, 1));
+      const pdf = yield* Effect.promise(() =>
+        fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
+      );
+      const gate = yield* gatedConfirm;
+      return yield* Effect.gen(function* () {
+        const client = yield* RpcTest.makeClient(LocalServerRpcs);
         const { open, options } = yield* preparing(client, pdf);
-        const abandoned = yield* Effect.forEach(steps, (step) =>
-          Effect.gen(function* () {
-            const revision = yield* open;
-            const { preparationId } = yield* local(client.PdfPrepare({ revision, options }));
-            const exit = yield* interruptAfter(step, local(client.PdfConfirm({ preparationId })));
-            const retried = yield* Effect.result(local(client.PdfConfirm({ preparationId })));
-            if (Result.isSuccess(retried)) {
-              const signed = yield* documents.export(retried.success.signedRevision.handle);
-              expect(signed.byteLength).toBeGreaterThan(pdf.byteLength);
-              if (Exit.isSuccess(exit))
-                expect(retried.success.signedRevision.handle).toBe(
-                  exit.value.signedRevision.handle,
-                );
-              return false;
-            }
-            expect(Exit.isSuccess(exit)).toBe(false);
-            expect(retried.failure).toMatchObject({ code: "preparationUnknown" });
-            return true;
-          }),
+        const { preparationId } = yield* local(
+          client.PdfPrepare({ revision: yield* open, options }),
         );
-        expect(abandoned).toContain(true);
+        return yield* body(client, { documents: yield* Documents, gate, preparationId });
+      }).pipe(Effect.scoped, Effect.provide(nodeHandlers({}, gate.layer)));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
+
+  it("abandons the receipt when a confirm is interrupted between signing and delivery", () =>
+    serveGated((client, { documents, gate, preparationId }) =>
+      Effect.gen(function* () {
+        const confirming = yield* Effect.forkChild(local(client.PdfConfirm({ preparationId })));
+        const { fiber, receipt } = yield* Deferred.await(gate.confirmed);
+        fiber.interruptUnsafe();
+        yield* Deferred.succeed(gate.proceed, undefined);
+        expect(Exit.hasInterrupts(yield* Fiber.await(confirming))).toBe(true);
+        expect(yield* Effect.flip(documents.export(receipt.signedRevision.handle))).toMatchObject({
+          code: "unknownHandle",
+        });
+        expect(yield* Effect.flip(local(client.PdfConfirm({ preparationId })))).toMatchObject({
+          _tag: "LocalError",
+          code: "preparationUnknown",
+        });
+      }),
+    ));
+
+  it("delivers a confirmed receipt and returns it again on a repeated confirm", () =>
+    serveGated((client, { documents, gate, preparationId }) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate.proceed, undefined);
+        const receipt = yield* local(client.PdfConfirm({ preparationId }));
+        expect((yield* Deferred.await(gate.confirmed)).receipt).toEqual(receipt);
+        yield* documents.export(receipt.signedRevision.handle);
+        const repeated = yield* local(client.PdfConfirm({ preparationId }));
+        expect(repeated.signedRevision.handle).toBe(receipt.signedRevision.handle);
+      }),
+    ));
+
+  it("gives duplicate concurrent confirms the same delivered receipt", () =>
+    serveGated((client, { documents, gate, preparationId }) =>
+      Effect.gen(function* () {
+        const first = yield* Effect.forkChild(local(client.PdfConfirm({ preparationId })));
+        yield* Deferred.await(gate.confirmed);
+        const second = yield* Effect.forkChild(local(client.PdfConfirm({ preparationId })));
+        yield* Deferred.succeed(gate.proceed, undefined);
+        const [one, two] = yield* Effect.all([Fiber.join(first), Fiber.join(second)]);
+        expect(two.signedRevision.handle).toBe(one.signedRevision.handle);
+        yield* documents.export(one.signedRevision.handle);
       }),
     ));
 

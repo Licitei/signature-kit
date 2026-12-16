@@ -15,7 +15,7 @@ import { codecsBrowserLayer } from "@signature-kit/engine/wasm/signing-browser";
 import { Effect, Layer, Result } from "effect";
 import * as Base64 from "effect/encoding/Base64";
 import { FetchHttpClient } from "effect/http";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { commands } from "vitest/browser";
 import { runtimeContractCases } from "../../../tooling/testing/runtime-contract.js";
 import type {
@@ -82,19 +82,19 @@ const evidence: RuntimeContractEvidence<BrowserContractError> = {
     ),
 };
 
+afterAll(() => commands.stopRuntimeContractPkis());
+
 describe.each(assemblies)("shared runtime contract on %s", (_, workers) => {
-  it.each(runtimeContractCases)(
-    "%s",
-    (_, run) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          const [ecpf, brandFont] = yield* Effect.all([download(ecpfUrl), download(brandFontUrl)]);
-          const service = yield* LocalClient;
-          expect(yield* service.onlineValidation).toBe(true);
-          const client: RuntimeContractClient<BrowserContractError> = service;
-          yield* run(client, { ecpf, brandFont, pki, evidence });
-        }).pipe(Effect.scoped, Effect.provide(localClientLayer(workers))),
-      ),
-    60_000,
+  it.for(runtimeContractCases)("%s", { timeout: 60_000 }, ([, run], { signal }) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const [ecpf, brandFont] = yield* Effect.all([download(ecpfUrl), download(brandFontUrl)]);
+        const service = yield* LocalClient;
+        expect(yield* service.onlineValidation).toBe(true);
+        const client: RuntimeContractClient<BrowserContractError> = service;
+        yield* run(client, { ecpf, brandFont, pki, evidence });
+      }).pipe(Effect.scoped, Effect.provide(localClientLayer(workers))),
+      { signal },
+    ),
   );
 });

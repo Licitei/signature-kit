@@ -9,6 +9,7 @@ import {
   runtimeContractPkiRequests,
   startRuntimeContractPki,
   stopRuntimeContractPki,
+  stopRuntimeContractPkis,
 } from "./runtime-contract-command.ts";
 
 export default defineConfig({
@@ -55,6 +56,7 @@ export default defineConfig({
         sampleBatchPageHeap,
         startRuntimeContractPki,
         stopRuntimeContractPki,
+        stopRuntimeContractPkis,
         verifyPdfIndependently,
       },
       headless: true,

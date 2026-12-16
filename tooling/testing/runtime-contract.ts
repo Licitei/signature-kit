@@ -1,13 +1,16 @@
-import { Effect, Redacted, Stream } from "effect";
+import { Effect, Exit, Redacted, Stream } from "effect";
 import type { Scope } from "effect";
 import { expect } from "vitest";
 import { Document, Page, Text } from "../../packages/engine/dist/compose.js";
 import { signingOptions } from "../../packages/engine/dist/rpc-signing.js";
 import type {
+  A1Details,
   A1OpenInput,
+  A1SessionBinding,
   A1SessionInfo,
   A1SignDocument,
   BatchEvent,
+  BatchItemIds,
   BatchPrepareInput,
   BatchSelection,
   BatchSnapshot,
@@ -61,6 +64,8 @@ export type RuntimeContractClient<E> = {
     }) => Effect.Effect<A, E2>,
   ) => Effect.Effect<A, E | E2>;
   readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, E>;
+  readonly readA1: (input: A1OpenInput) => Effect.Effect<A1Details, E>;
+  readonly a1Details: (session: A1SessionBinding) => Effect.Effect<A1Details, E>;
   readonly closeA1: (generation?: number) => Effect.Effect<void, E>;
   readonly preparePdf: (
     revision: RevisionRef,
@@ -76,6 +81,8 @@ export type RuntimeContractClient<E> = {
   readonly batchEvents: (batchId: string) => Stream.Stream<BatchEvent, E>;
   readonly batchSnapshot: (batchId: string) => Effect.Effect<BatchSnapshot, E>;
   readonly releaseBatch: (batchId: string) => Effect.Effect<BatchSnapshot, E>;
+  readonly cancelBatch: (batchId: string) => Effect.Effect<BatchSnapshot, E>;
+  readonly retryBatch: (batchId: string, itemIds: BatchItemIds) => Effect.Effect<BatchSnapshot, E>;
   readonly verifyPdf: (
     revision: RevisionRef,
     options?: PdfVerifyOptions,
@@ -148,13 +155,16 @@ const credentials = (pfx: Uint8Array<ArrayBuffer>): A1OpenInput => ({
 const isPdf = (bytes: Uint8Array<ArrayBuffer>) =>
   bytes.buffer instanceof ArrayBuffer && new TextDecoder().decode(bytes.subarray(0, 5)) === "%PDF-";
 const terminal = new Set<BatchSnapshot["state"]>(["completed", "cancelled", "failed"]);
+const isTerminal = (event: BatchEvent) =>
+  (event._tag === "snapshot" && terminal.has(event.snapshot.state)) ||
+  (event._tag === "batchStateChanged" && terminal.has(event.state));
 const soon = () => new Date(Date.now() + 60_000);
 
 const kept =
   <E>(client: RuntimeContractClient<E>) =>
   (revision: RevisionRef) =>
     Effect.acquireRelease(Effect.succeed(revision), ({ handle }) =>
-      Effect.ignore(client.releaseDocument(handle)),
+      Effect.orDie(client.releaseDocument(handle)),
     );
 
 const composed = <E>(client: RuntimeContractClient<E>, text: string) =>
@@ -164,7 +174,7 @@ const composed = <E>(client: RuntimeContractClient<E>, text: string) =>
 
 const session = <E>(client: RuntimeContractClient<E>, pfx: Uint8Array<ArrayBuffer>) =>
   Effect.acquireRelease(client.openA1(credentials(pfx)), ({ generation }) =>
-    Effect.ignore(client.closeA1(generation)),
+    Effect.orDie(client.closeA1(generation)),
   );
 
 const lastPageOptions = (binding: A1SessionInfo) => {
@@ -268,11 +278,28 @@ export const runtimeContractCases: ReadonlyArray<readonly [string, ContractCase]
         );
         expect(isPdf(signedPdf)).toBe(true);
         expect(signedPdf.byteLength).toBeGreaterThan(pdf.byteLength);
-        const revision = yield* client.openDocument(signedPdf).pipe(Effect.flatMap(kept(client)));
-        const verification = yield* client.verifyPdf(revision);
-        expect(verification.signatures.map(({ integrity }) => integrity)).toEqual(["valid"]);
-        const report = yield* client.validatePdf(revision, { mode: "offline" });
-        expect(report.signatures.map(({ integrity }) => integrity.status)).toEqual(["intact"]);
+        const handle = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const revision = yield* client
+              .openDocument(signedPdf)
+              .pipe(Effect.flatMap(kept(client)));
+            const verification = yield* client.verifyPdf(revision);
+            expect(verification.signatures.map(({ integrity }) => integrity)).toEqual(["valid"]);
+            const report = yield* client.validatePdf(revision, { mode: "offline" });
+            expect(report.signatures.map(({ integrity }) => integrity.status)).toEqual(["intact"]);
+            return revision.handle;
+          }),
+        );
+        expect(yield* failure(client.exportDocument(handle))).toMatchObject({
+          _tag: "LocalError",
+          code: "unknownHandle",
+        });
+
+        const read = yield* client.readA1(credentials(ecpf));
+        const details = yield* Effect.scoped(
+          Effect.flatMap(session(client, ecpf), (binding) => client.a1Details(binding)),
+        );
+        expect(details).toEqual(read);
       }),
   ],
   [
@@ -291,6 +318,7 @@ export const runtimeContractCases: ReadonlyArray<readonly [string, ContractCase]
         yield* client.releasePdf(abandoned.preparationId);
         expect(yield* failure(client.confirmPdf(abandoned.preparationId))).toMatchObject({
           _tag: "LocalError",
+          code: "preparationUnknown",
         });
       }),
   ],
@@ -317,26 +345,36 @@ export const runtimeContractCases: ReadonlyArray<readonly [string, ContractCase]
             policy: "cades",
           },
         });
-        yield* Effect.addFinalizer(() => Effect.ignore(client.releaseBatch(prepared.batchId)));
+        yield* Effect.addFinalizer((exit) =>
+          Exit.isSuccess(exit) ? Effect.void : Effect.ignore(client.releaseBatch(prepared.batchId)),
+        );
         const states = Object.fromEntries(
           prepared.items.map(({ itemId, state }) => [itemId, state]),
         );
         expect(states).toEqual({ anchored: "ready", unanchored: "needsAttention" });
         const ready = prepared.items.find(({ itemId }) => itemId === "anchored")?.preparation;
         if (ready === undefined) return yield* Effect.die("the anchored item has a preparation");
+        expect(yield* failure(client.retryBatch(prepared.batchId, ["unanchored"]))).toMatchObject({
+          _tag: "LocalError",
+          code: "batchTransition",
+        });
         yield* client.confirmBatch(prepared.batchId, [
           { itemId: "anchored", preparationId: ready.preparationId },
         ]);
-        yield* client.batchEvents(prepared.batchId).pipe(
-          Stream.takeUntil(
-            (event) =>
-              (event._tag === "snapshot" && terminal.has(event.snapshot.state)) ||
-              (event._tag === "batchStateChanged" && terminal.has(event.state)),
-          ),
-          Stream.runDrain,
-        );
+        const events = yield* client
+          .batchEvents(prepared.batchId)
+          .pipe(Stream.takeUntil(isTerminal), Stream.runCollect);
+        const last = events.at(-1);
+        expect(last !== undefined && isTerminal(last)).toBe(true);
         const completed = yield* client.batchSnapshot(prepared.batchId);
         expect(completed.state).toBe("completed");
+        expect(
+          Object.fromEntries(completed.items.map(({ itemId, state }) => [itemId, state])),
+        ).toEqual({ anchored: "signed", unanchored: "needsAttention" });
+        expect(yield* failure(client.retryBatch(prepared.batchId, ["anchored"]))).toMatchObject({
+          _tag: "LocalError",
+          code: "batchSelection",
+        });
         expect(completed.progress.signed).toBe(1);
         const receipt = completed.items.find(({ itemId }) => itemId === "anchored")?.receipt;
         if (receipt === undefined) return yield* Effect.die("the anchored item has a receipt");
@@ -349,6 +387,33 @@ export const runtimeContractCases: ReadonlyArray<readonly [string, ContractCase]
           completed.items.find(({ itemId }) => itemId === "unanchored")?.receipt,
         ).toBeUndefined();
         expect((yield* client.releaseBatch(prepared.batchId)).progress.retainedBytes).toBe(0);
+      }),
+  ],
+  [
+    "cancels a reviewed batch and reports the terminal snapshot",
+    (client, { ecpf }) =>
+      Effect.gen(function* () {
+        const binding = yield* session(client, ecpf);
+        const document = yield* composed(client, "Cancelled");
+        const prepared = yield* client.prepareBatch({
+          session: binding,
+          documents: [{ itemId: "only", revision: document }],
+          template: { field: lastPage, stampConfig: "classic", policy: "cades" },
+        });
+        expect(prepared.items.map(({ state }) => state)).toEqual(["ready"]);
+        const cancelled = yield* client.cancelBatch(prepared.batchId);
+        expect(cancelled.state).toBe("cancelled");
+        expect(cancelled.items.map(({ itemId, state }) => [itemId, state])).toEqual([
+          ["only", "cancelled"],
+        ]);
+        const events = yield* client.batchEvents(prepared.batchId).pipe(Stream.runCollect);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ _tag: "snapshot", snapshot: { state: "cancelled" } });
+        expect((yield* client.releaseBatch(prepared.batchId)).progress.retainedBytes).toBe(0);
+        expect(yield* failure(client.batchSnapshot(prepared.batchId))).toMatchObject({
+          _tag: "LocalError",
+          code: "batchUnknown",
+        });
       }),
   ],
   [

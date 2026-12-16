@@ -31,7 +31,10 @@ const nodePageRendererLayer = Layer.succeed(PageRenderer, () =>
 
 const nodeParsersLoaderLayer = Layer.effect(ParsersLoader, Effect.map(Parsers, Effect.succeed));
 
-export const nodeHandlers = (validation: NodeValidationOptions = {}) =>
+export const nodeHandlers = (
+  validation: NodeValidationOptions = {},
+  signatures: typeof pdfSignaturesLayer = pdfSignaturesLayer,
+) =>
   Layer.mergeAll(
     signingHandlersLayer(nodeCapabilities, validation.network !== undefined),
     toolsHandlersLayer,
@@ -44,7 +47,7 @@ export const nodeHandlers = (validation: NodeValidationOptions = {}) =>
       nodeParsersLoaderLayer,
       nodeValidationLayer(validation),
     ]),
-    Layer.provideMerge(pdfSignaturesLayer),
+    Layer.provideMerge(signatures),
     Layer.provideMerge(Layer.mergeAll(nodePdfEngineLayer, nodeEngineLayer, registeredFontsLayer)),
   );
 

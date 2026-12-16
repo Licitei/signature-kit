@@ -25,51 +25,84 @@ declare module "vitest/browser" {
     startRuntimeContractPki: () => Promise<EncodedRuntimeContractPki>;
     runtimeContractPkiRequests: (id: string) => Promise<ReadonlyArray<string>>;
     stopRuntimeContractPki: (id: string) => Promise<void>;
+    stopRuntimeContractPkis: () => Promise<void>;
   }
 }
 
-const running = new Map<
-  string,
-  { readonly scope: Scope.Closeable; readonly pki: RuntimeContractPki }
->();
+type Running = {
+  readonly sessionId: string;
+  readonly scope: Scope.Closeable;
+  readonly pki: RuntimeContractPki;
+  readonly detach: () => void;
+};
 
-export const startRuntimeContractPki = defineBrowserCommand(() =>
-  Effect.runPromise(
+const running = new Map<string, Running>();
+
+const stop = (id: string) =>
+  Effect.suspend(() => {
+    const entry = running.get(id);
+    if (entry === undefined) return Effect.void;
+    running.delete(id);
+    entry.detach();
+    return Scope.close(entry.scope, Exit.void);
+  });
+
+const stopSession = (sessionId: string) =>
+  Effect.forEach(
+    Array.from(running).flatMap(([id, entry]) => (entry.sessionId === sessionId ? [id] : [])),
+    stop,
+    { discard: true },
+  );
+
+const encode = (id: string, pki: RuntimeContractPki): EncodedRuntimeContractPki => ({
+  id,
+  host: pki.host,
+  ocspUrl: pki.ocspUrl,
+  crlUrl: pki.crlUrl,
+  tsaUrl: pki.tsaUrl,
+  ca: Base64.encode(pki.ca),
+  ocspSigner: Base64.encode(pki.ocspSigner),
+  ocspSignerCertificate: Base64.encode(pki.ocspSignerCertificate),
+  tsaCertificate: Base64.encode(pki.tsaCertificate),
+  revokedSigner: Base64.encode(pki.revokedSigner),
+  revokedSignerCertificate: Base64.encode(pki.revokedSignerCertificate),
+});
+
+export const startRuntimeContractPki = defineBrowserCommand(async ({ page, sessionId }) => {
+  const { scope, pki } = await Effect.runPromise(
     Effect.gen(function* () {
       const scope = yield* Scope.make();
       const pki = yield* runtimeContractPki(evidenceHost).pipe(
         Scope.provide(scope),
         Effect.onError(() => Scope.close(scope, Exit.void)),
       );
-      const id = randomUUID();
-      running.set(id, { scope, pki });
-      return {
-        id,
-        host: pki.host,
-        ocspUrl: pki.ocspUrl,
-        crlUrl: pki.crlUrl,
-        tsaUrl: pki.tsaUrl,
-        ca: Base64.encode(pki.ca),
-        ocspSigner: Base64.encode(pki.ocspSigner),
-        ocspSignerCertificate: Base64.encode(pki.ocspSignerCertificate),
-        tsaCertificate: Base64.encode(pki.tsaCertificate),
-        revokedSigner: Base64.encode(pki.revokedSigner),
-        revokedSignerCertificate: Base64.encode(pki.revokedSignerCertificate),
-      };
+      return { scope, pki };
     }),
-  ),
-);
+  );
+  const id = randomUUID();
+  const ended = () => void Effect.runPromise(stop(id));
+  page.once("close", ended);
+  page.once("crash", ended);
+  running.set(id, {
+    sessionId,
+    scope,
+    pki,
+    detach: () => {
+      page.off("close", ended);
+      page.off("crash", ended);
+    },
+  });
+  return encode(id, pki);
+});
 
 export const runtimeContractPkiRequests = defineBrowserCommand((_, id: string) =>
   Promise.resolve(running.get(id)?.pki.requests() ?? []),
 );
 
 export const stopRuntimeContractPki = defineBrowserCommand((_, id: string) =>
-  Effect.runPromise(
-    Effect.suspend(() => {
-      const entry = running.get(id);
-      running.delete(id);
-      return entry === undefined ? Effect.void : Scope.close(entry.scope, Exit.void);
-    }),
-  ),
+  Effect.runPromise(stop(id)),
+);
+
+export const stopRuntimeContractPkis = defineBrowserCommand(({ sessionId }) =>
+  Effect.runPromise(stopSession(sessionId)),
 );
