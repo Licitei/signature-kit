@@ -188,17 +188,26 @@ describe("WebAssembly instance lifecycle", () => {
           fileSystem,
           path,
           url,
-          () =>
+          (phase) =>
             new PdfCoreError({
               code: PdfCoreErrorCodeValue.wasmLoadFailed,
               operation: PdfCoreOperationValue.load,
+              phase,
             }),
         );
       });
       const codecs = yield* makeCodecs(load);
-      expect((yield* Effect.flip(codecs.module)).code).toBe(PdfCoreErrorCodeValue.wasmLoadFailed);
+      expect(yield* Effect.flip(codecs.module)).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "read",
+      });
       yield* fileSystem.writeFileString(target, "not wasm");
-      expect((yield* Effect.flip(codecs.module)).code).toBe(PdfCoreErrorCodeValue.wasmLoadFailed);
+      expect(yield* Effect.flip(codecs.module)).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "compile",
+      });
       yield* fileSystem.copyFile(builtWasm("codecs.wasm"), target);
       const [first, second, third] = yield* Effect.all(
         [codecs.module, codecs.module, codecs.module],
@@ -238,6 +247,8 @@ describe("WebAssembly instance lifecycle", () => {
       );
       expect(yield* Effect.flip(codecs.module)).toMatchObject({
         code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "fetch",
         status: 503,
       });
       MutableRef.set(available, true);
@@ -257,11 +268,51 @@ describe("WebAssembly instance lifecycle", () => {
       const broken = yield* Effect.flip(
         compileBrowserModule(new URL("/broken.wasm", server.baseUrl)),
       );
-      expect(broken.code).toBe(PdfCoreErrorCodeValue.wasmLoadFailed);
+      expect(broken).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "compile",
+      });
       expect(broken.status).toBeUndefined();
       const mixed = yield* compileBrowserModule(new URL("/mixed.wasm", server.baseUrl));
       expect(exportNames(mixed)).toContain("codecs_pkcs12_open");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("reports a connection dropped mid-body as a fetch failure, not a compile failure", () =>
+    Effect.gen(function* () {
+      const server = yield* Effect.acquireRelease(
+        Effect.callback<Server>((resume) => {
+          const listening = createServer((_request, response) => {
+            response.writeHead(200, {
+              "content-type": "application/wasm",
+              "content-length": "1048576",
+            });
+            response.write(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]), () =>
+              response.socket?.destroy(),
+            );
+          });
+          listening.listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
+        }),
+        (listening) =>
+          Effect.sync(() => {
+            listening.closeAllConnections();
+            listening.close();
+          }),
+      );
+      const address = server.address();
+      if (address === null || typeof address === "string")
+        return yield* Effect.die("The local server has no TCP port.");
+      const error = yield* Effect.flip(
+        compileBrowserModule(new URL(`http://127.0.0.1:${address.port}/dropped.wasm`)),
+      );
+      expect(error).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        operation: PdfCoreOperationValue.load,
+        phase: "fetch",
+      });
+      expect(error.status).toBeUndefined();
+    }).pipe(Effect.scoped),
   );
 
   it.live("releases the response when a fetch is interrupted mid-body and retries later", () =>
@@ -311,9 +362,14 @@ describe("WebAssembly instance lifecycle", () => {
       );
       const font = fetchAssetBytes(
         new URL("/font.ttf", server.baseUrl),
-        (status) => new ComposeError({ code: "assetLoadFailed", reason: "font", status }),
+        (phase, status) =>
+          new ComposeError({ code: "assetLoadFailed", reason: "font", status, phase }),
       );
-      expect(yield* Effect.flip(font)).toMatchObject({ code: "assetLoadFailed", status: 500 });
+      expect(yield* Effect.flip(font)).toMatchObject({
+        code: "assetLoadFailed",
+        phase: "fetch",
+        status: 500,
+      });
       yield* Deferred.await(closed).pipe(Effect.timeout("2 seconds"));
       MutableRef.set(available, true);
       expect(new TextDecoder().decode(yield* font)).toBe("font");
@@ -361,7 +417,11 @@ describe("WebAssembly instance lifecycle", () => {
       const error = yield* Effect.flip(
         compileBrowserModule(new URL("/stalled.wasm", server.baseUrl)),
       );
-      expect(error).toMatchObject({ code: PdfCoreErrorCodeValue.wasmLoadFailed, status: 503 });
+      expect(error).toMatchObject({
+        code: PdfCoreErrorCodeValue.wasmLoadFailed,
+        phase: "fetch",
+        status: 503,
+      });
       yield* Deferred.await(closed).pipe(Effect.timeout("2 seconds"));
     }).pipe(Effect.scoped),
   );

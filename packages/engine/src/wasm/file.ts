@@ -3,15 +3,17 @@ import { Effect, FileSystem, Layer, Path } from "effect";
 import { codecsLayer } from "./codecs.js";
 import type { Codecs } from "./codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
+import type { WasmLoadPhase } from "../composition/config.js";
 import { readWasmModule } from "./instance.js";
 import { PdfCore, pooledPdfCore } from "./pdf-core.js";
 import type { PdfCoreRangeSource } from "./pdf-core.js";
 
-const readFailed = (label: string) => () =>
+const readFailed = (label: string) => (phase: WasmLoadPhase) =>
   new PdfCoreError({
     code: PdfCoreErrorCodeValue.wasmLoadFailed,
     operation: PdfCoreOperationValue.load,
-    reason: `The ${label} WebAssembly module could not be read or compiled.`,
+    phase,
+    reason: `The ${label} WebAssembly module could not be ${phase === "read" ? "read" : "compiled"}.`,
   });
 
 export const pdfCoreFileLayer: Layer.Layer<

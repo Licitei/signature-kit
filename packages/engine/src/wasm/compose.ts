@@ -20,11 +20,12 @@ const otherFonts: ReadonlyArray<BundledFontSpec> = [
 const fetchEngine = (url: URL, name: string) =>
   fetchWasmModule(
     url,
-    (status) =>
+    (phase, status) =>
       new ComposeError({
         code: "assetLoadFailed",
         reason: `Could not load ${name}`,
         status,
+        phase,
       }),
   );
 
@@ -51,7 +52,8 @@ export const composeFileLayer = Layer.unwrap(
         fs,
         path,
         url,
-        () => new ComposeError({ code: "assetLoadFailed", reason: `Could not read ${name}` }),
+        (phase) =>
+          new ComposeError({ code: "assetLoadFailed", reason: `Could not read ${name}`, phase }),
       );
     return makeComposeRuntime(
       readEngine(wasm, "compose.wasm"),

@@ -189,6 +189,9 @@ export const composeErrorMessages = {
   },
 } satisfies ComposeErrorMessages;
 
+export const WasmLoadPhase = Schema.Literals(["fetch", "read", "compile"]);
+export type WasmLoadPhase = typeof WasmLoadPhase.Type;
+
 export class ComposeError extends Schema.TaggedError<
   ComposeError,
   { readonly brand: unique symbol }
@@ -196,6 +199,7 @@ export class ComposeError extends Schema.TaggedError<
   code: ComposeErrorCode,
   reason: Schema.String,
   status: Schema.optional(Schema.Int),
+  phase: Schema.optional(WasmLoadPhase),
 }) {
   get message(): string {
     return this.reason;

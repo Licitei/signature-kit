@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, RcRef, Schema } from "effect";
 import type { Duration, FileSystem, Path, Scope } from "effect";
+import type { WasmLoadPhase } from "../composition/config.js";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 const compileResponse = (response: Response): Promise<WebAssembly.Module> =>
@@ -8,30 +9,37 @@ const compileResponse = (response: Response): Promise<WebAssembly.Module> =>
     ? WebAssembly.compileStreaming(response)
     : response.arrayBuffer().then((bytes) => WebAssembly.compile(bytes));
 
+export type WasmLoadFailure<E> = (phase: WasmLoadPhase, status?: number) => E;
+
+const isCompileError = Schema.is(Schema.instanceOf(WebAssembly.CompileError));
+
 const fetchWeb = <A, E>(
   url: URL,
   read: (response: Response) => Promise<A>,
-  failed: (status?: number) => E,
+  failed: WasmLoadFailure<E>,
 ): Effect.Effect<A, E> =>
   Effect.gen(function* () {
     const fetchClient = yield* Layer.build(FetchHttpClient.layer);
     const client = HttpClient.withScope(Context.get(fetchClient, HttpClient.HttpClient));
     const response = yield* client.get(url).pipe(
       Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.mapError((error) => failed(error.response?.status)),
+      Effect.mapError((error) => failed("fetch", error.response?.status)),
     );
     const web = yield* Effect.orDie(Effect.fromOption(HttpClientResponse.toWeb(response)));
-    return yield* Effect.tryPromise({ try: () => read(web), catch: () => failed() });
+    return yield* Effect.tryPromise({
+      try: () => read(web),
+      catch: (cause) => failed(isCompileError(cause) ? "compile" : "fetch"),
+    });
   }).pipe(Effect.scoped, Effect.provideService(HttpClient.TracerPropagationEnabled, false));
 
 export const fetchWasmModule = <E>(
   url: URL,
-  failed: (status?: number) => E,
+  failed: WasmLoadFailure<E>,
 ): Effect.Effect<WebAssembly.Module, E> => fetchWeb(url, compileResponse, failed);
 
 export const fetchAssetBytes = <E>(
   url: URL,
-  failed: (status?: number) => E,
+  failed: WasmLoadFailure<E>,
 ): Effect.Effect<Uint8Array, E> =>
   fetchWeb(
     url,
@@ -43,13 +51,16 @@ export const readWasmModule = <E>(
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   url: URL,
-  failed: () => E,
+  failed: WasmLoadFailure<E>,
 ): Effect.Effect<WebAssembly.Module, E> =>
   path.fromFileUrl(url).pipe(
     Effect.flatMap(fileSystem.readFile),
-    Effect.mapError(failed),
+    Effect.mapError(() => failed("read")),
     Effect.flatMap((bytes) =>
-      Effect.tryPromise({ try: () => WebAssembly.compile(new Uint8Array(bytes)), catch: failed }),
+      Effect.tryPromise({
+        try: () => WebAssembly.compile(new Uint8Array(bytes)),
+        catch: () => failed("compile"),
+      }),
     ),
   );
 

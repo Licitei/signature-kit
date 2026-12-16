@@ -38,11 +38,12 @@ export const regularComposeFont: BundledFontSpec = {
 export const compileBrowserModule = (url: URL): Effect.Effect<WebAssembly.Module, PdfCoreError> =>
   fetchWasmModule(
     url,
-    (status) =>
+    (phase, status) =>
       new PdfCoreError({
         code: PdfCoreErrorCodeValue.wasmLoadFailed,
         operation: PdfCoreOperationValue.load,
         status,
+        phase,
       }),
   ).pipe(Traced.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }));
 
@@ -173,15 +174,17 @@ export const codecsBrowserLayer: Layer.Layer<Codecs> = Layer.effect(
 
 export const codecsPrefetchBrowserLayer: Layer.Layer<Codecs> = Layer.effect(
   Codecs,
-  Effect.flatMap(backgroundLoader(codecsBrowserModule), makeCodecs),
+  makeCodecs(codecsBrowserModule).pipe(
+    Effect.tap((codecs) => Effect.forkScoped(Effect.ignore(codecs.module))),
+  ),
 );
 
 export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, PdfCoreError>) =>
   makeComposeRuntime(
     load.pipe(
       Effect.mapError(
-        ({ message, status }) =>
-          new ComposeError({ code: "assetLoadFailed", reason: message, status }),
+        ({ message, status, phase }) =>
+          new ComposeError({ code: "assetLoadFailed", reason: message, status, phase }),
       ),
     ),
     Effect.failSync(

@@ -153,11 +153,12 @@ const make = (read: (url: URL) => Effect.Effect<Uint8Array, ComposeError>) =>
 export const fontLibraryBrowserLayer = make((url) =>
   fetchAssetBytes(
     url,
-    (status) =>
+    (phase, status) =>
       new ComposeError({
         code: "assetLoadFailed",
         reason: "Could not load a bundled font",
         status,
+        phase,
       }),
   ),
 );
