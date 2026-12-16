@@ -190,6 +190,14 @@ describe("Effect UI content", () => {
     expect(html).toContain('id="nested-only"');
   });
 
+  it("titles code blocks by file name and hides the snippet-gate fragment marker", async () => {
+    const html = await render(
+      "---\ntitle: Example\n---\n\n```ts fragment\nconst partial = 1;\n```\n\n```ts runtime.ts\nexport const runtime = 1;\n```",
+    );
+    expect(html).toContain("runtime.ts");
+    expect(html).not.toContain("fragment");
+  });
+
   it("deduplicates explicit and automatic headings in document order", async () => {
     const html = await render(
       "---\ntitle: Example\n---\n\n## Same\n\n## First [#same]\n\n## Second [#same]\n\n## Same\n\n## First [#Mixed.ID]\n\n## Second [#Mixed.ID]",

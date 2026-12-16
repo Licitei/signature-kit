@@ -413,8 +413,16 @@ Use `PdfEngine.fitPdf(revision, { maxBytes, split: true })` inside a scope to op
 
 Before lines become blocks, the page is split into column regions. A column gutter is a vertical strip that stays empty for at least four consecutive lines with text on both sides. Gutter widths are measured in the line's body text size (the size of its longest run), so a large margin icon does not bridge a gutter, and a lone bullet glyph stays attached to the text after it. A gutter is kept only when both sides read as columns: prose (about three or more words of three or more letters per line, at least a quarter of the line breaks continue a sentence, and at least a quarter of the lines leave less than 4 em between the two sides) or, for gutters narrower than 4.5 em, an index-style list of at least twelve lines with about one word of three or more letters per line (so columns of form numbers such as `1120S:` count) whose lines start on at most four indent levels within 5 em. Gutters where at least 60% of the paragraph breaks of the side with more breaks line up with the other side are table columns and stay together. Text above a gutter is read first, then the left side, the right side and the text below it, recursively, so a title spanning two columns comes before both and 3–4 narrow columns are read one after the other even when the gutter is only about 1 em wide. Each region gets its own lines, borderless tables and blocks, so prose columns never become table cells. Small text (under 91% of the page's dominant size) at the bottom of a column that is not the last one, such as a footnote or copyright notice, moves to the end of the page. Superscript and subscript runs (45–80% of the neighbouring size, at most six characters, touching it horizontally and inside its line band) join that line, so footnote markers stay with their text:
 
-```ts fragment
-const pages = yield * core.text(pdf, { pageIndexes: [0, 1] });
+```ts
+import { PdfCore } from "@signature-kit/engine/node";
+import { Effect } from "effect";
+
+declare const pdf: Uint8Array<ArrayBuffer>;
+
+const textPages = Effect.gen(function* () {
+  const core = yield* PdfCore;
+  return yield* core.text(pdf, { pageIndexes: [0, 1] });
+});
 ```
 
 `pageIndexes` is optional; omitted, every page is returned. Pages whose content cannot be decoded come back as empty strings instead of failing the document.
@@ -428,9 +436,17 @@ Ruled tables (cell borders drawn as strokes or thin filled rectangles, with the 
 
 `tables` returns the structure of every table:
 
-```ts fragment
-const tables = yield * core.tables(pdf, { pageIndexes: [0] });
-// [{ pageIndex, bbox, rows, cols, cells: [{ row, col, rowSpan, colSpan, bbox, text }] }]
+```ts
+import { PdfCore } from "@signature-kit/engine/node";
+import { Effect } from "effect";
+
+declare const pdf: Uint8Array<ArrayBuffer>;
+
+const pageTables = Effect.gen(function* () {
+  const core = yield* PdfCore;
+  return yield* core.tables(pdf, { pageIndexes: [0] });
+  // [{ pageIndex, bbox, rows, cols, cells: [{ row, col, rowSpan, colSpan, bbox, text }] }]
+});
 ```
 
 `bbox` values are in page user space like `inspect` rects; `row`/`col` follow the visible reading orientation (top to bottom, left to right) even on rotated pages. Merged cells appear once with `rowSpan`/`colSpan` greater than 1.
@@ -447,8 +463,16 @@ With `graphics: true` the result also carries one `graphics` page per selected p
 
 By default an item is a run of text that continues on one baseline, so `17/06/2026 15:39:26    MENSAGEM` (two columns drawn by separate text operators) is one item. With `runs: true` an item also ends where its bold/italic style changes, or where the text is repositioned (`Td`, `Tm`, `T*`, a new `BT`) to a point more than 0.2 em past the end of the last visible glyph, which keeps table columns and bold labels apart. Trailing spaces do not count, so a producer that positions every word on its own gives one item per word. A piece positioned within that distance (a `™` drawn by another font) stays in the item, and `TJ` kerning never splits it. `runs` has no effect without `text`:
 
-```ts fragment
-const inspection = yield * core.inspect(pdf, { text: true, links: false, runs: true });
+```ts
+import { PdfCore } from "@signature-kit/engine/node";
+import { Effect } from "effect";
+
+declare const pdf: Uint8Array<ArrayBuffer>;
+
+const inspection = Effect.gen(function* () {
+  const core = yield* PdfCore;
+  return yield* core.inspect(pdf, { text: true, links: false, runs: true });
+});
 ```
 
 A style bit is set when every glyph of the item carries it. It comes from the embedded font program, the font name (`Helvetica-Bold`), the font descriptor, and fill-and-stroke rendering. Without `runs` an item can mix styles (its bits then cover only the style shared by all its glyphs), and embedded TrueType fonts are not probed for their weight, so read `styles` with `runs: true`. Results are decoded straight from wasm memory, and the typed arrays copied out, before the wasm buffers are released.
@@ -471,10 +495,15 @@ Work is bounded: 128 revisions, 1,024 signature dictionaries, 200,000 indirect n
 
 `prepareSignature(pdf, request)` appends one incremental update and preserves every input byte. Select an unsigned field by its fully qualified name or create a top-level field on a zero-based page. Rectangles use `[left, bottom, right, top]` in PDF points. A visible appearance uses widget-relative coordinates, standard Helvetica fonts with WinAnsi text, gray or RGB components in `[0, 1]`, and an optional border or PNG. A new invisible signature can use `[0, 0, 0, 0]` with `{ kind: "none" }`.
 
-```ts fragment
-const prepared =
-  yield *
-  core.prepareSignature(pdf, {
+```ts
+import { PdfCore } from "@signature-kit/engine/node";
+import { Effect } from "effect";
+
+declare const pdf: Uint8Array<ArrayBuffer>;
+
+const prepared = Effect.gen(function* () {
+  const core = yield* PdfCore;
+  return yield* core.prepareSignature(pdf, {
     field: { kind: "create", name: "Approval", page: 0, rect: [36, 36, 252, 80] },
     appearance: {
       kind: "visible",
@@ -486,6 +515,7 @@ const prepared =
     contentsCapacity: 16384,
     sha512: true,
   });
+});
 ```
 
 The result contains the PDF, its four ByteRange numbers, SHA-256, and SHA-512 when requested. Embed the hex-encoded detached CMS at `contentsStart`, leaving any remaining zero padding in place through `contentsEnd` (exclusive). These offsets exclude the angle brackets. The default SubFilter is `ETSI.CAdES.detached`. `docMdp` can certify the first signature with permission 1, 2, or 3. Creating a field accepts `lock` with action `All`, `Include`, or `Exclude` and the applicable list of field names.
@@ -572,10 +602,18 @@ widget appearance before hashing the ByteRange. Engine consumers provide
 `ComposeRuntime` alongside the signing layer. Browser workers load bundled
 compose assets on first use.
 
-```ts fragment
-const preparation =
-  yield *
-  signatures.prepare(revision, {
+```ts
+import type { A1SessionBinding } from "@signature-kit/engine/contracts/signing";
+import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
+
+declare const revision: RevisionRef;
+declare const session: A1SessionBinding;
+
+const preparation = Effect.gen(function* () {
+  const signatures = yield* PdfSignatures;
+  return yield* signatures.prepare(revision, {
     session,
     field: { kind: "create", name: "Approval", page: 0, rect: [36, 36, 256, 106] },
     policy: "icpBrasilAdRbV11",
@@ -586,6 +624,7 @@ const preparation =
       theme: { accent: "#164A66" },
     },
   });
+});
 ```
 
 Auto selects full at 170 × 56 pt or larger and compact below that size. The
@@ -609,10 +648,18 @@ document whose certification permissions allow adding annotations.
 
 The high-level `PdfPrepare` RPC accepts exactly three field placements: the existing `existing`/`create` forms and `{ kind: "text" }`, which is resolved before preparation:
 
-```ts fragment
-const preparation =
-  yield *
-  signatures.prepare(revision, {
+```ts
+import type { A1SessionBinding } from "@signature-kit/engine/contracts/signing";
+import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
+
+declare const revision: RevisionRef;
+declare const session: A1SessionBinding;
+
+const preparation = Effect.gen(function* () {
+  const signatures = yield* PdfSignatures;
+  return yield* signatures.prepare(revision, {
     session,
     policy: "cades",
     appearance: { kind: "visible" },
@@ -635,6 +682,7 @@ const preparation =
       },
     },
   });
+});
 ```
 
 Text matching is whitespace-normalised, can cross text runs and line boundaries on one page, and searches only the selected pages. `occurrence` is `first` (default), `last`, `{ kind: "index", index }` using a one-based index, or `all`; since one preparation creates one widget, `all` succeeds only when the match is unique. `position` is viewer-relative (`below`, `above`, `right`, `left`, or `over`), so rotation and non-zero crop-box origins are translated back into PDF user space. For `above` and `below`, the engine tries the opposite side when the requested side lacks room. If the rectangle crosses an edge, the engine shifts it inside the page while preserving the requested size. Oversized or fully off-page rectangles fail placement.
@@ -695,14 +743,20 @@ Page transforms retain the catalog's `/AF` and `/Names` entries, including embed
 
 `optimize(pdf, options)` performs a full rewrite for size reduction. It is lossless unless `jpegQuality` or `maxImageDpi` is set. It decodes Flate and uncompressed streams once, recompresses them with the in-house zlib encoder only when the result is smaller, deduplicates byte-identical streams and objects by content hash, rewrites references, drops unreachable objects, and writes object streams plus a cross-reference stream. JPX, JBIG2, and CCITT image data is always copied without re-encoding. DCT (JPEG) data is copied as well unless `jpegQuality` or `maxImageDpi` selects it for transcoding or downsampling, as described below.
 
-```ts fragment
-const optimized =
-  yield *
-  core.optimize(pdf, {
+```ts
+import { PdfCore } from "@signature-kit/engine/node";
+import { Effect } from "effect";
+
+declare const pdf: Uint8Array<ArrayBuffer>;
+
+const optimized = Effect.gen(function* () {
+  const core = yield* PdfCore;
+  return yield* core.optimize(pdf, {
     jpegQuality: 75,
     maxImageDpi: 150,
     sanitize: { info: true, xmpMetadata: true, javascript: true },
   });
+});
 ```
 
 `jpegQuality` (integer 1–100) enables recompression of supported 8-bit grayscale and YCbCr JPEGs. `maxImageDpi` downsamples eligible images when their placement matrix shows a higher effective resolution. For DPI-only resizing, the encoder estimates quality from the source quantization table and caps it at 85. JPEG replacements must be smaller than their source stream. Masked images and JPEGs with unsupported color transforms are preserved. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
@@ -797,33 +851,51 @@ Stats include cumulative `bytesRead`, request `rounds`, and retained source `cac
 
 The service exposes diagnostics on both full PDFs and lazy documents. On a lazy document, the same `pageLimit` and `pageIndexes` rules apply. Render only the candidate pages for your OCR pipeline:
 
-```ts fragment
-const doc = yield * core.openLazy(source, { pageLimit: 8 });
-const diagnostics = yield * doc.pageDiagnostics();
-const pageIndexes = diagnostics
-  .filter((page) => page.textLayer === "weak" || (page.textLayer === "none" && page.imageCount > 0))
-  .map((page) => page.pageIndex);
-const pagesForOcr = yield * doc.renderPages({ pageIndexes });
+```ts
+import { PdfCore, pdfCoreFileSource } from "@signature-kit/engine/node";
+import { Effect } from "effect";
+
+const pagesForOcr = Effect.scoped(
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    const source = yield* pdfCoreFileSource("scan.pdf");
+    const doc = yield* core.openLazy(source, { pageLimit: 8 });
+    const diagnostics = yield* doc.pageDiagnostics();
+    const pageIndexes = diagnostics
+      .filter(
+        (page) => page.textLayer === "weak" || (page.textLayer === "none" && page.imageCount > 0),
+      )
+      .map((page) => page.pageIndex);
+    return yield* doc.renderPages({ pageIndexes });
+  }),
+);
 ```
 
 ### Build an OCR-only PDF
 
 If your OCR service accepts a PDF and you have the original bytes, pass the diagnosed page indices to the existing page copier. It preserves page order and copies the page content and resources without rendering images. Keep `sourcePageIndexes` alongside the new PDF to map each OCR page back to its source. This policy includes blank pages and pages whose text is drawn as vectors. If you only want image-only and weak pages, use the filter from the previous example. For a range source without the original bytes in memory, use the per-page rendering flow above.
 
-```ts fragment
-const diagnostics = yield * core.pageDiagnostics(pdf);
-const sourcePageIndexes = diagnostics
-  .filter((page) => page.textLayer !== "usable")
-  .map((page) => page.pageIndex);
+```ts
+import { PdfCore } from "@signature-kit/engine/node";
+import { Effect } from "effect";
 
-if (sourcePageIndexes.length > 0) {
-  const ocrPdf =
-    yield *
-    core.merge([{ pdf, pageIndexes: sourcePageIndexes }], {
+declare const pdf: Uint8Array<ArrayBuffer>;
+declare const submitForOcr: (pdf: Uint8Array, pageIndexes: ReadonlyArray<number>) => Promise<void>;
+
+const ocrHandoff = Effect.gen(function* () {
+  const core = yield* PdfCore;
+  const diagnostics = yield* core.pageDiagnostics(pdf);
+  const sourcePageIndexes = diagnostics
+    .filter((page) => page.textLayer !== "usable")
+    .map((page) => page.pageIndex);
+
+  if (sourcePageIndexes.length > 0) {
+    const ocrPdf = yield* core.merge([{ pdf, pageIndexes: sourcePageIndexes }], {
       dropWidgets: true,
     });
-  yield * Effect.promise(() => submitForOcr(ocrPdf, sourcePageIndexes));
-}
+    yield* Effect.promise(() => submitForOcr(ocrPdf, sourcePageIndexes));
+  }
+});
 ```
 
 Run `PDF_CORPUS=/path/to/pdfs bun run bench:pdf --quick` to measure PDF operations.

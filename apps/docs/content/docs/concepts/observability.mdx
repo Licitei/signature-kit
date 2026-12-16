@@ -7,7 +7,7 @@ O SignatureKit só instrumenta. Cada operação abre spans com `Effect.fn`, atua
 
 ## Exportar por OTLP [#otlp]
 
-Forneça `Otlp.layerJson` com um `HttpClient`. A mesma layer instala o tracer, as métricas e o logger OTLP:
+Forneça `Otlp.layerJson` com um `HttpClient`. A mesma layer instala o tracer, as métricas e o logger OTLP. Nos exemplos, `signDocument` representa uma operação da sua aplicação, como a assinatura de um documento:
 
 ```ts
 import { Effect, Layer } from "effect";

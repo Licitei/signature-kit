@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { checkSnippets, defaultSources } from "./src/snippets";
 
 const root = resolve(import.meta.dirname, "../..");
-const failures = checkSnippets({
+const { checked, fragments, failures } = checkSnippets({
   root,
   sources: defaultSources(root),
   workDirectory: join(root, ".cache/doc-snippets"),
@@ -12,7 +12,7 @@ const failures = checkSnippets({
 failures.forEach((failure) => {
   console.error(`${failure.source}:${failure.line}: ${failure.message}`);
 });
-if (failures.length > 0) {
-  console.error(`doc snippets: ${failures.length} error(s)`);
-  process.exit(1);
-}
+console.info(
+  `doc snippets: ${checked} type-checked, ${fragments} excluded as fragment, ${failures.length} error(s)`,
+);
+if (failures.length > 0) process.exit(1);

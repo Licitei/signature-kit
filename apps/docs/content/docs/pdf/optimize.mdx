@@ -43,11 +43,20 @@ Toda limpeza é opcional. Um JPEG só é substituído quando o novo fluxo fica m
 
 O mesmo worker aplica operações de página. `transformPdf(revision, steps)` executa os passos em ordem: `select`, `delete`, `reorder`, `rotate`, `crop`, `flatten` e `insertBlank`. `splitPdf(revision, plan)` divide em documentos independentes a cada N páginas (`everyPages`), por intervalos (`ranges`) ou por tamanho máximo (`maxBytes`):
 
-```ts fragment
-const pieces = yield* client.splitPdf(revision, { kind: "everyPages", pages: 10 });
-const turned = yield* client.transformPdf(revision, [
-  { op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] },
-]);
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
+
+declare const revision: RevisionRef;
+
+const reshape = Effect.gen(function* () {
+  const client = yield* LocalClient;
+  const pieces = yield* client.splitPdf(revision, { kind: "everyPages", pages: 10 });
+  const turned = yield* client.transformPdf(revision, [
+    { op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] },
+  ]);
+});
 ```
 
 `splitPdf` retorna `{ revisions, overBudget }`: `overBudget` lista os índices das revisões que ficaram acima do limite de bytes, o que acontece quando uma única página já é maior que o limite. Libere os handles retornados com `releaseDocument` quando não precisar mais deles.

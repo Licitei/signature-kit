@@ -94,6 +94,16 @@
         "@effect/platform-node",
       ],
     },
+    "tooling/doc-snippets": {
+      "name": "@tooling/doc-snippets",
+      "version": "0.0.0",
+      "dependencies": {
+        "remark-gfm": "4.0.1",
+        "remark-mdx": "3.1.1",
+        "remark-parse": "11.0.0",
+        "unified": "11.0.5",
+      },
+    },
     "tooling/oxc": {
       "name": "@tooling/oxc",
       "version": "0.0.0",
@@ -628,6 +638,8 @@
     "@tailwindcss/oxide-win32-x64-msvc": ["@tailwindcss/oxide-win32-x64-msvc@4.3.3", "", { "os": "win32", "cpu": "x64" }, "sha512-yJ0pwIVc/nYeGoV02WtsN8KYyLQv7kyI2wDnkezyJlGGjkd4QLwDGAwl47YpPJeuI0M0ObaXGSPjvWDPeTPggw=="],
 
     "@tailwindcss/vite": ["@tailwindcss/vite@4.3.3", "", { "dependencies": { "@tailwindcss/node": "4.3.3", "@tailwindcss/oxide": "4.3.3", "tailwindcss": "4.3.3" }, "peerDependencies": { "vite": "^5.2.0 || ^6 || ^7 || ^8" } }, "sha512-yYU8cogLeSh/ms2jh8Fj7jaba/EWa7Ja6GoUqYZaraEuCI5YS6ms6ObZgjjedm+jm6XZjdNRWBpPP6Z86oOxcw=="],
+
+    "@tooling/doc-snippets": ["@tooling/doc-snippets@workspace:tooling/doc-snippets"],
 
     "@tooling/oxc": ["@tooling/oxc@workspace:tooling/oxc"],
 

@@ -174,7 +174,10 @@ const band = Dither(
 );
 ```
 
-```ts fragment
+```ts
+import { Dither } from "@signature-kit/engine/compose";
+
+
 const risingSun = Dither(
   {
     source: { kind: "linear", angle: 270 },

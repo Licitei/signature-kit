@@ -5,29 +5,40 @@ description: "Posicione o campo de assinatura junto a um texto do documento, com
 
 Quando o PDF vem de fora, você raramente sabe as coordenadas exatas do campo de assinatura. Com `field: { kind: "text" }`, o worker procura um texto no documento e cria o campo ao lado dele antes da preparação:
 
-```ts fragment
-const preparation = yield* client.preparePdf(revision, {
-  session,
-  policy: "cades",
-  appearance: { kind: "visible" },
-  field: {
-    kind: "text",
-    name: "Aprovação",
-    text: "[[licitei-assinatura]]",
-    caseInsensitive: true,
-    accentInsensitive: true,
-    occurrence: { kind: "first" },
-    pageIndexes: [0],
-    position: "below",
-    offset: [0, 6],
-    size: { width: 160, height: 48 },
-    fallback: {
-      kind: "lastPageCorner",
-      corner: "bottomRight",
-      margin: 24,
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import type { A1SessionBinding } from "@signature-kit/engine/contracts/signing";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
+
+declare const revision: RevisionRef;
+declare const session: A1SessionBinding;
+
+const preparation = Effect.gen(function* () {
+  const client = yield* LocalClient;
+  return yield* client.preparePdf(revision, {
+    session,
+    policy: "cades",
+    appearance: { kind: "visible" },
+    field: {
+      kind: "text",
+      name: "Aprovação",
+      text: "[[licitei-assinatura]]",
+      caseInsensitive: true,
+      accentInsensitive: true,
+      occurrence: { kind: "first" },
+      pageIndexes: [0],
+      position: "below",
+      offset: [0, 6],
       size: { width: 160, height: 48 },
+      fallback: {
+        kind: "lastPageCorner",
+        corner: "bottomRight",
+        margin: 24,
+        size: { width: 160, height: 48 },
+      },
     },
-  },
+  });
 });
 ```
 

@@ -25,7 +25,7 @@ const check = (sources: Record<string, string>) =>
         return path;
       }),
     );
-    const failures = checkSnippets({
+    const { failures } = checkSnippets({
       root,
       sources: paths,
       workDirectory: join(directory, "work"),
@@ -37,44 +37,79 @@ const check = (sources: Record<string, string>) =>
 const fence = (meta: string, body: string) => `\`\`\`${meta}\n${body}\n\`\`\`\n`;
 
 describe("doc snippet extraction", () => {
-  it("extracts ts and tsx fences, skips other languages and fragments, and keeps indentation-relative bodies", () => {
-    const { snippets, failures } = extractSnippets(
+  it("extracts ts and tsx fences through the MDX parser, counting fragments and skipping other languages", () => {
+    const { snippets, fragments, failures } = extractSnippets(
       "page.mdx",
       [
         "# Title",
         fence("sh", "bun add effect"),
         fence("ts", "const a = 1;"),
         fence("ts fragment", "yield* nothing;"),
-        "  <Step>",
-        "  ```tsx",
-        "  const b = <div />;",
-        "  ```",
+        "<Steps>",
+        "",
+        "```tsx",
+        "const b = <div />;",
+        "```",
+        "",
+        "</Steps>",
+        "",
         fence("ts runtime.ts", "export const runtime = 1;"),
       ].join("\n"),
     );
     expect(failures).toEqual([]);
+    expect(fragments).toBe(1);
     expect(snippets.map(({ line, fileName, code }) => ({ line, fileName, code }))).toEqual([
       { line: 6, fileName: "snippet-6.ts", code: "const a = 1;\n" },
-      { line: 15, fileName: "snippet-15.tsx", code: "const b = <div />;\n" },
-      { line: 18, fileName: "runtime.ts", code: "export const runtime = 1;\n" },
+      { line: 16, fileName: "snippet-16.tsx", code: "const b = <div />;\n" },
+      { line: 22, fileName: "runtime.ts", code: "export const runtime = 1;\n" },
     ]);
   });
 
-  it("rejects unknown fence meta, duplicate file names and unterminated fences", () => {
-    const { failures } = extractSnippets(
+  it("finds fences nested in blockquotes and lists", () => {
+    const { snippets } = extractSnippets(
       "page.md",
       [
-        fence("ts title", "const a = 1;"),
-        fence("ts runtime.ts", "export const a = 1;"),
-        fence("ts runtime.ts", "export const b = 1;"),
-        "```ts",
-        "const open = true;",
+        "> ```ts",
+        "> const quoted = 1;",
+        "> ```",
+        "",
+        "- item",
+        "",
+        "  ```ts",
+        "  const listed = 2;",
+        "  ```",
       ].join("\n"),
     );
-    expect(failures.map(({ line, message }) => `${line} ${message.split(":")[0]}`)).toEqual([
-      '1 unsupported fence meta "title"',
-      "9 duplicate snippet file name runtime.ts",
-      "13 unterminated code fence",
+    expect(snippets.map(({ line, code }) => `${line} ${code.trim()}`)).toEqual([
+      "1 const quoted = 1;",
+      "7 const listed = 2;",
+    ]);
+  });
+
+  it("rejects fragment combined with other meta, unknown meta and unsafe or colliding file names", () => {
+    const metas = [
+      "ts title",
+      "ts fragment invalid",
+      "ts runtime.ts fragment",
+      "ts .example.ts",
+      "ts declared.d.ts",
+      "ts ../escape.ts",
+      "ts collision.ts",
+      "tsx collision.tsx",
+    ];
+    const { snippets, failures } = extractSnippets(
+      "page.md",
+      metas.map((meta) => fence(meta, "export const value = 1;")).join("\n"),
+    );
+    expect(snippets.map(({ fileName }) => fileName)).toEqual(["collision.ts"]);
+    expect(failures.map(({ message }) => message.split(":")[0])).toEqual([
+      'unsupported fence meta "title"',
+      '"fragment" must be the only fence meta, got "fragment invalid"',
+      '"fragment" must be the only fence meta, got "runtime.ts fragment"',
+      'unsupported fence meta ".example.ts"',
+      'unsupported fence meta "declared.d.ts"',
+      'unsupported fence meta "../escape.ts"',
+      "duplicate snippet module name collision",
     ]);
   });
 });
@@ -101,15 +136,51 @@ describe("doc snippet type-check gate", () => {
                     "const node = Paragraph(42);",
                     "const values: ReadonlyArray<number> = [1];",
                     "const first: number = values[0];",
+                    "const optional: { readonly label?: string } = { label: undefined };",
                   ].join("\n"),
                 ),
+                "> ```ts",
+                '> const quoted: number = "not a number";',
+                "> ```",
               ].join("\n"),
             });
             expect(
               failures.map(
                 ({ source, line, message }) => `${source}:${line} ${/TS\d+/.exec(message)?.[0]}`,
               ),
-            ).toEqual(["broken.mdx:7 TS2305", "broken.mdx:9 TS2345", "broken.mdx:11 TS2322"]);
+            ).toEqual([
+              "broken.mdx:7 TS2305",
+              "broken.mdx:9 TS2345",
+              "broken.mdx:11 TS2322",
+              "broken.mdx:12 TS2375",
+              "broken.mdx:16 TS2322",
+            ]);
+          }),
+        ),
+      ),
+    60_000,
+  );
+
+  it(
+    "fails instead of skipping snippets whose file names would escape the compiler",
+    () =>
+      Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const invalid = 'export const value: number = "not a number";';
+            const failures = yield* check({
+              "names.md": [
+                fence("ts .example.ts", invalid),
+                fence("ts declared.d.ts", invalid),
+                fence("ts collision.ts", "export const fine = 1;"),
+                fence("tsx collision.tsx", invalid),
+              ].join("\n"),
+            });
+            expect(failures.map(({ source, line }) => `${source}:${line}`)).toEqual([
+              "names.md:1",
+              "names.md:5",
+              "names.md:13",
+            ]);
           }),
         ),
       ),
@@ -159,12 +230,13 @@ describe("doc snippet type-check gate", () => {
         Effect.scoped(
           Effect.gen(function* () {
             const directory = yield* fixtureDirectory;
-            const failures = checkSnippets({
+            const result = checkSnippets({
               root,
               sources: defaultSources(root),
               workDirectory: join(directory, "work"),
             });
-            expect(failures).toEqual([]);
+            expect(result.failures).toEqual([]);
+            expect(result.checked).toBeGreaterThan(result.fragments * 10);
           }),
         ),
       ),

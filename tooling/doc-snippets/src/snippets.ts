@@ -1,12 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
+import remarkGfm from "remark-gfm";
+import remarkMdx from "remark-mdx";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 
 export const fragmentMarker = "fragment";
 
 const checkedLanguages = new Set(["ts", "tsx", "typescript"]);
-const fileNamePattern = /^[\w.-]+\.tsx?$/;
-const fenceOpenPattern = /^(\s*)(`{3,}|~{3,})\s*([^\s`]*)\s*(.*)$/;
+const fileNamePattern = /^[A-Za-z0-9][\w-]*\.tsx?$/;
+
+const markdownParser = unified().use(remarkParse).use(remarkGfm);
+const mdxParser = unified().use(remarkParse).use(remarkGfm).use(remarkMdx);
 
 export interface Snippet {
   readonly source: string;
@@ -21,86 +27,83 @@ export interface SnippetFailure {
   readonly message: string;
 }
 
-interface OpenFence {
-  readonly indent: number;
-  readonly fence: string;
-  readonly language: string;
-  readonly meta: ReadonlyArray<string>;
-  readonly line: number;
-  readonly body: Array<string>;
+export interface Extraction {
+  readonly snippets: ReadonlyArray<Snippet>;
+  readonly fragments: number;
+  readonly failures: ReadonlyArray<SnippetFailure>;
 }
 
-const stripIndent = (line: string, indent: number) => {
-  const leading = line.length - line.trimStart().length;
-  return line.slice(Math.min(leading, indent));
+interface ContentNode {
+  readonly type: string;
+  readonly lang?: string | null | undefined;
+  readonly meta?: string | null | undefined;
+  readonly value?: string | undefined;
+  readonly position?: { readonly start: { readonly line: number } } | undefined;
+  readonly children?: ReadonlyArray<ContentNode> | undefined;
+}
+
+const codeNodes = (root: ContentNode): Array<ContentNode> => {
+  const found: Array<ContentNode> = [];
+  const pending: Array<ContentNode> = [root];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (node === undefined) break;
+    if (node.type === "code") found.push(node);
+    if (node.children !== undefined) pending.push(...[...node.children].reverse());
+  }
+  return found;
 };
 
-export const extractSnippets = (
-  source: string,
-  text: string,
-): {
-  readonly snippets: ReadonlyArray<Snippet>;
-  readonly failures: ReadonlyArray<SnippetFailure>;
-} => {
+const withoutFrontmatter = (text: string) => {
+  const lines = text.split("\n");
+  if (lines[0]?.trim() !== "---") return text;
+  const end = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
+  return end < 0 ? text : lines.map((line, index) => (index <= end ? "" : line)).join("\n");
+};
+
+const stem = (fileName: string) => fileName.replace(/\.tsx?$/, "");
+
+export const extractSnippets = (source: string, text: string): Extraction => {
+  const parser = source.endsWith(".mdx") ? mdxParser : markdownParser;
+  const tree: ContentNode = parser.parse(withoutFrontmatter(text));
   const snippets: Array<Snippet> = [];
   const failures: Array<SnippetFailure> = [];
-  const names = new Set<string>();
-  const state: { open: OpenFence | undefined } = { open: undefined };
-  const lines = text.split("\n");
-  lines.forEach((line, index) => {
-    const open = state.open;
-    if (open === undefined) {
-      const match = fenceOpenPattern.exec(line);
-      if (match === null) return;
-      state.open = {
-        indent: (match[1] ?? "").length,
-        fence: match[2] ?? "```",
-        language: (match[3] ?? "").toLowerCase(),
-        meta: (match[4] ?? "").split(/\s+/).filter((token) => token.length > 0),
-        line: index + 1,
-        body: [],
-      };
-      return;
-    }
-    const trimmed = line.trim();
-    if (
-      trimmed.startsWith(open.fence) &&
-      trimmed.slice(open.fence.length).replaceAll(open.fence[0] ?? "`", "").length === 0
-    ) {
-      state.open = undefined;
-      if (!checkedLanguages.has(open.language) || open.meta.includes(fragmentMarker)) return;
-      const declared = open.meta.filter((token) => fileNamePattern.test(token));
-      const unknown = open.meta.filter(
-        (token) => token !== fragmentMarker && !fileNamePattern.test(token),
-      );
-      if (unknown.length > 0 || declared.length > 1) {
-        failures.push({
-          source,
-          line: open.line,
-          message: `unsupported fence meta "${open.meta.join(" ")}": use one file name (name.ts) or "${fragmentMarker}"`,
-        });
+  const stems = new Set<string>();
+  const state = { fragments: 0 };
+  codeNodes(tree).forEach((node) => {
+    const language = (node.lang ?? "").toLowerCase();
+    if (!checkedLanguages.has(language)) return;
+    const line = node.position?.start.line ?? 0;
+    const meta = (node.meta ?? "").split(/\s+/).filter((token) => token.length > 0);
+    if (meta.includes(fragmentMarker)) {
+      if (meta.length === 1) {
+        state.fragments += 1;
         return;
       }
-      const extension = open.language === "tsx" ? "tsx" : "ts";
-      const fileName = declared[0] ?? `snippet-${open.line}.${extension}`;
-      if (names.has(fileName)) {
-        failures.push({
-          source,
-          line: open.line,
-          message: `duplicate snippet file name ${fileName}`,
-        });
-        return;
-      }
-      names.add(fileName);
-      snippets.push({ source, line: open.line, fileName, code: `${open.body.join("\n")}\n` });
+      failures.push({
+        source,
+        line,
+        message: `"${fragmentMarker}" must be the only fence meta, got "${meta.join(" ")}"`,
+      });
       return;
     }
-    open.body.push(stripIndent(line, open.indent));
+    if (meta.length > 1 || (meta.length === 1 && !fileNamePattern.test(meta[0] ?? ""))) {
+      failures.push({
+        source,
+        line,
+        message: `unsupported fence meta "${meta.join(" ")}": use one file name (name.ts or name.tsx) or "${fragmentMarker}"`,
+      });
+      return;
+    }
+    const fileName = meta[0] ?? `snippet-${line}.${language === "tsx" ? "tsx" : "ts"}`;
+    if (stems.has(stem(fileName))) {
+      failures.push({ source, line, message: `duplicate snippet module name ${stem(fileName)}` });
+      return;
+    }
+    stems.add(stem(fileName));
+    snippets.push({ source, line, fileName, code: `${node.value ?? ""}\n` });
   });
-  if (state.open !== undefined) {
-    failures.push({ source, line: state.open.line, message: "unterminated code fence" });
-  }
-  return { snippets, failures };
+  return { snippets, fragments: state.fragments, failures };
 };
 
 const listFiles = (directory: string, extensions: ReadonlyArray<string>): Array<string> =>
@@ -119,35 +122,44 @@ export const defaultSources = (root: string): ReadonlyArray<string> => [
 
 const diagnosticPattern = /^(.+?)\((\d+),(\d+)\): (error TS\d+: .*)$/;
 
+export interface CheckResult {
+  readonly checked: number;
+  readonly fragments: number;
+  readonly failures: ReadonlyArray<SnippetFailure>;
+}
+
 export const checkSnippets = (options: {
   readonly root: string;
   readonly sources: ReadonlyArray<string>;
   readonly workDirectory: string;
-}): ReadonlyArray<SnippetFailure> => {
+}): CheckResult => {
   const { root, sources, workDirectory } = options;
   rmSync(workDirectory, { recursive: true, force: true });
   mkdirSync(workDirectory, { recursive: true });
   const failures: Array<SnippetFailure> = [];
   const byFile = new Map<string, Snippet>();
+  const state = { fragments: 0 };
   sources.forEach((path, index) => {
     const source = relative(root, path);
     const extracted = extractSnippets(source, readFileSync(path, "utf8"));
     failures.push(...extracted.failures);
+    state.fragments += extracted.fragments;
+    const directory = join(workDirectory, "snippets", String(index));
+    mkdirSync(directory, { recursive: true });
     extracted.snippets.forEach((snippet) => {
-      const file = join(workDirectory, "snippets", String(index), snippet.fileName);
-      mkdirSync(dirname(file), { recursive: true });
+      const file = join(directory, snippet.fileName);
       writeFileSync(file, snippet.code);
       byFile.set(resolve(file), snippet);
     });
   });
-  if (byFile.size === 0) return failures;
+  const result = { checked: byFile.size, fragments: state.fragments };
+  if (byFile.size === 0) return { ...result, failures };
+  const toPosix = (path: string) => path.split(sep).join("/");
   writeFileSync(
     join(workDirectory, "tsconfig.json"),
     `${JSON.stringify(
       {
-        extends: relative(workDirectory, join(root, "tooling/typescript/base.json"))
-          .split(sep)
-          .join("/"),
+        extends: toPosix(relative(workDirectory, join(root, "tooling/typescript/base.json"))),
         compilerOptions: {
           composite: false,
           declaration: false,
@@ -156,47 +168,53 @@ export const checkSnippets = (options: {
           noEmit: true,
           emitDeclarationOnly: false,
           allowImportingTsExtensions: true,
-          noUnusedLocals: false,
           jsx: "preserve",
           types: ["bun", "vite/client"],
         },
-        include: ["snippets/**/*.ts", "snippets/**/*.tsx"],
+        files: [...byFile.keys()].map((file) => toPosix(relative(workDirectory, file))),
       },
       null,
       2,
     )}\n`,
   );
-  const result = spawnSync(
+  const run = spawnSync(
     join(root, "node_modules/.bin/tsc"),
     ["-p", join(workDirectory, "tsconfig.json"), "--pretty", "false"],
     { cwd: workDirectory, encoding: "utf8" },
   );
-  if (result.error !== undefined) throw result.error;
-  const output = `${result.stdout}${result.stderr}`;
-  const diagnostics = output.split("\n").filter((line) => line.trim().length > 0);
-  diagnostics.forEach((line) => {
-    const match = diagnosticPattern.exec(line);
-    if (match === null) {
-      if (!line.startsWith(" ")) failures.push({ source: "tsc", line: 0, message: line });
-      return;
-    }
-    const snippet = byFile.get(resolve(workDirectory, match[1] ?? ""));
-    if (snippet === undefined) {
+  if (run.error !== undefined) throw run.error;
+  `${run.stdout}${run.stderr}`
+    .split("\n")
+    .filter((line) => line.trim().length > 0)
+    .forEach((line) => {
+      const match = diagnosticPattern.exec(line);
+      if (match === null) {
+        if (!line.startsWith(" ")) failures.push({ source: "tsc", line: 0, message: line });
+        return;
+      }
+      const file = resolve(workDirectory, match[1] ?? "");
+      const snippet = byFile.get(file);
+      if (snippet === undefined) {
+        failures.push({
+          source: relative(root, file),
+          line: Number(match[2]),
+          message: match[4] ?? line,
+        });
+        return;
+      }
       failures.push({
-        source: relative(root, resolve(workDirectory, match[1] ?? "")),
-        line: Number(match[2]),
-        message: match[4] ?? line,
+        source: snippet.source,
+        line: snippet.line + Number(match[2]),
+        message: `${snippet.fileName}: ${match[4] ?? line}`,
       });
-      return;
-    }
-    failures.push({
-      source: snippet.source,
-      line: snippet.line + Number(match[2]),
-      message: `${snippet.fileName}: ${match[4] ?? line}`,
     });
-  });
-  if (result.status !== 0 && failures.length === 0) {
-    failures.push({ source: "tsc", line: 0, message: `exited with ${String(result.status)}` });
+  if (run.status !== 0 && failures.length === 0) {
+    failures.push({ source: "tsc", line: 0, message: `exited with ${String(run.status)}` });
   }
-  return failures;
+  return {
+    ...result,
+    failures: failures.toSorted((left, right) =>
+      left.source === right.source ? left.line - right.line : left.source < right.source ? -1 : 1,
+    ),
+  };
 };

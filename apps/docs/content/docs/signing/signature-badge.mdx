@@ -5,17 +5,28 @@ description: "Desenhe um selo vetorial com titular, documento, data e link de ve
 
 Passe `appearance: { kind: "badge" }` para `preparePdf`, para o template de um lote ou para `PdfSignatures.prepare` no motor. O selo é composto dentro da aparência do campo antes do cálculo do hash do ByteRange, então ele faz parte do conteúdo assinado. O worker do navegador carrega os recursos de composição do selo no primeiro uso.
 
-```ts fragment
-const preparation = yield* client.preparePdf(revision, {
-  session,
-  field: { kind: "create", name: "Aprovação", page: 0, rect: [36, 36, 256, 106] },
-  policy: "icpBrasilAdRbV11",
-  appearance: {
-    kind: "badge",
-    variant: "auto",
-    content: { verificationUrl: "https://validar.iti.gov.br" },
-    theme: { accent: "#164A66" },
-  },
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import type { A1SessionBinding } from "@signature-kit/engine/contracts/signing";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
+
+declare const revision: RevisionRef;
+declare const session: A1SessionBinding;
+
+const preparation = Effect.gen(function* () {
+  const client = yield* LocalClient;
+  return yield* client.preparePdf(revision, {
+    session,
+    field: { kind: "create", name: "Aprovação", page: 0, rect: [36, 36, 256, 106] },
+    policy: "icpBrasilAdRbV11",
+    appearance: {
+      kind: "badge",
+      variant: "auto",
+      content: { verificationUrl: "https://validar.iti.gov.br" },
+      theme: { accent: "#164A66" },
+    },
+  });
 });
 ```
 

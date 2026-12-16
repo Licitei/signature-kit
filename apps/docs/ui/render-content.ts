@@ -181,7 +181,10 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
         return node.lang === "mermaid"
           ? mermaidView(h, node.value ?? "", node.meta)
           : codeBlock(h, {
-              label: node.meta != null && node.meta.length > 0 ? node.meta : (node.lang ?? "text"),
+              label:
+                node.meta != null && node.meta.length > 0 && node.meta.trim() !== "fragment"
+                  ? node.meta
+                  : (node.lang ?? "text"),
               source: node.value ?? "",
               language: node.lang ?? "text",
               key: nextCodeKey(`${node.lang ?? ""}\n${node.value ?? ""}`),
