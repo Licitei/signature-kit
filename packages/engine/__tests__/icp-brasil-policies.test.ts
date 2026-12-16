@@ -1,9 +1,18 @@
 import { expect, it } from "@effect/vitest";
 import { A1Sessions, Documents } from "@signature-kit/engine/engine";
+import { signDetachedCms } from "@signature-kit/engine/cades";
+import type { ExternalSigner, SignatureTimestamp } from "@signature-kit/engine/cades";
 import type { EvidenceFetcher } from "@signature-kit/engine/evidence-fetcher";
 import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
+import type { nodePdfSigningLayer } from "@signature-kit/engine/node";
+import type {
+  PdfTimestamps,
+  pdfSignaturesLayer,
+  pdfTimestampSignaturesLayer,
+} from "@signature-kit/engine/pdf-signatures";
 import type { IcpBrasilPdfOptions } from "@signature-kit/engine/icp-brasil";
 import type { RevisionRef } from "@signature-kit/engine/rpc-signing";
+import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
 import { PdfVerification } from "@signature-kit/engine/pdf-verification";
 import { Effect, Layer, Redacted } from "effect";
 import { createHash } from "node:crypto";
@@ -19,24 +28,27 @@ import {
   localEvidenceServers,
   validationFixture,
 } from "../../../tooling/testing/evidence-servers.js";
+import { localHttpServer } from "../../../tooling/testing/local-http.js";
 import { rewriteWithQpdf } from "../../../tooling/testing/verify-pdf.js";
-import { signingLayer, sourcePdf } from "./fixtures/pdf-signing.js";
+import { offlineSigningLayer, signingLayer, sourcePdf } from "./fixtures/pdf-signing.js";
 
 const options = {
   field: { kind: "existing", name: "Contratante" },
   appearance: { kind: "visible" },
 } as const;
 
-it("requires EvidenceFetcher at compile time only for AD-RV and AD-RA", () => {
+it("requires EvidenceFetcher for AD-RV/AD-RA and PdfTimestamps for every timestamped policy", () => {
   const programs = (
     revision: RevisionRef,
     rb: Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RB" }>,
     rt: Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RT" }>,
+    short: Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RB" | "AD-RT" }>,
     long: Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RV" | "AD-RA" }>,
     any: IcpBrasilPdfOptions,
   ) => ({
     rb: signIcpBrasilPdf(revision, rb),
     rt: signIcpBrasilPdf(revision, rt),
+    short: signIcpBrasilPdf(revision, short),
     long: signIcpBrasilPdf(revision, long),
     any: signIcpBrasilPdf(revision, any),
   });
@@ -46,9 +58,115 @@ it("requires EvidenceFetcher at compile time only for AD-RV and AD-RA", () => {
   >;
   expectTypeOf<Requirements<"rb">>().toBeNever();
   expectTypeOf<Requirements<"rt">>().toBeNever();
+  expectTypeOf<Requirements<"short">>().toBeNever();
   expectTypeOf<Requirements<"long">>().toEqualTypeOf<EvidenceFetcher>();
   expectTypeOf<Requirements<"any">>().toEqualTypeOf<EvidenceFetcher>();
+  type Timestamps<Key extends keyof ReturnType<typeof programs>> = Extract<
+    Effect.Services<ReturnType<typeof programs>[Key]>,
+    PdfTimestamps
+  >;
+  expectTypeOf<Timestamps<"rb">>().toBeNever();
+  expectTypeOf<Timestamps<"rt">>().toEqualTypeOf<PdfTimestamps>();
+  expectTypeOf<Timestamps<"short">>().toEqualTypeOf<PdfTimestamps>();
+  expectTypeOf<Timestamps<"long">>().toEqualTypeOf<PdfTimestamps>();
+  expectTypeOf<Timestamps<"any">>().toEqualTypeOf<PdfTimestamps>();
+  expectTypeOf<
+    Extract<Layer.Success<ReturnType<typeof pdfTimestampSignaturesLayer>>, PdfTimestamps>
+  >().toEqualTypeOf<PdfTimestamps>();
+  expectTypeOf<Extract<Layer.Success<typeof pdfSignaturesLayer>, PdfTimestamps>>().toBeNever();
+  expectTypeOf<
+    Extract<Layer.Success<ReturnType<typeof nodePdfSigningLayer>>, PdfTimestamps>
+  >().toEqualTypeOf<PdfTimestamps>();
 });
+
+it("requires EvidenceFetcher only where a timestamp can be requested", () => {
+  type Fetcher<T> = Extract<T, EvidenceFetcher>;
+  expectTypeOf<
+    Fetcher<Layer.Services<ReturnType<typeof pdfTimestampSignaturesLayer>>>
+  >().toEqualTypeOf<EvidenceFetcher>();
+  expectTypeOf<Fetcher<Layer.Services<typeof pdfSignaturesLayer>>>().toBeNever();
+  expectTypeOf<Layer.Services<ReturnType<typeof nodePdfSigningLayer>>>().toBeNever();
+  const cades = (content: Uint8Array, signer: ExternalSigner, timestamp: SignatureTimestamp) => ({
+    offline: signDetachedCms(content, { signer, policy: "AD-RB" }),
+    timestamped: signDetachedCms(content, { signer, policy: "AD-RT", timestamp }),
+  });
+  type Cades = ReturnType<typeof cades>;
+  expectTypeOf<Fetcher<Effect.Services<Cades["offline"]>>>().toBeNever();
+  expectTypeOf<Fetcher<Effect.Services<Cades["timestamped"]>>>().toEqualTypeOf<EvidenceFetcher>();
+});
+
+it.live(
+  "signs AD-RB on the offline layer and refuses an untyped AD-RT prepare before any TSA request",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const servers = yield* localEvidenceServers;
+        const ca = yield* validationFixture("ca.der");
+        const pfx = yield* validationFixture("signer.p12");
+        const timestamp = { tsaUrl: servers.tsaUrl, trustedRoots: [ca] } as const;
+        const { report, refused } = yield* Effect.gen(function* () {
+          const session = yield* (yield* A1Sessions).open({
+            pfx: Redacted.make(pfx),
+            password: Redacted.make("changeit"),
+          });
+          const source = yield* (yield* Documents).open(yield* sourcePdf);
+          const basic = yield* signIcpBrasilPdf(source, { ...options, session, policy: "AD-RB" });
+          return {
+            report: yield* (yield* PdfVerification).verify(basic, { trust: [ca] }),
+            refused: yield* Effect.flip(
+              (yield* PdfSignatures).prepare(source, {
+                ...options,
+                session,
+                policy: "AD-RT",
+                timestamp,
+              }),
+            ),
+          };
+        }).pipe(Effect.provide(offlineSigningLayer));
+        expect(report.signatures[0]).toMatchObject({ integrity: "valid", ltvLevel: "B-B" });
+        expect(refused).toMatchObject({ _tag: "LocalError", code: "operationUnavailable" });
+        expect(servers.requests).toHaveLength(0);
+      }),
+    ),
+  60_000,
+);
+
+it.live("keeps the TSA fetch code and HTTP status on a failed AD-RT PDF signature", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const tsa = yield* localHttpServer(async () => ({ status: 403, body: "denied" }));
+      const ca = yield* validationFixture("ca.der");
+      const pfx = yield* validationFixture("signer.p12");
+      const tsaUrl = `${tsa.baseUrl}/tsa-secret?token=alice#fragment`;
+      const failure = yield* Effect.gen(function* () {
+        const session = yield* (yield* A1Sessions).open({
+          pfx: Redacted.make(pfx),
+          password: Redacted.make("changeit"),
+        });
+        const source = yield* (yield* Documents).open(yield* sourcePdf);
+        return yield* Effect.flip(
+          signIcpBrasilPdf(source, {
+            ...options,
+            session,
+            policy: "AD-RT",
+            timestamp: { tsaUrl, trustedRoots: [ca] },
+          }),
+        );
+      }).pipe(Effect.provide(signingLayer));
+      expect(failure).toMatchObject({
+        _tag: "LocalError",
+        code: "signFailed",
+        cmsCode: "cms.TIMESTAMP_ERROR",
+        evidenceCode: "status",
+        status: 403,
+      });
+      expect(tsa.requests).toHaveLength(1);
+      const serialized = `${JSON.stringify(failure)} ${failure.message}`;
+      for (const secret of ["tsa-secret", "alice", "fragment"])
+        expect(serialized).not.toContain(secret);
+    }),
+  ),
+);
 
 it.live(
   "builds each ICP-Brasil profile, then validates the signed policy and offline evidence",

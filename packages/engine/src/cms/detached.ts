@@ -1,16 +1,11 @@
-import { Bytes, Effect, Schema } from "effect";
+import { Bytes, Effect } from "effect";
 import { KeyFormat, Signature } from "effect/crypto";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { CodecsService } from "../wasm/codecs.js";
 import type { PdfCoreError } from "../wasm/config.js";
-import {
-  CmsError,
-  CmsErrorCodeValue,
-  CmsOperationValue,
-  DetachedSignatureOptionsSchema,
-  DetachedSignerOptionsSchema,
-} from "./config.js";
+import { CmsError, CmsErrorCodeValue, CmsOperationValue } from "./config.js";
 import type { DetachedSignatureOptions, DetachedSignerOptions } from "./config.js";
+import * as Traced from "../tracing.js";
 
 const ecdsaDigestMismatch = () =>
   new CmsError({
@@ -21,7 +16,7 @@ const ecdsaDigestMismatch = () =>
 
 const verifyAlgorithmFor = (
   publicKey: { readonly kind: string; readonly bits: number } | undefined,
-  hashAlgorithm: typeof DetachedSignerOptionsSchema.Type.hashAlgorithm,
+  hashAlgorithm: DetachedSignerOptions["hashAlgorithm"],
 ): Effect.Effect<
   Signature.RsaPkcs1v15 | Signature.Ecdsa<"P-256"> | Signature.Ecdsa<"P-384">,
   CmsError
@@ -53,20 +48,11 @@ const verifyAlgorithmFor = (
   );
 };
 
-export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
-  input: DetachedSignerOptions,
+export const makeDetachedSigner = Effect.fn(function* (
+  options: DetachedSignerOptions,
   signatureService: Signature.Signature["Service"],
   codecs: CodecsService,
 ) {
-  const options = yield* Schema.decodeUnknownEffect(DetachedSignerOptionsSchema)(input).pipe(
-    Effect.mapError(
-      () =>
-        new CmsError({
-          code: CmsErrorCodeValue.decodeError,
-          operation: CmsOperationValue.parse,
-        }),
-    ),
-  );
   const { hashAlgorithm } = options;
   const certificateDer = new Uint8Array(options.certificateDer);
   const chainDer = options.chainDer.map((der) => new Uint8Array(der));
@@ -100,16 +86,7 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
     ),
   );
 
-  return Effect.fnUntraced(function* (input: DetachedSignatureOptions) {
-    const options = yield* Schema.decodeUnknownEffect(DetachedSignatureOptionsSchema)(input).pipe(
-      Effect.mapError(
-        () =>
-          new CmsError({
-            code: CmsErrorCodeValue.signError,
-            operation: CmsOperationValue.sign,
-          }),
-      ),
-    );
+  return Effect.fnUntraced(function* (options: DetachedSignatureOptions) {
     if (options.messageDigest.byteLength !== digestAlgorithm(hashAlgorithm).outputLength) {
       return yield* new CmsError({
         code: CmsErrorCodeValue.signError,
@@ -145,19 +122,7 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
       sign: <E, R>(sign: (data: Uint8Array) => Effect.Effect<Uint8Array, E, R>) =>
         sign(new Uint8Array(signedAttributes)).pipe(
           Effect.flatMap((signature) => {
-            if (isEcdsa) {
-              return codecs.cmsFinish(template, signature, CmsOperationValue.sign).pipe(
-                Effect.catchTag("PdfCoreError", () =>
-                  Effect.fail(
-                    new CmsError({
-                      code: CmsErrorCodeValue.signError,
-                      reason: "Failed to encode the ECDSA CMS SignedData.",
-                      operation: CmsOperationValue.sign,
-                    }),
-                  ),
-                ),
-              );
-            }
+            if (isEcdsa) return codecs.cmsFinish(template, signature, CmsOperationValue.sign);
             if (signature.byteLength !== signatureLength) {
               return Effect.fail(
                 new CmsError({
@@ -196,19 +161,19 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
             ),
           );
         }
-        const unpadded = yield* codecs
-          .unpad(cms, CmsOperationValue.verify)
-          .pipe(Effect.catchTag("CmsError", () => Effect.succeed(undefined)));
-        if (unpadded === undefined) return false;
-        const report = yield* codecs
-          .signedData({ cms: unpadded, at: new Date(0) }, CmsOperationValue.verify)
-          .pipe(Effect.catchTag("CmsError", () => Effect.succeed(undefined)));
-        const signerReport = report?.signer;
+        const unpadded = yield* codecs.unpad(cms, CmsOperationValue.verify);
+        const report = yield* codecs.signedData(
+          { cms: unpadded, at: new Date(0) },
+          CmsOperationValue.verify,
+        );
+        const signerReport = report.signer;
         if (signerReport === undefined || signerReport.check === undefined) return false;
-        const expected = yield* codecs
-          .cmsFinish(template, signerReport.signature, CmsOperationValue.verify)
-          .pipe(Effect.catchTag("CmsError", () => Effect.succeed(undefined)));
-        if (expected === undefined || !Bytes.Equivalence(expected, unpadded)) return false;
+        const expected = yield* codecs.cmsFinish(
+          template,
+          signerReport.signature,
+          CmsOperationValue.verify,
+        );
+        if (!Bytes.Equivalence(expected, unpadded)) return false;
         return yield* signatureService
           .verify(key, signerReport.check.signature, signedAttributes)
           .pipe(
@@ -224,4 +189,4 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
       }),
     };
   });
-});
+}, Traced.withSpan(CmsOperationValue.parse));

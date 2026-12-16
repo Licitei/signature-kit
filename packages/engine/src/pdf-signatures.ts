@@ -61,18 +61,18 @@ import { makeIcpBrasilTrust } from "./stamp-trust.js";
 import type { StampFacts } from "./stamp-facts.js";
 import {
   padesPolicy,
+  prepareLocal,
   signPrepared,
+  cmsCause,
   signingFailure,
-  makeLocalCompute,
   prepareErrorCode,
   prewarmSigning,
 } from "./signature-compute.js";
 import { placementContextFrom } from "./placement.js";
 import type { PlacementContext } from "./placement.js";
 import { resolveSignaturePlacement } from "./signature-placement.js";
-import type { SignComputeInput, SignatureComputeService } from "./signature-compute.js";
+import type { PreparedSignature } from "./signature-compute.js";
 
-const PREPARED_HEADER_BYTES = 36;
 const STAMP_FACTS_WINDOW = 10 * 60 * 1000;
 const PREPARATION_WINDOW = 15 * 60 * 1000;
 
@@ -180,13 +180,18 @@ type Preparation = {
   readonly binding: PdfPreparation["binding"];
   readonly external: Effect.Success<ReturnType<typeof bindExternalSigner>> | undefined;
   readonly timestamp: SignatureTimestamp | undefined;
-  readonly key: string;
   readonly source: PdfRevision;
-  readonly compute: SignatureComputeService;
-  readonly prepared: SignComputeInput["prepared"];
+  readonly prepared: PreparedSignature;
   readonly digest: Uint8Array;
   readonly signedAt: Date;
 };
+
+type TimestampRequester = Effect.Success<ReturnType<typeof makeTimestampRequester>>;
+
+export class PdfTimestamps extends Context.Service<
+  PdfTimestamps,
+  { readonly request: TimestampRequester }
+>()("@signature-kit/engine/PdfTimestamps") {}
 
 type Entry = {
   readonly owner?: symbol | undefined;
@@ -262,8 +267,7 @@ const rubricFieldsErrorCode: Partial<Record<PdfCoreError["code"], LocalError["co
   [PdfCoreErrorCodeValue.invalidOptions]: "placementRectOutsidePage",
 };
 
-export const pdfSignaturesLayer = Layer.effect(
-  PdfSignatures,
+const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
   Effect.gen(function* () {
     const documents = yield* Documents;
     const sessions = yield* A1Sessions;
@@ -274,15 +278,17 @@ export const pdfSignaturesLayer = Layer.effect(
     const codecs = yield* Codecs;
     const random = yield* SecureRandom.SecureRandom;
     const signature = yield* Signature.Signature;
-    const requestTimestamp = yield* makeTimestampRequester;
     const bind = (signer: ExternalSigner) =>
-      bindExternalSigner(signer, digester, signature, codecs).pipe(Effect.mapError(signingFailure));
+      Schema.decodeUnknownEffect(ExternalSignerSchema)(signer).pipe(
+        Effect.mapError(() => new LocalError({ code: "keyImportFailed" })),
+        Effect.andThen(bindExternalSigner(signer, digester, signature, codecs)),
+        Effect.mapError(signingFailure),
+      );
     const idDigest = (value: string) =>
       digester.digestHex(Digest.sha256, new TextEncoder().encode(value));
     const composeRuntime = yield* ComposeRuntime;
     const renderBadge = yield* makeSignatureBadge(composeRuntime);
     const icpBrasilChain = yield* makeIcpBrasilTrust({ codecs, signature });
-    const compute = makeLocalCompute(a1, renderBadge);
     const entries = yield* Ref.make<HashMap.HashMap<PreparationId, Entry> | undefined>(
       HashMap.empty(),
     );
@@ -301,8 +307,7 @@ export const pdfSignaturesLayer = Layer.effect(
               ? HashMap.remove(active, preparationId)
               : active;
           });
-          const state = yield* Ref.getAndSet(entry.value.state, undefined);
-          if (state !== undefined && "compute" in state) yield* state.compute.release(state.key);
+          yield* Ref.set(entry.value.state, undefined);
         }).pipe(Effect.uninterruptible),
       );
     });
@@ -383,7 +388,11 @@ export const pdfSignaturesLayer = Layer.effect(
                 return yield* failed();
               if (tools._tag === "Unavailable")
                 return yield* new LocalError({ code: "operationUnavailable" });
-              const core = yield* tools.load.pipe(Effect.mapError(failed));
+              const core = yield* tools.load.pipe(
+                Effect.mapError(
+                  ({ code }) => new LocalError({ code: "validationDataFailed", pdfCode: code }),
+                ),
+              );
               return yield* writeVri(core, source, evidence, evidence.vriKey);
             }
             const signing = yield* source.signing;
@@ -404,7 +413,11 @@ export const pdfSignaturesLayer = Layer.effect(
             const der = new Uint8Array(token);
             const imprint = yield* prepareTimestamp(source);
             yield* checkTimestampSha256Imprint(der, imprint, codecs).pipe(
-              Effect.mapError(() => new LocalError({ code: "documentTimestampFailed" })),
+              Effect.mapError((error) =>
+                error._tag === "CmsError"
+                  ? new LocalError({ code: "documentTimestampFailed", ...cmsCause(error) })
+                  : new LocalError({ code: "documentTimestampFailed", pdfCode: error.code }),
+              ),
             );
             const signing = yield* source.signing;
             const appendix = yield* signing
@@ -428,11 +441,13 @@ export const pdfSignaturesLayer = Layer.effect(
         if (!Schema.is(PdfSigningOptionsSchema)(options))
           return yield* new LocalError({ code: "signFailed", cmsCode: "cms.POLICY_ERROR" });
         const timestamp = "timestamp" in options ? options.timestamp : undefined;
+        if (timestamp !== undefined && requestTimestamp === undefined)
+          return yield* new LocalError({ code: "operationUnavailable" });
         const external = "signer" in options ? yield* bind(options.signer) : undefined;
         const session =
           "signer" in options
             ? { sessionId: yield* random.uuidV4(), generation: 1 }
-            : options.session;
+            : { sessionId: options.session.sessionId, generation: options.session.generation };
         const certificate = external ?? (yield* a1.certificate(session));
         const { profile } = certificate;
         if (options.signatory !== undefined && !signatoryMatches(options.signatory, profile)) {
@@ -440,7 +455,7 @@ export const pdfSignaturesLayer = Layer.effect(
         }
         const clock = yield* Clock.currentTimeMillis;
         const stamp = options.appearance.kind === "stamp" ? options.appearance : undefined;
-        const now = stamp === undefined ? new Date(clock) : stamp.signedAt;
+        const now = new Date(stamp === undefined ? clock : stamp.signedAt.getTime());
         if (clock - now.getTime() > STAMP_FACTS_WINDOW || now.getTime() > clock) {
           return yield* new LocalError({ code: "stampTimeOutOfRange" });
         }
@@ -525,155 +540,143 @@ export const pdfSignaturesLayer = Layer.effect(
             };
             const sourceLength = source.byteLength;
             const key = `${revision.handle}/${yield* random.uuidV4()}`;
-            const held = yield* Ref.make(true);
+            const digestBytes = digestAlgorithm(certificate.hash).outputLength;
+            const {
+              widget,
+              prepared,
+              digest: preparedDigest,
+            } = yield* prepareLocal(
+              source,
+              {
+                options: resolvedOptions,
+                defaultLines: [
+                  profile.subjectName,
+                  holderLabel[profile.holderKind],
+                  stampTime(now),
+                ],
+                date: "D:" + now.toISOString().slice(0, 19).replace(/[-:T]/g, "") + "Z",
+                ...(options.appearance.kind === "badge"
+                  ? { profile, signedAt: now, level: facts.level }
+                  : {}),
+                ...(options.rubric === undefined ? {} : { rubricCaption: facts.name }),
+                contentsCapacity,
+                hash: (yield* source.prefersCheckpoint(certificate.hash))
+                  ? undefined
+                  : certificate.hash,
+              },
+              renderBadge,
+              allocation === undefined
+                ? undefined
+                : (appendixBytes, payloadBytes) =>
+                    allocation.reserve({
+                      appendixBytes,
+                      digestBytes,
+                      previewBytes: sourceLength + appendixBytes,
+                      preparedPayloadBytes: payloadBytes,
+                      contentsCapacity,
+                    }),
+            );
+            if (!validUpdateRange(prepared, sourceLength))
+              return yield* new LocalError({ code: "pdfPrepareFailed" });
+            const {
+              appendix,
+              byteRange: [, firstLength, secondStart],
+            } = prepared;
+            const digest =
+              preparedDigest ??
+              (yield* source.digest(
+                certificate.hash,
+                appendix.subarray(0, firstLength - sourceLength),
+                appendix.subarray(secondStart - sourceLength),
+              ));
+            if (digest.byteLength !== digestBytes) {
+              return yield* new LocalError({ code: "pdfPrepareFailed" });
+            }
             return yield* Effect.gen(function* () {
-              const { widget, prepared } = yield* compute
-                .prepare(
-                  { key, revision: source },
-                  {
-                    options: resolvedOptions,
-                    defaultLines: [
-                      profile.subjectName,
-                      holderLabel[profile.holderKind],
-                      stampTime(now),
-                    ],
-                    date: "D:" + now.toISOString().slice(0, 19).replace(/[-:T]/g, "") + "Z",
-                    ...(options.appearance.kind === "badge"
-                      ? { profile, signedAt: now, level: facts.level }
-                      : {}),
-                    ...(options.rubric === undefined ? {} : { rubricCaption: facts.name }),
-                    contentsCapacity,
-                    hash: (yield* source.prefersCheckpoint(certificate.hash))
-                      ? undefined
-                      : certificate.hash,
-                  },
-                )
-                .pipe(
-                  Effect.tap(({ prepared: { appendix } }) =>
-                    allocation === undefined
-                      ? Effect.void
-                      : allocation.reserve({
-                          appendixBytes: appendix.byteLength,
-                          digestBytes: digestAlgorithm(certificate.hash).outputLength,
-                          previewBytes: sourceLength + appendix.byteLength,
-                          preparedPayloadBytes: appendix.byteLength + PREPARED_HEADER_BYTES,
-                          contentsCapacity,
-                        }),
-                  ),
-                );
-              if (!validUpdateRange(prepared, sourceLength))
-                return yield* new LocalError({ code: "pdfPrepareFailed" });
-              const {
-                appendix,
-                byteRange: [, firstLength, secondStart],
-              } = prepared;
-              const digest =
-                prepared.digest ??
-                (yield* source.digest(
-                  certificate.hash,
-                  appendix.subarray(0, firstLength - sourceLength),
-                  appendix.subarray(secondStart - sourceLength),
-                ));
-              if (digest.byteLength !== digestAlgorithm(certificate.hash).outputLength) {
-                return yield* new LocalError({ code: "pdfPrepareFailed" });
-              }
-              return yield* Effect.gen(function* () {
-                const previewRevision = yield* source.append(appendix);
-                const binding = {
-                  certificateFingerprint: profile.fingerprintSha256,
-                  session,
-                  fieldName: field.name,
-                  policy,
-                };
-                const preparationId = PreparationId.make(
-                  yield* idDigest(
-                    JSON.stringify([
-                      binding.certificateFingerprint,
-                      session.generation,
-                      ...(external === undefined &&
-                      (policy === "cades" || policy === "icpBrasilAdRbV11")
-                        ? []
-                        : [key]),
-                      field.kind === "create"
-                        ? [field.kind, field.name, field.page, field.rect]
-                        : [field.kind, field.name],
-                      options.appearance.kind,
-                      options.rubric?.name,
-                      policy,
-                      certificate.hash,
-                      Hex.encode(digest),
-                      ...(allocation === undefined ? [] : [allocation.nonce]),
-                    ]),
-                  ),
-                );
-                if (external === undefined)
-                  yield* sessions
-                    .validate(session)
-                    .pipe(
-                      Effect.onError(() =>
-                        documents.release(previewRevision.handle).pipe(Effect.ignore),
-                      ),
-                    );
-                const entry = {
-                  owner: allocation?.identity,
-                  lock: yield* Semaphore.make(1),
-                  state: yield* Ref.make<Preparation | PdfReceipt | undefined>({
-                    binding,
-                    external,
-                    timestamp,
-                    key,
-                    source,
-                    compute,
-                    prepared,
-                    digest,
-                    signedAt: now,
-                  }),
-                };
-                const stored = yield* Ref.modify(
-                  entries,
-                  (
-                    current: HashMap.HashMap<PreparationId, Entry> | undefined,
-                  ): readonly [
-                    "closed" | "existing" | "stored",
-                    HashMap.HashMap<PreparationId, Entry> | undefined,
-                  ] =>
-                    current === undefined
-                      ? ["closed", current]
-                      : HashMap.has(current, preparationId)
-                        ? ["existing", current]
-                        : ["stored", HashMap.set(current, preparationId, entry)],
-                );
-                if (stored === "closed") {
-                  yield* documents.release(previewRevision.handle).pipe(Effect.ignore);
-                  return yield* new LocalError({ code: "runtimeClosed" });
-                }
-                if (stored === "stored") yield* Ref.set(held, false);
-                if (rollback !== undefined)
-                  yield* Scope.addFinalizer(
-                    rollback,
-                    (stored === "stored"
-                      ? releasePreparation(preparationId, allocation?.identity)
-                      : Effect.void
-                    ).pipe(
-                      Effect.ensuring(
-                        documents.release(previewRevision.handle).pipe(Effect.ignore),
-                      ),
+              const previewRevision = yield* source.append(appendix);
+              const binding = {
+                certificateFingerprint: profile.fingerprintSha256,
+                session,
+                fieldName: field.name,
+                policy,
+              };
+              const preparationId = PreparationId.make(
+                yield* idDigest(
+                  JSON.stringify([
+                    binding.certificateFingerprint,
+                    session.generation,
+                    ...(external === undefined &&
+                    (policy === "cades" || policy === "icpBrasilAdRbV11")
+                      ? []
+                      : [key]),
+                    field.kind === "create"
+                      ? [field.kind, field.name, field.page, field.rect]
+                      : [field.kind, field.name],
+                    options.appearance.kind,
+                    options.rubric?.name,
+                    policy,
+                    certificate.hash,
+                    Hex.encode(digest),
+                    ...(allocation === undefined ? [] : [allocation.nonce]),
+                  ]),
+                ),
+              );
+              if (external === undefined)
+                yield* sessions
+                  .validate(session)
+                  .pipe(
+                    Effect.onError(() =>
+                      documents.release(previewRevision.handle).pipe(Effect.ignore),
                     ),
                   );
-                return {
-                  preparationId,
-                  previewRevision,
-                  widget,
-                  binding: { ...binding, session: { ...session } },
-                };
-              }).pipe(Effect.uninterruptible);
-            }).pipe(
-              Effect.ensuring(
-                Effect.flatMap(Ref.get(held), (holding) =>
-                  holding ? compute.release(key) : Effect.void,
-                ),
-              ),
-            );
+              const entry = {
+                owner: allocation?.identity,
+                lock: yield* Semaphore.make(1),
+                state: yield* Ref.make<Preparation | PdfReceipt | undefined>({
+                  binding,
+                  external,
+                  timestamp,
+                  source,
+                  prepared,
+                  digest,
+                  signedAt: now,
+                }),
+              };
+              const stored = yield* Ref.modify(
+                entries,
+                (
+                  current: HashMap.HashMap<PreparationId, Entry> | undefined,
+                ): readonly [
+                  "closed" | "existing" | "stored",
+                  HashMap.HashMap<PreparationId, Entry> | undefined,
+                ] =>
+                  current === undefined
+                    ? ["closed", current]
+                    : HashMap.has(current, preparationId)
+                      ? ["existing", current]
+                      : ["stored", HashMap.set(current, preparationId, entry)],
+              );
+              if (stored === "closed") {
+                yield* documents.release(previewRevision.handle).pipe(Effect.ignore);
+                return yield* new LocalError({ code: "runtimeClosed" });
+              }
+              if (rollback !== undefined)
+                yield* Scope.addFinalizer(
+                  rollback,
+                  (stored === "stored"
+                    ? releasePreparation(preparationId, allocation?.identity)
+                    : Effect.void
+                  ).pipe(
+                    Effect.ensuring(documents.release(previewRevision.handle).pipe(Effect.ignore)),
+                  ),
+                );
+              return {
+                preparationId,
+                previewRevision,
+                widget,
+                binding: { ...binding, session: { ...session } },
+              };
+            }).pipe(Effect.uninterruptible);
           }),
         );
       }, Traced.withSpan("local.pdf.prepare")),
@@ -723,25 +726,25 @@ export const pdfSignaturesLayer = Layer.effect(
               policy,
               holderKind: certificate.profile.holderKind,
             });
+            const requester = timestamp === undefined ? undefined : requestTimestamp;
+            if (timestamp !== undefined && requester === undefined)
+              return yield* new LocalError({ code: "operationUnavailable" });
+            const sign = signPrepared(
+              preparation.source,
+              { prepared, digest, signedAt, policy },
+              yield* certificate.cms,
+              (attributes) =>
+                external === undefined
+                  ? a1.sign(session.sessionId, session.generation, attributes)
+                  : external.sign(attributes, digest),
+              timestamp === undefined || requester === undefined
+                ? undefined
+                : (cms) => timestampSignature(cms, timestamp, requester, codecs, digester),
+            ).pipe(Effect.mapError(signingFailure));
             const signed =
               external === undefined && (policy === "cades" || policy === "icpBrasilAdRbV11")
-                ? yield* preparation.compute.sign(
-                    { key: preparation.key, revision: preparation.source },
-                    { session, policy, signedAt, digest, prepared },
-                  )
-                : yield* signPrepared(
-                    preparation.source,
-                    { prepared, digest, signedAt, policy },
-                    yield* certificate.cms,
-                    (attributes) =>
-                      external === undefined
-                        ? a1.sign(session.sessionId, session.generation, attributes)
-                        : external.sign(attributes, digest),
-                    timestamp === undefined
-                      ? undefined
-                      : (cms) =>
-                          timestampSignature(cms, timestamp, requestTimestamp, codecs, digester),
-                  ).pipe(Effect.mapError(signingFailure), Effect.interruptible);
+                ? yield* sign
+                : yield* Effect.interruptible(sign);
             if (external !== undefined || timestamp !== undefined) {
               const completedAt = yield* Clock.currentTimeMillis;
               if (completedAt > certificate.profile.notAfter.getTime())
@@ -768,7 +771,6 @@ export const pdfSignaturesLayer = Layer.effect(
               fieldName: binding.fieldName,
             };
             yield* Ref.set(entry.value.state, receipt);
-            yield* preparation.compute.release(preparation.key);
             return {
               ...receipt,
               signedAt: new Date(signedAt),
@@ -780,13 +782,26 @@ export const pdfSignaturesLayer = Layer.effect(
       release: releasePreparation,
       prewarm: Effect.gen(function* () {
         yield* (composeRuntime.prewarmBadge ?? composeRuntime.fonts).pipe(
-          Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
+          Effect.mapError(
+            ({ code }) => new LocalError({ code: "pdfPrepareFailed", composeCode: code }),
+          ),
         );
-        yield* prewarmSigning(documents, engine, compute);
+        yield* prewarmSigning(documents, engine, renderBadge);
       }).pipe(Traced.withSpan("local.pdf.prewarm")),
     });
-  }),
-);
+  });
+
+export const pdfSignaturesLayer = Layer.effect(PdfSignatures, makePdfSignatures(undefined));
+
+export const pdfTimestampSignaturesLayer = () =>
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const request = yield* makeTimestampRequester();
+      return Context.make(PdfTimestamps, { request }).pipe(
+        Context.add(PdfSignatures, yield* makePdfSignatures(request)),
+      );
+    }),
+  );
 
 export const withA1 = <A, E, R>(
   input: A1OpenInput,

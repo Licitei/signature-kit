@@ -573,35 +573,30 @@ it.effect(
         expect(smallCost.working).toBeLessThan(bigCost.working);
 
         const bigReserved = yield* Deferred.make<void>();
-        const smallReserved = yield* Deferred.make<void>();
         const ordered = Layer.effect(
           PdfSignatures,
           Effect.map(PdfSignatures, (signatures) =>
             PdfSignatures.of({
               ...signatures,
               prepare: (revision, options, allocation, rollback) =>
-                signatures.prepare(
-                  revision,
-                  options,
-                  allocation === undefined
-                    ? undefined
-                    : {
-                        ...allocation,
-                        reserve: (sizes) =>
-                          revision.byteLength === small.revision.byteLength
-                            ? Deferred.await(bigReserved).pipe(
-                                Effect.andThen(allocation.reserve(sizes)),
-                                Effect.ensuring(Deferred.succeed(smallReserved, undefined)),
-                              )
-                            : allocation
-                                .reserve(sizes)
-                                .pipe(
-                                  Effect.ensuring(Deferred.succeed(bigReserved, undefined)),
-                                  Effect.andThen(Deferred.await(smallReserved)),
-                                ),
-                      },
-                  rollback,
-                ),
+                allocation === undefined
+                  ? signatures.prepare(revision, options, allocation, rollback)
+                  : revision.byteLength === small.revision.byteLength
+                    ? Deferred.await(bigReserved).pipe(
+                        Effect.andThen(signatures.prepare(revision, options, allocation, rollback)),
+                      )
+                    : signatures.prepare(
+                        revision,
+                        options,
+                        {
+                          ...allocation,
+                          reserve: (sizes) =>
+                            allocation
+                              .reserve(sizes)
+                              .pipe(Effect.ensuring(Deferred.succeed(bigReserved, undefined))),
+                        },
+                        rollback,
+                      ),
             }),
           ),
         );

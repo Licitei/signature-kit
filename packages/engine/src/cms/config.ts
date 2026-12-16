@@ -3,6 +3,7 @@ import type { Locale } from "../locale.js";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import { HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
+import { EvidenceFetchCode } from "../validation/config.js";
 
 export const CmsErrorCodeSchema = Schema.Literals([
   "cms.ENCODE_ERROR",
@@ -96,6 +97,15 @@ export const CmsOperationValue = {
   policy: "cms.policy",
 } satisfies Record<string, CmsOperation>;
 
+export const CmsSchemaNameSchema = Schema.Literals([
+  "DetachedCmsOptions",
+  "DetachedCmsVerificationOptions",
+  "InspectDetachedSignedDataInput",
+  "TimestampImprintRequest",
+  "VerifyDetachedSignedDataEvidenceInput",
+]);
+export type CmsSchemaName = (typeof CmsSchemaNameSchema)["Type"];
+
 export const hashAlgorithmOid = (algorithm: HashAlgorithm): string =>
   Match.value(algorithm).pipe(
     Match.when("sha256", () => "2.16.840.1.101.3.4.2.1"),
@@ -185,10 +195,18 @@ export class CmsError extends Schema.TaggedError<CmsError, { readonly brand: uni
     operation: Schema.optional(CmsOperationSchema),
     asn1Code: Schema.optional(Asn1ErrorCodeSchema),
     signerCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    evidenceCode: Schema.optional(EvidenceFetchCode),
+    status: Schema.optional(Schema.Int),
+    schemaName: Schema.optional(CmsSchemaNameSchema),
+    issueMessage: Schema.optional(Schema.String),
   },
 ) {
   get message(): string {
-    const defaultMessage = cmsErrorMessages["en-US"][this.code];
+    const base = cmsErrorMessages["en-US"][this.code];
+    const defaultMessage =
+      this.evidenceCode === undefined
+        ? base
+        : `${base} (${this.evidenceCode}${this.status === undefined ? "" : `, HTTP ${this.status}`})`;
     return cmsErrorReasonOverridableByCode[this.code]
       ? (this.reason ?? defaultMessage)
       : defaultMessage;
