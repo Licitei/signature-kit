@@ -104,7 +104,10 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
       ),
     );
 
-  const runInspect = Effect.fn(function* (read: BlockReader, rawOptions: PdfCoreInspectOptions) {
+  const runInspect = Effect.fnUntraced(function* (
+    read: BlockReader,
+    rawOptions: PdfCoreInspectOptions,
+  ) {
     const options = yield* Schema.decodeUnknownEffect(PdfCoreInspectOptionsSchema)(rawOptions).pipe(
       Effect.mapError(
         (issue) =>
@@ -134,7 +137,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     return inspection;
   }, Traced.withSpan(PdfCoreOperationValue.inspect));
 
-  const runFindText = Effect.fn(function* (
+  const runFindText = Effect.fnUntraced(function* (
     read: BlockReader,
     rawOptions: PdfCoreFindTextOptions,
     sparse?: (
@@ -196,7 +199,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     (operation) =>
       copyIn(operation, pdf);
 
-  const signatures = Effect.fn(function* (
+  const signatures = Effect.fnUntraced(function* (
     pdf: SigningSource,
     rawAnalysis: PdfCoreSignatureAnalysis,
   ) {
@@ -249,7 +252,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
           }),
         );
 
-  const signatureFields = Effect.fn(function* (pdf: SigningSource) {
+  const signatureFields = Effect.fnUntraced(function* (pdf: SigningSource) {
     const operation = PdfCoreOperationValue.signatureFields;
     const entry = core.pdf_core_signature_fields;
     const bytes = yield* signingCall(
@@ -264,7 +267,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.signatureFields)));
   }, Traced.withSpan(PdfCoreOperationValue.signatureFields));
 
-  const runPreparation = Effect.fn(function* <E = never>(
+  const runPreparation = Effect.fnUntraced(function* <E = never>(
     pdf: SigningSource,
     inputRequest: PdfCorePrepareSignatureRequest,
     entry: typeof core.pdf_core_prepare_signature,
@@ -338,7 +341,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
       ),
     );
 
-  const addFields = Effect.fn(function* (
+  const addFields = Effect.fnUntraced(function* (
     pdf: SigningSource,
     input: PdfCoreNewSignatureFields,
     operation: "pdfCore.addSignatureFields" | "pdfCore.addRubricFields",
@@ -365,7 +368,10 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     );
   });
 
-  const revisionChanges = Effect.fn(function* (pdf: SigningSource, fromRevisionEnd: number) {
+  const revisionChanges = Effect.fnUntraced(function* (
+    pdf: SigningSource,
+    fromRevisionEnd: number,
+  ) {
     const operation = PdfCoreOperationValue.revisionChanges;
     const end = yield* Schema.decodeUnknownEffect(PdfCoreRevisionEndSchema)(fromRevisionEnd).pipe(
       Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.revisionEnd)),
@@ -383,7 +389,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.revisionChanges)));
   }, Traced.withSpan(PdfCoreOperationValue.revisionChanges));
 
-  const readValidationData = Effect.fn(function* (pdf: SigningSource) {
+  const readValidationData = Effect.fnUntraced(function* (pdf: SigningSource) {
     const operation = PdfCoreOperationValue.readValidationData;
     const entry = core.pdf_core_read_validation_data;
     const bytes = yield* signingCall(
@@ -398,7 +404,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.validationData)));
   }, Traced.withSpan(PdfCoreOperationValue.readValidationData));
 
-  const prepareDocumentTimestamp = Effect.fn(function* (pdf: SigningSource) {
+  const prepareDocumentTimestamp = Effect.fnUntraced(function* (pdf: SigningSource) {
     const operation = PdfCoreOperationValue.prepareDocumentTimestamp;
     const entry = core.pdf_core_prepare_document_timestamp;
     const bytes = yield* signingCall(
@@ -433,7 +439,10 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
             ),
     );
 
-  const addValidationData = Effect.fn(function* (pdf: SigningSource, input: PdfCoreValidationData) {
+  const addValidationData = Effect.fnUntraced(function* (
+    pdf: SigningSource,
+    input: PdfCoreValidationData,
+  ) {
     const operation = PdfCoreOperationValue.addValidationData;
     const evidence = yield* Schema.decodeUnknownEffect(PdfCoreValidationDataSchema)(input).pipe(
       Effect.mapError(invalidOptions(operation)),
@@ -457,7 +466,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     );
   }, Traced.withSpan(PdfCoreOperationValue.addValidationData));
 
-  const revisionComplete = Effect.fn(function* (pdf: Uint8Array, end: number) {
+  const revisionComplete = Effect.fnUntraced(function* (pdf: Uint8Array, end: number) {
     if (!Number.isSafeInteger(end) || end <= 0 || end > inputLength(pdf) || end > maxUint32) {
       return false;
     }

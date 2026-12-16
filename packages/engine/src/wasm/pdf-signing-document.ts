@@ -47,7 +47,7 @@ export const makeOpenSigningDocument = (
     writeValidationUpdate,
   } = operations;
 
-  const openSigningDocument = Effect.fn(function* (
+  const openSigningDocument = Effect.fnUntraced(function* (
     parts: ReadonlyArray<Uint8Array>,
     spareBytes = 0,
   ) {
