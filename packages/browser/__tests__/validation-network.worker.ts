@@ -1,4 +1,4 @@
 import * as BrowserRuntime from "@effect/platform-browser/BrowserRuntime";
 import { localWorker } from "../src/worker-server.js";
 
-BrowserRuntime.runMain(localWorker({ validationNetwork: true }));
+BrowserRuntime.runMain(localWorker({ validation: { network: {} } }));

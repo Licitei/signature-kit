@@ -35,6 +35,7 @@ import { runtimeContractCases } from "../../../tooling/testing/runtime-contract.
 import type {
   RuntimeContractClient,
   RuntimeContractEvidence,
+  RuntimeContractTrustStore,
 } from "../../../tooling/testing/runtime-contract.js";
 import { nodeCapabilities } from "./node-rpc-server.ts";
 
@@ -148,6 +149,12 @@ const nodeWorker = (workerData: NodeValidationOptions | undefined) =>
   );
 const nodeWorkerLayer = nodeWorker({ network: { allowPrivateHosts: true } });
 
+const trustedClient = (trustStore: RuntimeContractTrustStore) =>
+  Layer.build(nodeWorker({ trustStore, network: { allowPrivateHosts: true } })).pipe(
+    Effect.flatMap((context) => Effect.provideContext(workerClient, context)),
+    Effect.orDie,
+  );
+
 describe("shared runtime contract over a Node worker thread", () => {
   it.each([
     ["default options", undefined, false],
@@ -184,9 +191,11 @@ describe("shared runtime contract over a Node worker thread", () => {
           ecpf,
           brandFont,
           evidence,
+          trustedClient,
           pki: Effect.map(runtimeContractPki("127.0.0.1"), (pki) => ({
             ...pki,
             requests: Effect.sync(pki.requests),
+            identifyingHeaders: Effect.sync(pki.identifyingHeaders),
           })),
         });
       }).pipe(Effect.scoped, Effect.provide(nodeWorkerLayer)),

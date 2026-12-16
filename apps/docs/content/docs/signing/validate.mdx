@@ -140,7 +140,25 @@ const policy = Layer.succeed(NetworkPolicy, {
 });
 ```
 
-No navegador, o worker de `@signature-kit/browser` valida só no modo `offline`: `yield* client.onlineValidation` retorna `false` e `mode: "online"` falha com `networkUnavailable`. Os servidores OCSP e CRL da ICP-Brasil em geral não enviam cabeçalhos CORS, então a validação online roda no seu servidor.
+No navegador, o worker publicado em `@signature-kit/browser/worker` valida só no modo `offline`: `yield* client.onlineValidation` retorna `false` e `mode: "online"` falha com `networkUnavailable`. Para buscar evidências no worker ou usar uma lista de confiança própria, crie o seu módulo de worker com `localWorker` de `@signature-kit/browser/worker-server`. Ele recebe as mesmas opções de validação do Node: `trustStore` troca a lista da ICP-Brasil e `network` liga a validação online com as opções de `NetworkPolicy`. Uma opção desconhecida faz o worker falhar com um defeito antes do `Hello`.
+
+```ts
+import * as BrowserRuntime from "@effect/platform-browser/BrowserRuntime";
+import { TrustStoreSource } from "@signature-kit/engine/document-validation";
+import { localWorker } from "@signature-kit/browser/worker-server";
+import { Effect, Schema } from "effect";
+
+declare const trustStoreJson: string;
+
+BrowserRuntime.runMain(
+  Schema.decodeUnknownEffect(Schema.fromJsonString(TrustStoreSource))(trustStoreJson).pipe(
+    Effect.orDie,
+    Effect.flatMap((trustStore) => localWorker({ validation: { trustStore, network: {} } })),
+  ),
+);
+```
+
+As consultas saem com `credentials: "omit"`, `referrerPolicy: "no-referrer"` e `cache: "no-store"`, sem cookies nem `Referer`, e cada chamada de `validatePdf` continua listando os servidores permitidos em `network.hosts`. Endereços IP de loopback, privados ou link-local falham com `blockedHost`, a menos que você passe `network: { allowPrivateHosts: true }`. O navegador não resolve DNS, então um nome que aponta para um endereço privado só é bloqueado no Node. Os servidores OCSP e CRL da ICP-Brasil em geral não enviam cabeçalhos CORS, então para eles a validação online continua no seu servidor.
 
 No Node, `nodeValidationLayer({ trustStore, network })` de `@signature-kit/engine/node` monta a validação completa. Por padrão ela é só offline, como o worker do navegador: `mode: "online"` falha com `networkUnavailable`, mesmo que exista um `EvidenceFetcher` no ambiente. A camada recebe opções já decodificadas (`NodeValidationOptions`): na âncora da lista de confiança, `certificate` é um `Uint8Array` e `notAfter` um `Date`. Decodifique JSON ou outra entrada não confiável com `NodeValidationOptionsSchema` antes, para que um certificado em base64 ou uma data inválida falhem ali, com erro tipado. A camada confere o formato uma vez e o pino SHA-256 de cada âncora sem decodificar de novo; `network: false` ou uma opção desconhecida fazem a montagem falhar com um defeito. Duas configurações de `nodeValidationLayer` no mesmo grafo de camadas não compartilham validador, lista de confiança, cliente HTTP nem política de rede, mas usam o mesmo `Documents`. Para buscar evidências, passe `network`: a camada usa `nodeNetworkPolicyLayer`, que resolve o nome do servidor no DNS e falha com `blockedHost` quando qualquer endereço resolvido é de loopback, privado, link-local ou não especificado. Com `network: { allowPrivateHosts: true }` ela aceita esses endereços, por exemplo para um servidor local de testes. Para assinar e validar no mesmo runtime, junte `nodePdfSigningLayer` e `nodeValidationLayer` com `Layer.merge`: as duas camadas usam o mesmo `Documents`, como mostra [compor camadas no Node](/docs/concepts/effect-runtime#node-layers).
 

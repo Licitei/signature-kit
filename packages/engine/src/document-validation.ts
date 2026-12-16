@@ -60,7 +60,8 @@ import * as Traced from "./tracing.js";
 
 export * from "./validation/report.js";
 export { TrustStore, trustStoreLayer, loadTrustStore };
-export type { TrustAnchor, TrustStoreData, TrustStoreSource } from "./validation/trust-store.js";
+export type { TrustAnchor, TrustStoreData } from "./validation/trust-store.js";
+export { decodedTrustStoreLayer, TrustStoreSource } from "./validation/trust-store.js";
 export { icpBrasilTrustStoreSource };
 
 export const icpBrasilTrustStoreLayer = trustStoreLayer(icpBrasilTrustStoreSource);

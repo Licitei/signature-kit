@@ -13,6 +13,8 @@ export type EncodedRuntimeContractPki = {
   readonly crlUrl: string;
   readonly tsaUrl: string;
   readonly ca: string;
+  readonly caSha256: string;
+  readonly caNotAfter: string;
   readonly ocspSigner: string;
   readonly ocspSignerCertificate: string;
   readonly tsaCertificate: string;
@@ -24,6 +26,7 @@ declare module "vitest/browser" {
   interface BrowserCommands {
     startRuntimeContractPki: () => Promise<EncodedRuntimeContractPki>;
     runtimeContractPkiRequests: (id: string) => Promise<ReadonlyArray<string>>;
+    runtimeContractPkiIdentifyingHeaders: (id: string) => Promise<ReadonlyArray<string>>;
     stopRuntimeContractPki: (id: string) => Promise<void>;
     stopRuntimeContractPkis: () => Promise<void>;
   }
@@ -61,6 +64,8 @@ const encode = (id: string, pki: RuntimeContractPki): EncodedRuntimeContractPki 
   crlUrl: pki.crlUrl,
   tsaUrl: pki.tsaUrl,
   ca: Base64.encode(pki.ca),
+  caSha256: pki.caSha256,
+  caNotAfter: pki.caNotAfter.toISOString(),
   ocspSigner: Base64.encode(pki.ocspSigner),
   ocspSignerCertificate: Base64.encode(pki.ocspSignerCertificate),
   tsaCertificate: Base64.encode(pki.tsaCertificate),
@@ -97,6 +102,10 @@ export const startRuntimeContractPki = defineBrowserCommand(async ({ page, sessi
 
 export const runtimeContractPkiRequests = defineBrowserCommand((_, id: string) =>
   Promise.resolve(running.get(id)?.pki.requests() ?? []),
+);
+
+export const runtimeContractPkiIdentifyingHeaders = defineBrowserCommand((_, id: string) =>
+  Promise.resolve(running.get(id)?.pki.identifyingHeaders() ?? []),
 );
 
 export const stopRuntimeContractPki = defineBrowserCommand((_, id: string) =>

@@ -338,6 +338,43 @@ can be inspected with `pdfSignatureFields` and verified with `verifyPdf`. Trust 
 requires explicit DER roots and accepts an optional evaluation date. `validatePdf` returns a
 `ValidationReport` checked against the ICP-Brasil trust store; the bundled worker runs validation offline.
 
+### Online validation and a custom trust store
+
+The bundled `@signature-kit/browser/worker` validates offline against the ICP-Brasil trust
+store: `onlineValidation` is `false` and `mode: "online"` fails with `networkUnavailable`. To
+fetch OCSP and CRL evidence from the worker, or to validate against your own roots, build your
+own worker module with `localWorker` from `@signature-kit/browser/worker-server`. It takes the
+same `validation` options as `nodeValidationLayer` in Node: `trustStore` replaces the
+ICP-Brasil store and `network` turns online validation on with the `NetworkPolicy` options.
+Options are already decoded (`certificate` is a `Uint8Array`, `notAfter` a `Date`); decode JSON
+with `TrustStoreSource` or `LocalWorkerOptionsSchema` first. A malformed trust store or an unknown option fails the worker
+with a defect before it answers `Hello`.
+
+```ts
+import * as BrowserRuntime from "@effect/platform-browser/BrowserRuntime";
+import { TrustStoreSource } from "@signature-kit/engine/document-validation";
+import { localWorker } from "@signature-kit/browser/worker-server";
+import { Effect, Schema } from "effect";
+
+declare const trustStoreJson: string;
+
+BrowserRuntime.runMain(
+  Schema.decodeUnknownEffect(Schema.fromJsonString(TrustStoreSource))(trustStoreJson).pipe(
+    Effect.orDie,
+    Effect.flatMap((trustStore) => localWorker({ validation: { trustStore, network: {} } })),
+  ),
+);
+```
+
+Each `validatePdf(revision, { mode: "online", network: { hosts } })` call still lists the hosts
+it may reach. Evidence requests use `fetch` with `credentials: "omit"`,
+`referrerPolicy: "no-referrer"`, `cache: "no-store"` and manual redirects, and loopback,
+private and link-local address literals fail with `blockedHost` unless
+`network: { allowPrivateHosts: true }`. The browser cannot resolve DNS, so a host name that
+resolves to a private address is not blocked as it is in Node. OCSP and CRL responders must send
+CORS headers; most ICP-Brasil responders do not, so run online validation for them on a server.
+The signing worker never validates and stays offline.
+
 Open both the sent and returned PDFs and call `comparePdf(sent, returned, { trust, at })`.
 The report identifies the preserved revision, new signatures, their coverage and trust, and
 changes across the returned revisions. Embedded CMS revocation evidence carries OCSP and CRL

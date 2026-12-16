@@ -6,6 +6,7 @@ import { runCosignMilestone } from "./cosign-command.ts";
 import { captureConsole, otlpReceiver } from "./observability-commands.ts";
 import { evidenceHost, runLtvMilestone } from "./ltv-command.ts";
 import {
+  runtimeContractPkiIdentifyingHeaders,
   runtimeContractPkiRequests,
   startRuntimeContractPki,
   stopRuntimeContractPki,
@@ -52,6 +53,7 @@ export default defineConfig({
         trackLocalRuntimeRequests,
         runCosignMilestone,
         runLtvMilestone,
+        runtimeContractPkiIdentifyingHeaders,
         runtimeContractPkiRequests,
         sampleBatchPageHeap,
         startRuntimeContractPki,

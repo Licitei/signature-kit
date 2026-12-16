@@ -3,6 +3,7 @@ import type { Scope } from "effect";
 import { expect } from "vitest";
 import { Document, Page, Text } from "../../packages/engine/dist/compose.js";
 import { signingOptions } from "../../packages/engine/dist/rpc-signing.js";
+import type { TrustStoreSource } from "../../packages/engine/dist/document-validation.js";
 import type {
   A1Details,
   A1OpenInput,
@@ -124,19 +125,27 @@ export type RuntimeContractPkiFixture = {
   readonly crlUrl: string;
   readonly tsaUrl: string;
   readonly ca: Uint8Array<ArrayBuffer>;
+  readonly caSha256: string;
+  readonly caNotAfter: Date;
   readonly ocspSigner: Uint8Array<ArrayBuffer>;
   readonly ocspSignerCertificate: Uint8Array<ArrayBuffer>;
   readonly tsaCertificate: Uint8Array<ArrayBuffer>;
   readonly revokedSigner: Uint8Array<ArrayBuffer>;
   readonly revokedSignerCertificate: Uint8Array<ArrayBuffer>;
   readonly requests: Effect.Effect<ReadonlyArray<string>>;
+  readonly identifyingHeaders: Effect.Effect<ReadonlyArray<string>>;
 };
+
+export type RuntimeContractTrustStore = (typeof TrustStoreSource)["Type"];
 
 export type RuntimeContractFixtures<E> = {
   readonly ecpf: Uint8Array<ArrayBuffer>;
   readonly brandFont: Uint8Array<ArrayBuffer>;
   readonly pki: Effect.Effect<RuntimeContractPkiFixture, never, Scope.Scope>;
   readonly evidence: RuntimeContractEvidence<E>;
+  readonly trustedClient: (
+    trustStore: RuntimeContractTrustStore,
+  ) => Effect.Effect<RuntimeContractClient<E>, never, Scope.Scope>;
 };
 
 type ContractCase = <E>(
@@ -159,6 +168,22 @@ const isTerminal = (event: BatchEvent) =>
   (event._tag === "snapshot" && terminal.has(event.snapshot.state)) ||
   (event._tag === "batchStateChanged" && terminal.has(event.state));
 const soon = () => new Date(Date.now() + 60_000);
+const pkiTrustStore = (pki: RuntimeContractPkiFixture): RuntimeContractTrustStore => ({
+  id: "runtime-contract",
+  version: "1",
+  source: pki.ocspUrl,
+  retrievedAt: new Date().toISOString(),
+  anchors: [
+    {
+      id: "runtime-contract-ca",
+      name: "Runtime Contract CA",
+      kind: "custom",
+      certificate: pki.ca,
+      sha256: pki.caSha256,
+      notAfter: pki.caNotAfter,
+    },
+  ],
+});
 
 const kept =
   <E>(client: RuntimeContractClient<E>) =>
@@ -542,6 +567,38 @@ export const runtimeContractCases: ReadonlyArray<readonly [string, ContractCase]
           }),
         ]);
         expect(yield* pki.requests).toEqual(["GET /crl", "POST /ocsp", "POST /ocsp", "POST /tsa"]);
+      }),
+  ],
+  [
+    "validates online against a runtime trust store with OCSP good and CRL revoked",
+    (_, { pki: startPki, trustedClient }) =>
+      Effect.gen(function* () {
+        const pki = yield* startPki;
+        const client = yield* trustedClient(pkiTrustStore(pki));
+        const source = yield* composed(client, marker);
+        const good = yield* signed(client, source, yield* session(client, pki.ocspSigner));
+        const revoked = yield* signed(client, source, yield* session(client, pki.revokedSigner));
+        const online = { mode: "online", network: { hosts: [pki.host] } } as const;
+        const revocation = (report: ValidationReport) =>
+          report.signatures.map(({ trust, revocation }) => ({
+            trust: trust.status,
+            status: revocation.status,
+            source: revocation.source,
+            origin: revocation.origin,
+          }));
+
+        expect(revocation(yield* client.validatePdf(good, { mode: "offline" }))).toEqual([
+          expect.objectContaining({ trust: "trusted", status: "notChecked" }),
+        ]);
+        expect(yield* pki.requests).toEqual([]);
+        expect(revocation(yield* client.validatePdf(good, online))).toEqual([
+          { trust: "trusted", status: "good", source: "ocsp", origin: "fetched" },
+        ]);
+        expect(revocation(yield* client.validatePdf(revoked, online))).toEqual([
+          { trust: "trusted", status: "revoked", source: "crl", origin: "fetched" },
+        ]);
+        expect(yield* pki.requests).toEqual(["POST /ocsp", "GET /crl"]);
+        expect(yield* pki.identifyingHeaders).toEqual([]);
       }),
   ],
 ];

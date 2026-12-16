@@ -70,7 +70,7 @@ export const localWorkerRuntime = <E, Services, Caches>(
   server: Layer.Layer<never, E, WorkerContext<Services, Caches>>,
   options: {
     readonly batchConfig?: BatchConfig | undefined;
-    readonly validationNetwork?: boolean | undefined;
+    readonly onlineValidation?: boolean | undefined;
   },
   moduleLoader: Layer.Layer<
     SigningPdfCore | SigningModuleLoader | PdfTools | Services,
@@ -99,7 +99,7 @@ export const localWorkerRuntime = <E, Services, Caches>(
   Effect.suspend(() => {
     if (!isDedicatedWorker(globalThis))
       return Effect.die(new Error("SignatureKit requires a dedicated worker"));
-    const handlers = signingHandlersLayer(capabilities, options.validationNetwork);
+    const handlers = signingHandlersLayer(capabilities, options.onlineValidation);
     const batches = batchRuntimeLayer(options.batchConfig);
     const services = Layer.mergeAll(workerServices, browserPlatformLayer);
     const engine = Layer.mergeAll(composeLayer, pdfEngineLayer);
