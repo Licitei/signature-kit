@@ -118,12 +118,8 @@ import {
   STATUS_OK,
   utf8Encoder,
 } from "./pdf-bindings.js";
-import type {
-  SigningPdfCoreService,
-  Allocation,
-  BlockReader,
-  ResultDecoder,
-} from "./pdf-bindings.js";
+import type { Allocation, BlockReader, ResultDecoder } from "./pdf-bindings.js";
+import type { SigningPdfCoreService } from "./pdf-signing-session.js";
 import { makeWasmHost } from "./host.js";
 import type { WasmHost } from "./host.js";
 import { ResultReader, align8 } from "./result-reader.js";
@@ -205,7 +201,7 @@ export { PdfCore, SigningModuleLoader } from "./pdf-signing-core.js";
 export type {
   PdfCoreSigningSession,
   PdfCoreSigningVerificationSession,
-} from "./pdf-bindings.js";
+} from "./pdf-signing-session.js";
 
 export type { PdfCoreRangeSource } from "./pdf-range.js";
 export { pdfCoreBytesSource, pdfCoreBlobSource } from "./pdf-range.js";

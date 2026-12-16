@@ -3,7 +3,7 @@ import type { WasmHost } from "./host.js";
 import { PdfSigningExportsSchema } from "./abi.js";
 import type { PdfCoreError } from "./config.js";
 import { makeSigningBindings } from "./pdf-bindings.js";
-import type { SigningPdfCoreService } from "./pdf-bindings.js";
+import type { SigningPdfCoreService } from "./pdf-signing-session.js";
 import type { PdfCoreService } from "./pdf-core.js";
 
 export class PdfCore extends Context.Service<PdfCore, PdfCoreService>()(

@@ -15,7 +15,7 @@ import {
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { DocumentStore, PdfRevisions } from "../src/engine-internals.js";
 import { PdfCoreRevisionChangeKindSchema } from "../src/wasm/config.js";
-import type { PdfCoreSigningSession } from "../src/wasm/pdf-bindings.js";
+import type { PdfCoreSigningSession } from "../src/wasm/pdf-signing-session.js";
 import { decodeRevisionChanges, payloadWriter } from "../src/wasm/signing-payload.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 

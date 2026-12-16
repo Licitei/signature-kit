@@ -10,7 +10,7 @@ import type { PdfCoreErrorCode, PdfCoreInspection, PdfCoreSignatureFields } from
 import type {
   PdfCoreSigningSession,
   PdfCoreSigningVerificationSession,
-} from "./wasm/pdf-bindings.js";
+} from "./wasm/pdf-signing-session.js";
 
 export const retainedDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
   PdfCoreErrorCodeValue.invalidPdf,
