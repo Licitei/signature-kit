@@ -8,6 +8,8 @@ import {
   A1Details,
   LocalError,
   PageIndex,
+  PdfSignaturePlacementSpecSchema,
+  PdfWidget,
   RenderedStampOutcome,
   workerPayload,
 } from "../dist/contracts/signing.js";
@@ -152,4 +154,54 @@ describe("shared schema owners", () => {
       expect(Result.isFailure(decoded) && decoded.failure.code).toBe("fieldNotFound");
     }),
   );
+
+  it.effect("ships a rendered stamp as an exact ArrayBuffer copy of a slice or shared bytes", () =>
+    Effect.gen(function* () {
+      const codec = Schema.toCodecJson(workerPayload(RenderedStampOutcome));
+      const slice = new Uint8Array(300).fill(7).subarray(100, 200);
+      const shared = new Uint8Array(new SharedArrayBuffer(100)).fill(9);
+      for (const pdf of [slice, shared]) {
+        const signedAt = new Date(0);
+        const success = Result.succeed({ appearance: { kind: "stamp" as const, pdf, signedAt } });
+        const wire = yield* Schema.encodeEffect(codec)(success);
+        shared.fill(1);
+        const cloned = structuredClone(wire);
+        const decoded = yield* Schema.decodeUnknownEffect(codec)(cloned);
+        if (!Result.isSuccess(decoded) || decoded.success.appearance.kind !== "stamp")
+          return expect.fail("Expected a rendered stamp.");
+        const bytes = decoded.success.appearance.pdf;
+        expect(bytes.byteLength).toBe(100);
+        expect(bytes.byteOffset).toBe(0);
+        expect(bytes.buffer.byteLength).toBe(100);
+        expect(Object.prototype.toString.call(bytes.buffer)).toBe("[object ArrayBuffer]");
+        expect(Array.from(bytes)).toEqual(
+          Array.from({ length: 100 }, () => (pdf === shared ? 9 : 7)),
+        );
+        expect(decoded.success.appearance.signedAt).toEqual(signedAt);
+        shared.fill(9);
+      }
+    }),
+  );
+
+  it("bounds placement and widget page indexes to uint32", () => {
+    const text = {
+      kind: "text",
+      name: "Sign",
+      text: "Sign here",
+      position: "below",
+      size: { width: 10, height: 10 },
+    };
+    const rect = { kind: "visibleRect", x: 0, y: 0, width: 10, height: 10 };
+    const widget = { kind: "visible", rect: [0, 0, 1, 1] };
+    for (const [index, valid] of [
+      [2 ** 32 - 1, true],
+      [2 ** 32, false],
+    ] as const) {
+      expect(Schema.is(PdfSignaturePlacementSpecSchema)({ ...text, pageIndexes: [index] })).toBe(
+        valid,
+      );
+      expect(Schema.is(PdfSignaturePlacementSpecSchema)({ ...rect, pageIndex: index })).toBe(valid);
+      expect(Schema.is(PdfWidget)({ ...widget, page: index })).toBe(valid);
+    }
+  });
 });

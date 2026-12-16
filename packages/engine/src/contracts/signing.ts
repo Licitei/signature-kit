@@ -265,7 +265,6 @@ export type PdfValidationData = (typeof PdfValidationDataSchema)["Type"];
 
 export type PdfNewSignatureFields = (typeof PdfCoreNewSignatureFieldsSchema)["Type"];
 
-const PdfPlacementPageIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const PdfPlacementLength = Schema.Finite.check(Schema.isGreaterThan(0));
 const PdfPlacementOffset = Schema.Finite;
 export const PdfSignaturePlacementSizeSchema = Schema.Struct({
@@ -289,7 +288,7 @@ export const PdfSignatureTextPlacementSchema = Schema.Struct({
   caseInsensitive: Schema.optional(Schema.Boolean),
   accentInsensitive: Schema.optional(Schema.Boolean),
   occurrence: Schema.optional(PdfCoreTextOccurrenceSchema),
-  pageIndexes: Schema.optional(Schema.Array(PdfPlacementPageIndex)),
+  pageIndexes: Schema.optional(Schema.Array(PageIndex)),
   position: Schema.Literals(["below", "above", "right", "left", "over"]),
   offset: Schema.optional(Schema.Tuple([PdfPlacementOffset, PdfPlacementOffset])),
   size: PdfSignaturePlacementSizeSchema,
@@ -320,7 +319,7 @@ export const PdfSignaturePlacementSpecSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("visibleRect"),
-    pageIndex: PdfPlacementPageIndex,
+    pageIndex: PageIndex,
     x: PdfPlacementOffset,
     y: PdfPlacementOffset,
     ...PdfSignaturePlacementSizeSchema.fields,
@@ -406,7 +405,7 @@ export const PdfWidget = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("invisible") }),
   Schema.Struct({
     kind: Schema.Literal("visible"),
-    page: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    page: PageIndex,
     rect: PdfCoreBoxSchema,
   }),
 ]);
@@ -739,7 +738,9 @@ export const RenderedStamp = Schema.Struct({
   rubric: PdfPrepareOptionsSchema.fields.rubric,
 });
 export type RenderedStamp = typeof RenderedStamp.Type;
-export const RenderedStampOutcome = Schema.toCodecIso(Schema.Result(RenderedStamp, LocalError));
+export const RenderedStampOutcome = Schema.toCodecIso(
+  Schema.Result(Schema.toEncoded(RenderedStamp), Schema.toEncoded(LocalError)),
+).pipe(Schema.decodeTo(Schema.Result(RenderedStamp, LocalError)));
 
 export const WorkerBatchPrepareInputSchema = Schema.Struct({
   ...BatchPrepareInputSchema.fields,
