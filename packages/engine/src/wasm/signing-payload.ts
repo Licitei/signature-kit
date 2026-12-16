@@ -80,6 +80,7 @@ const PREPARED_UPDATE_MAGIC = 0x55505350;
 const REQUEST_VERSION = 1;
 const SIGNING_RESULT_VERSION = 1;
 const absentPage = 0xffffffff;
+const MAX_SAFE_HIGH_WORD = 0x1f_ffff;
 
 const writeLock = (writer: PayloadWriter, lock: PdfCorePrepareSignatureRequest["lock"]) => {
   const lockActions = { All: 1, Include: 2, Exclude: 3 };
@@ -188,7 +189,22 @@ export class PayloadReader {
 
   u64(): number {
     const start = this.consume(8);
-    return start === undefined ? 0 : readU64(this.view, start);
+    if (start === undefined) return 0;
+    if (this.view.getUint32(start + 4, true) > MAX_SAFE_HIGH_WORD) {
+      this.failed = true;
+      return 0;
+    }
+    return readU64(this.view, start);
+  }
+
+  flag(): boolean {
+    const value = this.u32();
+    if (value > 1) this.failed = true;
+    return value === 1;
+  }
+
+  require(condition: boolean): void {
+    if (!condition) this.failed = true;
   }
 
   f64(): number {
@@ -235,8 +251,9 @@ const readWidgets = (reader: PayloadReader) =>
   reader.list(16, () => {
     const widgetRef = reader.ref();
     const page = reader.u32();
-    const rect =
-      reader.u32() === 0 ? undefined : [reader.f64(), reader.f64(), reader.f64(), reader.f64()];
+    const rect = reader.flag()
+      ? [reader.f64(), reader.f64(), reader.f64(), reader.f64()]
+      : undefined;
     return {
       ref: widgetRef,
       page: page === absentPage ? undefined : page,
@@ -252,10 +269,9 @@ const readField = (reader: PayloadReader) => {
     (flags & 2) === 0
       ? undefined
       : {
-          byteRange:
-            reader.u32() === 0
-              ? undefined
-              : [reader.f64(), reader.f64(), reader.f64(), reader.f64()],
+          byteRange: reader.flag()
+            ? [reader.f64(), reader.f64(), reader.f64(), reader.f64()]
+            : undefined,
           revisionEnd: reader.u32() || undefined,
           subFilter: reader.text() || undefined,
         };
@@ -277,7 +293,7 @@ export const decodeSignatureFields = (bytes: Uint8Array) => {
   const fields = reader.list(20, () => readField(reader));
   const rubrics = reader.list(16, () => {
     const name = reader.text();
-    const stamped = reader.u32() !== 0;
+    const stamped = reader.flag();
     const revisionEnd = reader.u32() || undefined;
     return { name, stamped, revisionEnd, widgets: readWidgets(reader) };
   });
@@ -322,12 +338,13 @@ export const decodePreparedUpdate = (bytes: Uint8Array) => {
 export const decodeRevisionChanges = (bytes: Uint8Array) => {
   const reader = new PayloadReader(bytes);
   if (!reader.header(REVISION_CHANGES_MAGIC)) return undefined;
-  const pageContentChanged = reader.u32() === 1;
+  const pageContentChanged = reader.flag();
   const fromRevisionIndex = reader.u32();
   const changes = reader.list(24, () => {
     const ref = reader.ref();
     const kind = PdfCoreRevisionChangeKindSchema.literals[reader.u32()];
     const status = reader.u32();
+    reader.require(status <= 2);
     const change = status === 1 ? "added" : status === 2 ? "removed" : "modified";
     const revisionEnd = reader.u32();
     const fieldNames = reader.list(4, () => reader.text());

@@ -64,6 +64,7 @@ import type {
   ZipErrorCode,
 } from "./config.js";
 import { sha2Plan } from "./hash.js";
+import { ResultReader, align8 } from "./result-reader.js";
 import {
   decodePreparedSignature,
   decodePreparedUpdate,
@@ -197,9 +198,9 @@ const FIND_TEXT_MATCH_HEADER_BYTES = 16;
 
 export const STATUS_OK = 0;
 
-export const STATUS_LIMIT_EXCEEDED = 3;
+const STATUS_LIMIT_EXCEEDED = 3;
 
-export const STATUS_PAGE_OUT_OF_RANGE = 12;
+const STATUS_PAGE_OUT_OF_RANGE = 12;
 
 const MAGIC = 0x4346_4450;
 
@@ -237,11 +238,7 @@ export const zipFailure =
           zipCode: code,
           ...(reason === undefined ? {} : { reason }),
         })
-      : new PdfCoreError({
-          code: PdfCoreErrorCodeValue.wasmLoadFailed,
-          operation,
-          reason: "The PDF core result format is not supported by this package version.",
-        });
+      : new PdfCoreError({ code: PdfCoreErrorCodeValue.invalidResult, operation });
 
 const zipErrorPdfCode = (zipCode: ZipErrorCode) =>
   Match.value(zipCode).pipe(
@@ -275,8 +272,6 @@ export const utf8 = new TextDecoder();
 
 export const utf8Encoder = new TextEncoder();
 
-export const align8 = (value: number): number => (value + 7) & ~7;
-
 export type Allocation = { readonly pointer: number; readonly length: number };
 
 type SigningInput = (
@@ -284,10 +279,11 @@ type SigningInput = (
 ) => Effect.Effect<Allocation, PdfCoreError, Scope.Scope>;
 
 export type ResultBlock = {
-  readonly memory: ArrayBuffer;
   readonly pointer: number;
   readonly length: number;
 };
+
+export type ResultDecoder<A, E = PdfCoreError> = (reader: ResultReader) => Effect.Effect<A, E>;
 
 export type Entry = (
   pdfPointer: number,
@@ -302,7 +298,7 @@ export type BlockReader = <A>(
   entry: Entry,
   flags: number,
   pageIndexes: ReadonlyArray<number>,
-  decode: (block: ResultBlock) => Effect.Effect<A, PdfCoreError>,
+  decode: ResultDecoder<A>,
   scale?: number,
   runLazy?: (handle: number) => number,
 ) => Effect.Effect<A, PdfCoreError>;
@@ -325,12 +321,13 @@ export const pooledPdfCoreInstance = <S>(
     }));
   });
 
-export const livePdfCoreInstance = <S>(
+const borrowLive = <S>(
   ref: RcRef.RcRef<PooledPdfCoreInstance<S>, PdfCoreError>,
-): Effect.Effect<S, PdfCoreError, Scope.Scope> =>
+  owner: Scope.Scope,
+): Effect.Effect<S, PdfCoreError> =>
   Effect.gen(function* () {
-    const scope = yield* Scope.fork(yield* Effect.scope);
-    const { core, trapped, retired } = yield* RcRef.get(ref).pipe(Scope.provide(scope));
+    const attempt = yield* Scope.fork(owner);
+    const { core, trapped, retired } = yield* RcRef.get(ref).pipe(Scope.provide(attempt));
     if (!MutableRef.get(trapped)) return core;
     yield* Effect.uninterruptible(
       Effect.suspend(() => {
@@ -339,9 +336,24 @@ export const livePdfCoreInstance = <S>(
         return RcRef.invalidate(ref);
       }),
     );
-    yield* Scope.close(scope, Exit.void);
-    return yield* livePdfCoreInstance(ref);
+    yield* Scope.close(attempt, Exit.void);
+    return yield* borrowLive(ref, owner);
   });
+
+export const livePdfCoreInstance = <S, A, E, R>(
+  ref: RcRef.RcRef<PooledPdfCoreInstance<S>, PdfCoreError>,
+  use: (core: S) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, PdfCoreError | E, Scope.Scope | Exclude<R, Scope.Scope>> =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const child = yield* Scope.fork(yield* Effect.scope);
+      return yield* restore(
+        borrowLive(ref, child).pipe(Effect.flatMap(use), Scope.provide(child)),
+      ).pipe(
+        Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(child, exit))),
+      );
+    }),
+  );
 
 export const makeSigningBindings = <
   Exports extends PdfSigningExports & Partial<Pick<PdfCoreExports, "pdf_core_add_rubric_fields">>,
@@ -481,13 +493,12 @@ export const makeSigningBindings = <
     ) {
       const count = indexes.length;
       const pages = yield* allocate(operation, count * Uint32Array.BYTES_PER_ELEMENT);
-      if (indexes.length !== count) return yield* inputChanged(operation);
-      const target = new Uint32Array(core.memory.buffer, pages.pointer, count);
       const values = indexes.slice(0, count);
-      if (values.length !== count || values.some((page) => page === undefined)) {
-        return yield* inputChanged(operation);
-      }
-      target.set(values);
+      yield* writeInput(operation, () => {
+        if (values.length !== count || values.some((page) => page === undefined)) return false;
+        new Uint32Array(core.memory.buffer, pages.pointer, count).set(values);
+        return true;
+      });
       return { ...pages, count };
     });
 
@@ -497,7 +508,7 @@ export const makeSigningBindings = <
       pdf: Uint8Array,
       flags: number,
       pageIndexes: ReadonlyArray<number>,
-      decode: (block: ResultBlock) => Effect.Effect<A, PdfCoreError>,
+      decode: ResultDecoder<A>,
     ): Effect.Effect<A, PdfCoreError> =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -516,20 +527,8 @@ export const makeSigningBindings = <
           const result = yield* resultBlock(operation, () =>
             entry(input.pointer, input.length, flags, pages.pointer, pages.count),
           );
-          return yield* decodeResult(result, decode);
+          return yield* decodeResult(operation, result, decode);
         }),
-      );
-
-    const decodeResult = <A, E>(
-      block: ResultBlock,
-      decode: (block: ResultBlock) => Effect.Effect<A, E>,
-    ): Effect.Effect<A, E> =>
-      decode(block).pipe(
-        Traced.withSpan(
-          "pdfCore.wasm.decode",
-          { attributes: { "signature_kit.wasm.result_bytes": block.length } },
-          { captureStackTrace: false },
-        ),
       );
 
     const copyIn = (
@@ -557,6 +556,9 @@ export const makeSigningBindings = <
           { captureStackTrace: false },
         ),
       );
+
+    const invalidResult = (operation: PdfCoreOperation): PdfCoreError =>
+      new PdfCoreError({ code: PdfCoreErrorCodeValue.invalidResult, operation });
 
     const resultBlock = (
       operation: PdfCoreOperation,
@@ -586,13 +588,7 @@ export const makeSigningBindings = <
                 ? new DataView(memory).getUint32(pointer, true)
                 : 0;
             return length < RESULT_HEADER_BYTES || pointer + length > memory.byteLength
-              ? Effect.fail(
-                  new PdfCoreError({
-                    code: PdfCoreErrorCodeValue.wasmLoadFailed,
-                    operation,
-                    reason: "The PDF core returned a malformed result block.",
-                  }),
-                )
+              ? Effect.fail(invalidResult(operation))
               : Effect.succeed({ pointer, length });
           }),
           Traced.withSpan(
@@ -602,12 +598,24 @@ export const makeSigningBindings = <
           ),
         ),
         (block) => wasmRelease(() => core.sk_free(block.pointer, block.length)),
-      ).pipe(
-        Effect.map((block) => ({
-          memory: core.memory.buffer,
-          pointer: block.pointer,
-          length: block.length,
-        })),
+      );
+
+    const decodeResult = <A, E>(
+      operation: PdfCoreOperation,
+      block: ResultBlock,
+      decode: ResultDecoder<A, E>,
+    ): Effect.Effect<A, PdfCoreError | E> =>
+      Effect.suspend((): Effect.Effect<A, PdfCoreError | E> => {
+        const reader = new ResultReader(core.memory.buffer, block.pointer, block.length);
+        if (reader.u32(4) !== STATUS_OK) return Effect.fail(failStatus(operation, reader));
+        const decoded = decode(reader);
+        return reader.valid ? decoded : Effect.fail(invalidResult(operation));
+      }).pipe(
+        Traced.withSpan(
+          "pdfCore.wasm.decode",
+          { attributes: { "signature_kit.wasm.result_bytes": block.length } },
+          { captureStackTrace: false },
+        ),
       );
 
     const copyOut = (operation: PdfCoreOperation, start: number, length: number) =>
@@ -627,20 +635,15 @@ export const makeSigningBindings = <
     const payloadBytes = <E = never>(
       operation: PdfCoreOperation,
       block: ResultBlock,
-      reserve?: (view: Uint8Array) => Effect.Effect<void, E>,
-    ): Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError | E> => {
-      if (
-        new DataView(block.memory, block.pointer, block.length).getUint32(4, true) !== STATUS_OK
-      ) {
-        return failStatus(operation, block);
-      }
-      const start = block.pointer + RESULT_HEADER_BYTES;
-      const length = block.length - RESULT_HEADER_BYTES;
-      const copy = copyOut(operation, start, length);
-      return reserve === undefined
-        ? copy
-        : reserve(new Uint8Array(block.memory, start, length)).pipe(Effect.andThen(copy));
-    };
+      reserve?: (payload: Uint8Array) => Effect.Effect<void, E>,
+    ): Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError | E> =>
+      decodeResult(operation, block, (reader) => {
+        const length = reader.length - RESULT_HEADER_BYTES;
+        const copy = copyOut(operation, block.pointer + RESULT_HEADER_BYTES, length);
+        return reserve === undefined
+          ? copy
+          : reserve(reader.transient(RESULT_HEADER_BYTES, length)).pipe(Effect.andThen(copy));
+      });
 
     const sha2: SigningPdfCoreService["sha2"] = (
       hash,
@@ -655,8 +658,9 @@ export const makeSigningBindings = <
             const operation = PdfCoreOperationValue.sha2;
             const plan = yield* sha2Plan(hash, checkpoint, before, after, finalize);
             const { pointer, length } = yield* allocate(operation, plan.allocationBytes);
-            const buffer = new Uint8Array(core.memory.buffer, pointer, length);
-            yield* writeInput(operation, () => plan.write(buffer));
+            yield* writeInput(operation, () =>
+              plan.write(new Uint8Array(core.memory.buffer, pointer, length)),
+            );
             const success = yield* wasmCall(operation, () =>
               core.pdf_core_sha2(plan.wide, pointer, pointer + plan.stateBytes, plan.compressed),
             );
@@ -667,288 +671,245 @@ export const makeSigningBindings = <
                 reason: "The SHA-2 input is not aligned to complete blocks.",
               });
             }
-            return plan.read(buffer);
+            return plan.read(new Uint8Array(core.memory.buffer, pointer, length));
           }),
         ),
       );
 
-    const failStatus = (
-      operation: PdfCoreOperation,
-      block: ResultBlock,
-    ): Effect.Effect<never, PdfCoreError> => {
-      const status = new DataView(block.memory, block.pointer, block.length).getUint32(4, true);
-      const reason = utf8.decode(
-        new Uint8Array(
-          block.memory,
-          block.pointer + RESULT_HEADER_BYTES,
-          block.length - RESULT_HEADER_BYTES,
+    const failStatus = (operation: PdfCoreOperation, reader: ResultReader): PdfCoreError => {
+      const status = reader.u32(4);
+      const reason = reader.text(RESULT_HEADER_BYTES, reader.length - RESULT_HEADER_BYTES);
+      return Match.value(status).pipe(
+        Match.when(
+          1,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.invalidPdf,
+              operation,
+              status,
+              reason,
+            }),
         ),
-      );
-      return Effect.fail(
-        Match.value(status).pipe(
-          Match.when(
-            1,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.invalidPdf,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            2,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.encryptedPdf,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            STATUS_LIMIT_EXCEEDED,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.limitExceeded,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            4,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.unsupportedFeature,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            5,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.invalidOptions,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            6,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.damagedXref,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            7,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.signedPdf,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            8,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.documentLocked,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            9,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.fieldAmbiguous,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            10,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.fieldNotFound,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            11,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.fieldSigned,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            STATUS_PAGE_OUT_OF_RANGE,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.pageOutOfRange,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.when(
-            13,
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.incompleteRevision,
-                operation,
-                status,
-                reason,
-              }),
-          ),
-          Match.orElse(
-            () =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.wasmLoadFailed,
-                operation,
-                status,
-                reason: "The PDF core returned an unknown status.",
-              }),
-          ),
+        Match.when(
+          2,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.encryptedPdf,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          STATUS_LIMIT_EXCEEDED,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.limitExceeded,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          4,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.unsupportedFeature,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          5,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.invalidOptions,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          6,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.damagedXref,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          7,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.signedPdf,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          8,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.documentLocked,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          9,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.fieldAmbiguous,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          10,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.fieldNotFound,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          11,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.fieldSigned,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          STATUS_PAGE_OUT_OF_RANGE,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.pageOutOfRange,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.when(
+          13,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.incompleteRevision,
+              operation,
+              status,
+              reason,
+            }),
+        ),
+        Match.orElse(
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.invalidResult,
+              operation,
+              status,
+            }),
         ),
       );
     };
 
-    const decodeBlock = (block: ResultBlock): Effect.Effect<PdfCoreInspection, PdfCoreError> =>
-      Effect.gen(function* () {
-        const view = new DataView(block.memory, block.pointer, block.length);
-        const bytes = (at: number, length: number): Uint8Array =>
-          new Uint8Array(block.memory, block.pointer + at, length);
-        const status = view.getUint32(4, true);
-        if (status !== STATUS_OK) {
-          return yield* failStatus(PdfCoreOperationValue.inspect, block);
-        }
-        const base = RESULT_HEADER_BYTES;
-        if (view.getUint32(base, true) !== MAGIC || view.getUint32(base + 4, true) !== VERSION) {
-          return yield* new PdfCoreError({
-            code: PdfCoreErrorCodeValue.wasmLoadFailed,
-            operation: PdfCoreOperationValue.inspect,
-            reason: "The PDF core result format is not supported by this package version.",
-          });
-        }
-        const pageCount = view.getUint32(base + 8, true);
-        const linkCount = view.getUint32(base + 12, true);
-        const textCount = view.getUint32(base + 16, true);
-        const pagesStart = base + view.getUint32(base + 20, true);
-        const linksStart = base + view.getUint32(base + 24, true);
-        const textStart = base + view.getUint32(base + 28, true);
+    const decodeInspection: ResultDecoder<PdfCoreInspection> = (reader) => {
+      const operation = PdfCoreOperationValue.inspect;
+      const base = RESULT_HEADER_BYTES;
+      if (!reader.header(base, MAGIC, VERSION)) return Effect.fail(invalidResult(operation));
+      const pageCount = reader.u32(base + 8);
+      const linkCount = reader.u32(base + 12);
+      const textCount = reader.u32(base + 16);
+      const pagesStart = base + reader.u32(base + 20);
+      const linksStart = base + reader.u32(base + 24);
+      const textStart = base + reader.u32(base + 28);
 
-        const box = (at: number): [number, number, number, number] => [
-          view.getFloat64(at, true),
-          view.getFloat64(at + 8, true),
-          view.getFloat64(at + 16, true),
-          view.getFloat64(at + 24, true),
-        ];
-
-        const pages = Array.from({ length: pageCount }, (_, index) => {
+      const pages = Array.from(
+        { length: reader.count(pageCount, PAGE_RECORD_BYTES, pagesStart) },
+        (_, index) => {
           const at = pagesStart + index * PAGE_RECORD_BYTES;
           return {
-            mediaBox: box(at),
-            cropBox: box(at + 32),
-            rotate: view.getInt32(at + 64, true),
-            userUnit: view.getFloat64(at + 72, true),
+            mediaBox: reader.box(at),
+            cropBox: reader.box(at + 32),
+            rotate: reader.i32(at + 64),
+            userUnit: reader.f64(at + 72),
           };
-        });
+        },
+      );
 
-        const uriStart = linksStart + linkCount * LINK_RECORD_BYTES;
-        const links = Array.from({ length: linkCount }, (_, index) => {
+      const uriStart = linksStart + linkCount * LINK_RECORD_BYTES;
+      const links = Array.from(
+        { length: reader.count(linkCount, LINK_RECORD_BYTES, linksStart) },
+        (_, index) => {
           const at = linksStart + index * LINK_RECORD_BYTES;
           return {
-            rect: box(at),
-            pageIndex: view.getUint32(at + 32, true),
-            uri: utf8.decode(
-              bytes(uriStart + view.getUint32(at + 36, true), view.getUint32(at + 40, true)),
-            ),
+            rect: reader.box(at),
+            pageIndex: reader.u32(at + 32),
+            uri: reader.text(uriStart + reader.u32(at + 36), reader.u32(at + 40)),
           };
-        });
+        },
+      );
 
-        const { items: text, end: textEnd } = sequence(textCount, textStart, (cursor) => {
-          const itemCount = view.getUint32(cursor + 4, true);
-          const textLength = view.getUint32(cursor + 8, true);
+      const { items: text, end: textEnd } = sequence(
+        reader.count(textCount, TEXT_PAGE_HEADER_BYTES, textStart),
+        textStart,
+        (cursor) => {
+          const itemCount = reader.u32(cursor + 4);
+          const textLength = reader.u32(cursor + 8);
           const rectsAt = cursor + TEXT_PAGE_HEADER_BYTES;
           const offsetsAt = rectsAt + itemCount * TEXT_ITEM_FLOATS * Float64Array.BYTES_PER_ELEMENT;
           const stylesAt = align8(offsetsAt + (itemCount + 1) * Uint32Array.BYTES_PER_ELEMENT);
           const blobAt = align8(stylesAt + itemCount);
           const page = {
-            pageIndex: view.getUint32(cursor, true),
-            rects: new Float64Array(
-              block.memory,
-              block.pointer + rectsAt,
-              itemCount * TEXT_ITEM_FLOATS,
-            ).slice(),
-            offsets: new Uint32Array(
-              block.memory,
-              block.pointer + offsetsAt,
-              itemCount + 1,
-            ).slice(),
-            styles: bytes(stylesAt, itemCount).slice(),
-            text: utf8.decode(bytes(blobAt, textLength)),
+            pageIndex: reader.u32(cursor),
+            rects: reader.f64s(rectsAt, itemCount * TEXT_ITEM_FLOATS),
+            offsets: reader.u32s(offsetsAt, itemCount + 1),
+            styles: reader.copy(stylesAt, itemCount),
+            text: reader.text(blobAt, textLength),
           };
           return [page, align8(blobAt + textLength)] as const;
-        });
+        },
+      );
 
-        const graphicsCount = textEnd < block.length ? view.getUint32(textEnd, true) : 0;
-        const floats = (at: number, length: number) =>
-          new Float64Array(block.memory, block.pointer + at, length).slice();
-        const { items: graphics } = sequence(graphicsCount, textEnd + 8, (cursor) => {
-          const rulingCount = view.getUint32(cursor + 4, true);
-          const imageCount = view.getUint32(cursor + 8, true);
+      const graphicsStart = textEnd + 8;
+      const graphicsCount = textEnd < reader.length ? reader.u32(textEnd) : 0;
+      const { items: graphics } = sequence(
+        reader.count(graphicsCount, GRAPHICS_PAGE_HEADER_BYTES, graphicsStart),
+        graphicsStart,
+        (cursor) => {
+          const rulingCount = reader.u32(cursor + 4);
+          const imageCount = reader.u32(cursor + 8);
           const rulingsAt = cursor + GRAPHICS_PAGE_HEADER_BYTES;
           const imagesAt = rulingsAt + rulingCount * RULING_FLOATS * Float64Array.BYTES_PER_ELEMENT;
           const page = {
-            pageIndex: view.getUint32(cursor, true),
-            rulings: floats(rulingsAt, rulingCount * RULING_FLOATS),
-            images: floats(imagesAt, imageCount * IMAGE_FLOATS),
+            pageIndex: reader.u32(cursor),
+            rulings: reader.f64s(rulingsAt, rulingCount * RULING_FLOATS),
+            images: reader.f64s(imagesAt, imageCount * IMAGE_FLOATS),
           };
           return [
             page,
             imagesAt + imageCount * IMAGE_FLOATS * Float64Array.BYTES_PER_ELEMENT,
           ] as const;
-        });
+        },
+      );
 
-        return yield* Schema.decodeUnknownEffect(PdfCoreInspectionSchema)({
-          pages,
-          links,
-          text,
-          graphics,
-        }).pipe(
-          Effect.mapError(
-            (issue) =>
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.wasmLoadFailed,
-                operation: PdfCoreOperationValue.inspect,
-                schemaName: PdfCoreSchemaNameValue.inspection,
-                reason: "The PDF core returned an invalid inspection result.",
-                issueMessage: String(issue),
-              }),
-          ),
-        );
-      });
+      return Schema.decodeUnknownEffect(PdfCoreInspectionSchema)({
+        pages,
+        links,
+        text,
+        graphics,
+      }).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.inspection)));
+    };
 
-    const runInspect = Effect.fn(PdfCoreOperationValue.inspect)(function* (
-      read: BlockReader,
-      rawOptions: PdfCoreInspectOptions,
-    ) {
+    const runInspect = Effect.fn(function* (read: BlockReader, rawOptions: PdfCoreInspectOptions) {
       const options = yield* Schema.decodeUnknownEffect(PdfCoreInspectOptionsSchema)(
         rawOptions,
       ).pipe(
@@ -974,80 +935,60 @@ export const makeSigningBindings = <
         core.pdf_core_inspect,
         flags,
         pageIndexes,
-        decodeBlock,
+        decodeInspection,
       );
       yield* Effect.annotateCurrentSpan("signature_kit.pdf.page_count", inspection.pages.length);
       return inspection;
-    });
+    }, Traced.withSpan(PdfCoreOperationValue.inspect));
 
-    const decodeFindTextBlock = (
-      block: ResultBlock,
-    ): Effect.Effect<PdfCoreFindText, PdfCoreError> =>
-      Effect.gen(function* () {
-        const operation = PdfCoreOperationValue.findText;
-        const view = new DataView(block.memory, block.pointer, block.length);
-        if (view.getUint32(4, true) !== STATUS_OK) {
-          return yield* failStatus(operation, block);
-        }
-        const base = RESULT_HEADER_BYTES;
-        if (
-          view.getUint32(base, true) !== FIND_TEXT_MAGIC ||
-          view.getUint32(base + 4, true) !== FIND_TEXT_VERSION
-        ) {
-          return yield* new PdfCoreError({
-            code: PdfCoreErrorCodeValue.wasmLoadFailed,
-            operation,
-            reason: "The PDF core find-text format is not supported by this package version.",
-          });
-        }
-        const pageCount = view.getUint32(base + 8, true);
-        const matchCount = view.getUint32(base + 12, true);
-        const searchPageCount = view.getUint32(base + 16, true);
-        const pagesStart = base + view.getUint32(base + 20, true);
-        const matchesStart = base + view.getUint32(base + 24, true);
-        const box = (at: number): [number, number, number, number] => [
-          view.getFloat64(at, true),
-          view.getFloat64(at + 8, true),
-          view.getFloat64(at + 16, true),
-          view.getFloat64(at + 24, true),
-        ];
-        const pages = Array.from({ length: searchPageCount }, (_, index) => {
+    const decodeFindText: ResultDecoder<PdfCoreFindText> = (reader) => {
+      const operation = PdfCoreOperationValue.findText;
+      const base = RESULT_HEADER_BYTES;
+      if (!reader.header(base, FIND_TEXT_MAGIC, FIND_TEXT_VERSION)) {
+        return Effect.fail(invalidResult(operation));
+      }
+      const pageCount = reader.u32(base + 8);
+      const matchCount = reader.u32(base + 12);
+      const searchPageCount = reader.u32(base + 16);
+      const pagesStart = base + reader.u32(base + 20);
+      const matchesStart = base + reader.u32(base + 24);
+      const pages = Array.from(
+        { length: reader.count(searchPageCount, FIND_TEXT_PAGE_RECORD_BYTES, pagesStart) },
+        (_, index) => {
           const at = pagesStart + index * FIND_TEXT_PAGE_RECORD_BYTES;
           return {
-            pageIndex: view.getUint32(at, true),
-            mediaBox: box(at + 8),
-            cropBox: box(at + 40),
-            rotate: view.getInt32(at + 72, true),
-            userUnit: view.getFloat64(at + 80, true),
+            pageIndex: reader.u32(at),
+            mediaBox: reader.box(at + 8),
+            cropBox: reader.box(at + 40),
+            rotate: reader.i32(at + 72),
+            userUnit: reader.f64(at + 80),
           };
-        });
-        const { items: matches } = sequence(matchCount, matchesStart, (cursor) => {
-          const pageIndex = view.getUint32(cursor, true);
-          const quadCount = view.getUint32(cursor + 4, true);
+        },
+      );
+      const { items: matches } = sequence(
+        reader.count(matchCount, FIND_TEXT_MATCH_HEADER_BYTES, matchesStart),
+        matchesStart,
+        (cursor) => {
+          const pageIndex = reader.u32(cursor);
+          const quadsAt = cursor + FIND_TEXT_MATCH_HEADER_BYTES;
+          const quadCount = reader.count(reader.u32(cursor + 4), 32, quadsAt);
           const quads = Array.from({ length: quadCount }, (_, quadIndex) =>
-            box(cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadIndex * 32),
+            reader.box(quadsAt + quadIndex * 32),
           );
-          const length = view.getUint32(cursor + 8, true);
-          const at = cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadCount * 32;
-          const text = utf8.decode(new Uint8Array(block.memory, block.pointer + at, length));
+          const length = reader.u32(cursor + 8);
+          const at = quadsAt + quadCount * 32;
+          const text = reader.text(at, length);
           return [{ pageIndex, quads, text }, align8(at + length)] as const;
-        });
-        return yield* Schema.decodeUnknownEffect(PdfCoreFindTextSchema)({
-          pageCount,
-          pages,
-          matches,
-        }).pipe(
-          Effect.mapError(
-            malformedResult(
-              operation,
-              PdfCoreSchemaNameValue.findText,
-              "The PDF core returned an invalid find-text result.",
-            ),
-          ),
-        );
-      });
+        },
+      );
+      return Schema.decodeUnknownEffect(PdfCoreFindTextSchema)({
+        pageCount,
+        pages,
+        matches,
+      }).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.findText)));
+    };
 
-    const runFindText = Effect.fn(PdfCoreOperationValue.findText)(function* (
+    const runFindText = Effect.fn(function* (
       read: BlockReader,
       rawOptions: PdfCoreFindTextOptions,
       sparse?: (
@@ -1094,7 +1035,7 @@ export const makeSigningBindings = <
               entry(ptr, len, flags, pages, count, query.pointer, query.length, index),
             flags & FLAG_PAGE_INDEXES,
             pageIndexes,
-            decodeFindTextBlock,
+            decodeFindText,
             undefined,
             sparse === undefined
               ? undefined
@@ -1102,7 +1043,7 @@ export const makeSigningBindings = <
           );
         }),
       );
-    });
+    }, Traced.withSpan(PdfCoreOperationValue.findText));
 
     const invalidOptions =
       (operation: PdfCoreOperation, schemaName?: PdfCoreSchemaName) =>
@@ -1115,112 +1056,83 @@ export const makeSigningBindings = <
         });
 
     const malformedResult =
-      (operation: PdfCoreOperation, schemaName: PdfCoreSchemaName, reason: string) =>
+      (operation: PdfCoreOperation, schemaName: PdfCoreSchemaName) =>
       (issue: unknown): PdfCoreError =>
         new PdfCoreError({
-          code: PdfCoreErrorCodeValue.wasmLoadFailed,
+          code: PdfCoreErrorCodeValue.invalidResult,
           operation,
           schemaName,
-          reason,
           issueMessage: String(issue),
         });
 
-    const unsupportedFormat = (operation: PdfCoreOperation): PdfCoreError =>
-      new PdfCoreError({
-        code: PdfCoreErrorCodeValue.wasmLoadFailed,
-        operation,
-        reason: "The PDF core result format is not supported by this package version.",
-      });
-
-    const span = (view: DataView, at: number, present: boolean) =>
+    const span = (reader: ResultReader, at: number, present: boolean) =>
       present
         ? {
-            keyStart: view.getUint32(at, true),
-            valueStart: view.getUint32(at + 4, true),
-            valueEnd: view.getUint32(at + 8, true),
+            keyStart: reader.u32(at),
+            valueStart: reader.u32(at + 4),
+            valueEnd: reader.u32(at + 8),
           }
         : undefined;
 
-    const decodeSignatures = (
-      block: ResultBlock,
-    ): Effect.Effect<PdfCoreSignatureReport, PdfCoreError> =>
-      Effect.gen(function* () {
-        const operation = PdfCoreOperationValue.signatures;
-        const view = new DataView(block.memory, block.pointer, block.length);
-        if (view.getUint32(4, true) !== STATUS_OK) return yield* failStatus(operation, block);
-        const base = RESULT_HEADER_BYTES;
-        if (
-          view.getUint32(base, true) !== SIGNATURES_MAGIC ||
-          view.getUint32(base + 4, true) !== SIGNATURES_VERSION
-        ) {
-          return yield* unsupportedFormat(operation);
-        }
-        const failureCode = view.getUint32(base + 8, true);
-        const flags = view.getUint32(base + 12, true);
-        const count = view.getUint32(base + 16, true);
-        const dictionaries = Array.from({ length: count }, (_, index) => {
-          const at = base + SIGNATURES_HEADER_BYTES + index * SIGNATURE_RECORD_BYTES;
-          const recordFlags = view.getUint32(at + 12, true);
-          const byteRange = span(view, at + 16, (recordFlags & 2) !== 0);
-          const contents = span(view, at + 28, (recordFlags & 4) !== 0);
-          const subFilterOffset = view.getUint32(at + 72, true);
-          const subFilter =
-            subFilterOffset === 0
-              ? undefined
-              : utf8.decode(
-                  new Uint8Array(
-                    block.memory,
-                    block.pointer + base + subFilterOffset,
-                    view.getUint32(at + 76, true),
-                  ),
-                );
-          return {
-            kind: (recordFlags & 1) !== 0 ? "documentTimestamp" : "signature",
-            objectNumber: view.getUint32(at, true),
-            generation: view.getUint32(at + 4, true),
-            objectStart: view.getUint32(at + 8, true),
-            ...(byteRange === undefined ? {} : { byteRange }),
-            ...((recordFlags & 8) === 0
-              ? {}
-              : {
-                  byteRangeValues: [
-                    view.getFloat64(at + 40, true),
-                    view.getFloat64(at + 48, true),
-                    view.getFloat64(at + 56, true),
-                    view.getFloat64(at + 64, true),
-                  ],
-                }),
-            ...(contents === undefined ? {} : { contents }),
-            unsignedPlaceholder: (recordFlags & 16) !== 0,
-            ...(subFilter === undefined ? {} : { subFilter }),
-          };
-        });
-        const failure =
-          failureCode === 0 ? undefined : PdfCoreSignatureFailureSchema.literals[failureCode - 1];
-        return yield* Schema.decodeUnknownEffect(PdfCoreSignatureReportSchema)({
-          ...(failure === undefined ? {} : { failure }),
-          parseFailed: (flags & 1) !== 0,
-          streamFailed: (flags & 2) !== 0,
-          streamUncertain: (flags & 4) !== 0,
-          limitExceeded: (flags & 8) !== 0,
-          dictionaries,
-        }).pipe(
-          Effect.mapError(
-            malformedResult(
-              operation,
-              PdfCoreSchemaNameValue.signatureReport,
-              "The PDF core returned an invalid signature report.",
-            ),
-          ),
-        );
+    const decodeSignatures: ResultDecoder<PdfCoreSignatureReport> = (reader) => {
+      const operation = PdfCoreOperationValue.signatures;
+      const base = RESULT_HEADER_BYTES;
+      if (!reader.header(base, SIGNATURES_MAGIC, SIGNATURES_VERSION)) {
+        return Effect.fail(invalidResult(operation));
+      }
+      const failureCode = reader.u32(base + 8);
+      const flags = reader.u32(base + 12);
+      const recordsAt = base + SIGNATURES_HEADER_BYTES;
+      const count = reader.count(reader.u32(base + 16), SIGNATURE_RECORD_BYTES, recordsAt);
+      const dictionaries = Array.from({ length: count }, (_, index) => {
+        const at = recordsAt + index * SIGNATURE_RECORD_BYTES;
+        const recordFlags = reader.u32(at + 12);
+        const byteRange = span(reader, at + 16, (recordFlags & 2) !== 0);
+        const contents = span(reader, at + 28, (recordFlags & 4) !== 0);
+        const subFilterOffset = reader.u32(at + 72);
+        const subFilter =
+          subFilterOffset === 0
+            ? undefined
+            : reader.text(base + subFilterOffset, reader.u32(at + 76));
+        return {
+          kind: (recordFlags & 1) !== 0 ? "documentTimestamp" : "signature",
+          objectNumber: reader.u32(at),
+          generation: reader.u32(at + 4),
+          objectStart: reader.u32(at + 8),
+          ...(byteRange === undefined ? {} : { byteRange }),
+          ...((recordFlags & 8) === 0
+            ? {}
+            : {
+                byteRangeValues: [
+                  reader.f64(at + 40),
+                  reader.f64(at + 48),
+                  reader.f64(at + 56),
+                  reader.f64(at + 64),
+                ],
+              }),
+          ...(contents === undefined ? {} : { contents }),
+          unsignedPlaceholder: (recordFlags & 16) !== 0,
+          ...(subFilter === undefined ? {} : { subFilter }),
+        };
       });
+      const failure =
+        failureCode === 0 ? undefined : PdfCoreSignatureFailureSchema.literals[failureCode - 1];
+      return Schema.decodeUnknownEffect(PdfCoreSignatureReportSchema)({
+        ...(failure === undefined ? {} : { failure }),
+        parseFailed: (flags & 1) !== 0,
+        streamFailed: (flags & 2) !== 0,
+        streamUncertain: (flags & 4) !== 0,
+        limitExceeded: (flags & 8) !== 0,
+        dictionaries,
+      }).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.signatureReport)));
+    };
 
     const signingInput =
       (pdf: Uint8Array): SigningInput =>
       (operation) =>
         copyIn(operation, pdf);
 
-    const signatures = Effect.fn(PdfCoreOperationValue.signatures)(function* (
+    const signatures = Effect.fn(function* (
       pdf: SigningInput,
       rawAnalysis: PdfCoreSignatureAnalysis,
     ) {
@@ -1238,7 +1150,7 @@ export const makeSigningBindings = <
           const block = yield* resultBlock(operation, () =>
             core.pdf_core_signatures(input.pointer, input.length, SIGNATURE_MODES[analysis]),
           );
-          return yield* decodeResult(block, decodeSignatures);
+          return yield* decodeResult(operation, block, decodeSignatures);
         }),
       );
       yield* Effect.annotateCurrentSpan(
@@ -1246,7 +1158,7 @@ export const makeSigningBindings = <
         report.dictionaries.length,
       );
       return report;
-    });
+    }, Traced.withSpan(PdfCoreOperationValue.signatures));
 
     const signingCall = <E = never>(
       pdf: SigningInput,
@@ -1269,15 +1181,11 @@ export const makeSigningBindings = <
               const input = yield* pdf(operation);
               const invoke = yield* call(input);
               const result = yield* resultBlock(operation, invoke);
-              return yield* decodeResult(result, (block) =>
-                payloadBytes(operation, block, reserve),
-              );
+              return yield* payloadBytes(operation, result, reserve);
             }),
           );
 
-    const signatureFields = Effect.fn(PdfCoreOperationValue.signatureFields)(function* (
-      pdf: SigningInput,
-    ) {
+    const signatureFields = Effect.fn(function* (pdf: SigningInput) {
       const operation = PdfCoreOperationValue.signatureFields;
       const entry = core.pdf_core_signature_fields;
       const bytes = yield* signingCall(
@@ -1289,18 +1197,10 @@ export const makeSigningBindings = <
       );
       return yield* Schema.decodeUnknownEffect(PdfCoreSignatureFieldsSchema)(
         decodeSignatureFields(bytes),
-      ).pipe(
-        Effect.mapError(
-          malformedResult(
-            operation,
-            PdfCoreSchemaNameValue.signatureFields,
-            "The PDF core returned an invalid signature field report.",
-          ),
-        ),
-      );
-    });
+      ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.signatureFields)));
+    }, Traced.withSpan(PdfCoreOperationValue.signatureFields));
 
-    const runPreparation = Effect.fn(PdfCoreOperationValue.prepareSignature)(function* <E = never>(
+    const runPreparation = Effect.fn(function* <E = never>(
       pdf: SigningInput,
       inputRequest: PdfCorePrepareSignatureRequest,
       entry: typeof core.pdf_core_prepare_signature,
@@ -1326,7 +1226,7 @@ export const makeSigningBindings = <
               ),
         reserve,
       );
-    });
+    }, Traced.withSpan(PdfCoreOperationValue.prepareSignature));
 
     const prepareSignature = (pdf: Uint8Array, request: PdfCorePrepareSignatureRequest) =>
       runPreparation(signingInput(pdf), request, core.pdf_core_prepare_signature).pipe(
@@ -1338,7 +1238,6 @@ export const makeSigningBindings = <
               malformedResult(
                 PdfCoreOperationValue.prepareSignature,
                 PdfCoreSchemaNameValue.preparedSignature,
-                "The PDF core returned an invalid prepared signature.",
               ),
             ),
           ),
@@ -1350,7 +1249,7 @@ export const makeSigningBindings = <
       request: PdfCorePrepareSignatureRequest,
       reserve?: (appendixBytes: number, payloadBytes: number) => Effect.Effect<void, E>,
     ) =>
-      runPreparation(
+      runPreparation<E | PdfCoreError>(
         pdf,
         request,
         core.pdf_core_prepare_signature_update,
@@ -1359,7 +1258,7 @@ export const makeSigningBindings = <
           : (payload) => {
               const decoded = decodePreparedUpdate(payload);
               return decoded === undefined
-                ? Effect.void
+                ? Effect.fail(invalidResult(PdfCoreOperationValue.prepareSignature))
                 : reserve(decoded.appendix.byteLength, payload.byteLength);
             },
       ).pipe(
@@ -1369,7 +1268,6 @@ export const makeSigningBindings = <
               malformedResult(
                 PdfCoreOperationValue.prepareSignature,
                 PdfCoreSchemaNameValue.preparedSignature,
-                "The PDF core returned an invalid prepared signature update.",
               ),
             ),
           ),
@@ -1403,10 +1301,7 @@ export const makeSigningBindings = <
       );
     });
 
-    const revisionChanges = Effect.fn(PdfCoreOperationValue.revisionChanges)(function* (
-      pdf: SigningInput,
-      fromRevisionEnd: number,
-    ) {
+    const revisionChanges = Effect.fn(function* (pdf: SigningInput, fromRevisionEnd: number) {
       const operation = PdfCoreOperationValue.revisionChanges;
       const end = yield* Schema.decodeUnknownEffect(PdfCoreRevisionEndSchema)(fromRevisionEnd).pipe(
         Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.revisionEnd)),
@@ -1421,20 +1316,10 @@ export const makeSigningBindings = <
       );
       return yield* Schema.decodeUnknownEffect(PdfCoreRevisionChangesSchema)(
         decodeRevisionChanges(bytes),
-      ).pipe(
-        Effect.mapError(
-          malformedResult(
-            operation,
-            PdfCoreSchemaNameValue.revisionChanges,
-            "The PDF core returned an invalid revision change report.",
-          ),
-        ),
-      );
-    });
+      ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.revisionChanges)));
+    }, Traced.withSpan(PdfCoreOperationValue.revisionChanges));
 
-    const readValidationData = Effect.fn(PdfCoreOperationValue.readValidationData)(function* (
-      pdf: SigningInput,
-    ) {
+    const readValidationData = Effect.fn(function* (pdf: SigningInput) {
       const operation = PdfCoreOperationValue.readValidationData;
       const entry = core.pdf_core_read_validation_data;
       const bytes = yield* signingCall(
@@ -1446,41 +1331,23 @@ export const makeSigningBindings = <
       );
       return yield* Schema.decodeUnknownEffect(PdfCoreValidationDataSchema)(
         decodeValidationData(bytes),
-      ).pipe(
-        Effect.mapError(
-          malformedResult(
-            operation,
-            PdfCoreSchemaNameValue.validationData,
-            "Invalid DSS evidence from the PDF core.",
-          ),
-        ),
-      );
-    });
+      ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.validationData)));
+    }, Traced.withSpan(PdfCoreOperationValue.readValidationData));
 
-    const prepareDocumentTimestamp = Effect.fn(PdfCoreOperationValue.prepareDocumentTimestamp)(
-      function* (pdf: SigningInput) {
-        const operation = PdfCoreOperationValue.prepareDocumentTimestamp;
-        const entry = core.pdf_core_prepare_document_timestamp;
-        const bytes = yield* signingCall(
-          pdf,
-          operation,
-          entry === undefined
-            ? undefined
-            : (input) => Effect.succeed(() => entry(input.pointer, input.length)),
-        );
-        return yield* Schema.decodeUnknownEffect(PdfCorePreparedUpdateSchema)(
-          decodePreparedUpdate(bytes),
-        ).pipe(
-          Effect.mapError(
-            malformedResult(
-              operation,
-              PdfCoreSchemaNameValue.preparedSignature,
-              "Invalid document timestamp preparation.",
-            ),
-          ),
-        );
-      },
-    );
+    const prepareDocumentTimestamp = Effect.fn(function* (pdf: SigningInput) {
+      const operation = PdfCoreOperationValue.prepareDocumentTimestamp;
+      const entry = core.pdf_core_prepare_document_timestamp;
+      const bytes = yield* signingCall(
+        pdf,
+        operation,
+        entry === undefined
+          ? undefined
+          : (input) => Effect.succeed(() => entry(input.pointer, input.length)),
+      );
+      return yield* Schema.decodeUnknownEffect(PdfCorePreparedUpdateSchema)(
+        decodePreparedUpdate(bytes),
+      ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.preparedSignature)));
+    }, Traced.withSpan(PdfCoreOperationValue.prepareDocumentTimestamp));
 
     const writeValidationUpdate = (
       pdf: SigningInput,
@@ -1502,7 +1369,7 @@ export const makeSigningBindings = <
               ),
       );
 
-    const addValidationData = Effect.fn(PdfCoreOperationValue.addValidationData)(function* (
+    const addValidationData = Effect.fn(function* (
       pdf: SigningInput,
       input: PdfCoreValidationData,
     ) {
@@ -1527,9 +1394,9 @@ export const makeSigningBindings = <
         core.pdf_core_add_validation_data,
         encodeValidationData(evidence),
       );
-    });
+    }, Traced.withSpan(PdfCoreOperationValue.addValidationData));
 
-    const openSigningDocument = Effect.fn(PdfCoreOperationValue.openSigningDocument)(function* (
+    const openSigningDocument = Effect.fn(function* (
       parts: ReadonlyArray<Uint8Array>,
       spareBytes = 0,
     ) {
@@ -1540,13 +1407,14 @@ export const makeSigningBindings = <
         Effect.acquireRelease(
           wasmCall(operation, () =>
             length + spare > maxUint32 ? 0 : core.pdf_core_signing_open(length, spare) >>> 0,
+          ).pipe(
+            Effect.filterOrFail(
+              (handle) => handle !== 0,
+              () => new PdfCoreError({ code: PdfCoreErrorCodeValue.limitExceeded, operation }),
+            ),
           ),
           (handle) => wasmRelease(() => core.pdf_core_signing_close(handle)),
         ).pipe(
-          Effect.filterOrFail(
-            (handle) => handle !== 0,
-            () => new PdfCoreError({ code: PdfCoreErrorCodeValue.limitExceeded, operation }),
-          ),
           Effect.flatMap((handle) =>
             wasmCall(operation, () => ({
               handle,
@@ -1595,7 +1463,7 @@ export const makeSigningBindings = <
             const block = yield* resultBlock(operation, () =>
               entry(input.pointer, length, flags, pages.pointer, pages.count),
             );
-            return yield* decodeResult(block, decode);
+            return yield* decodeResult(operation, block, decode);
           }),
         );
       const resident: SigningInput = () =>
@@ -1609,13 +1477,12 @@ export const makeSigningBindings = <
             yield* writeInput(operation, () =>
               write(new Uint8Array(core.memory.buffer, input.pointer + input.length, totalLength)),
             );
-            const bytes = new Uint8Array(
-              core.memory.buffer,
-              input.pointer,
-              input.length + totalLength,
-            );
             return yield* Effect.tryPromise({
-              try: () => webCrypto.subtle.digest(digestAlgorithm(hash).name, bytes),
+              try: () =>
+                webCrypto.subtle.digest(
+                  digestAlgorithm(hash).name,
+                  new Uint8Array(core.memory.buffer, input.pointer, input.length + totalLength),
+                ),
               catch: () =>
                 new PdfCoreError({
                   code: PdfCoreErrorCodeValue.invalidOptions,
@@ -1660,7 +1527,10 @@ export const makeSigningBindings = <
                       changes: (from) => revisionChanges(extended, from),
                     }).pipe(Effect.asSome);
                   },
-                  (handle) => wasmRelease(() => core.pdf_core_signing_close(handle)),
+                  (handle) =>
+                    handle === 0
+                      ? Effect.void
+                      : wasmRelease(() => core.pdf_core_signing_close(handle)),
                 );
               });
             }),
@@ -1713,12 +1583,9 @@ export const makeSigningBindings = <
             ),
           ),
       } satisfies PdfCoreSigningSession;
-    });
+    }, Traced.withSpan(PdfCoreOperationValue.openSigningDocument));
 
-    const revisionComplete = Effect.fn(PdfCoreOperationValue.revision)(function* (
-      pdf: Uint8Array,
-      end: number,
-    ) {
+    const revisionComplete = Effect.fn(function* (pdf: Uint8Array, end: number) {
       if (!Number.isSafeInteger(end) || end <= 0 || end > inputLength(pdf) || end > maxUint32) {
         return false;
       }
@@ -1732,7 +1599,7 @@ export const makeSigningBindings = <
           ),
         ),
       );
-    });
+    }, Traced.withSpan(PdfCoreOperationValue.revision));
 
     const runZip = <A>(
       operation: PdfCoreOperation,
@@ -1748,17 +1615,8 @@ export const makeSigningBindings = <
               write(new Uint8Array(core.memory.buffer, input.pointer, totalLength)),
             );
             const block = yield* resultBlock(operation, () => entry(input.pointer, totalLength));
-            return yield* decodeResult(block, (result) => {
-              const resultView = new DataView(result.memory, result.pointer, result.length);
-              if (resultView.getUint32(4, true) !== STATUS_OK) return failStatus(operation, result);
-              return decode(
-                new Uint8Array(
-                  result.memory,
-                  result.pointer + RESULT_HEADER_BYTES,
-                  result.length - RESULT_HEADER_BYTES,
-                ),
-              ).pipe(Effect.mapError(zipFailure(operation)));
-            });
+            const payload = yield* payloadBytes(operation, block);
+            return yield* decode(payload).pipe(Effect.mapError(zipFailure(operation)));
           }),
         ),
       );
@@ -1798,10 +1656,9 @@ export const makeSigningBindings = <
       resultBlock,
       payloadBytes,
       copyOut,
-      failStatus,
       runZip,
       invalidOptions,
       malformedResult,
-      unsupportedFormat,
+      invalidResult,
     };
   }).pipe(Traced.withSpan(PdfCoreOperationValue.load));

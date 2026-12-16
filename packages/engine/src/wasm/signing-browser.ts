@@ -130,13 +130,12 @@ export const pooledSigningPdfCore = Effect.fnUntraced(function* (
       pooledPdfCoreInstance((trapped) => makeSigningPdfCore(module, zipCreate, trapped)),
     ),
   );
-  const instance = livePdfCoreInstance(ref);
   const use =
     <Args extends ReadonlyArray<unknown>, A>(
       pick: (core: SigningPdfCoreService) => (...args: Args) => Effect.Effect<A, PdfCoreError>,
     ) =>
     (...args: Args) =>
-      Effect.scoped(Effect.flatMap(instance, (core) => pick(core)(...args)));
+      Effect.scoped(livePdfCoreInstance(ref, (core) => pick(core)(...args)));
   const service: SigningPdfCoreService = {
     sha2: use((core) => core.sha2),
     wasmMemoryBytes: use((core) => core.wasmMemoryBytes),
@@ -145,12 +144,12 @@ export const pooledSigningPdfCore = Effect.fnUntraced(function* (
     signatureFields: use((core) => core.signatureFields),
     prepareSignature: use((core) => core.prepareSignature),
     openSigningDocument: (parts, spareBytes) =>
-      Effect.flatMap(instance, (core) => core.openSigningDocument(parts, spareBytes)),
+      livePdfCoreInstance(ref, (core) => core.openSigningDocument(parts, spareBytes)),
     revisionChanges: use((core) => core.revisionChanges),
     revisionComplete: use((core) => core.revisionComplete),
     zipCreate,
   };
-  return { service, warm: Effect.scoped(Effect.asVoid(instance)) };
+  return { service, warm: Effect.scoped(livePdfCoreInstance(ref, () => Effect.void)) };
 });
 
 export class ParsersLoader extends Context.Service<
