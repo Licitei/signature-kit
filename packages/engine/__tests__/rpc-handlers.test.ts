@@ -13,6 +13,7 @@ import {
   Ref,
   References,
   Scope,
+  Tracer,
 } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
@@ -25,6 +26,7 @@ import { describe, expect, it } from "vitest";
 import { composeDocumentInput } from "../dist/compose-input.js";
 import { Document, Page, Text } from "../dist/compose.js";
 import { LocalServerRpcs } from "../dist/rpc.js";
+import type { Handle } from "../dist/contracts/signing.js";
 import type { PdfReceipt, PreparationId, RegisteredFont } from "../dist/rpc.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../dist/pdf-signatures.js";
 import { Documents } from "../dist/engine.js";
@@ -38,6 +40,20 @@ const fixture = (path: string) =>
 
 const local = <A, E>(effect: Effect.Effect<A, E | RpcClientError>) =>
   effect.pipe(Effect.catchTag("RpcClientError", (error) => Effect.die(error)));
+
+class EndHookSpan extends Tracer.NativeSpan {
+  constructor(
+    options: Parameters<Tracer.Tracer["span"]>[0],
+    private readonly onEnd: (name: string, exit: Exit.Exit<unknown, unknown>) => void,
+  ) {
+    super(options);
+  }
+
+  override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>) {
+    super.end(endTime, exit);
+    this.onEnd(this.name, exit);
+  }
+}
 
 describe("composeDocumentInput", () => {
   it("composes markdown with a letterhead and signatories outside the browser worker", async () => {
@@ -171,7 +187,12 @@ describe("signing handler ownership", () => {
       onFromServer: (response) =>
         Effect.gen(function* () {
           if (response._tag === "Exit") {
-            const done = (yield* Ref.get(inFlight)).get(String(response.requestId));
+            const id = String(response.requestId);
+            const done = yield* Ref.modify(inFlight, (current) => {
+              const next = new Map(current);
+              next.delete(id);
+              return [current.get(id), next] as const;
+            });
             if (done !== undefined) yield* Deferred.succeed(done, undefined);
           }
           return yield* (yield* Deferred.await(peer))(response);
@@ -419,6 +440,60 @@ describe("signing handler ownership", () => {
         );
       }),
     ));
+
+  it("rolls back an equivalent preparation interrupted as its prepare span ends", () => {
+    const armed = { interrupt: false };
+    const tracer = Tracer.make({
+      span: (options) =>
+        new EndHookSpan(options, (name, exit) => {
+          if (!armed.interrupt || name !== "local.pdf.prepare" || !Exit.isSuccess(exit)) return;
+          armed.interrupt = false;
+          Fiber.getCurrent()?.interruptUnsafe();
+        }),
+    });
+    return Effect.gen(function* () {
+      const pdf = yield* Effect.promise(() =>
+        fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
+      );
+      const documents = yield* Documents;
+      const released: Handle[] = [];
+      yield* documents.onRelease((handle) => Effect.sync(() => released.push(handle)));
+      yield* sweep(({ client, settled }) =>
+        Effect.gen(function* () {
+          const { open, options } = yield* preparing(client, pdf);
+          const revision = yield* open;
+          const first = yield* local(client.PdfPrepare({ revision, options }));
+          const beforeControl = released.length;
+          const control = yield* local(client.PdfPrepare({ revision, options }));
+          const intermediates = released.length - beforeControl;
+          expect(control.preparationId).toBe(first.preparationId);
+          const before = released.length;
+          armed.interrupt = true;
+          const exit = yield* Effect.exit(local(client.PdfPrepare({ revision, options })));
+          yield* settled;
+          expect(armed.interrupt).toBe(false);
+          expect(Exit.hasInterrupts(exit)).toBe(true);
+          const rolledBack = released.slice(before);
+          expect(rolledBack).toHaveLength(intermediates + 1);
+          for (const kept of [revision, first.previewRevision, control.previewRevision])
+            expect(rolledBack).not.toContain(kept.handle);
+          for (const handle of rolledBack)
+            expect(yield* Effect.flip(documents.export(handle))).toMatchObject({
+              code: "unknownHandle",
+            });
+          yield* documents.export(first.previewRevision.handle);
+          const receipt = yield* local(client.PdfConfirm({ preparationId: first.preparationId }));
+          expect(receipt.preparationId).toBe(first.preparationId);
+        }),
+      );
+    }).pipe(
+      Effect.withTracer(tracer),
+      Effect.withTracerEnabled(true),
+      Effect.scoped,
+      Effect.provide(sweepHandlersLayer),
+      Effect.runPromise,
+    );
+  });
 
   it("cancels and releases a batch whose prepare is interrupted after it was created", async () => {
     const pdf = await fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf");

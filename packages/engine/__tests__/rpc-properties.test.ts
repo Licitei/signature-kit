@@ -134,9 +134,14 @@ describe("transportable RPC payloads", () => {
             Effect.provideService(Transferable.Collector, collector),
           );
           const expected = binary(encoded);
-          const received = structuredClone(encoded, { transfer: yield* collector.read });
+          const copy = structuredClone({ encoded, transfer: yield* collector.read });
+          const received = structuredClone(copy.encoded, { transfer: copy.transfer });
+          expect(
+            copy.transfer.every((item) => !(item instanceof ArrayBuffer) || item.byteLength === 0),
+          ).toBe(true);
           const decoded = yield* decode(received);
           expect(binary(yield* encode(decoded))).toBe(expected);
+          expect(binary(yield* encode(value))).toBe(expected);
         }),
       bounded,
     );
