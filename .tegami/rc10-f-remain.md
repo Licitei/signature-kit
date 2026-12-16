@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Interruptible A1 signing and structured decode failures

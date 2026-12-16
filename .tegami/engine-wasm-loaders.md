@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## WebAssembly and font loaders on `effect/http`
