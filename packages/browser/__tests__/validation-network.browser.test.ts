@@ -1,7 +1,6 @@
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
 import { Cause, Effect, Exit, ManagedRuntime } from "effect";
-import { localWorker } from "@signature-kit/browser/worker-server";
-import type { LocalWorkerOptions } from "@signature-kit/browser/worker-server";
+import { localWorkerFromJson } from "./worker-options.js";
 import { expect, it } from "vitest";
 import cosignedUrl from "../../../tooling/testing/fixtures/cosign/cosigned.pdf?url";
 
@@ -53,16 +52,17 @@ it("wires online validation only into a worker built with validation.network", a
   expect(withoutNetwork.unreadable.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
 });
 
-it("rejects worker options outside the schema before the worker boots", async () => {
-  const defect = async (options: LocalWorkerOptions) => {
-    const exit = await Effect.runPromiseExit(localWorker(options));
+it("rejects worker options outside the schema from JSON to worker start", async () => {
+  const start = async (json: string) => {
+    const exit = await Effect.runPromiseExit(localWorkerFromJson(json));
     return Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : "success";
   };
-  const legacy = { batchConfig: undefined, validationNetwork: true };
-  const nested = { network: {}, allowAll: true };
-  expect(await defect(legacy)).toContain("validationNetwork");
-  expect(await defect({ validation: nested })).toContain("allowAll");
-  expect(await defect({ validation: { network: {} } })).toContain(
+  expect(await start('{"validationNetwork":true}')).toContain("validationNetwork");
+  expect(await start('{"validation":{"network":{"allowPrivateHost":true}}}')).toContain(
+    "allowPrivateHost",
+  );
+  expect(await start('{"validation":{"network":false}}')).toContain("network");
+  expect(await start('{"validation":{"network":{}}}')).toContain(
     "SignatureKit requires a dedicated worker",
   );
 });

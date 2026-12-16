@@ -32,7 +32,7 @@ export type RuntimeContractPki = {
   readonly identifyingHeaders: () => ReadonlyArray<string>;
 };
 
-const identifying = ["cookie", "authorization", "referer"];
+const identifying = ["cookie", "authorization", "referer", "x-app-id"];
 
 export const runtimeContractPki = (host: string) =>
   Effect.gen(function* () {

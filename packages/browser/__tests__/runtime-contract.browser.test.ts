@@ -1,7 +1,6 @@
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
 import type { WorkerFactories } from "@signature-kit/browser/client";
 import { webCryptoLayer } from "@signature-kit/engine/engine";
-import { TrustStoreSource } from "@signature-kit/engine/document-validation";
 import type { ValidationError } from "@signature-kit/engine/document-validation";
 import {
   defaultNetworkPolicyLayer,
@@ -18,6 +17,7 @@ import * as Base64 from "effect/encoding/Base64";
 import { FetchHttpClient } from "effect/http";
 import { afterAll, describe, expect, it } from "vitest";
 import { commands } from "vitest/browser";
+import { LocalWorkerOptionsJson } from "./worker-options.js";
 import { runtimeContractCases } from "../../../tooling/testing/runtime-contract.js";
 import type {
   RuntimeContractClient,
@@ -33,7 +33,9 @@ const signerWorker = () =>
   new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" });
 
 const trustedWorker = (trustStore: RuntimeContractTrustStore) =>
-  Schema.encodeEffect(Schema.fromJsonString(TrustStoreSource))(trustStore).pipe(
+  Schema.encodeEffect(LocalWorkerOptionsJson)({
+    validation: { trustStore, network: {} },
+  }).pipe(
     Effect.orDie,
     Effect.map(
       (name) => () =>

@@ -347,34 +347,41 @@ own worker module with `localWorker` from `@signature-kit/browser/worker-server`
 same `validation` options as `nodeValidationLayer` in Node: `trustStore` replaces the
 ICP-Brasil store and `network` turns online validation on with the `NetworkPolicy` options.
 Both runtimes use one schema, `ValidationRuntimeOptionsSchema` from
-`@signature-kit/engine/document-validation`. Options are already decoded (`certificate` is a
-`Uint8Array`, `notAfter` a `Date`); decode JSON with `TrustStoreSource` or that schema first. A malformed trust store or an unknown option fails the worker
-with a defect before it answers `Hello`.
+`@signature-kit/engine/document-validation`.
+
+`localWorker` takes decoded options (`certificate` is a `Uint8Array`, `notAfter` a `Date`).
+Decode JSON with `LocalWorkerOptionsSchema` and `{ onExcessProperty: "error" }`: without it a
+JSON decode drops unknown keys, such as a misspelled network option, before `localWorker` can
+see them. A malformed trust store fails in two stages. The schema and each anchor's SHA-256 pin
+are checked when the worker starts, and it dies with a defect before it answers `Hello`. The
+certificate itself is parsed on the first validation, which fails with `ValidationError`
+code `invalidTrustAnchor` if an anchor is not a readable X.509 certificate.
 
 ```ts
 import * as BrowserRuntime from "@effect/platform-browser/BrowserRuntime";
-import { TrustStoreSource } from "@signature-kit/engine/document-validation";
-import { localWorker } from "@signature-kit/browser/worker-server";
+import { LocalWorkerOptionsSchema, localWorker } from "@signature-kit/browser/worker-server";
 import { Effect, Schema } from "effect";
 
-declare const trustStoreJson: string;
+declare const optionsJson: string;
 
 BrowserRuntime.runMain(
-  Schema.decodeUnknownEffect(Schema.fromJsonString(TrustStoreSource))(trustStoreJson).pipe(
-    Effect.orDie,
-    Effect.flatMap((trustStore) => localWorker({ validation: { trustStore, network: {} } })),
-  ),
+  Schema.decodeUnknownEffect(Schema.fromJsonString(LocalWorkerOptionsSchema), {
+    onExcessProperty: "error",
+  })(optionsJson).pipe(Effect.orDie, Effect.flatMap(localWorker)),
 );
 ```
 
 Each `validatePdf(revision, { mode: "online", network: { hosts } })` call still lists the hosts
-it may reach. Evidence requests use `fetch` with `credentials: "omit"`,
-`referrerPolicy: "no-referrer"`, `cache: "no-store"` and manual redirects, and loopback,
-private and link-local address literals fail with `blockedHost` unless
-`network: { allowPrivateHosts: true }`. The browser cannot resolve DNS, so a host name that
-resolves to a private address is not blocked as it is in Node. OCSP and CRL responders must send
-CORS headers; most ICP-Brasil responders do not, so run online validation for them on a server.
-The signing worker never validates and stays offline.
+it may reach. Evidence requests use `fetch` with only `credentials: "omit"`,
+`referrerPolicy: "no-referrer"`, `cache: "no-store"` and `redirect: "manual"`: a
+`FetchHttpClient.RequestInit` in the worker's context, with its headers, is never applied to
+them. Loopback, private and link-local address literals are refused unless
+`network: { allowPrivateHosts: true }`; the browser cannot resolve DNS, so a host name that
+resolves to a private address is not refused as it is in Node. A refused host, like any failed
+lookup, shows in the report as the `revocationFetchFailed` issue on that signature when no other
+source answers, and revocation stays unchecked. OCSP and CRL responders must send CORS headers;
+most ICP-Brasil responders do not, so run online validation for them on a server. The signing
+worker never validates and stays offline.
 
 Open both the sent and returned PDFs and call `comparePdf(sent, returned, { trust, at })`.
 The report identifies the preserved revision, new signatures, their coverage and trust, and

@@ -110,18 +110,14 @@ const anonymousRequest: RequestInit = {
   credentials: "omit",
   referrerPolicy: "no-referrer",
   cache: "no-store",
+  redirect: "manual",
 };
 
 const anonymousFetchLayer = Layer.effect(
   HttpClient.HttpClient,
   Effect.map(HttpClient.HttpClient, (client) =>
     HttpClient.transform(client, (response) =>
-      Effect.updateContext(response, (context: Context.Context<never>) =>
-        Context.add(context, FetchHttpClient.RequestInit, {
-          ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
-          ...anonymousRequest,
-        }),
-      ),
+      Effect.provideService(response, FetchHttpClient.RequestInit, anonymousRequest),
     ),
   ),
 ).pipe(Layer.provide(FetchHttpClient.layer));

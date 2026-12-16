@@ -1,11 +1,14 @@
 import * as BrowserRuntime from "@effect/platform-browser/BrowserRuntime";
-import { TrustStoreSource } from "@signature-kit/engine/document-validation";
-import { Effect, Schema } from "effect";
-import { localWorker } from "../src/worker-server.js";
+import { Effect } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { localWorkerFromJson } from "./worker-options.js";
 
 BrowserRuntime.runMain(
-  Schema.decodeUnknownEffect(Schema.fromJsonString(TrustStoreSource))(self.name).pipe(
-    Effect.orDie,
-    Effect.flatMap((trustStore) => localWorker({ validation: { trustStore, network: {} } })),
+  localWorkerFromJson(self.name).pipe(
+    Effect.provideService(FetchHttpClient.RequestInit, {
+      credentials: "include",
+      referrerPolicy: "unsafe-url",
+      headers: { "x-app-id": "app-identity", authorization: "Bearer app-token" },
+    }),
   ),
 );
