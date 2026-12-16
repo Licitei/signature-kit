@@ -156,8 +156,8 @@ it.effect("poisons the host before a trap is translated and refuses every later 
     expect(Option.isNone(host.enter(() => entered.push(2)))).toBe(true);
     expect(entered).toEqual([]);
     const before = counter.calls;
-    const refused = yield* trace.run(deflate, (cause) => cause).pipe(Effect.flip);
-    expect(isWasmTrap(refused)).toBe(true);
+    const refused = yield* trace.run(deflate, isWasmTrap).pipe(Effect.flip);
+    expect(refused).toBe(true);
     expect(counter.calls).toBe(before);
     expect(host.poisoned()).toBe(true);
   }),
