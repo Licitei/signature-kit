@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Deferred, Effect, Exit, Fiber, Option, Scope } from "effect";
 import { Digest } from "effect/crypto";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
@@ -15,7 +15,12 @@ import {
   prepareDisplayListImages,
   renderDisplayListImage,
 } from "../src/canvas.js";
-import type { PdfCoreImageSource } from "../src/canvas.js";
+import type { DisplayListImageCache, PdfCoreImageSource } from "../src/canvas.js";
+import {
+  buildOffscreenCanvas,
+  OffscreenCanvasAllocator,
+  scopedOffscreenCanvas,
+} from "../src/offscreen-canvas.js";
 import type { PdfCoreDisplayList } from "@signature-kit/engine/wasm/tool-schemas";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 
@@ -97,6 +102,65 @@ const range = (start: number, end: number, step = 1): ReadonlyArray<number> =>
     (_, index) => start + index * step,
   );
 
+const jpegOf = async (fill: string) => {
+  const canvas = new OffscreenCanvas(32, 24);
+  const context = canvas.getContext("2d");
+  if (context === null) throw new Error("2D context unavailable");
+  const gradient = context.createLinearGradient(0, 0, 32, 0);
+  gradient.addColorStop(0, "#000000");
+  gradient.addColorStop(1, fill);
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 32, 24);
+  return new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg" })).arrayBuffer());
+};
+
+const maskedJpegPage = async () =>
+  singlePage("q 32 0 0 24 10 10 cm /Scan Do Q", "0 0 200 100", {
+    bytes: await jpegOf("#c03020"),
+    width: 32,
+    height: 24,
+    alpha: await jpegOf("#ffffff"),
+  });
+
+const recordingAllocator = (failAt = Number.POSITIVE_INFINITY) => {
+  const allocated: Array<OffscreenCanvas> = [];
+  const allocator = OffscreenCanvasAllocator.of({
+    allocate: (width, height) => {
+      const canvas = new OffscreenCanvas(allocated.length + 1 >= failAt ? -1 : width, height);
+      allocated.push(canvas);
+      return canvas;
+    },
+  });
+  return { allocated, allocator };
+};
+
+const syntheticImage = (index: number): Parameters<DisplayListImageCache["acquire"]>[0] => ({
+  jpeg: false,
+  maskJpeg: false,
+  interpolate: false,
+  matte: undefined,
+  blob: index,
+  width: 2,
+  height: 2,
+  mask: 0xffff_ffff,
+  maskWidth: 0,
+  maskHeight: 0,
+});
+
+const syntheticPixels = (index: number) => {
+  const bytes = new Uint8Array(16);
+  new DataView(bytes.buffer).setUint32(0, index);
+  return bytes;
+};
+
+const canvasDecode = Effect.sync(() => Option.some<PdfCoreImageSource>(new OffscreenCanvas(2, 2)));
+
+const leaseSynthetic = (
+  cache: DisplayListImageCache,
+  index: number,
+  decode: Effect.Effect<Option.Option<PdfCoreImageSource>> = canvasDecode,
+) => Effect.scoped(cache.acquire(syntheticImage(index), syntheticPixels(index), undefined, decode));
+
 const NEIGHBOR_OFFSETS = [-1, 0, 1];
 const RGB_CHANNELS = [0, 1, 2];
 
@@ -170,7 +234,12 @@ const passes = (
 const singlePage = (
   content: string,
   mediaBox = "0 0 200 100",
-  image?: { readonly bytes: Uint8Array; readonly width: number; readonly height: number },
+  image?: {
+    readonly bytes: Uint8Array;
+    readonly width: number;
+    readonly height: number;
+    readonly alpha?: Uint8Array;
+  },
 ): Uint8Array => {
   const xobjects = image === undefined ? "" : "/XObject << /Scan 5 0 R >>";
   const objects = [
@@ -181,8 +250,12 @@ const singlePage = (
   ];
   if (image !== undefined) {
     objects.push(
-      `<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode /Length ${image.bytes.length} >>\nstream\n${"X".repeat(image.bytes.length)}\nendstream`,
+      `<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode${image.alpha === undefined ? "" : " /SMask 6 0 R"} /Length ${image.bytes.length} >>\nstream\n${"X".repeat(image.bytes.length)}\nendstream`,
     );
+    if (image.alpha !== undefined)
+      objects.push(
+        `<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode /Length ${image.alpha.length} >>\nstream\n${"Y".repeat(image.alpha.length)}\nendstream`,
+      );
   }
   const header = "%PDF-1.7\n";
   const chunks = objects.map((body, index) => `${index + 1} 0 obj\n${body}\nendobj\n`);
@@ -196,6 +269,7 @@ const singlePage = (
     `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   const encoded = new TextEncoder().encode(pdf);
   if (image !== undefined) encoded.set(image.bytes, pdf.indexOf("stream\nXXXXX") + 7);
+  if (image?.alpha !== undefined) encoded.set(image.alpha, pdf.indexOf("stream\nYYYYY") + 7);
   return encoded;
 };
 
@@ -327,23 +401,117 @@ describe("pdf-core page rendering", () => {
     expect(midtones / values.length).toBeLessThan(0.02);
   }, 30_000);
 
-  it("releases decoded images when the paint scope closes", async () => {
-    const url = fixtures["../../../crates/pdf/tests/fixtures/pdf/render/images.pdf"];
-    if (url === undefined) return expect.fail("images fixture missing");
-    const [list] = await renderList(await fetchBytes(url));
-    if (list === undefined) return expect.fail("missing display list");
-    const captured: Array<PdfCoreImageSource> = [];
-    await Effect.runPromise(
-      prepareDisplayListImages(list).pipe(
-        Effect.tap((images) => Effect.sync(() => captured.push(...images.values()))),
-        Effect.scoped,
+  it("releases decoded and masked images when the paint scope closes", async () => {
+    for (const name of ["images.pdf", "masks.pdf"]) {
+      const url = fixtures[`../../../crates/pdf/tests/fixtures/pdf/render/${name}`];
+      if (url === undefined) return expect.fail(`${name} fixture missing`);
+      const [list] = await renderList(await fetchBytes(url));
+      if (list === undefined) return expect.fail("missing display list");
+      const captured: Array<PdfCoreImageSource> = [];
+      await Effect.runPromise(
+        prepareDisplayListImages(list).pipe(
+          Effect.tap((images) => Effect.sync(() => captured.push(...images.values()))),
+          Effect.scoped,
+        ),
+      );
+      expect(captured.length).toBeGreaterThanOrEqual(name === "images.pdf" ? 3 : 1);
+      for (const source of captured) {
+        expect(source.width).toBe(0);
+        expect(source.height).toBe(0);
+      }
+    }
+  }, 30_000);
+
+  it("zeroes scoped canvases when work after acquisition fails or is interrupted", async () => {
+    const captured: Array<OffscreenCanvas> = [];
+    for (const after of [Effect.fail("paint failed"), Effect.interrupt]) {
+      const exit = await Effect.runPromiseExit(
+        scopedOffscreenCanvas(64, 32, (step) => step).pipe(
+          Effect.tap(({ canvas }) => Effect.sync(() => captured.push(canvas))),
+          Effect.andThen(after),
+          Effect.scoped,
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+    }
+    expect(captured).toHaveLength(2);
+    for (const canvas of captured) expect([canvas.width, canvas.height]).toEqual([0, 0]);
+  });
+
+  it("releases a masked image canvas whose build fails midway and keeps a built one", async () => {
+    const captured: Array<OffscreenCanvas> = [];
+    const failed = await Effect.runPromiseExit(
+      buildOffscreenCanvas(
+        64,
+        32,
+        (step) => step,
+        ({ canvas, context }) =>
+          Effect.sync(() => {
+            captured.push(canvas);
+            context.fillRect(0, 0, 8, 8);
+          }).pipe(Effect.andThen(Effect.fail("mask failed"))),
       ),
     );
-    expect(captured.length).toBeGreaterThanOrEqual(3);
-    for (const source of captured) {
-      expect(source.width).toBe(0);
-      expect(source.height).toBe(0);
-    }
+    expect(Exit.isFailure(failed)).toBe(true);
+    expect([captured[0]?.width, captured[0]?.height]).toEqual([0, 0]);
+    const built = await Effect.runPromise(
+      buildOffscreenCanvas(
+        64,
+        32,
+        (step) => step,
+        ({ context }) => Effect.sync(() => context.fillRect(0, 0, 8, 8)),
+      ),
+    );
+    expect([built.width, built.height]).toEqual([64, 32]);
+  });
+
+  it("zeroes the page canvas when page image rendering fails", async () => {
+    const [list] = await renderList(singlePage("0 0 1 rg 10 10 50 50 re f"));
+    if (list === undefined) return expect.fail("missing display list");
+    const { allocated, allocator } = recordingAllocator();
+    const failure = await Effect.runPromise(
+      Effect.flip(renderDisplayListImage({ ...list, ops: Uint8Array.from([99]) })).pipe(
+        Effect.provideService(OffscreenCanvasAllocator, allocator),
+      ),
+    );
+    expect(failure.code).toBe("pdfCore.PAINT_FAILED");
+    expect(failure.operation).toBe("pdfCore.paint");
+    expect(allocated).toHaveLength(1);
+    for (const canvas of allocated) expect([canvas.width, canvas.height]).toEqual([0, 0]);
+  }, 30_000);
+
+  it("releases production mask canvases after masked decoding and when a later allocation fails", async () => {
+    const [list] = await renderList(await maskedJpegPage());
+    if (list === undefined) return expect.fail("missing display list");
+    const decoded = recordingAllocator();
+    const sources: Array<PdfCoreImageSource> = [];
+    await Effect.runPromise(
+      prepareDisplayListImages(list).pipe(
+        Effect.tap((images) =>
+          Effect.sync(() => {
+            sources.push(...images.values());
+            for (const canvas of decoded.allocated) {
+              const returned = sources.includes(canvas);
+              expect(canvas.width > 0).toBe(returned);
+            }
+          }),
+        ),
+        Effect.scoped,
+        Effect.provideService(OffscreenCanvasAllocator, decoded.allocator),
+      ),
+    );
+    expect(decoded.allocated.length).toBeGreaterThanOrEqual(2);
+    for (const canvas of decoded.allocated) expect([canvas.width, canvas.height]).toEqual([0, 0]);
+
+    const failing = recordingAllocator(decoded.allocated.length);
+    const failure = await Effect.runPromise(
+      Effect.flip(Effect.scoped(prepareDisplayListImages(list))).pipe(
+        Effect.provideService(OffscreenCanvasAllocator, failing.allocator),
+      ),
+    );
+    expect(failure.reason).toBe("An image canvas could not be created.");
+    expect(failing.allocated.length).toBe(decoded.allocated.length - 1);
+    for (const canvas of failing.allocated) expect([canvas.width, canvas.height]).toEqual([0, 0]);
   }, 30_000);
 
   it("returns decoded images as blobs referenced by image operations", async () => {
@@ -488,5 +656,101 @@ describe("pdf-core page rendering", () => {
       expect(source.width).toBe(0);
       expect(source.height).toBe(0);
     }
+  }, 30_000);
+  it("bypasses oversize images, clears entries and keeps held leases across cache close", async () => {
+    const url = fixtures["../../../crates/pdf/tests/fixtures/pdf/render/images.pdf"];
+    if (url === undefined) return expect.fail("images fixture missing");
+    const [list] = await renderList(await fetchBytes(url));
+    if (list === undefined) return expect.fail("missing display list");
+    const oversize: Array<PdfCoreImageSource> = [];
+    const cleared: Array<PdfCoreImageSource> = [];
+    const held: Array<PdfCoreImageSource> = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const tiny = yield* makeDisplayListImageCache({ maxBytes: 1 });
+        yield* prepareDisplayListImages(list, tiny).pipe(
+          Effect.tap((images) =>
+            Effect.sync(() => {
+              oversize.push(...images.values());
+              for (const source of images.values()) expect(source.width).toBeGreaterThan(0);
+            }),
+          ),
+          Effect.scoped,
+        );
+        expect(yield* tiny.stats).toMatchObject({ entries: 0, bytes: 0, evictions: 0 });
+        expect((yield* tiny.stats).misses).toBe(oversize.length);
+        for (const source of oversize) expect(source.width).toBe(0);
+
+        const cache = yield* makeDisplayListImageCache();
+        yield* prepareDisplayListImages(list, cache).pipe(
+          Effect.tap((images) => Effect.sync(() => cleared.push(...images.values()))),
+          Effect.scoped,
+        );
+        expect((yield* cache.stats).bytes).toBeGreaterThan(0);
+        yield* cache.clear;
+        expect(yield* cache.stats).toMatchObject({ entries: 0, bytes: 0, hits: 0 });
+        for (const source of cleared) expect(source.width).toBe(0);
+
+        const cacheScope = yield* Scope.make();
+        const leaseScope = yield* Scope.make();
+        const closing = yield* makeDisplayListImageCache().pipe(Scope.provide(cacheScope));
+        const images = yield* prepareDisplayListImages(list, closing).pipe(
+          Scope.provide(leaseScope),
+        );
+        held.push(...images.values());
+        yield* Scope.close(cacheScope, Exit.void);
+        for (const source of held) expect(source.width).toBeGreaterThan(0);
+        yield* Scope.close(leaseScope, Exit.void);
+        for (const source of held) expect(source.width).toBe(0);
+      }).pipe(Effect.scoped, Effect.provide(Digest.layerWebCrypto)),
+    );
+    expect(oversize.length).toBeGreaterThanOrEqual(3);
+    expect(held.length).toBeGreaterThanOrEqual(3);
+  }, 30_000);
+  it("keeps cache accounting consistent when clear is interrupted", async () => {
+    const count = 300;
+    const indexes = Array.from({ length: count }, (_, index) => index);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const cache = yield* makeDisplayListImageCache({ maxEntries: 512 });
+        yield* Effect.forEach(indexes, (index) => leaseSynthetic(cache, index), { discard: true });
+        const clearing = yield* Effect.forkChild(cache.clear);
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(clearing);
+        const before = yield* cache.stats;
+        yield* Effect.forEach(indexes, (index) => leaseSynthetic(cache, index), { discard: true });
+        const after = yield* cache.stats;
+        expect(after.hits - before.hits).toBe(before.entries);
+        expect(after.misses - before.misses).toBe(count - before.entries);
+        expect(after.entries).toBe(count);
+      }).pipe(Effect.scoped, Effect.provide(Digest.layerWebCrypto)),
+    );
+  }, 30_000);
+
+  it("serves warm hits and interrupts waiting lookups while another image decodes", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const cache = yield* makeDisplayListImageCache();
+        yield* leaseSynthetic(cache, 0);
+        const slow = yield* Deferred.make<void>();
+        const abandoned = yield* Deferred.make<void>();
+        const decoding = yield* Effect.forkChild(
+          leaseSynthetic(cache, 1, Effect.andThen(Deferred.await(slow), canvasDecode)),
+        );
+        const waiting = yield* Effect.forkChild(
+          leaseSynthetic(cache, 2, Effect.andThen(Deferred.await(abandoned), canvasDecode)),
+        );
+        yield* Effect.sleep("20 millis");
+        const warm = yield* leaseSynthetic(cache, 0).pipe(Effect.timeoutOption("2 seconds"));
+        expect(Option.isSome(warm)).toBe(true);
+        const interrupted = yield* Fiber.interrupt(waiting).pipe(Effect.timeoutOption("2 seconds"));
+        expect(Option.isSome(interrupted)).toBe(true);
+        yield* Deferred.succeed(slow, undefined);
+        yield* Deferred.succeed(abandoned, undefined);
+        yield* Fiber.join(decoding);
+        yield* Effect.sleep("20 millis");
+        expect(yield* cache.stats).toMatchObject({ entries: 3, hits: 1, misses: 2 });
+      }).pipe(Effect.scoped, Effect.provide(Digest.layerWebCrypto)),
+    );
   }, 30_000);
 });

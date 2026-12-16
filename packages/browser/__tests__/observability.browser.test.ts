@@ -1,10 +1,21 @@
 import { expect, it } from "vitest";
 import { commands } from "vitest/browser";
-import { Effect, Layer, Logger, ManagedRuntime, Metric, Redacted, Schema, Stream } from "effect";
+import {
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  ManagedRuntime,
+  Metric,
+  Redacted,
+  Schema,
+  Stream,
+} from "effect";
 import { FetchHttpClient } from "effect/http";
 import { OtlpSerialization, OtlpTracer } from "effect/observability";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { LocalClient, SignatureKit, type ObservabilityConfig } from "@signature-kit/browser";
+import { WorkerObservability, workerObservabilityLayer } from "../src/observability.js";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 
 const workers = {
@@ -342,4 +353,84 @@ it("stays silent without console config and honors the minimum level", async ({
   expect(
     (await commands.captureConsole("read")).filter((line) => line.includes("SignatureKit")),
   ).toEqual([]);
+}, 30_000);
+
+const unreadableConfig = (): ObservabilityConfig => ({
+  get traces(): string {
+    throw new Error("exporter configuration unavailable");
+  },
+});
+
+it("retries worker exporter installation after a failed build", async ({ onTestFinished }) => {
+  const { baseUrl } = await commands.otlpReceiver("start");
+  onTestFinished(async () => {
+    await commands.otlpReceiver("stop");
+  });
+  await using runtime = ManagedRuntime.make(workerObservabilityLayer);
+  const failed = await runtime.runPromiseExit(
+    WorkerObservability.use(({ install }) => install(unreadableConfig())),
+  );
+  expect(Exit.isFailure(failed)).toBe(true);
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      const { install } = yield* WorkerObservability;
+      yield* install({ traces: baseUrl + "/v1/traces", exportIntervalMs: 50 });
+      yield* Effect.withSpan(Effect.void, "signatureKit.test.afterRetry");
+    }),
+  );
+  await expect
+    .poll(async () => (await exportedSpans()).map(({ name }) => name), { timeout: 10_000 })
+    .toContain("signatureKit.test.afterRetry");
+}, 30_000);
+
+it("serializes concurrent worker exporter installations and builds the winner once", async ({
+  onTestFinished,
+}) => {
+  const { baseUrl } = await commands.otlpReceiver("start");
+  onTestFinished(async () => {
+    await commands.otlpReceiver("stop");
+  });
+  const endpoints = (name: string): ObservabilityConfig => ({
+    traces: `${baseUrl}/${name}/v1/traces`,
+    metrics: `${baseUrl}/${name}/v1/metrics`,
+    exportIntervalMs: 50,
+  });
+  await using runtime = ManagedRuntime.make(workerObservabilityLayer);
+  const exits = await runtime.runPromise(
+    WorkerObservability.use(({ install }) =>
+      Effect.forEach(
+        [unreadableConfig(), endpoints("first"), endpoints("second")],
+        (config) => Effect.exit(install(config)),
+        { concurrency: "unbounded" },
+      ),
+    ),
+  );
+  expect(exits.map(Exit.isSuccess)).toEqual([false, true, true]);
+  await runtime.runPromise(
+    Effect.withSpan(
+      Metric.update(Metric.counter("signatureKit.test.concurrent"), 1),
+      "signatureKit.test.concurrent",
+    ),
+  );
+  const exported = async () => {
+    const { requests } = await commands.otlpReceiver("read");
+    return {
+      traced: requests.some(
+        ({ path, body }) =>
+          path.endsWith("/v1/traces") && body.includes("signatureKit.test.concurrent"),
+      ),
+      metered: requests.some(
+        ({ path, body }) =>
+          path.endsWith("/v1/metrics") && body.includes("signatureKit.test.concurrent"),
+      ),
+    };
+  };
+  await expect.poll(exported, { timeout: 10_000 }).toEqual({ traced: true, metered: true });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  await runtime.dispose();
+  const prefixes = new Set(
+    (await commands.otlpReceiver("read")).requests.map(({ path }) => path.split("/")[1]),
+  );
+  expect(prefixes.size).toBe(1);
+  expect(["first", "second"]).toContain([...prefixes][0]);
 }, 30_000);

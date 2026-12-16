@@ -3,11 +3,14 @@ import {
   Context,
   Duration,
   Effect,
+  Exit,
   Layer,
   Logger,
   LogLevel,
-  Ref,
+  Option,
   References,
+  Scope,
+  SynchronizedRef,
   Tracer,
 } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -83,33 +86,59 @@ const exporters = (config: ObservabilityConfig) => {
   ).pipe(Layer.provide(exporterTransport));
 };
 
-export const workerObservabilityLayer = Layer.effectContext(
+type Installed = {
+  readonly tracer: Tracer.Tracer;
+  readonly loggers: ReadonlySet<Logger.Logger<unknown, unknown>>;
+  readonly threshold: LogLevel.LogLevel;
+};
+
+export const workerObservabilityLayer = Layer.unwrap(
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const tracer = yield* Ref.make(yield* Effect.tracer);
-    const loggers = yield* Ref.make<ReadonlySet<Logger.Logger<unknown, unknown>>>(new Set());
-    const threshold = yield* Ref.make<LogLevel.LogLevel>("None");
-    const installed = yield* Ref.make(false);
+    const fallbackTracer = yield* Effect.tracer;
+    const state = yield* SynchronizedRef.make(Option.none<Installed>());
+    const build = (config: ObservabilityConfig) =>
+      Effect.acquireUseRelease(
+        Scope.fork(scope),
+        (attempt) =>
+          Effect.suspend(() => Layer.buildWithScope(exporters(config), attempt)).pipe(
+            Effect.map((context) =>
+              Option.some<Installed>({
+                tracer:
+                  config.traces === undefined
+                    ? fallbackTracer
+                    : Traced.sanitizingTracer(Context.get(context, Tracer.Tracer)),
+                loggers: Context.get(context, Logger.CurrentLoggers),
+                threshold:
+                  config.console === undefined && config.logs === undefined ? "None" : "Debug",
+              }),
+            ),
+          ),
+        (attempt, exit) => (Exit.isFailure(exit) ? Scope.close(attempt, exit) : Effect.void),
+      );
     const install = (config: ObservabilityConfig) =>
-      Effect.gen(function* () {
-        if (yield* Ref.getAndSet(installed, true)) return;
-        const context = yield* Layer.buildWithScope(exporters(config), scope);
-        if (config.traces !== undefined)
-          yield* Ref.set(tracer, Traced.sanitizingTracer(Context.get(context, Tracer.Tracer)));
-        yield* Ref.set(loggers, Context.get(context, Logger.CurrentLoggers));
-        if (config.console !== undefined || config.logs !== undefined)
-          yield* Ref.set(threshold, "Debug");
-      });
-    const delegatingTracer = Traced.delegatingTracer(() => Ref.getUnsafe(tracer));
-    const delegatingLogger = Logger.make((options) => {
-      if (LogLevel.isLessThan(options.logLevel, Ref.getUnsafe(threshold))) return;
-      for (const logger of Ref.getUnsafe(loggers)) logger.log(options);
+      SynchronizedRef.updateEffect(state, (current) =>
+        Option.isSome(current) ? Effect.succeed(current) : build(config),
+      );
+    const delegatingTracer = Traced.delegatingTracer(() => {
+      const installed = SynchronizedRef.getUnsafe(state);
+      return Option.isSome(installed) ? installed.value.tracer : fallbackTracer;
     });
-    return Context.make(WorkerObservability, WorkerObservability.of({ install })).pipe(
-      Context.add(Tracer.Tracer, delegatingTracer),
-      Context.add(Logger.CurrentLoggers, new Set([delegatingLogger])),
-      Context.add(References.MinimumLogLevel, "Debug"),
-      Context.add(References.TracerEnabled, true),
+    const delegatingLogger = Logger.make((options) => {
+      const installed = SynchronizedRef.getUnsafe(state);
+      if (
+        Option.isNone(installed) ||
+        LogLevel.isLessThan(options.logLevel, installed.value.threshold)
+      )
+        return;
+      for (const logger of installed.value.loggers) logger.log(options);
+    });
+    return Layer.mergeAll(
+      Layer.succeed(WorkerObservability, WorkerObservability.of({ install })),
+      Layer.succeed(Tracer.Tracer, delegatingTracer),
+      Logger.layer([delegatingLogger]),
+      Layer.succeed(References.MinimumLogLevel, "Debug"),
+      Layer.succeed(References.TracerEnabled, true),
     );
   }),
 );

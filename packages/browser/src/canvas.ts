@@ -1,7 +1,20 @@
-import { Effect, MutableRef, Option, Schema } from "effect";
+import {
+  Duration,
+  Effect,
+  Equal,
+  Exit,
+  Hash,
+  Metric,
+  Option,
+  RcMap,
+  Schema,
+  Semaphore,
+} from "effect";
 import type { Scope } from "effect";
 import { Digest } from "effect/crypto";
 import { fitScale } from "./bitmap-limits.js";
+import { buildOffscreenCanvas, scopedOffscreenCanvas } from "./offscreen-canvas.js";
+import type { OffscreenCanvasStep } from "./offscreen-canvas.js";
 
 import {
   PdfCoreError,
@@ -800,12 +813,67 @@ const closeImageSource = (source: PdfCoreImageSource): void => {
   }
 };
 
-type CachedImageEntry = {
-  readonly source: PdfCoreImageSource;
-  readonly bytes: number;
-  refs: number;
-  evicted: boolean;
-};
+const releaseImageSource = (source: Option.Option<PdfCoreImageSource>): Effect.Effect<void> =>
+  Effect.sync(() => {
+    if (Option.isSome(source)) closeImageSource(source.value);
+  });
+
+type ImageDecode = Effect.Effect<Option.Option<PdfCoreImageSource>, PdfCoreError>;
+
+const releaseWithScope = (
+  source: Option.Option<PdfCoreImageSource>,
+): Effect.Effect<Option.Option<PdfCoreImageSource>, never, Scope.Scope> =>
+  Effect.as(
+    Effect.addFinalizer(() => releaseImageSource(source)),
+    source,
+  );
+
+class ImageCacheKey implements Equal.Equal {
+  private pending: ImageDecode | undefined;
+
+  constructor(
+    readonly id: string,
+    decode: ImageDecode | undefined,
+  ) {
+    this.pending = decode;
+  }
+
+  get consumed(): boolean {
+    return this.pending === undefined;
+  }
+
+  take(): ImageDecode | undefined {
+    const decode = this.pending;
+    this.pending = undefined;
+    return decode;
+  }
+
+  [Equal.symbol](other: Equal.Equal): boolean {
+    return "id" in other && other.id === this.id;
+  }
+
+  [Hash.symbol](): number {
+    return Hash.string(this.id);
+  }
+}
+
+const CanvasMetricNameValue = {
+  imageCacheLookups: "signature_kit.canvas.image_cache.lookups",
+  imageCacheEvictions: "signature_kit.canvas.image_cache.evictions",
+} as const;
+
+const imageCacheLookups = Metric.counter(CanvasMetricNameValue.imageCacheLookups, {
+  description: "Display-list image cache lookups by result",
+  incremental: true,
+});
+const imageCacheHits = Metric.withAttributes(imageCacheLookups, { result: "hit" });
+const imageCacheMisses = Metric.withAttributes(imageCacheLookups, { result: "miss" });
+const imageCacheEvictions = Metric.counter(CanvasMetricNameValue.imageCacheEvictions, {
+  description: "Display-list image cache entries evicted by the entry or byte budget",
+  incremental: true,
+});
+
+const sourceBytes = (source: PdfCoreImageSource): number => source.width * source.height * 4;
 
 export const makeDisplayListImageCache = (
   rawOptions: DisplayListImageCacheOptions = {},
@@ -825,41 +893,37 @@ export const makeDisplayListImageCache = (
       ),
     );
     const digest = yield* Digest.Digest;
+    const scope = yield* Effect.scope;
     const maxEntries = options.maxEntries ?? DEFAULT_IMAGE_CACHE_MAX_ENTRIES;
     const maxBytes = options.maxBytes ?? DEFAULT_IMAGE_CACHE_MAX_BYTES;
-    const entries = new Map<string, CachedImageEntry>();
-    const totalBytes = MutableRef.make(0);
-    const hits = MutableRef.make(0);
-    const misses = MutableRef.make(0);
-    const evictions = MutableRef.make(0);
-    const closed = MutableRef.make(false);
+    const images = yield* RcMap.make({
+      lookup: (key: ImageCacheKey) => {
+        const decode = key.take();
+        return decode === undefined
+          ? Effect.die("An image cache entry was decoded twice.")
+          : Effect.uninterruptible(Effect.flatMap(decode, releaseWithScope));
+      },
+      idleTimeToLive: Duration.infinity,
+    });
+    const permit = yield* Semaphore.make(1);
+    const resident = new Map<string, number>();
+    const totals = { closed: false, bytes: 0, hits: 0, misses: 0, evictions: 0 };
+    const exclusive = <A>(effect: Effect.Effect<A>): Effect.Effect<A> =>
+      Effect.uninterruptible(permit.withPermits(1)(effect));
+    const invalidate = (id: string) => RcMap.invalidate(images, new ImageCacheKey(id, undefined));
 
-    const releaseEntry = (entry: CachedImageEntry): void => {
-      entry.evicted = true;
-      if (entry.refs === 0) closeImageSource(entry.source);
-    };
+    const evictAll = (close: boolean) =>
+      exclusive(
+        Effect.suspend(() => {
+          const ids = Array.from(resident.keys());
+          resident.clear();
+          totals.bytes = 0;
+          if (close) totals.closed = true;
+          return Effect.forEach(ids, invalidate, { discard: true });
+        }),
+      );
 
-    const evictOverflow = (protectedKey: string): void => {
-      for (const [candidateKey, candidate] of entries) {
-        if (entries.size <= maxEntries && MutableRef.get(totalBytes) <= maxBytes) break;
-        if (candidateKey === protectedKey) continue;
-        entries.delete(candidateKey);
-        MutableRef.update(totalBytes, (bytes) => bytes - candidate.bytes);
-        MutableRef.increment(evictions);
-        releaseEntry(candidate);
-      }
-    };
-
-    const clearAll = (markClosed: boolean): void => {
-      if (markClosed) MutableRef.set(closed, true);
-      for (const entry of entries.values()) {
-        releaseEntry(entry);
-      }
-      entries.clear();
-      MutableRef.set(totalBytes, 0);
-    };
-
-    yield* Effect.addFinalizer(() => Effect.sync(() => clearAll(true)));
+    yield* Effect.addFinalizer(() => evictAll(true));
 
     const hashBytes = (bytes: Uint8Array): Effect.Effect<string, PdfCoreError> =>
       digest.digestHex(Digest.sha256, bytes).pipe(
@@ -873,78 +937,95 @@ export const makeDisplayListImageCache = (
         ),
       );
 
-    const cacheKey = (
+    const cacheKey = Effect.fnUntraced(function* (
       image: ImageOp,
       bytes: Uint8Array,
       maskBytes: Uint8Array | undefined,
-    ): Effect.Effect<string, PdfCoreError> =>
-      Effect.gen(function* () {
-        const imageHash = yield* hashBytes(bytes);
-        const maskHash = maskBytes === undefined ? "" : yield* hashBytes(maskBytes);
-        const matteKey = image.matte === undefined ? "" : image.matte.join(",");
-        return `${image.jpeg ? 1 : 0}:${image.width}x${image.height}:${imageHash}:${image.maskJpeg ? 1 : 0}:${image.maskWidth}x${image.maskHeight}:${matteKey}:${maskHash}`;
+    ) {
+      const imageHash = yield* hashBytes(bytes);
+      const maskHash = maskBytes === undefined ? "" : yield* hashBytes(maskBytes);
+      const matteKey = image.matte === undefined ? "" : image.matte.join(",");
+      return `${image.jpeg ? 1 : 0}:${image.width}x${image.height}:${imageHash}:${image.maskJpeg ? 1 : 0}:${image.maskWidth}x${image.maskHeight}:${matteKey}:${maskHash}`;
+    });
+
+    const admit = (id: string, bytes: number): Effect.Effect<void> => {
+      const previous = resident.get(id);
+      resident.delete(id);
+      resident.set(id, bytes);
+      totals.bytes += bytes - (previous ?? 0);
+      const evicted: Array<string> = [];
+      for (const [candidate, candidateBytes] of resident) {
+        if (resident.size <= maxEntries && totals.bytes <= maxBytes) break;
+        if (candidate === id) continue;
+        resident.delete(candidate);
+        totals.bytes -= candidateBytes;
+        evicted.push(candidate);
+      }
+      if (evicted.length === 0) return Effect.void;
+      totals.evictions += evicted.length;
+      return Effect.andThen(
+        Effect.forEach(evicted, invalidate, { discard: true }),
+        Metric.update(imageCacheEvictions, evicted.length),
+      );
+    };
+
+    const settle = (
+      id: string,
+      leased: Exit.Exit<Option.Option<PdfCoreImageSource>, PdfCoreError>,
+    ) =>
+      Effect.suspend(() => {
+        if (totals.closed) return Effect.void;
+        if (Exit.isSuccess(leased) && Option.isSome(leased.value)) {
+          const bytes = sourceBytes(leased.value.value);
+          if (bytes <= maxBytes) return admit(id, bytes);
+        }
+        return resident.has(id) ? Effect.void : invalidate(id);
       });
 
+    const adopt = (id: string) =>
+      Effect.forkIn(
+        Effect.scoped(
+          RcMap.getOption(images, new ImageCacheKey(id, undefined)).pipe(
+            Effect.exit,
+            Effect.flatMap((leased) =>
+              Exit.isSuccess(leased) && Option.isNone(leased.value)
+                ? Effect.void
+                : exclusive(settle(id, Exit.map(leased, Option.flatten))),
+            ),
+          ),
+        ),
+        scope,
+      );
+
+    const count = (missed: boolean) => {
+      if (missed) totals.misses += 1;
+      else totals.hits += 1;
+      return Metric.update(missed ? imageCacheMisses : imageCacheHits, 1);
+    };
+
     return {
-      acquire: (image, bytes, maskBytes, decode) =>
-        Effect.acquireRelease(
-          Effect.gen(function* () {
-            const key = yield* cacheKey(image, bytes, maskBytes);
-            const existing = entries.get(key);
-            if (existing !== undefined && !MutableRef.get(closed)) {
-              entries.delete(key);
-              entries.set(key, existing);
-              existing.refs += 1;
-              MutableRef.increment(hits);
-              return Option.some(existing);
-            }
-            MutableRef.increment(misses);
-            const decoded = yield* decode;
-            if (Option.isNone(decoded)) return Option.none<CachedImageEntry>();
-            const source = decoded.value;
-            const pixelBytes = source.width * source.height * 4;
-            if (MutableRef.get(closed) || pixelBytes > maxBytes) {
-              return Option.some<CachedImageEntry>({
-                source,
-                bytes: pixelBytes,
-                refs: 1,
-                evicted: true,
-              });
-            }
-            const duplicate = entries.get(key);
-            if (duplicate !== undefined) {
-              closeImageSource(source);
-              entries.delete(key);
-              entries.set(key, duplicate);
-              duplicate.refs += 1;
-              return Option.some(duplicate);
-            }
-            const entry: CachedImageEntry = {
-              source,
-              bytes: pixelBytes,
-              refs: 1,
-              evicted: false,
-            };
-            entries.set(key, entry);
-            MutableRef.update(totalBytes, (bytes) => bytes + pixelBytes);
-            evictOverflow(key);
-            return Option.some(entry);
-          }),
-          (maybeEntry) =>
-            Effect.sync(() => {
-              if (Option.isNone(maybeEntry)) return;
-              const entry = maybeEntry.value;
-              entry.refs -= 1;
-              if (entry.evicted && entry.refs === 0) closeImageSource(entry.source);
-            }),
-        ).pipe(Effect.map(Option.map((entry) => entry.source))),
-      clear: Effect.sync(() => clearAll(false)),
+      acquire: Effect.fnUntraced(function* (image, bytes, maskBytes, decode) {
+        const id = yield* cacheKey(image, bytes, maskBytes);
+        if (totals.closed) {
+          yield* count(true);
+          return yield* Effect.acquireRelease(decode, releaseImageSource);
+        }
+        const key = new ImageCacheKey(id, decode);
+        const leased = yield* Effect.exit(RcMap.get(images, key)).pipe(
+          Effect.onInterrupt(() => adopt(id)),
+        );
+        const missed = key.consumed;
+        key.take();
+        yield* exclusive(Effect.andThen(count(missed), settle(id, leased)));
+        return yield* leased;
+      }),
+      clear: evictAll(false),
       stats: Effect.sync(() => ({
-        entries: entries.size,
-        bytes: MutableRef.get(totalBytes),
-        hits: MutableRef.get(hits),
-        misses: MutableRef.get(misses),
-        evictions: MutableRef.get(evictions),
+        entries: resident.size,
+        bytes: totals.bytes,
+        hits: totals.hits,
+        misses: totals.misses,
+        evictions: totals.evictions,
       })),
     };
   });
@@ -960,32 +1041,19 @@ const decodeJpeg = (bytes: Uint8Array): Effect.Effect<ImageBitmap, PdfCoreError>
       }),
   });
 
-const offscreen = (
-  width: number,
-  height: number,
-): Effect.Effect<
-  { readonly canvas: OffscreenCanvas; readonly context: OffscreenCanvasRenderingContext2D },
-  PdfCoreError
-> =>
-  Effect.gen(function* () {
-    const canvas = yield* Effect.try({
-      try: () => new OffscreenCanvas(width, height),
-      catch: () =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.paintFailed,
-          operation: PdfCoreOperationValue.paint,
-          reason: "An image canvas could not be created.",
-        }),
+const canvasFailure =
+  (subject: "An image" | "The page") =>
+  (step: OffscreenCanvasStep): PdfCoreError =>
+    new PdfCoreError({
+      code: PdfCoreErrorCodeValue.paintFailed,
+      operation: PdfCoreOperationValue.paint,
+      reason:
+        step === "create"
+          ? `${subject} canvas could not be created.`
+          : `${subject} canvas has no 2D context.`,
     });
-    const context = canvas.getContext("2d");
-    if (context === null)
-      return yield* new PdfCoreError({
-        code: PdfCoreErrorCodeValue.paintFailed,
-        operation: PdfCoreOperationValue.paint,
-        reason: "An image canvas has no 2D context.",
-      });
-    return { canvas, context };
-  });
+const imageCanvasFailure = canvasFailure("An image");
+const pageCanvasFailure = canvasFailure("The page");
 
 const releaseBitmap = (bitmap: Option.Option<ImageBitmap>): Effect.Effect<void> =>
   Effect.sync(() => {
@@ -1002,15 +1070,27 @@ const maskAlpha = (
         (bitmap) =>
           Option.isNone(bitmap)
             ? Effect.succeed(undefined)
-            : Effect.gen(function* () {
-                const { context } = yield* offscreen(bitmap.value.width, bitmap.value.height);
-                context.drawImage(bitmap.value, 0, 0);
-                const pixels = context.getImageData(0, 0, image.maskWidth, image.maskHeight).data;
-                return Uint8Array.from(
-                  { length: image.maskWidth * image.maskHeight },
-                  (_, index) => pixels[index * 4] ?? 255,
-                );
-              }),
+            : Effect.scoped(
+                scopedOffscreenCanvas(
+                  bitmap.value.width,
+                  bitmap.value.height,
+                  imageCanvasFailure,
+                ).pipe(
+                  Effect.map(({ context }) => {
+                    context.drawImage(bitmap.value, 0, 0);
+                    const pixels = context.getImageData(
+                      0,
+                      0,
+                      image.maskWidth,
+                      image.maskHeight,
+                    ).data;
+                    return Uint8Array.from(
+                      { length: image.maskWidth * image.maskHeight },
+                      (_, index) => pixels[index * 4] ?? 255,
+                    );
+                  }),
+                ),
+              ),
         releaseBitmap,
       )
     : Effect.succeed(bytes);
@@ -1020,40 +1100,40 @@ const maskedImage = (
   image: ImageOp,
   mask: Uint8Array,
 ): Effect.Effect<PdfCoreImageSource, PdfCoreError> =>
-  Effect.gen(function* () {
-    const { canvas, context } = yield* offscreen(bitmap.width, bitmap.height);
-    context.drawImage(bitmap, 0, 0);
-    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-    const data = pixels.data;
-    const matte = image.matte;
-    const maskRows = Array.from(
-      { length: canvas.height },
-      (_, y) => Math.floor((y * image.maskHeight) / canvas.height) * image.maskWidth,
-    );
-    const maskColumns = Array.from({ length: canvas.width }, (_, x) =>
-      Math.floor((x * image.maskWidth) / canvas.width),
-    );
-    const rows = Array.from({ length: canvas.height }, (_, y) => y);
-    const columns = Array.from({ length: canvas.width }, (_, x) => x);
-    const unmatte = (at: number, base: number, alpha: number): void => {
-      data[at] = base + (((data[at] ?? 0) - base) * 255) / alpha;
-    };
-    for (const y of rows) {
-      const row = maskRows[y] ?? 0;
-      for (const x of columns) {
-        const alpha = mask[row + (maskColumns[x] ?? 0)] ?? 255;
-        const at = (y * canvas.width + x) * 4;
-        if (matte !== undefined && alpha > 0 && alpha < 255) {
-          unmatte(at, matte[0], alpha);
-          unmatte(at + 1, matte[1], alpha);
-          unmatte(at + 2, matte[2], alpha);
+  buildOffscreenCanvas(bitmap.width, bitmap.height, imageCanvasFailure, ({ canvas, context }) =>
+    Effect.sync(() => {
+      context.drawImage(bitmap, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      const data = pixels.data;
+      const matte = image.matte;
+      const maskRows = Array.from(
+        { length: canvas.height },
+        (_, y) => Math.floor((y * image.maskHeight) / canvas.height) * image.maskWidth,
+      );
+      const maskColumns = Array.from({ length: canvas.width }, (_, x) =>
+        Math.floor((x * image.maskWidth) / canvas.width),
+      );
+      const rows = Array.from({ length: canvas.height }, (_, y) => y);
+      const columns = Array.from({ length: canvas.width }, (_, x) => x);
+      const unmatte = (at: number, base: number, alpha: number): void => {
+        data[at] = base + (((data[at] ?? 0) - base) * 255) / alpha;
+      };
+      for (const y of rows) {
+        const row = maskRows[y] ?? 0;
+        for (const x of columns) {
+          const alpha = mask[row + (maskColumns[x] ?? 0)] ?? 255;
+          const at = (y * canvas.width + x) * 4;
+          if (matte !== undefined && alpha > 0 && alpha < 255) {
+            unmatte(at, matte[0], alpha);
+            unmatte(at + 1, matte[1], alpha);
+            unmatte(at + 2, matte[2], alpha);
+          }
+          data[at + 3] = ((data[at + 3] ?? 255) * alpha) / 255;
         }
-        data[at + 3] = ((data[at + 3] ?? 255) * alpha) / 255;
       }
-    }
-    context.putImageData(pixels, 0, 0);
-    return canvas;
-  });
+      context.putImageData(pixels, 0, 0);
+    }),
+  );
 
 const decodeImage = (
   image: ImageOp,
@@ -1089,11 +1169,6 @@ const decodeImageSource = (
           : maskedImage(bitmap.value, image, alpha).pipe(Effect.asSome),
       releaseBitmap,
     );
-  });
-
-const releaseImageSource = (source: Option.Option<PdfCoreImageSource>): Effect.Effect<void> =>
-  Effect.sync(() => {
-    if (Option.isSome(source)) closeImageSource(source.value);
   });
 
 export const prepareDisplayListImages = (
@@ -1147,23 +1222,11 @@ export const renderDisplayListImage = (
     );
     const viewport = displayListViewport(list, scale);
     const images = yield* prepareDisplayListImages(list);
-    const canvas = yield* Effect.try({
-      try: () => new OffscreenCanvas(viewport.width, viewport.height),
-      catch: () =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.paintFailed,
-          operation: PdfCoreOperationValue.paint,
-          reason: "The page canvas could not be created.",
-        }),
-    });
-    const context = canvas.getContext("2d");
-    if (context === null) {
-      return yield* new PdfCoreError({
-        code: PdfCoreErrorCodeValue.paintFailed,
-        operation: PdfCoreOperationValue.paint,
-        reason: "The page canvas has no 2D context.",
-      });
-    }
+    const { canvas, context } = yield* scopedOffscreenCanvas(
+      viewport.width,
+      viewport.height,
+      pageCanvasFailure,
+    );
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, viewport.width, viewport.height);
     const diagnostics = yield* paintDisplayList(context, list, images, scale);
