@@ -109,9 +109,13 @@ export const sanitizingTracer = (tracer: Tracer.Tracer): Tracer.Tracer =>
       );
 
 export const withSanitizedSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.flatMap(Effect.tracer, (tracer) => Effect.withTracer(effect, sanitizingTracer(tracer)));
+  Effect.flatMap(Effect.tracer, (tracer) =>
+    SanitizedTracer in tracer ? effect : Effect.withTracer(effect, sanitizingTracer(tracer)),
+  );
 
 export const withSpan =
   (name: string, options?: Tracer.SpanOptionsNoTrace, traceOptions?: Tracer.TraceOptions) =>
   <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, Exclude<R, Tracer.ParentSpan>> =>
-    withSanitizedSpans(Effect.withSpan(name, options, traceOptions)(self));
+    withSanitizedSpans(
+      Effect.withSpan(name, options, { captureStackTrace: false, ...traceOptions })(self),
+    );

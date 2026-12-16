@@ -128,7 +128,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       const joined = Bytes.concat([...parts, before, after]);
       yield* recordCopy("documentJoin", joined.byteLength);
       return yield* digest.digest(digestAlgorithm(hash), joined);
-    }).pipe(Traced.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }));
+    }).pipe(Traced.withSpan("local.crypto.digest"));
   const documentDigest = yield* Effect.cachedWithTTL(
     Effect.gen(function* () {
       const cached = yield* checkpoint("sha256", byteLength);
@@ -138,9 +138,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       const payload = direct ?? Bytes.concat(parts);
       if (direct === undefined) yield* recordCopy("documentJoin", payload.byteLength);
       return yield* digest.digestHex(Digest.sha256, payload);
-    }).pipe(
-      Traced.withSpan("local.crypto.documentDigest", undefined, { captureStackTrace: false }),
-    ),
+    }).pipe(Traced.withSpan("local.crypto.documentDigest")),
     successTimeToLive,
   );
   return {

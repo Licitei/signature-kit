@@ -202,13 +202,14 @@ export const batchRuntimeLayer = (
         const commit = (current: Ledger, retainedDelta: number, inFlightDelta = 0, extra = 0) => {
           const retained = current.retained + retainedDelta;
           const inFlight = current.inFlight + inFlightDelta;
-          return bytes.resize(config.byteBudget - retained).pipe(
-            Effect.as({
-              retained,
-              inFlight,
-              peak: Math.max(current.peak, retained + inFlight, retained + extra),
-            }),
-          );
+          const next = {
+            retained,
+            inFlight,
+            peak: Math.max(current.peak, retained + inFlight, retained + extra),
+          };
+          return retainedDelta === 0
+            ? Effect.succeed(next)
+            : bytes.resize(config.byteBudget - retained).pipe(Effect.as(next));
         };
         const shift = (retainedDelta: number, inFlightDelta = 0, itemId?: string) =>
           SynchronizedRef.updateEffect(ledger, (current) => {
@@ -279,7 +280,10 @@ export const batchRuntimeLayer = (
           if (MutableRef.get(subscribers) === 0) return;
           yield* publish({ _tag: "progress", seq, progress: yield* progress });
         });
-        const move = Effect.fn(function* (event: BatchTransition, code?: LocalError["code"]) {
+        const move = Effect.fnUntraced(function* (
+          event: BatchTransition,
+          code?: LocalError["code"],
+        ) {
           const moved = yield* Ref.modify(lifecycle, (current) => {
             const state = nextBatchState(current.state, event);
             if (state === undefined) return [undefined, current];
@@ -305,7 +309,7 @@ export const batchRuntimeLayer = (
             { ...recount(current, previous, tallyOf(item.state)), seq: current.seq + step },
           ]);
         };
-        const change = Effect.fn(function* (item: BatchItem) {
+        const change = Effect.fnUntraced(function* (item: BatchItem) {
           const seq = yield* record(item, 1);
           yield* publish({ _tag: "itemStateChanged", seq, item });
           if (item.state !== "queued" && item.state !== "signing") yield* publishProgress;
@@ -433,7 +437,7 @@ export const batchRuntimeLayer = (
             if (!(yield* begin)) return;
             const inFlight = yield* Ref.make(source.working);
             const releaseWork = Effect.flatMap(Ref.getAndSet(inFlight, 0), (amount) =>
-              shift(0, -amount),
+              amount === 0 ? Effect.void : shift(0, -amount),
             );
             yield* Effect.gen(function* () {
               yield* Effect.annotateCurrentSpan(
@@ -464,7 +468,11 @@ export const batchRuntimeLayer = (
               );
             }).pipe(
               Traced.withSpan("local.batch.item.confirm"),
-              Effect.ensuring(lock.withPermit(releaseWork)),
+              Effect.ensuring(
+                Effect.flatMap(Ref.get(inFlight), (amount) =>
+                  amount === 0 ? Effect.void : lock.withPermit(releaseWork),
+                ),
+              ),
             );
           });
           yield* Effect.scoped(

@@ -134,7 +134,7 @@ export const pdfEngineLayer = Layer.effectContext(
     const lock = (yield* Semaphore.make(1)).withPermits(1);
     const cache = yield* RcMap.make({
       idleTimeToLive: Duration.infinity,
-      lookup: Effect.fn(function* (handle: Handle) {
+      lookup: Effect.fnUntraced(function* (handle: Handle) {
         const source = yield* store.loadRevision(handle);
         const { parts, byteLength } = source;
         const scope = yield* Effect.scope;
