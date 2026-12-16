@@ -81,7 +81,12 @@ import type {
 } from "./rpc.js";
 import { copiedBytes, isArrayBufferBytes, joinBytes, recordCopy } from "./bytes.js";
 import { makeRevisionHash } from "./revision-hash.js";
-import { A1Keys, DocumentStore, PdfRevisions, pdfDocumentFaultCodes } from "./engine-internals.js";
+import {
+  A1Keys,
+  DocumentStore,
+  PdfRevisions,
+  retainedDocumentFaultCodes,
+} from "./engine-internals.js";
 import type { PdfRevision, SessionCertificate, StoredRevision } from "./engine-internals.js";
 import * as Traced from "./tracing.js";
 
@@ -96,7 +101,7 @@ const documentFaultTimeToLive =
     Exit.isSuccess(exit) ||
     Option.exists(Exit.findErrorOption(exit), (error) => {
       const code = pdfCode(error);
-      return code !== undefined && pdfDocumentFaultCodes.has(code);
+      return code !== undefined && retainedDocumentFaultCodes.has(code);
     })
       ? Duration.infinity
       : Duration.zero;
@@ -906,11 +911,9 @@ export const pdfEngineLayer = Layer.effectContext(
         ),
         inspect: (handle) =>
           (tools._tag === "Unavailable"
-            ? lock(
-                getDocument(handle).pipe(
-                  Effect.flatMap(({ inspection }) => inspection),
-                  Effect.scoped,
-                ),
+            ? lock(getDocument(handle)).pipe(
+                Effect.flatMap(({ inspection }) => inspection),
+                Effect.scoped,
               )
             : tool("pdfInspectFailed", () =>
                 getView(handle).pipe(Effect.flatMap(({ inspection }) => inspection)),

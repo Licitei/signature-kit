@@ -10,7 +10,13 @@ import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "../d
 import { makeLazyPdfCore } from "../dist/wasm/pdf-core.js";
 import { compileBrowserModule, regularComposeFont } from "../dist/wasm/signing-browser.js";
 import { pdfToolsUnavailableLayer, SigningPdfCore } from "../dist/wasm/pdf-signing-core.js";
-import { Documents, localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../dist/engine.js";
+import {
+  Documents,
+  PdfEngine,
+  localRuntimeLayer,
+  pdfEngineLayer,
+  webCryptoLayer,
+} from "../dist/engine.js";
 import { PdfRevisions } from "../dist/engine-internals.js";
 import { readFile } from "node:fs/promises";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
@@ -92,24 +98,48 @@ it.effect("recovers the compose engine after a transient failure", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+const stagedSigningRuntime = Effect.fnUntraced(function* (delay: number) {
+  const wasm = yield* Effect.promise(() =>
+    readFile(new URL("../dist/wasm/signature-kit.wasm", import.meta.url)),
+  );
+  const published = { ready: false };
+  const server = yield* localHttpServer(async () => {
+    if (published.ready)
+      return { status: 200, headers: { "content-type": "application/wasm" }, body: wasm };
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    return { status: 503, body: "unavailable" };
+  });
+  const signingLayer = Layer.mergeAll(
+    Layer.effect(
+      SigningPdfCore,
+      makeLazyPdfCore(compileBrowserModule(new URL("/signature-kit.wasm", server.baseUrl))),
+    ),
+    pdfToolsUnavailableLayer,
+  );
+  const layer = pdfEngineLayer.pipe(
+    Layer.provideMerge(
+      localRuntimeLayer().pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            webCryptoLayer,
+            codecsFileLayer.pipe(Layer.provide(NodeServices.layer)),
+            signingLayer,
+          ),
+        ),
+      ),
+    ),
+  );
+  const moduleRequests = () =>
+    server.requests.filter(({ pathname }) => pathname === "/signature-kit.wasm").length;
+  const publish = Effect.sync(() => {
+    published.ready = true;
+  });
+  return { layer, moduleRequests, publish };
+});
+
 it.effect("recovers a revision's signing session after a transient module load failure", () =>
   Effect.gen(function* () {
-    const wasm = yield* Effect.promise(() =>
-      readFile(new URL("../dist/wasm/signature-kit.wasm", import.meta.url)),
-    );
-    const published = { ready: false };
-    const server = yield* localHttpServer(async () =>
-      published.ready
-        ? { status: 200, headers: { "content-type": "application/wasm" }, body: wasm }
-        : { status: 503, body: "unavailable" },
-    );
-    const signingLayer = Layer.mergeAll(
-      Layer.effect(
-        SigningPdfCore,
-        makeLazyPdfCore(compileBrowserModule(new URL("/signature-kit.wasm", server.baseUrl))),
-      ),
-      pdfToolsUnavailableLayer,
-    );
+    const { layer, moduleRequests, publish } = yield* stagedSigningRuntime(0);
     yield* Effect.gen(function* () {
       const documents = yield* Documents;
       const revisions = yield* PdfRevisions;
@@ -121,7 +151,7 @@ it.effect("recovers a revision's signing session after a transient module load f
         code: "pdfReadFailed",
         pdfCode: PdfCoreErrorCodeValue.wasmLoadFailed,
       });
-      published.ready = true;
+      yield* publish;
       const { fields } = yield* revisions.withRevision(revision, (source) => source.fields);
       expect(fields).toEqual([]);
 
@@ -130,25 +160,32 @@ it.effect("recovers a revision's signing session after a transient module load f
       const first = yield* broken;
       expect(first.pdfCode).not.toBe(PdfCoreErrorCodeValue.wasmLoadFailed);
       expect(yield* broken).toBe(first);
-      expect(
-        server.requests.filter(({ pathname }) => pathname === "/signature-kit.wasm"),
-      ).toHaveLength(2);
-    }).pipe(
-      Effect.provide(
-        pdfEngineLayer.pipe(
-          Layer.provideMerge(
-            localRuntimeLayer().pipe(
-              Layer.provideMerge(
-                Layer.mergeAll(
-                  webCryptoLayer,
-                  codecsFileLayer.pipe(Layer.provide(NodeServices.layer)),
-                  signingLayer,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+      expect(moduleRequests()).toBe(2);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("shares one inspection attempt across concurrent inspects of a handle", () =>
+  Effect.gen(function* () {
+    const { layer, moduleRequests, publish } = yield* stagedSigningRuntime(100);
+    yield* Effect.gen(function* () {
+      const documents = yield* Documents;
+      const pdf = yield* PdfEngine;
+      const { handle } = yield* documents.open(createPages(2));
+      const failures = yield* Effect.forEach(
+        Array.from({ length: 8 }, () => handle),
+        (target) => Effect.flip(pdf.inspect(target)),
+        { concurrency: "unbounded" },
+      );
+      for (const failure of failures)
+        expect(failure).toMatchObject({
+          code: "pdfInspectFailed",
+          pdfCode: PdfCoreErrorCodeValue.wasmLoadFailed,
+        });
+      expect(moduleRequests()).toBe(1);
+      yield* publish;
+      expect((yield* pdf.inspect(handle)).pageCount).toBe(2);
+      expect(moduleRequests()).toBe(2);
+    }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped),
 );

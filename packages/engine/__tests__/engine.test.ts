@@ -5,7 +5,9 @@ import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { describe, expect, it } from "@effect/vitest";
 import { TestClock } from "effect/testing";
 import { parsePkcs12 } from "../src/crypto/pkcs12.js";
-import { Deferred, Effect, Fiber, Layer, Option, Redacted, Schema } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Schema, Scope } from "effect";
+import { PdfCoreErrorCodeValue } from "../src/wasm/config.js";
+import { SigningPdfCore } from "../src/wasm/pdf-signing-core.js";
 import { createHash, verify, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { readSigningFixture } from "../../../tooling/testing/fixtures.ts";
@@ -147,6 +149,70 @@ describe("leased revisions", () => {
         ),
       ),
     ),
+  );
+});
+
+describe("transient WASM limits", () => {
+  it.effect(
+    "retries a handle after signing slots are exhausted and freed",
+    () =>
+      Effect.gen(function* () {
+        const documents = yield* Documents;
+        const revisions = yield* PdfRevisions;
+        const verification = yield* PdfVerification;
+        const core = yield* SigningPdfCore;
+        const revision = yield* documents.open(createPages(1));
+        const filler = yield* Scope.make();
+        const filled: { opened: number; code: string | undefined } = {
+          opened: 0,
+          code: undefined,
+        };
+        yield* Effect.whileLoop({
+          while: () => filled.code === undefined,
+          body: () =>
+            core.pipe(
+              Effect.flatMap((backend) => backend.openSigningDocument([Uint8Array.of(0)])),
+              Scope.provide(filler),
+              Effect.match({
+                onFailure: ({ code }): string | undefined => code,
+                onSuccess: (): string | undefined => undefined,
+              }),
+            ),
+          step: (code) => {
+            if (code === undefined) filled.opened += 1;
+            else filled.code = code;
+          },
+        });
+        expect(filled.code).toBe(PdfCoreErrorCodeValue.limitExceeded);
+        expect(filled.opened).toBeGreaterThan(1000);
+        const exhausted = {
+          code: "pdfReadFailed",
+          pdfCode: PdfCoreErrorCodeValue.limitExceeded,
+        };
+        expect(yield* Effect.flip(verification.verify(revision))).toMatchObject(exhausted);
+        expect(
+          yield* Effect.flip(revisions.withRevision(revision, ({ fields }) => fields)),
+        ).toMatchObject(exhausted);
+        yield* Scope.close(filler, Exit.void);
+        expect((yield* verification.verify(revision)).signatures).toEqual([]);
+        expect((yield* revisions.withRevision(revision, ({ fields }) => fields)).fields).toEqual(
+          [],
+        );
+      }).pipe(
+        Effect.provide(
+          pdfVerificationLayer.pipe(
+            Layer.provideMerge(pdfEngineLayer),
+            Layer.provideMerge(
+              localRuntimeLayer().pipe(
+                Layer.provideMerge(
+                  Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    60_000,
   );
 });
 

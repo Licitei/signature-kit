@@ -12,10 +12,9 @@ import type {
   PdfCoreSigningVerificationSession,
 } from "./wasm/pdf-bindings.js";
 
-export const pdfDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
+export const retainedDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
   PdfCoreErrorCodeValue.invalidPdf,
   PdfCoreErrorCodeValue.encryptedPdf,
-  PdfCoreErrorCodeValue.limitExceeded,
   PdfCoreErrorCodeValue.unsupportedFeature,
   PdfCoreErrorCodeValue.damagedXref,
   PdfCoreErrorCodeValue.incompleteRevision,
