@@ -22,14 +22,11 @@ export const byteParts = (sources: readonly Uint8Array[]) => {
   const totalLength = parts.reduce((sum, part) => sum + part.length, 0);
   return {
     totalLength,
-    write: (target: Uint8Array) => {
-      let offset = 0;
-      for (const { bytes, length } of parts) {
-        if (inputLength(bytes) !== length) return false;
+    write: (target: Uint8Array) =>
+      parts.reduce<number | undefined>((offset, { bytes, length }) => {
+        if (offset === undefined || inputLength(bytes) !== length) return undefined;
         target.set(inputView(bytes), offset);
-        offset += length;
-      }
-      return offset === inputLength(target);
-    },
+        return offset + length;
+      }, 0) === inputLength(target),
   };
 };

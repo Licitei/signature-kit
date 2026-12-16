@@ -7,7 +7,7 @@ import {
   networkPolicyLayer,
 } from "@signature-kit/engine/evidence-fetcher";
 import { nodeNetworkPolicyLayer, nodePinnedHttpClientLayer } from "@signature-kit/engine/node";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, MutableRef } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { ResourceLoader, httpResourceLoaderLayer } from "@signature-kit/engine/fonts";
 import { describe } from "vitest";
@@ -136,9 +136,9 @@ describe("NetworkPolicy", () => {
   it.live("blocks literal and socket-resolved loopback addresses before TCP connect", () =>
     Effect.gen(function* () {
       const server = yield* localHttpServer(async () => ({ status: 200, body: "forbidden" }));
-      let connections = 0;
+      const connections = MutableRef.make(0);
       server.server.on("connection", () => {
-        connections += 1;
+        MutableRef.increment(connections);
       });
       const client = yield* HttpClient.HttpClient;
       for (const host of ["127.0.0.1", "localhost", "[::ffff:7f00:1]"]) {
@@ -150,7 +150,7 @@ describe("NetworkPolicy", () => {
           },
         });
       }
-      expect(connections).toBe(0);
+      expect(MutableRef.get(connections)).toBe(0);
       expect(server.requests).toEqual([]);
     }).pipe(
       Effect.scoped,

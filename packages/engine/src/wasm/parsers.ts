@@ -171,12 +171,11 @@ export function xlsxRows(
   { values = "text", empty = "", maxCells = 1_000_000 }: XlsxRowsOptions = {},
 ): Effect.Effect<ReadonlyArray<ReadonlyArray<XlsxRawValue>>, ParsersError> {
   const read = values === "raw" ? cellRaw : cellText;
-  let height = 0;
-  let width = 0;
-  for (const row of sheet.rows) {
-    height = Math.max(height, row.rowNumber);
-    for (const cell of row.cells) width = Math.max(width, cell.column + 1);
-  }
+  const height = sheet.rows.reduce((max, row) => Math.max(max, row.rowNumber), 0);
+  const width = sheet.rows.reduce(
+    (max, row) => row.cells.reduce((rowMax, cell) => Math.max(rowMax, cell.column + 1), max),
+    0,
+  );
   if (height * Math.max(width, 1) > maxCells)
     return Effect.fail(new ParsersError({ code: "limitExceeded" }));
   const grid = Array.from({ length: height }, (): XlsxRawValue[] =>

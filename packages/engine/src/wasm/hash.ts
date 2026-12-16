@@ -52,6 +52,34 @@ const algorithms = {
   }
 >;
 
+const checkpointPrefix = (
+  checkpoint: Uint8Array,
+  tag: number,
+  block: number,
+  checkpointHeader: number,
+): Effect.Effect<number, PdfCoreError> => {
+  if (inputLength(checkpoint) < checkpointHeader || checkpoint[0] !== tag) {
+    return Effect.fail(
+      new PdfCoreError({
+        code: PdfCoreErrorCodeValue.invalidOptions,
+        operation: PdfCoreOperationValue.sha2,
+        reason: "The SHA-2 checkpoint format does not match the algorithm.",
+      }),
+    );
+  }
+  const prefix = Number(inputDataView(checkpoint).getBigUint64(1));
+  return Number.isSafeInteger(prefix) &&
+    prefix % block === inputLength(checkpoint) - checkpointHeader
+    ? Effect.succeed(prefix)
+    : Effect.fail(
+        new PdfCoreError({
+          code: PdfCoreErrorCodeValue.invalidOptions,
+          operation: PdfCoreOperationValue.sha2,
+          reason: "The SHA-2 checkpoint has an invalid byte count.",
+        }),
+      );
+};
+
 export const sha2Plan = Effect.fnUntraced(function* (
   hash: A1Hash,
   checkpoint: Uint8Array | undefined,
@@ -62,27 +90,10 @@ export const sha2Plan = Effect.fnUntraced(function* (
   const { wide, tag, block, word, digest, initial } = algorithms[hash];
   const stateBytes = 8 * word;
   const checkpointHeader = headerBytes + stateBytes;
-  let prefix = 0;
-  if (checkpoint !== undefined) {
-    if (inputLength(checkpoint) < checkpointHeader || checkpoint[0] !== tag) {
-      return yield* new PdfCoreError({
-        code: PdfCoreErrorCodeValue.invalidOptions,
-        operation: PdfCoreOperationValue.sha2,
-        reason: "The SHA-2 checkpoint format does not match the algorithm.",
-      });
-    }
-    prefix = Number(inputDataView(checkpoint).getBigUint64(1));
-    if (
-      !Number.isSafeInteger(prefix) ||
-      prefix % block !== inputLength(checkpoint) - checkpointHeader
-    ) {
-      return yield* new PdfCoreError({
-        code: PdfCoreErrorCodeValue.invalidOptions,
-        operation: PdfCoreOperationValue.sha2,
-        reason: "The SHA-2 checkpoint has an invalid byte count.",
-      });
-    }
-  }
+  const prefix =
+    checkpoint === undefined
+      ? 0
+      : yield* checkpointPrefix(checkpoint, tag, block, checkpointHeader);
   const tail = prefix % block;
   const data = byteParts(after === undefined ? [before] : [before, after]);
   const deltaBytes = data.totalLength;

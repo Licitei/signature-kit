@@ -74,33 +74,35 @@ const builtFeatures = (script: string, features: ReadonlyMap<string, readonly st
   return built;
 };
 
-const matchingParen = (text: string, open: number): number => {
-  let depth = 0;
-  for (let index = open; index < text.length; index += 1) {
-    if (text[index] === "(") depth += 1;
-    if (text[index] === ")") {
-      depth -= 1;
-      if (depth === 0) return index;
-    }
-  }
-  return -1;
-};
+const matchingParen = (text: string, open: number): number =>
+  text
+    .slice(open)
+    .split("")
+    .reduce(
+      (state, char, offset) => {
+        if (state.found >= 0) return state;
+        const depth = state.depth + (char === "(" ? 1 : char === ")" ? -1 : 0);
+        return { depth, found: char === ")" && depth === 0 ? open + offset : -1 };
+      },
+      { depth: 0, found: -1 },
+    ).found;
 
 const splitTopLevel = (text: string): string[] => {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === "(" || char === "<" || char === "[") depth += 1;
-    if (char === ")" || char === ">" || char === "]") depth -= 1;
-    if (char === "," && depth === 0) {
-      parts.push(text.slice(start, index));
-      start = index + 1;
-    }
-  }
-  parts.push(text.slice(start));
-  return parts.map((part) => part.trim()).filter((part) => part.length > 0);
+  const cuts = text.split("").reduce<{ readonly depth: number; readonly cuts: number[] }>(
+    (state, char, index) => {
+      const depth =
+        state.depth +
+        (char === "(" || char === "<" || char === "[" ? 1 : 0) -
+        (char === ")" || char === ">" || char === "]" ? 1 : 0);
+      if (char === "," && depth === 0) state.cuts.push(index);
+      return { depth, cuts: state.cuts };
+    },
+    { depth: 0, cuts: [] },
+  ).cuts;
+  return [-1, ...cuts]
+    .map((cut, index) => text.slice(cut + 1, cuts[index]))
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
 };
 
 const evaluateCfg = (predicate: string, enabled: ReadonlySet<string>): boolean => {
@@ -121,12 +123,14 @@ const evaluateCfg = (predicate: string, enabled: ReadonlySet<string>): boolean =
 };
 
 const attributeBlock = (lines: readonly string[], itemLine: number): string => {
-  let start = itemLine;
-  while (start > 0) {
-    const previous = (lines[start - 1] ?? "").trim();
-    if (previous === "" || previous.endsWith("}") || previous.endsWith(";")) break;
-    start -= 1;
-  }
+  const boundary = lines
+    .slice(0, itemLine)
+    .reverse()
+    .findIndex((line) => {
+      const previous = line.trim();
+      return previous === "" || previous.endsWith("}") || previous.endsWith(";");
+    });
+  const start = boundary < 0 ? 0 : itemLine - boundary;
   return lines.slice(start, itemLine).join("\n");
 };
 

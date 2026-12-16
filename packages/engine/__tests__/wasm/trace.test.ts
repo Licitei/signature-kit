@@ -154,8 +154,8 @@ it.effect("never records a native-tracer call that interleaves with a traced cal
       .pipe(Effect.withSpan("test.operation"), Effect.provideService(Tracer.Tracer, forwarding));
     const samples: number[] = [];
     for (const tracedFirst of [true, false]) {
-      for (let budget = 1; budget <= 4; budget++) {
-        for (let delay = 0; delay < 16; delay++) {
+      for (const budget of [1, 2, 3, 4]) {
+        for (const delay of Array.from({ length: 16 }, (_, index) => index)) {
           counter.calls = 0;
           const native = Effect.andThen(
             Effect.forEach(Array.from({ length: delay }), () => Effect.void, { discard: true }),
@@ -296,7 +296,8 @@ layer(testLayer)("WASM interior telemetry", (test) => {
                       .inspect(first, { text: true, links: false })
                       .pipe(Effect.withSpan("doc.interrupted")),
                   );
-                  for (let yields = 0; yields < interruptAfter; yields++) yield* Effect.yieldNow;
+                  for (const _yields of Array.from({ length: interruptAfter }, (_, index) => index))
+                    yield* Effect.yieldNow;
                   yield* Fiber.interrupt(fiber);
                   yield* core
                     .inspect(second, { text: true, links: false })

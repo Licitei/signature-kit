@@ -27,12 +27,10 @@ const WycheproofFileSchema = Schema.Struct({
 });
 
 const hexToBytes = (hex: string): Uint8Array<ArrayBuffer> => {
-  const len = Math.floor(hex.length / 2);
-  const buffer = new ArrayBuffer(len);
-  const bytes = new Uint8Array(buffer);
-  for (let i = 0; i < len; i += 1) {
-    bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
+  const bytes = new Uint8Array(new ArrayBuffer(Math.floor(hex.length / 2)));
+  bytes.forEach((_, index) => {
+    bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+  });
   return bytes;
 };
 
@@ -43,78 +41,82 @@ const webCryptoHash = (sha: string | undefined): string | undefined => {
   return undefined;
 };
 
+type Outcome =
+  | "validPass"
+  | "validFail"
+  | "invalidReject"
+  | "invalidAccept"
+  | "skipped"
+  | "counted";
+
 const verifyRsaFile = (dir: string, filename: string) =>
   Effect.gen(function* () {
     const parsed = yield* Schema.decodeUnknownEffect(WycheproofFileSchema)(
       JSON.parse(readFileSync(join(dir, filename), "utf8")),
     );
-    let total = 0;
-    let validPass = 0;
-    let validFail = 0;
-    let invalidReject = 0;
-    let invalidAccept = 0;
-    let skipped = 0;
-
-    for (const group of parsed.testGroups) {
-      const hash = webCryptoHash(group.sha);
-      const isPss = group.type === "RsassaPssVerify";
-      const mgfOk = !isPss || group.mgfSha === undefined || group.mgfSha === group.sha;
-      if (hash === undefined || !mgfOk) {
-        skipped += group.tests.length;
-        continue;
-      }
-
-      const importAlg = isPss ? { name: "RSA-PSS", hash } : { name: "RSASSA-PKCS1-v1_5", hash };
-      const spki = hexToBytes(group.publicKeyDer);
-      const key = yield* Effect.promise(() =>
-        crypto.subtle.importKey("spki", spki, importAlg, false, ["verify"]).then(
-          (imported): CryptoKey | undefined => imported,
-          (): CryptoKey | undefined => undefined,
-        ),
-      );
-      if (key === undefined) {
-        for (const tc of group.tests) {
-          total += 1;
-          if (tc.result === "invalid") {
-            invalidReject += 1;
-          } else if (tc.result === "valid") {
-            validFail += 1;
-          }
+    const outcomes = yield* Effect.forEach(parsed.testGroups, (group) =>
+      Effect.gen(function* () {
+        const hash = webCryptoHash(group.sha);
+        const isPss = group.type === "RsassaPssVerify";
+        const mgfOk = !isPss || group.mgfSha === undefined || group.mgfSha === group.sha;
+        if (hash === undefined || !mgfOk) {
+          return group.tests.map((): Outcome => "skipped");
         }
-        continue;
-      }
 
-      const verifyAlg = isPss
-        ? { name: "RSA-PSS", saltLength: group.sLen ?? 32 }
-        : { name: "RSASSA-PKCS1-v1_5" };
-
-      for (const tc of group.tests) {
-        total += 1;
-        const msg = hexToBytes(tc.msg);
-        const sig = hexToBytes(tc.sig);
-        const verified = yield* Effect.promise(() =>
-          crypto.subtle.verify(verifyAlg, key, sig, msg).then(
-            (ok) => ok,
-            () => false,
+        const importAlg = isPss ? { name: "RSA-PSS", hash } : { name: "RSASSA-PKCS1-v1_5", hash };
+        const spki = hexToBytes(group.publicKeyDer);
+        const key = yield* Effect.promise(() =>
+          crypto.subtle.importKey("spki", spki, importAlg, false, ["verify"]).then(
+            (imported): CryptoKey | undefined => imported,
+            (): CryptoKey | undefined => undefined,
           ),
         );
-        if (tc.result === "valid") {
-          if (verified) {
-            validPass += 1;
-          } else {
-            validFail += 1;
-            console.error(`  BUG valid-rejected ${filename} tcId=${tc.tcId}`);
-          }
-        } else if (tc.result === "invalid") {
-          if (verified) {
-            invalidAccept += 1;
-            console.error(`  BUG invalid-accepted ${filename} tcId=${tc.tcId}`);
-          } else {
-            invalidReject += 1;
-          }
+        if (key === undefined) {
+          return group.tests.map((tc): Outcome =>
+            tc.result === "invalid"
+              ? "invalidReject"
+              : tc.result === "valid"
+                ? "validFail"
+                : "counted",
+          );
         }
-      }
-    }
+
+        const verifyAlg = isPss
+          ? { name: "RSA-PSS", saltLength: group.sLen ?? 32 }
+          : { name: "RSASSA-PKCS1-v1_5" };
+
+        return yield* Effect.forEach(group.tests, (tc) =>
+          Effect.gen(function* () {
+            const msg = hexToBytes(tc.msg);
+            const sig = hexToBytes(tc.sig);
+            const verified = yield* Effect.promise(() =>
+              crypto.subtle.verify(verifyAlg, key, sig, msg).then(
+                (ok) => ok,
+                () => false,
+              ),
+            );
+            if (tc.result === "valid") {
+              if (verified) return "validPass" satisfies Outcome;
+              console.error(`  BUG valid-rejected ${filename} tcId=${tc.tcId}`);
+              return "validFail" satisfies Outcome;
+            }
+            if (tc.result === "invalid") {
+              if (!verified) return "invalidReject" satisfies Outcome;
+              console.error(`  BUG invalid-accepted ${filename} tcId=${tc.tcId}`);
+              return "invalidAccept" satisfies Outcome;
+            }
+            return "counted" satisfies Outcome;
+          }),
+        );
+      }),
+    ).pipe(Effect.map((groups) => groups.flat()));
+    const count = (outcome: Outcome) => outcomes.filter((value) => value === outcome).length;
+    const total = outcomes.length - count("skipped");
+    const validPass = count("validPass");
+    const validFail = count("validFail");
+    const invalidReject = count("invalidReject");
+    const invalidAccept = count("invalidAccept");
+    const skipped = count("skipped");
 
     console.log(
       `${filename.padEnd(38)} total=${String(total).padStart(4)} valid_ok=${String(validPass).padStart(3)} valid_err=${validFail} invalid_rej=${String(invalidReject).padStart(3)} FALSE_ACCEPT=${invalidAccept} skipped=${skipped}`,
@@ -133,10 +135,11 @@ export const runWycheproofWebCrypto = (dir: string) =>
       "rsa_pss_2048_sha384_mgf1_48_test.json",
       "rsa_pss_misc_test.json",
     ];
-    let bugs = 0;
-    for (const file of files) {
-      bugs += yield* verifyRsaFile(dir, file);
-    }
+    const bugs = yield* Effect.reduce(
+      files,
+      () => 0,
+      (total, file) => verifyRsaFile(dir, file).pipe(Effect.map((found) => total + found)),
+    );
     console.log(`TOTAL_WEBCRYPTO_RSA_BUGS=${bugs}`);
     return bugs;
   });

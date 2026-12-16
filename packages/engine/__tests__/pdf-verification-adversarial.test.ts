@@ -73,17 +73,10 @@ const splitAtOffsets = (
   const unique = [...new Set(rawOffsets.filter((n) => n > 0 && n < bytes.byteLength))].sort(
     (a, b) => a - b,
   );
-  const parts: Uint8Array[] = [];
-  if (insertEmptyChunks) parts.push(new Uint8Array(0));
-  let cursor = 0;
-  for (const offset of unique) {
-    parts.push(bytes.slice(cursor, offset));
-    if (insertEmptyChunks) parts.push(new Uint8Array(0));
-    cursor = offset;
-  }
-  parts.push(bytes.slice(cursor));
-  if (insertEmptyChunks) parts.push(new Uint8Array(0));
-  return parts;
+  const slices = [0, ...unique].map((start, index) => bytes.slice(start, unique[index]));
+  return insertEmptyChunks
+    ? [new Uint8Array(0), ...slices.flatMap((slice) => [slice, new Uint8Array(0)])]
+    : slices;
 };
 
 it.effect("exercises multi-part splitting at every hostile offset and boundary condition", () =>
@@ -154,14 +147,13 @@ it.effect("exercises multi-part splitting at every hostile offset and boundary c
           ["valid", "trusted"],
         ]);
 
-        const singleByteGapOffsets: number[] = [];
-        for (
-          let i = Math.max(1, c2Start - 3);
-          i <= Math.min(signedBytesAll.byteLength - 1, c2End + 3);
-          i += 1
-        ) {
-          singleByteGapOffsets.push(i);
-        }
+        const firstGap = Math.max(1, c2Start - 3);
+        const singleByteGapOffsets = Array.from(
+          {
+            length: Math.max(0, Math.min(signedBytesAll.byteLength - 1, c2End + 3) - firstGap + 1),
+          },
+          (_, index) => firstGap + index,
+        );
         const oneByteGapParts = splitAtOffsets(signedBytesAll, singleByteGapOffsets, true);
         const extractedSingle = yield* signaturePartsContents(
           oneByteGapParts,

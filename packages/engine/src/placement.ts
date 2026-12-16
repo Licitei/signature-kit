@@ -1,4 +1,5 @@
 import { Array as Arr, Match, Option, Schema } from "effect";
+import { Cursor } from "./cursor.js";
 
 import type { PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
 
@@ -657,6 +658,9 @@ type Obstacles = {
   readonly bands: ReadonlyMap<number, ReadonlyArray<number>>;
 };
 
+const bandRange = (from: number, to: number): ReadonlyArray<number> =>
+  Array.from({ length: Math.max(0, to - from + 1) }, (_, offset) => from + offset);
+
 const obstacleIndex = (page: PlacementPage, rects: ReadonlyArray<Visible>): Obstacles => {
   const { height } = pageSize(page);
   const last = Math.max(0, Math.floor(height / bandHeight));
@@ -664,11 +668,11 @@ const obstacleIndex = (page: PlacementPage, rects: ReadonlyArray<Visible>): Obst
   rects.forEach((rect, index) => {
     const from = Math.max(0, Math.floor(rect[1] / bandHeight));
     const to = Math.min(last, Math.floor(rect[3] / bandHeight));
-    for (let band = from; band <= to; band += 1) {
+    bandRange(from, to).forEach((band) => {
       const members = bands.get(band);
       if (members === undefined) bands.set(band, [index]);
       else members.push(index);
-    }
+    });
   });
   return { rects, bands };
 };
@@ -710,16 +714,12 @@ const isFree = (
   if (placed.some((rect) => blocks(grown, rect))) return false;
   const from = Math.max(0, Math.floor(grown[1] / bandHeight));
   const to = Math.floor(grown[3] / bandHeight);
-  const seen = new Set<number>();
-  for (let band = from; band <= to; band += 1)
-    for (const index of text.bands.get(band) ?? []) {
-      if (seen.has(index)) continue;
-      seen.add(index);
-      const rect = text.rects[index];
-      if (rect === undefined || (own !== undefined && blocks(own, rect))) continue;
-      if (blocks(grown, rect)) return false;
-    }
-  return true;
+  const nearby = new Set(bandRange(from, to).flatMap((band) => text.bands.get(band) ?? []));
+  return !Array.from(nearby).some((index) => {
+    const rect = text.rects[index];
+    if (rect === undefined || (own !== undefined && blocks(own, rect))) return false;
+    return blocks(grown, rect);
+  });
 };
 
 const freeSpace = (
@@ -751,11 +751,14 @@ const freeSpace = (
     (area[0] + area[2] - width) / 2,
     area[0],
   ];
-  for (let y = start; y + height <= bottom + 1e-9; y += scanStep) {
-    for (const x of columns) {
-      const candidate = visible(x, y, x + width, y + height);
-      if (isFree(candidate, text, placed, contentGap / 2)) return Option.some(candidate);
-    }
+  const row = new Cursor(start);
+  while (row.position + height <= bottom + 1e-9) {
+    const y = row.position;
+    const found = columns
+      .map((x) => visible(x, y, x + width, y + height))
+      .find((candidate) => isFree(candidate, text, placed, contentGap / 2));
+    if (found !== undefined) return Option.some(found);
+    row.advance(scanStep);
   }
   return Option.none();
 };

@@ -153,9 +153,10 @@ const nextFieldName = (report: PdfSignatureFields, prefix = "signature-") => {
     ...report.rubrics.map(({ name }) => name),
     ...(report.otherNames ?? []),
   ]);
-  let index = 1;
-  while (names.has(prefix + index)) index++;
-  return prefix + index;
+  const index = Array.from({ length: names.size + 1 }, (_, offset) => offset + 1).find(
+    (candidate) => !names.has(prefix + candidate),
+  );
+  return prefix + (index ?? names.size + 1);
 };
 
 export const resolveSignaturePlacement = (

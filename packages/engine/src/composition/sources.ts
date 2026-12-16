@@ -3,6 +3,7 @@ import type { Scope } from "effect";
 import { Base64 } from "effect/encoding";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { checkUrl, NetworkPolicy, NetworkPolicyError } from "../network-policy.js";
+import { Cursor } from "../cursor.js";
 import { ComposeError } from "./config.js";
 import * as Traced from "../tracing.js";
 
@@ -109,17 +110,17 @@ const hexValue = (code: number | undefined) => {
 const percentDecode = (text: string): Uint8Array => {
   const encoded = new TextEncoder().encode(text);
   const decoded = new Uint8Array(encoded.length);
-  let length = 0;
-  for (let index = 0; index < encoded.length; index += 1) {
+  const read = new Cursor();
+  const written = new Cursor();
+  while (read.position < encoded.length) {
+    const index = read.position;
     const high = encoded[index] === 37 ? hexValue(encoded[index + 1]) : -1;
     const low = high < 0 ? -1 : hexValue(encoded[index + 2]);
-    if (low >= 0) {
-      decoded[length] = high * 16 + low;
-      index += 2;
-    } else decoded[length] = encoded[index] ?? 0;
-    length += 1;
+    decoded[written.position] = low >= 0 ? high * 16 + low : (encoded[index] ?? 0);
+    read.advance(low >= 0 ? 3 : 1);
+    written.advance();
   }
-  return decoded.slice(0, length);
+  return decoded.slice(0, written.position);
 };
 
 const dataUrlBytes = (url: URL) => {

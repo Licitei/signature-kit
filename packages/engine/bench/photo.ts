@@ -27,13 +27,14 @@ const program = Effect.gen(function* () {
   yield* compose(cases[0]?.document ?? header(85, 200));
   for (const { name, document } of cases) {
     const times: number[] = [];
-    let size = 0;
-    for (let trial = 0; trial < trials; trial++) {
+    const sizes: number[] = [];
+    for (const _trial of Array.from({ length: trials }, (_, index) => index)) {
       const start = performance.now();
       const pdf = yield* compose(document);
       times.push(performance.now() - start);
-      size = pdf.byteLength;
+      sizes.push(pdf.byteLength);
     }
+    const size = sizes.at(-1) ?? 0;
     times.sort((left, right) => left - right);
     const median = times[Math.floor(times.length / 2)] ?? 0;
     console.log(

@@ -173,14 +173,11 @@ const barChart = (spec: BarChartSpec): ComposeNode => {
   const paints = palette(spec, spec.series.length);
   const count = spec.categories.length;
   const totals = spec.categories.map((_, index): readonly [number, number] => {
-    let positive = 0;
-    let negative = 0;
-    for (const series of spec.series) {
-      const value = series.values[index] ?? 0;
-      if (value >= 0) positive += value;
-      else negative += value;
-    }
-    return [positive, negative];
+    const values = spec.series.map((series) => series.values[index] ?? 0);
+    return [
+      values.filter((value) => value >= 0).reduce((sum, value) => sum + value, 0),
+      values.filter((value) => value < 0).reduce((sum, value) => sum + value, 0),
+    ];
   });
   const extents = stacked
     ? totals.flat()
@@ -376,8 +373,8 @@ const lineChart = (spec: LineChartSpec): ComposeNode => {
           smooth: spec.smooth ?? false,
         });
     }
-    let end = layer.length - 1;
-    while (end > 0 && layer[end] === undefined) end -= 1;
+    const trailing = [...layer].reverse().findIndex((entry) => entry !== undefined);
+    const end = trailing < 0 ? 0 : layer.length - 1 - trailing;
     const point = layer[end];
     if (point === undefined) return;
     const anchor: readonly [number, number] = [across(end), scale.unit(point.top)];
@@ -452,9 +449,14 @@ const pieChart = (spec: PieChartSpec): ComposeNode => {
   const value = numberFormatter(spec.valueFormat ?? {});
   const marks: PlotMark[] = [];
   const labels: PlotLabel[] = [];
-  let angle = 0;
+  const sweeps = spec.slices.map((slice) => (total > 0 ? (slice.value / total) * Math.PI * 2 : 0));
+  const ends = sweeps.reduce<number[]>((angles, sweep) => {
+    angles.push((angles.at(-1) ?? 0) + sweep);
+    return angles;
+  }, []);
   spec.slices.forEach((slice, index) => {
-    const sweep = total > 0 ? (slice.value / total) * Math.PI * 2 : 0;
+    const sweep = sweeps[index] ?? 0;
+    const angle = ends[index - 1] ?? 0;
     const paint = paintAt(paints, index);
     if (sweep > 0) {
       marks.push({
@@ -477,7 +479,6 @@ const pieChart = (spec: PieChartSpec): ComposeNode => {
           insideColor: paint.inside,
         });
     }
-    angle += sweep;
   });
   if (spec.center !== undefined && inner > 0) {
     labels.push({

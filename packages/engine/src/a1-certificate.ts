@@ -194,9 +194,10 @@ export const importA1SigningKey = (pkcs8: Uint8Array, hash: A1Hash, keyKind: A1K
   });
 
 const derInteger = (component: Uint8Array): Uint8Array => {
-  let start = 0;
-  while (start < component.byteLength - 1 && component[start] === 0) start += 1;
-  const magnitude = component.subarray(start);
+  const start = component.findIndex(
+    (byte, index) => byte !== 0 || index === component.byteLength - 1,
+  );
+  const magnitude = component.subarray(Math.max(0, start));
   const pad = (magnitude[0] ?? 0) >= 0x80 ? 1 : 0;
   const encoded = new Uint8Array(2 + pad + magnitude.byteLength);
   encoded[0] = 0x02;

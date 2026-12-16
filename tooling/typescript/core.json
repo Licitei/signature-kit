@@ -5,7 +5,7 @@
     "outDir": "${configDir}/dist",
     "rootDir": "${configDir}/src",
     "emitDeclarationOnly": false,
-    "lib": ["ES2022", "DOM"]
+    "lib": ["ES2022", "ES2023.Array", "DOM"]
   },
   "exclude": ["node_modules", "dist", "**/*.test.ts", "**/__tests__/**"]
 }

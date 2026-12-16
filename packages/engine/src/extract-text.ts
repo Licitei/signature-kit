@@ -20,9 +20,10 @@ const MAX_EMPTY_COLUMNS = 64;
 
 const sniffSample = (bytes: Uint8Array) => {
   if (bytes.length <= SNIFF_BYTES) return bytes;
-  let end = SNIFF_BYTES;
-  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
-  const head = bytes.subarray(0, end);
+  const boundary = bytes
+    .subarray(1, SNIFF_BYTES + 1)
+    .findLastIndex((byte) => (byte & 0xc0) !== 0x80);
+  const head = bytes.subarray(0, boundary + 1);
   const newline = head.lastIndexOf(0x0a);
   return newline > 0 ? head.subarray(0, newline + 1) : head;
 };
@@ -93,16 +94,144 @@ const cellText = (value: typeof XlsxCellValue.Type) => {
   }
 };
 
-const rowText = (cells: ReadonlyArray<{ readonly column: number; readonly text: string }>) => {
-  let line = "";
-  let previous = 0;
-  for (const { column, text } of cells) {
-    const gap = column - previous;
-    line += "\t".repeat(gap > MAX_EMPTY_COLUMNS ? 1 : gap) + text;
-    previous = column;
-  }
-  return line;
+const rowText = (cells: ReadonlyArray<{ readonly column: number; readonly text: string }>) =>
+  cells
+    .map(({ column, text }, index) => {
+      const gap = column - (cells[index - 1]?.column ?? 0);
+      return "\t".repeat(gap > MAX_EMPTY_COLUMNS ? 1 : gap) + text;
+    })
+    .join("");
+
+type Extraction = {
+  readonly sections: ReadonlyArray<TextSection>;
+  readonly truncated: boolean;
+  readonly diagnostics: ExtractedText["diagnostics"];
 };
+
+const xmlSections = (events: ReadonlyArray<object>): Array<TextSection> =>
+  events
+    .reduce<string[]>(
+      (groups, event) => {
+        if ("text" in event && typeof event.text === "string") {
+          groups[groups.length - 1] += event.text;
+        } else groups.push("");
+        return groups;
+      },
+      [""],
+    )
+    .filter((text) => text.trim().length > 0)
+    .map((text) => ({ kind: "text", text }));
+
+type XlsxSheet = Effect.Success<ReturnType<ParsersService["parseXlsx"]>>["sheets"][number];
+
+const sheetText = Effect.fnUntraced(function* (sheet: XlsxSheet) {
+  const rows: string[] = [];
+  for (const row of sheet.rows) {
+    const fields = new Map<number, string>();
+    for (const cell of row.cells) {
+      if (cell.column >= 16384) return yield* new ParsersError({ code: "xlsx.INVALID_PACKAGE" });
+      fields.set(cell.column, cellText(cell.value));
+    }
+    rows.push(
+      rowText(
+        [...fields]
+          .filter(([, text]) => text !== "")
+          .sort(([left], [right]) => left - right)
+          .map(([column, text]) => ({ column, text })),
+      ),
+    );
+  }
+  return rows.join("\n");
+});
+
+const extractSections = Effect.fnUntraced(function* (
+  bytes: Uint8Array,
+  format: NonNullable<ExtractTextOptions["format"]>,
+  core: Option.Option<PdfCore["Service"]>,
+  parsers: ParsersService,
+) {
+  switch (format) {
+    case "pdf": {
+      if (Option.isNone(core)) return yield* new ParsersError({ code: "pdfCoreRequired" });
+      const pages = yield* core.value
+        .text(bytes)
+        .pipe(
+          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+        );
+      return {
+        sections: pages.map((text, pageIndex): TextSection => ({ kind: "page", pageIndex, text })),
+        truncated: false,
+        diagnostics: [],
+      } satisfies Extraction;
+    }
+    case "docx": {
+      const doc = yield* parsers.parseDocx(bytes);
+      return {
+        sections: doc.blocks.map((block): TextSection => ({
+          kind: block.kind,
+          text:
+            block.kind === "table"
+              ? block.rows.map((row) => row.cells.map((cell) => cell.text).join("\t")).join("\n")
+              : block.text,
+        })),
+        truncated: doc.truncated,
+        diagnostics: doc.diagnostics,
+      } satisfies Extraction;
+    }
+    case "xlsx": {
+      const workbook = yield* parsers.parseXlsx(bytes);
+      const sections = yield* Effect.forEach(workbook.sheets, (sheet) =>
+        Effect.map(sheetText(sheet), (text): TextSection => ({
+          kind: "sheet",
+          name: sheet.name,
+          text,
+        })),
+      );
+      return {
+        sections,
+        truncated: workbook.truncated,
+        diagnostics: workbook.diagnostics,
+      } satisfies Extraction;
+    }
+    case "csv": {
+      const doc = yield* parsers.parseCsv(bytes, { hasHeader: false });
+      return {
+        sections: doc.rows.map((row): TextSection => ({ kind: "row", text: row.join("\t") })),
+        truncated: false,
+        diagnostics: doc.diagnostics,
+      } satisfies Extraction;
+    }
+    case "rtf": {
+      const doc = yield* parsers.parseRtf(bytes);
+      return {
+        sections: doc.paragraphs.map((text): TextSection => ({ kind: "paragraph", text })),
+        truncated: false,
+        diagnostics: doc.diagnostics,
+      } satisfies Extraction;
+    }
+    case "xml": {
+      const doc = yield* parsers.scanXml(bytes);
+      return {
+        sections: xmlSections(doc.events),
+        truncated: doc.truncated,
+        diagnostics: [],
+      } satisfies Extraction;
+    }
+    case "txt":
+    case "md": {
+      const text = yield* Effect.try({
+        try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+        catch: () => new ParsersError({ code: "invalidUtf8" }),
+      });
+      if (text.includes("\0")) return yield* new ParsersError({ code: "unsupportedFormat" });
+      return {
+        sections: [{ kind: "text", text }],
+        truncated: false,
+        diagnostics: [],
+      } satisfies Extraction;
+    }
+  }
+});
 
 const extractWith = Effect.fnUntraced(function* (
   bytes: Uint8Array,
@@ -113,97 +242,7 @@ const extractWith = Effect.fnUntraced(function* (
     return yield* new ParsersError({ code: "invalidOptions" });
   const parsers = yield* Parsers;
   const format = options.format ?? (yield* sniff(bytes, parsers));
-  const sections: Array<TextSection> = [];
-  let truncated = false;
-  let diagnostics: ExtractedText["diagnostics"] = [];
-  switch (format) {
-    case "pdf": {
-      if (Option.isNone(core)) return yield* new ParsersError({ code: "pdfCoreRequired" });
-      const pages = yield* core.value
-        .text(bytes)
-        .pipe(
-          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-        );
-      pages.forEach((text, pageIndex) => sections.push({ kind: "page", pageIndex, text }));
-      break;
-    }
-    case "docx": {
-      const doc = yield* parsers.parseDocx(bytes);
-      truncated = doc.truncated;
-      diagnostics = doc.diagnostics;
-      for (const block of doc.blocks) {
-        const text =
-          block.kind === "table"
-            ? block.rows.map((row) => row.cells.map((cell) => cell.text).join("\t")).join("\n")
-            : block.text;
-        sections.push({ kind: block.kind, text });
-      }
-      break;
-    }
-    case "xlsx": {
-      const workbook = yield* parsers.parseXlsx(bytes);
-      truncated = workbook.truncated;
-      diagnostics = workbook.diagnostics;
-      for (const sheet of workbook.sheets) {
-        const rows: string[] = [];
-        for (const row of sheet.rows) {
-          const fields = new Map<number, string>();
-          for (const cell of row.cells) {
-            if (cell.column >= 16384)
-              return yield* new ParsersError({ code: "xlsx.INVALID_PACKAGE" });
-            fields.set(cell.column, cellText(cell.value));
-          }
-          rows.push(
-            rowText(
-              [...fields]
-                .filter(([, text]) => text !== "")
-                .sort(([left], [right]) => left - right)
-                .map(([column, text]) => ({ column, text })),
-            ),
-          );
-        }
-        const text = rows.join("\n");
-        sections.push({ kind: "sheet", name: sheet.name, text });
-      }
-      break;
-    }
-    case "csv": {
-      const doc = yield* parsers.parseCsv(bytes, { hasHeader: false });
-      diagnostics = doc.diagnostics;
-      for (const row of doc.rows) sections.push({ kind: "row", text: row.join("\t") });
-      break;
-    }
-    case "rtf": {
-      const doc = yield* parsers.parseRtf(bytes);
-      diagnostics = doc.diagnostics;
-      for (const text of doc.paragraphs) sections.push({ kind: "paragraph", text });
-      break;
-    }
-    case "xml": {
-      const doc = yield* parsers.scanXml(bytes);
-      truncated = doc.truncated;
-      let current = "";
-      for (const event of doc.events) {
-        if ("text" in event) current += event.text;
-        else {
-          if (current.trim().length > 0) sections.push({ kind: "text", text: current });
-          current = "";
-        }
-      }
-      if (current.trim().length > 0) sections.push({ kind: "text", text: current });
-      break;
-    }
-    case "txt":
-    case "md": {
-      const text = yield* Effect.try({
-        try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-        catch: () => new ParsersError({ code: "invalidUtf8" }),
-      });
-      if (text.includes("\0")) return yield* new ParsersError({ code: "unsupportedFormat" });
-      sections.push({ kind: "text", text });
-      break;
-    }
-  }
+  const { sections, truncated, diagnostics } = yield* extractSections(bytes, format, core, parsers);
   const document: ExtractedText = {
     format,
     text: sections.map((section) => section.text).join("\n"),

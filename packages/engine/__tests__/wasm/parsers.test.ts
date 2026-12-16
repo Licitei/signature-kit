@@ -380,6 +380,20 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
         expect((yield* extractText(wide)).format).toBe("csv");
       }),
     );
+    test.effect("sniffs a Node Buffer without mutating the caller's bytes", () =>
+      Effect.gen(function* () {
+        const input = Buffer.from(
+          `Prezado senhor, conforme edital, anexo ${"ção ".repeat(1300)}.\n`,
+          "utf8",
+        );
+        expect(input.byteLength).toBeGreaterThan(5200);
+        const original = Buffer.from(input);
+        const doc = yield* extractText(input);
+        expect(Buffer.compare(input, original)).toBe(0);
+        expect(doc.format).toBe("txt");
+        expect(doc.text.startsWith("Prezado senhor, conforme edital, anexo ção ção")).toBe(true);
+      }),
+    );
     test.effect("compacts far sparse spreadsheet columns", () =>
       Effect.gen(function* () {
         const api = yield* Parsers;

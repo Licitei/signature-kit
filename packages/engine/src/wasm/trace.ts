@@ -5,6 +5,7 @@ import {
   Exit,
   LogLevel,
   Metric,
+  MutableRef,
   Option,
   References,
   Schema,
@@ -88,14 +89,14 @@ export const wasmSpanWork = Metric.counter(WasmTraceMetricNameValue.spanWork, {
 });
 
 export const wasmTraceImports = (clock: Clock.Clock): WebAssembly.Imports => {
-  let last = 0n;
+  const last = MutableRef.make(0n);
   return {
     env: {
-      sk_trace_now: () => {
-        const now = clock.currentTimeNanosUnsafe();
-        if (now > last) last = now;
-        return last;
-      },
+      sk_trace_now: () =>
+        MutableRef.updateAndGet(last, (previous) => {
+          const now = clock.currentTimeNanosUnsafe();
+          return now > previous ? now : previous;
+        }),
     },
   };
 };
@@ -128,27 +129,26 @@ const readRecords = (memory: WebAssembly.Memory, pointer: number) => {
   if (view.getUint32(pointer + 8, true) !== RECORD_BYTES || end > view.byteLength) {
     return { records, dropped };
   }
-  for (let at = pointer + RECORD_BYTES; at < end; at += RECORD_BYTES) {
-    const span = WasmSpanSchema.literals[view.getUint16(at, true) - 1];
-    const endTime = view.getBigUint64(at + 24, true);
-    if (span === undefined || endTime === 0n) {
-      records.push(undefined);
-      continue;
-    }
-    const counters: Array<readonly [WasmCounter, number]> = [];
-    for (const slot of [0, 1]) {
-      const counter = WasmCounterSchema.literals[view.getUint8(at + 4 + slot) - 1];
-      if (counter !== undefined) counters.push([counter, view.getUint32(at + 8 + slot * 4, true)]);
-    }
-    records.push({
-      span,
-      parent: view.getUint16(at + 2, true),
-      startTime: view.getBigUint64(at + 16, true),
-      endTime,
-      counters,
-    });
-  }
-  return { records, dropped };
+  return {
+    records: Array.from({ length: count }, (_, index): WasmRecord | undefined => {
+      const at = pointer + RECORD_BYTES * (index + 1);
+      const span = WasmSpanSchema.literals[view.getUint16(at, true) - 1];
+      const endTime = view.getBigUint64(at + 24, true);
+      if (span === undefined || endTime === 0n) return undefined;
+      const counters = [0, 1].flatMap((slot): Array<readonly [WasmCounter, number]> => {
+        const counter = WasmCounterSchema.literals[view.getUint8(at + 4 + slot) - 1];
+        return counter === undefined ? [] : [[counter, view.getUint32(at + 8 + slot * 4, true)]];
+      });
+      return {
+        span,
+        parent: view.getUint16(at + 2, true),
+        startTime: view.getBigUint64(at + 16, true),
+        endTime,
+        counters,
+      };
+    }),
+    dropped,
+  };
 };
 
 const emit = Effect.fnUntraced(function* (
@@ -223,14 +223,14 @@ const emitTraced = <A>(traced: WasmTraced<A>): Effect.Effect<A> =>
 export const makeWasmTrace = (exports: WasmTraceExports): WasmTrace => {
   const enable = exports.sk_trace_enable;
   const drain = exports.sk_trace_drain;
-  let active = LEVEL_OFF;
+  const active = MutableRef.make(LEVEL_OFF);
   const section = <A>(level: number, call: () => A): WasmTraced<A> => {
     if (enable === undefined || drain === undefined) return untraced(call());
-    if (level !== active) {
+    if (level !== MutableRef.get(active)) {
       enable(level);
-      active = level;
+      MutableRef.set(active, level);
     }
-    if (active === LEVEL_OFF) return untraced(call());
+    if (level === LEVEL_OFF) return untraced(call());
     drain();
     const value = call();
     const { records, dropped } = readRecords(exports.memory, drain() >>> 0);

@@ -13,6 +13,7 @@ import {
 } from "../../dist/compose.js";
 import type { ComposeNode } from "../../dist/compose.js";
 import type { Brand } from "../../dist/letterheads.js";
+import { DisplayListReader } from "../display-list-reader.js";
 
 const chunk = (type: string, data: Uint8Array) => {
   const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
@@ -23,13 +24,16 @@ const chunk = (type: string, data: Uint8Array) => {
   return Buffer.concat([length, body, check]);
 };
 
+const range = (length: number): ReadonlyArray<number> =>
+  Array.from({ length }, (_, index) => index);
+
 const encodePng = (width: number, height: number, rgba: Uint8Array) => {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
   header.set([8, 6, 0, 0, 0], 8);
   const raw = Buffer.alloc((width * 4 + 1) * height);
-  for (let y = 0; y < height; y += 1)
+  for (const y of range(height))
     raw.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (width * 4 + 1) + 1);
   return new Uint8Array(
     Buffer.concat([
@@ -81,8 +85,8 @@ const paint = (
   }>,
 ) => {
   const rgba = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y += 1)
-    for (let x = 0; x < width; x += 1) {
+  for (const y of range(height))
+    for (const x of range(width)) {
       for (const stroke of strokes) {
         const near = Math.min(
           ...stroke.segments.map((segment) => distance(x + 0.5, y + 0.5, segment)),
@@ -92,7 +96,7 @@ const paint = (
         const at = (y * width + x) * 4;
         const previous = (rgba[at + 3] ?? 0) / 255;
         const total = alpha + previous * (1 - alpha);
-        for (let channel = 0; channel < 3; channel += 1)
+        for (const channel of range(3))
           rgba[at + channel] = Math.round(
             ((stroke.color[channel] ?? 0) * alpha +
               (rgba[at + channel] ?? 0) * previous * (1 - alpha)) /
@@ -379,152 +383,187 @@ export const proposal = (pages: number): readonly ComposeNode[] => [
 
 const VERB_COORDS = [2, 2, 6, 0, 4];
 
+type Rgba = readonly [number, number, number, number];
+
+type WalkOp =
+  | { readonly kind: "none" }
+  | { readonly kind: "stroke"; readonly at: number }
+  | { readonly kind: "fill"; readonly at: number }
+  | { readonly kind: "color"; readonly color: Rgba }
+  | { readonly kind: "rotated" }
+  | { readonly kind: "path"; readonly width: number; readonly height: number }
+  | { readonly kind: "text"; readonly at: number }
+  | { readonly kind: "image"; readonly at: number };
+
+const none: WalkOp = { kind: "none" };
+
+const pathBounds = (view: DataView, verbsAt: number, verbCount: number, coordsAt: number) => {
+  const needs = Array.from(
+    { length: verbCount },
+    (_, index) => VERB_COORDS[view.getUint8(verbsAt + index)] ?? 0,
+  );
+  const points = needs.reduce<{ readonly at: number; readonly points: Array<[number, number]> }>(
+    ({ at, points: found }, needed) => {
+      found.push(
+        ...Array.from({ length: needed / 2 }, (_, pair): [number, number] => [
+          view.getFloat32(at + pair * 2 * 4, true),
+          view.getFloat32(at + (pair * 2 + 1) * 4, true),
+        ]),
+      );
+      return { at: at + needed * 4, points: found };
+    },
+    { at: coordsAt, points: [] },
+  ).points;
+  const bounds = points.reduce(
+    (box, [x, y]) => ({
+      minX: Math.min(box.minX, x),
+      minY: Math.min(box.minY, y),
+      maxX: Math.max(box.maxX, x),
+      maxY: Math.max(box.maxY, y),
+    }),
+    {
+      minX: Number.POSITIVE_INFINITY,
+      minY: Number.POSITIVE_INFINITY,
+      maxX: Number.NEGATIVE_INFINITY,
+      maxY: Number.NEGATIVE_INFINITY,
+    },
+  );
+  return { width: bounds.maxX - bounds.minX, height: bounds.maxY - bounds.minY };
+};
+
+const readOp = (reader: DisplayListReader, ops: Uint8Array, view: DataView): WalkOp => {
+  const code = reader.u8();
+  switch (code) {
+    case 6:
+      return { kind: "stroke", at: reader.offset };
+    case 1:
+    case 2:
+    case 18:
+      return none;
+    case 5:
+    case 7:
+    case 11:
+    case 12:
+    case 15:
+      reader.claim(1);
+      return code === 5 ? { kind: "fill", at: reader.offset } : none;
+    case 8:
+    case 9:
+    case 10:
+    case 13: {
+      const at = reader.claim(4);
+      return code === 8 && at !== undefined
+        ? {
+            kind: "color",
+            color: [ops[at] ?? 0, ops[at + 1] ?? 0, ops[at + 2] ?? 0, ops[at + 3] ?? 0],
+          }
+        : none;
+    }
+    case 3: {
+      const matrix = [
+        reader.f32(),
+        reader.f32(),
+        reader.f32(),
+        reader.f32(),
+        reader.f32(),
+        reader.f32(),
+      ];
+      return Math.abs(matrix[1] ?? 0) > 0.05 || Math.abs(matrix[2] ?? 0) > 0.05
+        ? { kind: "rotated" }
+        : none;
+    }
+    case 4: {
+      const verbCount = reader.u32();
+      const verbsAt = reader.claim(verbCount);
+      const coordCount = reader.u32();
+      const coordsAt = reader.claim(coordCount * 4);
+      if (verbsAt === undefined || coordsAt === undefined) return none;
+      return { kind: "path", ...pathBounds(view, verbsAt, verbCount, coordsAt) };
+    }
+    case 16: {
+      reader.u32();
+      const verbCount = reader.u32();
+      reader.claim(verbCount);
+      reader.claim(reader.u32() * 4);
+      return none;
+    }
+    case 17:
+      reader.claim(1 + 4 + 24);
+      return { kind: "text", at: reader.offset };
+    case 14:
+      reader.claim(reader.u32() * 4 + 4);
+      return none;
+    case 19: {
+      const at = reader.offset;
+      reader.claim(1 + 24 + 4);
+      reader.claim(reader.u32());
+      return { kind: "text", at };
+    }
+    case 20: {
+      const at = reader.offset;
+      reader.claim(1 + 1 + 4 * 6 + 3 + 1);
+      return { kind: "image", at };
+    }
+    case 21: {
+      reader.claim(1 + 4 * 6);
+      reader.claim(reader.u32() * 8);
+      return none;
+    }
+    case 22:
+    case 23: {
+      reader.claim(1 + 4 * 6 + 24);
+      reader.claim(reader.u32() * 8);
+      return none;
+    }
+    default:
+      reader.fail();
+      return none;
+  }
+};
+
+const firstAt = (ops: ReadonlyArray<WalkOp>, kind: "stroke" | "text" | "image"): number => {
+  const found = ops.find((op) => op.kind === kind);
+  return found !== undefined && "at" in found ? found.at : -1;
+};
+
 export const walk = (ops: Uint8Array) => {
   const view = new DataView(ops.buffer, ops.byteOffset, ops.byteLength);
-  let offset = 0;
-  let failed = false;
-  const claim = (length: number) => {
-    const at = offset;
-    if (failed || at + length > ops.byteLength) {
-      failed = true;
-      offset = ops.byteLength;
-      return undefined;
-    }
-    offset = at + length;
-    return at;
+  const reader = new DisplayListReader(ops);
+  const decoded: WalkOp[] = [];
+  while (!reader.done) decoded.push(readOp(reader, ops, view));
+  const colors = decoded.flatMap((op) => (op.kind === "color" ? [op.color] : []));
+  const painted = decoded.reduce<{
+    readonly fillColor: Rgba;
+    readonly path: { readonly width: number; readonly height: number } | undefined;
+    readonly shapes: Array<{
+      readonly color: Rgba;
+      readonly width: number;
+      readonly height: number;
+      readonly at: number;
+    }>;
+  }>(
+    (state, op) => {
+      if (op.kind === "color") return { ...state, fillColor: op.color };
+      if (op.kind === "path") return { ...state, path: { width: op.width, height: op.height } };
+      if (op.kind === "fill" && state.path !== undefined) {
+        state.shapes.push({ color: state.fillColor, ...state.path, at: op.at });
+      }
+      return state;
+    },
+    { fillColor: [0, 0, 0, 0], path: undefined, shapes: [] },
+  );
+  const shapes = painted.shapes;
+  return {
+    colors,
+    failed: reader.failed,
+    fills: shapes.map(({ color }) => color),
+    imageAt: firstAt(decoded, "image"),
+    rotated: decoded.some((op) => op.kind === "rotated"),
+    shapes,
+    strokeAt: firstAt(decoded, "stroke"),
+    textAt: firstAt(decoded, "text"),
+    thin: shapes
+      .filter(({ width, height }) => height > 0.2 && height < 4 && width > 20)
+      .map(({ height }) => height),
   };
-  const u8 = () => {
-    const at = claim(1);
-    return at === undefined ? 0 : view.getUint8(at);
-  };
-  const u32 = () => {
-    const at = claim(4);
-    return at === undefined ? 0 : view.getUint32(at, true);
-  };
-  const f32 = () => {
-    const at = claim(4);
-    return at === undefined ? 0 : view.getFloat32(at, true);
-  };
-  const colors: Array<readonly [number, number, number, number]> = [];
-  const fills: Array<readonly [number, number, number, number]> = [];
-  const thin: number[] = [];
-  const shapes: Array<{
-    readonly color: readonly [number, number, number, number];
-    readonly width: number;
-    readonly height: number;
-    readonly at: number;
-  }> = [];
-  let textAt = -1;
-  let strokeAt = -1;
-  let imageAt = -1;
-  let rotated = false;
-  let fillColor: readonly [number, number, number, number] = [0, 0, 0, 0];
-  let path: { readonly width: number; readonly height: number } | undefined;
-  while (offset < ops.byteLength && !failed) {
-    const code = u8();
-    switch (code) {
-      case 6:
-        if (strokeAt < 0) strokeAt = offset;
-        break;
-      case 1:
-      case 2:
-      case 18:
-        break;
-      case 5:
-      case 7:
-      case 11:
-      case 12:
-      case 15:
-        claim(1);
-        if (code === 5 && path !== undefined) {
-          fills.push(fillColor);
-          shapes.push({ color: fillColor, ...path, at: offset });
-          if (path.height > 0.2 && path.height < 4 && path.width > 20) thin.push(path.height);
-        }
-        break;
-      case 8:
-      case 9:
-      case 10:
-      case 13: {
-        const at = claim(4);
-        if (code === 8 && at !== undefined) {
-          fillColor = [ops[at] ?? 0, ops[at + 1] ?? 0, ops[at + 2] ?? 0, ops[at + 3] ?? 0];
-          colors.push(fillColor);
-        }
-        break;
-      }
-      case 3: {
-        const matrix = [f32(), f32(), f32(), f32(), f32(), f32()];
-        if (Math.abs(matrix[1] ?? 0) > 0.05 || Math.abs(matrix[2] ?? 0) > 0.05) rotated = true;
-        break;
-      }
-      case 4: {
-        const verbCount = u32();
-        const verbsAt = claim(verbCount);
-        const coordCount = u32();
-        const coordsAt = claim(coordCount * 4);
-        if (verbsAt === undefined || coordsAt === undefined) break;
-        let minX = Number.POSITIVE_INFINITY;
-        let minY = Number.POSITIVE_INFINITY;
-        let maxX = Number.NEGATIVE_INFINITY;
-        let maxY = Number.NEGATIVE_INFINITY;
-        let cursor = coordsAt;
-        for (let index = 0; index < verbCount; index += 1) {
-          const needed = VERB_COORDS[view.getUint8(verbsAt + index)] ?? 0;
-          for (let pair = 0; pair < needed; pair += 2) {
-            const x = view.getFloat32(cursor + pair * 4, true);
-            const y = view.getFloat32(cursor + (pair + 1) * 4, true);
-            minX = Math.min(minX, x);
-            minY = Math.min(minY, y);
-            maxX = Math.max(maxX, x);
-            maxY = Math.max(maxY, y);
-          }
-          cursor += needed * 4;
-        }
-        path = { width: maxX - minX, height: maxY - minY };
-        break;
-      }
-      case 16:
-        u32();
-        {
-          const verbCount = u32();
-          claim(verbCount);
-          claim(u32() * 4);
-        }
-        break;
-      case 17:
-        claim(1 + 4 + 24);
-        if (textAt < 0) textAt = offset;
-        break;
-      case 14:
-        claim(u32() * 4 + 4);
-        break;
-      case 19: {
-        if (textAt < 0) textAt = offset;
-        claim(1 + 24 + 4);
-        claim(u32());
-        break;
-      }
-      case 20:
-        if (imageAt < 0) imageAt = offset;
-        claim(1 + 1 + 4 * 6 + 3 + 1);
-        break;
-      case 21: {
-        claim(1 + 4 * 6);
-        const count = u32();
-        claim(count * 8);
-        break;
-      }
-      case 22:
-      case 23: {
-        claim(1 + 4 * 6 + 24);
-        const count = u32();
-        claim(count * 8);
-        break;
-      }
-      default:
-        failed = true;
-    }
-  }
-  return { colors, failed, fills, imageAt, rotated, shapes, strokeAt, textAt, thin };
 };

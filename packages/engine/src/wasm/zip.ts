@@ -78,21 +78,19 @@ export const zipCreateRequest = (
       view.setBigInt64(12, BigInt(options.timestamp ?? 0), true);
       view.setUint32(20, ZIP_COMPRESSION_MODES[options.defaultCompression ?? "auto"], true);
       view.setUint32(24, prepared.length, true);
-      let offset = 28;
-      for (const item of prepared) {
-        view.setUint32(offset, item.compression, true);
-        offset += 4;
-        view.setUint32(offset, item.nameLength, true);
-        offset += 4;
-        memoryBytes.set(item.nameBytes, offset);
-        offset += item.nameLength;
-        view.setUint32(offset, item.data.totalLength, true);
-        offset += 4;
-        const end = offset + item.data.totalLength;
-        if (!item.data.write(memoryBytes.subarray(offset, end))) return false;
-        offset = end;
-      }
-      return offset === inputLength(memoryBytes);
+      return (
+        prepared.reduce<number | undefined>((offset, item) => {
+          if (offset === undefined) return undefined;
+          const name = offset + 8;
+          const data = name + item.nameLength + 4;
+          const end = data + item.data.totalLength;
+          view.setUint32(offset, item.compression, true);
+          view.setUint32(offset + 4, item.nameLength, true);
+          memoryBytes.set(item.nameBytes, name);
+          view.setUint32(name + item.nameLength, item.data.totalLength, true);
+          return item.data.write(memoryBytes.subarray(data, end)) ? end : undefined;
+        }, 28) === inputLength(memoryBytes)
+      );
     },
   };
 };

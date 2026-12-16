@@ -37,7 +37,7 @@ it("publishes one complete entry when writers race and never restores a partial 
   roots.push(root);
   const first = await writer(root, "a");
   const second = await writer(root, "b");
-  for (let round = 0; round < 6; round += 1) {
+  for (const round of Array.from({ length: 6 }, (_, index) => index)) {
     const directory = join(root, `cache-${round}`);
     const restored = join(root, `restored-${round}`);
     expect(await cache("restore", directory, "key", restored)).toBe(1);

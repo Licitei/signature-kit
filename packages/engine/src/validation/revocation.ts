@@ -46,26 +46,24 @@ const verifyOcsp = Effect.fn(function* (
   subject: Subject,
 ) {
   const report = yield* codecs.ocsp({ evidence, ...subject });
-  let authorized = false;
-  let unverifiable = false;
+  const attempts: Array<{ readonly authorized: boolean; readonly unverifiable: boolean }> = [];
   for (const responder of report.responders) {
     const delegated =
       responder.delegation === undefined
         ? true
         : yield* checkSignature(signature, responder.delegation);
     if (delegated !== true) {
-      unverifiable ||= delegated === "unverifiable";
+      attempts.push({ authorized: false, unverifiable: delegated === "unverifiable" });
       continue;
     }
-    authorized = true;
     const signed = yield* checkSignature(signature, responder.response);
     if (signed === true) return yield* settle(report.verdict);
-    unverifiable ||= signed === "unverifiable";
+    attempts.push({ authorized: true, unverifiable: signed === "unverifiable" });
   }
   return yield* new RevocationError({
-    code: unverifiable
+    code: attempts.some((attempt) => attempt.unverifiable)
       ? "unverifiableSignature"
-      : authorized
+      : attempts.some((attempt) => attempt.authorized)
         ? "invalidSignature"
         : "unauthorizedResponder",
   });
@@ -93,7 +91,7 @@ const evaluateSubject = Effect.fn(function* (
 ): Effect.fn.Return<RevocationReport, PdfCoreError> {
   const { ocsp, crls } = evidence;
   const reasons = new Set<typeof RevocationReason.Type>();
-  let verified: Extract<RevocationReport, { kind: "verified" }> | undefined;
+  const verified: Array<Extract<RevocationReport, { kind: "verified" }>> = [];
   for (const [source, entries, verify] of [
     ["ocsp", ocsp, verifyOcsp],
     ["crl", crls, verifyCrl],
@@ -108,17 +106,13 @@ const evaluateSubject = Effect.fn(function* (
       } else {
         const result = verdict.success;
         if (result.status === "revoked") return { kind: "verified", source, result };
-        if (
-          verified === undefined ||
-          (verified.result.status === "unknown" && result.status === "good")
-        ) {
-          verified = { kind: "verified", source, result };
-        }
+        verified.push({ kind: "verified", source, result });
       }
     }
   }
   return (
-    verified ?? {
+    verified.find((report) => report.result.status === "good") ??
+    verified[0] ?? {
       kind: "embeddedEvidence",
       ocspCount: ocsp.length,
       crlCount: crls.length,
@@ -144,34 +138,27 @@ export const evaluateRevocation = Effect.fn(function* (
     };
   }
   const reasons = new Set<typeof RevocationReason.Type>();
-  let firstGood: Extract<RevocationReport, { kind: "verified" }> | undefined;
-  let firstUnknown: Extract<RevocationReport, { kind: "verified" }> | undefined;
-  let allGood = true;
-  let anyUnverified = false;
-  for (let index = 0; index + 1 < path.length; index += 1) {
-    const signer = path[index];
+  const reports: Array<RevocationReport> = [];
+  for (const [index, signer] of path.slice(0, -1).entries()) {
     const issuer = path[index + 1];
-    if (signer === undefined || issuer === undefined) continue;
+    if (issuer === undefined) continue;
     const report = yield* evaluateSubject(evidence, { signer, issuer, at }, services);
-    if (report.kind === "verified") {
-      if (report.result.status === "revoked") return report;
-      if (report.result.status === "good") {
-        firstGood ??= report;
-      } else {
-        allGood = false;
-        firstUnknown ??= report;
-      }
-    } else if (report.kind === "embeddedEvidence") {
-      allGood = false;
-      anyUnverified = true;
-      for (const reason of report.reasons) reasons.add(reason);
-    } else {
-      allGood = false;
-      anyUnverified = true;
-    }
+    if (report.kind === "verified" && report.result.status === "revoked") return report;
+    reports.push(report);
   }
-  if (allGood && firstGood !== undefined) return firstGood;
-  if (!anyUnverified && firstUnknown !== undefined) return firstUnknown;
+  const verified = reports.filter(
+    (report): report is Extract<RevocationReport, { kind: "verified" }> =>
+      report.kind === "verified",
+  );
+  for (const report of reports) {
+    if (report.kind === "embeddedEvidence")
+      for (const reason of report.reasons) reasons.add(reason);
+  }
+  const firstGood = verified.find((report) => report.result.status === "good");
+  const firstUnknown = verified.find((report) => report.result.status !== "good");
+  if (verified.length === reports.length && firstUnknown === undefined && firstGood !== undefined)
+    return firstGood;
+  if (verified.length === reports.length && firstUnknown !== undefined) return firstUnknown;
   return {
     kind: "embeddedEvidence",
     ocspCount: ocsp.length,

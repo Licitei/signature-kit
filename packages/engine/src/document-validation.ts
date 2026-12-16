@@ -7,6 +7,7 @@ import {
   Exit,
   Layer,
   Match,
+  MutableRef,
   Option,
   Result,
   Schema,
@@ -281,19 +282,19 @@ const displayChain = (
   signer: CertificateDetails,
   pool: ReadonlyArray<CertificateDetails>,
 ): CertificateDetails[] => {
-  const chain = [signer];
-  let current = signer;
-  while (chain.length < 8 && current.info.subject.raw !== current.info.issuer.raw) {
+  const extend = (
+    chain: CertificateDetails[],
+    current: CertificateDetails,
+  ): CertificateDetails[] => {
+    if (chain.length >= 8 || current.info.subject.raw === current.info.issuer.raw) return chain;
     const next = pool.find(
       (candidate) =>
         candidate.info.subject.raw === current.info.issuer.raw &&
         !chain.some(({ sha256 }) => sha256 === candidate.sha256),
     );
-    if (next === undefined) break;
-    chain.push(next);
-    current = next;
-  }
-  return chain;
+    return next === undefined ? chain : extend([...chain, next], next);
+  };
+  return extend([signer], signer);
 };
 
 const certificateEntry = (
@@ -334,6 +335,11 @@ const pathFailureCode = (
   return "chainConstraintsFailure";
 };
 
+type RevocationCheck = {
+  readonly revocation: ValidationRevocation;
+  readonly caRevocationEmbedded: boolean;
+};
+
 const fetchOnline = Effect.fn(function* (
   network: Network,
   services: VerificationServices,
@@ -347,10 +353,10 @@ const fetchOnline = Effect.fn(function* (
     crls: new Array<Uint8Array>(),
     failures: new Set<number>(),
   };
-  let remaining = budget;
+  const remaining = MutableRef.make(budget);
   const take = () => {
-    if (remaining <= 0) return false;
-    remaining -= 1;
+    if (MutableRef.get(remaining) <= 0) return false;
+    MutableRef.decrement(remaining);
     return true;
   };
   const allowed = (candidate: string) => {
@@ -361,53 +367,53 @@ const fetchOnline = Effect.fn(function* (
       pattern.startsWith("*.") ? hostname.endsWith(pattern.slice(1)) : hostname === pattern,
     );
   };
+  const fetchIssuer = Effect.fnUntraced(function* (current: Uint8Array, index: number) {
+    const info = yield* certificateInfo(services.codecs, current);
+    const urls = Option.getOrUndefined(info)?.profile?.caIssuerUrls ?? [];
+    const url = urls.find(allowed);
+    if (url === undefined || !take()) return undefined;
+    const body = yield* Cache.get(network.issuers, {
+      url,
+      timeoutMillis: fetchTimeoutMillis(Duration.millis(network.timeoutMillis)),
+    }).pipe(Effect.timeout(Duration.millis(network.timeoutMillis)), Effect.option);
+    if (Option.isNone(body)) {
+      fetched.failures.add(index);
+      return undefined;
+    }
+    const direct = yield* certificateInfo(services.codecs, body.value);
+    const certificates = Option.isSome(direct)
+      ? [body.value]
+      : (Option.getOrUndefined(
+          yield* services.codecs
+            .signedData({ cms: body.value, at, inspect: true }, "cms.parse")
+            .pipe(
+              Effect.asSome,
+              Effect.catchTags({
+                CmsError: () => Effect.succeedNone,
+                PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
+              }),
+            ),
+        )?.certificates ?? []);
+    fetched.certificates.push(...certificates);
+    return certificates.find((candidate) => candidate !== current);
+  });
   for (const [index, entry] of signatures.entries()) {
     if (entry === undefined) continue;
     const signerDer = entry.signerReport.certificate;
     if (signerDer === undefined) continue;
-    let path = entry.certificatePath;
+    const path = entry.certificatePath;
     if (path.length === 0 && entry.pathFailure === "issuerNotFound") {
-      let current: Uint8Array = signerDer;
-      for (let hop = 0; hop < 4; hop += 1) {
-        const info = yield* certificateInfo(services.codecs, current);
-        const urls = Option.getOrUndefined(info)?.profile?.caIssuerUrls ?? [];
-        const url = urls.find(allowed);
-        if (url === undefined || !take()) break;
-        const body = yield* Cache.get(network.issuers, {
-          url,
-          timeoutMillis: fetchTimeoutMillis(Duration.millis(network.timeoutMillis)),
-        }).pipe(Effect.timeout(Duration.millis(network.timeoutMillis)), Effect.option);
-        if (Option.isNone(body)) {
-          fetched.failures.add(index);
-          break;
-        }
-        const direct = yield* certificateInfo(services.codecs, body.value);
-        const certificates = Option.isSome(direct)
-          ? [body.value]
-          : (Option.getOrUndefined(
-              yield* services.codecs
-                .signedData({ cms: body.value, at, inspect: true }, "cms.parse")
-                .pipe(
-                  Effect.asSome,
-                  Effect.catchTags({
-                    CmsError: () => Effect.succeedNone,
-                    PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
-                  }),
-                ),
-            )?.certificates ?? []);
-        if (certificates.length === 0) break;
-        fetched.certificates.push(...certificates);
-        const issuer = certificates.find((candidate) => candidate !== current);
-        if (issuer === undefined) break;
-        current = issuer;
-      }
-      path = [];
+      yield* Effect.reduce(
+        Array.from({ length: 4 }),
+        (): Uint8Array | undefined => signerDer,
+        (current) =>
+          current === undefined ? Effect.succeed(undefined) : fetchIssuer(current, index),
+      );
+      continue;
     }
-    if (path.length < 2) continue;
-    for (let link = 0; link + 1 < path.length; link += 1) {
-      const certificate = path[link];
+    for (const [link, certificate] of path.entries()) {
       const issuer = path[link + 1];
-      if (certificate === undefined || issuer === undefined) continue;
+      if (issuer === undefined) continue;
       const known = yield* evaluateRevocation(
         {
           ocsp: [...entry.revocation.ocsp, ...fetched.ocsp],
@@ -443,7 +449,7 @@ const fetchOnline = Effect.fn(function* (
   return {
     ...fetched,
     fetchedAt: new Date(yield* Clock.currentTimeMillis),
-    remaining,
+    remaining: MutableRef.get(remaining),
   } satisfies FetchedEvidence;
 }, Traced.withSpan("validation.fetch"));
 
@@ -651,9 +657,12 @@ const signatureReport = Effect.fn(function* (
     issues.push("certificateExpiredSinceSigning");
   }
 
-  let caRevocationEmbedded = true;
-  let revocation: ValidationRevocation = { status: "notChecked", chain: "notApplicable" };
-  if (isSignature && intact && trusted && evidence !== undefined) {
+  const unchecked: RevocationCheck = {
+    revocation: { status: "notChecked", chain: "notApplicable" },
+    caRevocationEmbedded: true,
+  };
+  const checkRevocation = Effect.fnUntraced(function* () {
+    if (!isSignature || !intact || !trusted || evidence === undefined) return unchecked;
     const path = evidence.certificatePath;
     const [signer, issuer] = path;
     const embedded = evidence.revocation;
@@ -672,61 +681,63 @@ const signatureReport = Effect.fn(function* (
         context.fetched === undefined ? [validatedAt] : [validatedAt, context.fetched.fetchedAt],
         services,
       );
-    if (signer !== undefined && issuer !== undefined) {
-      const leaf = yield* evaluate(signer, issuer);
-      const caLinks = yield* Effect.forEach(
-        path.slice(1, -1).flatMap((certificate, offset) => {
-          const certificateIssuer = path[offset + 2];
-          return certificateIssuer === undefined ? [] : [{ certificate, certificateIssuer }];
-        }),
-        ({ certificate, certificateIssuer }) => evaluate(certificate, certificateIssuer),
-      );
-      caRevocationEmbedded = embeddedCaRevocation(caLinks, context.embeddedPath, path);
-      const caStatuses = caLinks.map((link) =>
-        link.report.kind === "verified" ? link.report.result.status : "notChecked",
-      );
-      const chainStatus: ValidationRevocation["chain"] =
-        caStatuses.length === 0
-          ? "checked"
-          : caStatuses.includes("revoked")
-            ? "revoked"
-            : caStatuses.every((status) => status === "good")
-              ? "checked"
-              : caStatuses.some((status) => status === "good")
-                ? "partial"
-                : "notChecked";
-      if (leaf.report.kind === "verified") {
-        const result = leaf.report.result;
-        revocation = {
-          status: result.status,
-          source: leaf.report.source,
-          ...(leaf.origin === undefined ? {} : { origin: leaf.origin }),
-          ...(leaf.at === undefined ? {} : { checkedAt: leaf.at }),
-          ...(result.status === "revoked" ? { revokedAt: result.at } : {}),
-          ...(result.status === "revoked" && result.reason !== undefined
-            ? { reasonCode: result.reason }
-            : {}),
-          chain: chainStatus,
-        };
-        if (result.status === "revoked") {
-          if (!proven) issues.push("revokedNoProof");
-          else if (result.at.getTime() <= bestSignatureTime.getTime()) issues.push("revoked");
-          else issues.push("revokedAfterSigning");
-        } else if (result.status === "unknown") issues.push("revocationNotChecked");
-      } else {
-        revocation = {
-          status: leaf.report.kind === "embeddedEvidence" ? "failed" : "notChecked",
-          chain: chainStatus,
-        };
-        issues.push("revocationNotChecked");
-        if (leaf.report.kind === "embeddedEvidence") issues.push("revocationEvidenceInvalid");
-      }
-      if (chainStatus === "revoked") issues.push("caRevoked");
-      else if (chainStatus !== "checked") issues.push("caRevocationNotChecked");
-      if (context.fetched?.failures.has(context.index) === true)
-        issues.push("revocationFetchFailed");
-    }
-  }
+    if (signer === undefined || issuer === undefined) return unchecked;
+    const leaf = yield* evaluate(signer, issuer);
+    const caLinks = yield* Effect.forEach(
+      path.slice(1, -1).flatMap((certificate, offset) => {
+        const certificateIssuer = path[offset + 2];
+        return certificateIssuer === undefined ? [] : [{ certificate, certificateIssuer }];
+      }),
+      ({ certificate, certificateIssuer }) => evaluate(certificate, certificateIssuer),
+    );
+    const caStatuses = caLinks.map((link) =>
+      link.report.kind === "verified" ? link.report.result.status : "notChecked",
+    );
+    const chainStatus: ValidationRevocation["chain"] =
+      caStatuses.length === 0
+        ? "checked"
+        : caStatuses.includes("revoked")
+          ? "revoked"
+          : caStatuses.every((status) => status === "good")
+            ? "checked"
+            : caStatuses.some((status) => status === "good")
+              ? "partial"
+              : "notChecked";
+    const report = leaf.report;
+    const leafRevocation: ValidationRevocation =
+      report.kind === "verified"
+        ? {
+            status: report.result.status,
+            source: report.source,
+            ...(leaf.origin === undefined ? {} : { origin: leaf.origin }),
+            ...(leaf.at === undefined ? {} : { checkedAt: leaf.at }),
+            ...(report.result.status === "revoked" ? { revokedAt: report.result.at } : {}),
+            ...(report.result.status === "revoked" && report.result.reason !== undefined
+              ? { reasonCode: report.result.reason }
+              : {}),
+            chain: chainStatus,
+          }
+        : {
+            status: report.kind === "embeddedEvidence" ? "failed" : "notChecked",
+            chain: chainStatus,
+          };
+    if (report.kind !== "verified") {
+      issues.push("revocationNotChecked");
+      if (report.kind === "embeddedEvidence") issues.push("revocationEvidenceInvalid");
+    } else if (report.result.status === "revoked") {
+      if (!proven) issues.push("revokedNoProof");
+      else if (report.result.at.getTime() <= bestSignatureTime.getTime()) issues.push("revoked");
+      else issues.push("revokedAfterSigning");
+    } else if (report.result.status === "unknown") issues.push("revocationNotChecked");
+    if (chainStatus === "revoked") issues.push("caRevoked");
+    else if (chainStatus !== "checked") issues.push("caRevocationNotChecked");
+    if (context.fetched?.failures.has(context.index) === true) issues.push("revocationFetchFailed");
+    return {
+      revocation: leafRevocation,
+      caRevocationEmbedded: embeddedCaRevocation(caLinks, context.embeddedPath, path),
+    };
+  });
+  const { revocation, caRevocationEmbedded } = yield* checkRevocation();
 
   if (isSignature && intact) {
     if (timestampStatus === undefined) issues.push("noTimestamp");
@@ -776,16 +787,13 @@ const signatureReport = Effect.fn(function* (
       : changes.policies.find(
           ({ byteRange }) => verification.coverage.revisionEnd === byteRange[2] + byteRange[3],
         );
-  let modifications: SignatureValidation["modifications"] = {
-    fieldLock: false,
-    status: "none",
-    changes: [],
-    pageContentChanged: false,
-  };
   if (changes === undefined && verification.coverage.kind !== "invalid" && intact) {
     issues.push("unknownChangesAfterSigning");
   }
-  if (changes !== undefined && verification.coverage.kind !== "invalid") {
+  const classifyModifications = (): SignatureValidation["modifications"] => {
+    if (changes === undefined || verification.coverage.kind === "invalid") {
+      return { fieldLock: false, status: "none", changes: [], pageContentChanged: false };
+    }
     const classified = reportPolicy(
       {
         byteRange: policyEntry?.byteRange ?? [0, 0, 0, 0],
@@ -805,13 +813,6 @@ const signatureReport = Effect.fn(function* (
     ];
     const grouped = groupChanges(entries, context.revisions);
     const forbidden = violations.length > 0 || changes.pageContentChanged;
-    modifications = {
-      ...(policyEntry?.docMdp === undefined ? {} : { docMdp: policyEntry.docMdp }),
-      fieldLock: (policyEntry?.fieldLocks.length ?? 0) > 0,
-      status: forbidden ? "forbidden" : entries.length > 0 ? "permitted" : "none",
-      changes: grouped,
-      pageContentChanged: changes.pageContentChanged,
-    };
     if (changes.pageContentChanged) issues.push("pageContentChangedAfterSigning");
     if (violations.some(({ kind }) => kind === "unknown"))
       issues.push("unknownObjectsAfterSigning");
@@ -823,7 +824,15 @@ const signatureReport = Effect.fn(function* (
       );
     }
     if (permitted.length > 0) issues.push("permittedChangesAfterSigning");
-  }
+    return {
+      ...(policyEntry?.docMdp === undefined ? {} : { docMdp: policyEntry.docMdp }),
+      fieldLock: (policyEntry?.fieldLocks.length ?? 0) > 0,
+      status: forbidden ? "forbidden" : entries.length > 0 ? "permitted" : "none",
+      changes: grouped,
+      pageContentChanged: changes.pageContentChanged,
+    };
+  };
+  const modifications = classifyModifications();
   if (laterRevisions > 0) issues.push("laterRevisions");
 
   const timestamped = timestampStatus === "valid" || time.documentTimestamp !== undefined;
@@ -1093,55 +1102,55 @@ const validatePdf = Effect.fn(function* (
     if (!isDocumentFault(first.failure)) return yield* first.failure;
     return unreadableReport(sha256, byteLength, validatedAt, options.mode, store, first.failure);
   }
-  let pass = first.success;
-  let fetched: FetchedEvidence | undefined;
-  if (options.mode === "online" && network !== undefined) {
+  const readOnline = Effect.fnUntraced(function* () {
+    if (options.mode !== "online" || network === undefined) {
+      return { pass: first.success, fetched: undefined };
+    }
     const { timeout, hosts, maxFetches } = options.network;
     const policy = {
       ...network,
       timeoutMillis: Duration.toMillis(timeout ?? DEFAULT_TIMEOUT),
       hosts,
     };
-    fetched = yield* fetchOnline(
+    const initial = yield* fetchOnline(
       policy,
       services,
-      pass.evidence,
+      first.success.evidence,
       maxFetches ?? DEFAULT_MAX_FETCHES,
       validatedAt,
     );
-    if (fetched.certificates.length > 0) {
-      const second = yield* readVerification(
-        signing.success,
-        services,
-        parts,
-        verifyOptions,
-        checkpoint,
-        {
-          certificates: fetched.certificates,
-          ocsp: [],
-          crls: [],
-        },
-      ).pipe(Effect.result);
-      if (Result.isSuccess(second)) {
-        pass = second.success;
-        const more = yield* fetchOnline(
-          policy,
-          services,
-          pass.evidence,
-          fetched.remaining,
-          validatedAt,
-        );
-        fetched = {
-          certificates: fetched.certificates,
-          ocsp: [...fetched.ocsp, ...more.ocsp],
-          crls: [...fetched.crls, ...more.crls],
-          failures: new Set([...fetched.failures, ...more.failures]),
-          fetchedAt: more.fetchedAt,
-          remaining: more.remaining,
-        };
-      }
-    }
-  }
+    if (initial.certificates.length === 0) return { pass: first.success, fetched: initial };
+    const second = yield* readVerification(
+      signing.success,
+      services,
+      parts,
+      verifyOptions,
+      checkpoint,
+      {
+        certificates: initial.certificates,
+        ocsp: [],
+        crls: [],
+      },
+    ).pipe(Effect.result);
+    if (Result.isFailure(second)) return { pass: first.success, fetched: initial };
+    const more = yield* fetchOnline(
+      policy,
+      services,
+      second.success.evidence,
+      initial.remaining,
+      validatedAt,
+    );
+    const merged: FetchedEvidence = {
+      certificates: initial.certificates,
+      ocsp: [...initial.ocsp, ...more.ocsp],
+      crls: [...initial.crls, ...more.crls],
+      failures: new Set([...initial.failures, ...more.failures]),
+      fetchedAt: more.fetchedAt,
+      remaining: more.remaining,
+    };
+    return { pass: second.success, fetched: merged };
+  });
+  const { pass, fetched } = yield* readOnline();
   const revisions = pass.revisions;
   const firstEnd = revisions[0];
   const allChanges =

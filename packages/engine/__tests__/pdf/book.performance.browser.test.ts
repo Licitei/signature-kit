@@ -121,8 +121,7 @@ async function run(module: WebAssembly.Module, bytes: Uint8Array, pages: number,
                 : pinned === undefined
                   ? []
                   : [[workerIndex, pinned] satisfies [number, typeof pinned]];
-            let wasmBytes = 0;
-            let completed = 0;
+            const results: WorkerResult[] = [];
             for (const [ordinal, range] of tasks) {
               const result = yield* Effect.promise(() => {
                 const pending = receive<WorkerResult>(worker);
@@ -130,15 +129,14 @@ async function run(module: WebAssembly.Module, bytes: Uint8Array, pages: number,
                 return pending;
               });
               output[ordinal] = result;
-              wasmBytes = Math.max(wasmBytes, result.wasmBytes);
-              completed++;
+              results.push(result);
             }
             return {
               startupMs,
               uploadMs,
               finishMs: performance.now() - start,
-              wasmBytes,
-              tasks: completed,
+              wasmBytes: Math.max(0, ...results.map((result) => result.wasmBytes)),
+              tasks: results.length,
             };
           }),
         ),
@@ -184,8 +182,8 @@ it.skipIf(novelPdfUrl === undefined)(
     );
     const expected = await digest(reference.markdown);
     const samples = [];
-    let path = "";
-    for (let trial = 0; trial < inject("bookBrowserTrials"); trial++) {
+    const paths: string[] = [];
+    for (const trial of Array.from({ length: inject("bookBrowserTrials") }, (_, index) => index)) {
       const offset = trial % requested.length;
       for (const mode of [...requested.slice(offset), ...requested.slice(0, offset)]) {
         const row = await run(module, pdf, reference.pages, mode);
@@ -194,12 +192,11 @@ it.skipIf(novelPdfUrl === undefined)(
         if (mode !== "copy") expect(row.shared).toBe(true);
         samples.push({ trial: trial + 1, ...row });
       }
-      path = await commands.writeBenchmark(
-        "book-workers-chromium",
-        JSON.stringify(samples, null, 2),
+      paths.push(
+        await commands.writeBenchmark("book-workers-chromium", JSON.stringify(samples, null, 2)),
       );
     }
-    console.log(path);
+    console.log(paths.at(-1) ?? "");
   },
   600_000,
 );

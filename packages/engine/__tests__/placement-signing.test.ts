@@ -118,31 +118,40 @@ const raster = Effect.fn(function* (folder: string, pdf: Uint8Array, page: numbe
   };
 });
 
+type Bounds = readonly [number, number, number, number];
+
+const growBounds = (bounds: Bounds | undefined, x: number, y: number): Bounds =>
+  bounds === undefined
+    ? [x, y, x + 1, y + 1]
+    : [
+        Math.min(bounds[0], x),
+        Math.min(bounds[1], y),
+        Math.max(bounds[2], x + 1),
+        Math.max(bounds[3], y + 1),
+      ];
+
+const pixelsIn = (x0: number, y0: number, x1: number, y1: number) =>
+  Array.from({ length: Math.max(0, y1 - y0) * Math.max(0, x1 - x0) }, (_, index) => ({
+    x: x0 + (index % Math.max(1, x1 - x0)),
+    y: y0 + Math.floor(index / Math.max(1, x1 - x0)),
+  }));
+
 const changedBounds = (
   before: { readonly width: number; readonly height: number; readonly pixels: Uint8Array },
   after: { readonly width: number; readonly height: number; readonly pixels: Uint8Array },
 ) => {
   expect([after.width, after.height]).toEqual([before.width, before.height]);
-  let bounds: readonly [number, number, number, number] | undefined;
-  for (let y = 0; y < before.height; y += 1)
-    for (let x = 0; x < before.width; x += 1) {
+  return pixelsIn(0, 0, before.width, before.height).reduce<Bounds | undefined>(
+    (bounds, { x, y }) => {
       const at = (y * before.width + x) * 3;
-      if (
-        before.pixels[at] !== after.pixels[at] ||
+      return before.pixels[at] !== after.pixels[at] ||
         before.pixels[at + 1] !== after.pixels[at + 1] ||
         before.pixels[at + 2] !== after.pixels[at + 2]
-      )
-        bounds =
-          bounds === undefined
-            ? [x, y, x + 1, y + 1]
-            : [
-                Math.min(bounds[0], x),
-                Math.min(bounds[1], y),
-                Math.max(bounds[2], x + 1),
-                Math.max(bounds[3], y + 1),
-              ];
-    }
-  return bounds;
+        ? growBounds(bounds, x, y)
+        : bounds;
+    },
+    undefined,
+  );
 };
 
 const expectAppearanceInside = (
@@ -178,42 +187,29 @@ const expectUprightInk = (
   const y1 = Math.floor(target.y + target.height) - inset;
   const centerX = (x0 + x1) / 2;
   const centerY = (y0 + y1) / 2;
-  let topLeft = 0;
-  let topRight = 0;
-  let bottomLeft = 0;
-  let bottomRight = 0;
-  let sumX = 0;
-  let sumY = 0;
-  let ink: readonly [number, number, number, number] | undefined;
-  for (let y = y0; y < y1; y += 1)
-    for (let x = x0; x < x1; x += 1) {
-      const at = (y * after.width + x) * 3;
-      const red = after.pixels[at] ?? 255;
-      const green = after.pixels[at + 1] ?? 255;
-      const blue = after.pixels[at + 2] ?? 255;
-      const changed =
-        red !== before.pixels[at] ||
-        green !== before.pixels[at + 1] ||
-        blue !== before.pixels[at + 2];
-      const luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
-      if (!changed || luminance > 160) continue;
-      ink =
-        ink === undefined
-          ? [x, y, x + 1, y + 1]
-          : [
-              Math.min(ink[0], x),
-              Math.min(ink[1], y),
-              Math.max(ink[2], x + 1),
-              Math.max(ink[3], y + 1),
-            ];
-      if (luminance > 80) continue;
-      if (y < centerY && x < centerX) topLeft += 1;
-      else if (y < centerY) topRight += 1;
-      else if (x < centerX) bottomLeft += 1;
-      else bottomRight += 1;
-      sumX += x;
-      sumY += y;
-    }
+  const inked = pixelsIn(x0, y0, x1, y1).flatMap(({ x, y }) => {
+    const at = (y * after.width + x) * 3;
+    const red = after.pixels[at] ?? 255;
+    const green = after.pixels[at + 1] ?? 255;
+    const blue = after.pixels[at + 2] ?? 255;
+    const changed =
+      red !== before.pixels[at] ||
+      green !== before.pixels[at + 1] ||
+      blue !== before.pixels[at + 2];
+    const luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
+    return changed && luminance <= 160 ? [{ x, y, luminance }] : [];
+  });
+  const ink = inked.reduce<Bounds | undefined>(
+    (bounds, { x, y }) => growBounds(bounds, x, y),
+    undefined,
+  );
+  const dark = inked.filter(({ luminance }) => luminance <= 80);
+  const topLeft = dark.filter(({ x, y }) => y < centerY && x < centerX).length;
+  const topRight = dark.filter(({ x, y }) => y < centerY && x >= centerX).length;
+  const bottomLeft = dark.filter(({ x, y }) => y >= centerY && x < centerX).length;
+  const bottomRight = dark.filter(({ x, y }) => y >= centerY && x >= centerX).length;
+  const sumX = dark.reduce((sum, { x }) => sum + x, 0);
+  const sumY = dark.reduce((sum, { y }) => sum + y, 0);
   const count = topLeft + topRight + bottomLeft + bottomRight;
   expect(count).toBeGreaterThan(50);
   expect(sumX / count).toBeLessThan(centerX);
@@ -251,17 +247,20 @@ const uprightPdf = (rotate: number, lines: ReadonlyArray<readonly [number, numbe
     `<< /Length ${content.length} >>\nstream\n${content}endstream`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
   ];
-  let body = "%PDF-1.7\n";
-  const offsets = objects.map((object, index) => {
-    const offset = body.length;
-    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return offset;
-  });
-  const xref = body.length;
-  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  body += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return latin1(body);
+  const header = "%PDF-1.7\n";
+  const chunks = objects.map((object, index) => `${index + 1} 0 obj\n${object}\nendobj\n`);
+  const starts = chunks.reduce<ReadonlyArray<number>>(
+    (list, chunk, index) => [...list, (list[index] ?? 0) + chunk.length],
+    [header.length],
+  );
+  const xref = starts[chunks.length] ?? header.length;
+  const table = starts
+    .slice(0, chunks.length)
+    .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+    .join("");
+  return latin1(
+    `${header}${chunks.join("")}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`,
+  );
 };
 
 const contractLines = (rotate: number): ReadonlyArray<readonly [number, number, string]> => {
@@ -335,21 +334,25 @@ describe("signature placement end to end", () => {
           ).toEqual(["Contratante", "Contratada"]);
           for (const [index, suggestion] of zoned.entries())
             closeBox(suggestion.placement.rect, named[index]?.placement.rect ?? [0, 0, 0, 0]);
-          let revision: RevisionRef = withFields;
-          for (const entry of named) {
-            const preparation = yield* pdf.prepare(revision, {
-              session,
-              field: { kind: "existing", name: entry.name },
-              appearance: { kind: "badge" },
-              policy: "cades",
-            });
-            expect(preparation.widget.kind).toBe("visible");
-            if (preparation.widget.kind === "visible") {
-              expect(preparation.widget.page).toBe(0);
-              closeBox(preparation.widget.rect, entry.placement.rect);
-            }
-            revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
-          }
+          const revision = yield* Effect.reduce(
+            named,
+            (): RevisionRef => withFields,
+            (current, entry) =>
+              Effect.gen(function* () {
+                const preparation = yield* pdf.prepare(current, {
+                  session,
+                  field: { kind: "existing", name: entry.name },
+                  appearance: { kind: "badge" },
+                  policy: "cades",
+                });
+                expect(preparation.widget.kind).toBe("visible");
+                if (preparation.widget.kind === "visible") {
+                  expect(preparation.widget.page).toBe(0);
+                  closeBox(preparation.widget.rect, entry.placement.rect);
+                }
+                return (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+              }),
+          );
           const report = yield* verification.verify(revision);
           expect(
             report.signatures.map(({ fieldName, integrity }) => [fieldName, integrity]),

@@ -1,4 +1,5 @@
 import { byteParts, inputLength } from "../byte-input.js";
+import { Cursor } from "../cursor.js";
 import { decodeZipCreate, decodeZipExtract, zipCreateRequest, zipExtractRequest } from "./zip.js";
 import type { ZipCreateInputEntry } from "./zip.js";
 import {
@@ -664,21 +665,83 @@ const splitParts = (bytes: Uint8Array): PdfCoreSplitDocuments | undefined => {
     return undefined;
   }
   const count = view.getUint32(8, true);
-  const parts: Array<PdfCoreSplitDocuments[number]> = [];
-  let offset = 12;
-  for (let index = 0; index < count; index += 1) {
-    if (offset + 8 > bytes.byteLength) return undefined;
-    const length = view.getUint32(offset, true);
-    offset += 4;
-    const end = offset + length;
-    if (end + 4 > bytes.byteLength) return undefined;
-    const overBudget = view.getUint32(end, true);
-    if (overBudget > 1) return undefined;
-    parts.push({ bytes: bytes.slice(offset, end), overBudget: overBudget === 1 });
-    offset = end + 4;
+  if (count * 8 > bytes.byteLength - 12) return undefined;
+  const parsed = Array.from({ length: count }).reduce<
+    { readonly offset: number; readonly parts: Array<PdfCoreSplitDocuments[number]> } | undefined
+  >(
+    (state) => {
+      if (state === undefined || state.offset + 8 > bytes.byteLength) return undefined;
+      const start = state.offset + 4;
+      const end = start + view.getUint32(state.offset, true);
+      if (end + 4 > bytes.byteLength) return undefined;
+      const overBudget = view.getUint32(end, true);
+      if (overBudget > 1) return undefined;
+      state.parts.push({ bytes: bytes.slice(start, end), overBudget: overBudget === 1 });
+      return { offset: end + 4, parts: state.parts };
+    },
+    { offset: 12, parts: [] },
+  );
+  if (parsed === undefined || parsed.offset !== bytes.byteLength) return undefined;
+  const [first, ...rest] = parsed.parts;
+  return first === undefined ? undefined : [first, ...rest];
+};
+
+const diffPages = (result: Uint8Array, view: DataView, pageCount: number) => {
+  const cursor = new Cursor(24);
+  const fits = (length: number) => cursor.position + length <= result.byteLength;
+  const text = (present: boolean): string | undefined | false => {
+    if (!present) return undefined;
+    if (!fits(4)) return false;
+    const length = view.getUint32(cursor.position, true);
+    cursor.advance(4);
+    if (!fits(length)) return false;
+    const value = utf8.decode(result.subarray(cursor.position, cursor.position + length));
+    cursor.advance(length);
+    return value;
+  };
+  const pages = [];
+  while (pages.length < pageCount) {
+    if (!fits(20)) return undefined;
+    const at = cursor.position;
+    const regionCount = view.getUint32(at + 16, true);
+    cursor.advance(20);
+    if (!fits(regionCount * 32 + 4)) return undefined;
+    const regionsAt = cursor.position;
+    const changedRegions = Array.from({ length: regionCount }, (_, region) => [
+      view.getFloat64(regionsAt + region * 32, true),
+      view.getFloat64(regionsAt + region * 32 + 8, true),
+      view.getFloat64(regionsAt + region * 32 + 16, true),
+      view.getFloat64(regionsAt + region * 32 + 24, true),
+    ]);
+    cursor.advance(regionCount * 32);
+    const changeCount = view.getUint32(cursor.position, true);
+    cursor.advance(4);
+    const textChanges = [];
+    while (textChanges.length < changeCount) {
+      if (!fits(8)) return undefined;
+      const kind = PdfCoreDiffChangeKindSchema.literals[view.getUint32(cursor.position, true)];
+      const changeFlags = view.getUint32(cursor.position + 4, true);
+      cursor.advance(8);
+      const leftText = text((changeFlags & 2) !== 0);
+      if (leftText === false) return undefined;
+      const rightText = text((changeFlags & 4) !== 0);
+      if (rightText === false) return undefined;
+      textChanges.push({
+        kind,
+        hasNumericChange: (changeFlags & 1) !== 0,
+        ...(leftText === undefined ? {} : { leftText }),
+        ...(rightText === undefined ? {} : { rightText }),
+      });
+    }
+    pages.push({
+      pageIndex: view.getUint32(at, true),
+      status: PdfCorePageDiffStatusSchema.literals[view.getUint32(at + 4, true)],
+      visualDiffRatio: view.getFloat64(at + 8, true),
+      changedRegions,
+      textChanges,
+    });
   }
-  const [first, ...rest] = parts;
-  return offset === bytes.byteLength && first !== undefined ? [first, ...rest] : undefined;
+  return pages;
 };
 
 export const makePdfCore = (
@@ -961,12 +1024,12 @@ export const makePdfCore = (
           view.getFloat64(at + 16, true),
           view.getFloat64(at + 24, true),
         ];
-        const tables = [];
-        let cursor = base + TABLES_HEADER_BYTES;
-        for (let index = 0; index < tableCount; index += 1) {
-          const cellsInTable = view.getUint32(cursor + 12, true);
-          const pageIndex = view.getUint32(cursor, true);
-          const lastPageIndex = view.getUint32(cursor + 48, true);
+        const cursor = new Cursor(base + TABLES_HEADER_BYTES);
+        const tables = Array.from({ length: tableCount }, () => {
+          const at = cursor.position;
+          const cellsInTable = view.getUint32(at + 12, true);
+          const pageIndex = view.getUint32(at, true);
+          const lastPageIndex = view.getUint32(at + 48, true);
           const pages =
             lastPageIndex > pageIndex
               ? Array.from(
@@ -974,10 +1037,9 @@ export const makePdfCore = (
                   (_, offset) => pageIndex + offset,
                 )
               : undefined;
-          const cells = [];
-          let cellAt = cursor + TABLE_RECORD_BYTES;
-          for (let cell = 0; cell < cellsInTable; cell += 1) {
-            cells.push({
+          const cells = Array.from({ length: cellsInTable }, (_, cell) => {
+            const cellAt = at + TABLE_RECORD_BYTES + cell * CELL_RECORD_BYTES;
+            return {
               ...(pages === undefined ? {} : { pageIndex: view.getUint32(cellAt + 56, true) }),
               row: view.getUint32(cellAt, true),
               col: view.getUint32(cellAt + 4, true),
@@ -991,19 +1053,18 @@ export const makePdfCore = (
                   view.getUint32(cellAt + 52, true),
                 ),
               ),
-            });
-            cellAt += CELL_RECORD_BYTES;
-          }
-          tables.push({
+            };
+          });
+          cursor.moveTo(at + TABLE_RECORD_BYTES + cellsInTable * CELL_RECORD_BYTES);
+          return {
             pageIndex,
             ...(pages === undefined ? {} : { pages }),
-            rows: view.getUint32(cursor + 4, true),
-            cols: view.getUint32(cursor + 8, true),
-            bbox: box(cursor + 16),
+            rows: view.getUint32(at + 4, true),
+            cols: view.getUint32(at + 8, true),
+            bbox: box(at + 16),
             cells,
-          });
-          cursor = cellAt;
-        }
+          };
+        });
         return yield* Schema.decodeUnknownEffect(PdfCoreTablesSchema)(tables).pipe(
           Effect.mapError(
             (issue) =>
@@ -1102,7 +1163,6 @@ export const makePdfCore = (
         });
         const annotationsAt = pagesAt + pageCount * DOCUMENT_PAGE_RECORD_BYTES;
         const urisAt = annotationsAt + annotationCount * DOCUMENT_ANNOTATION_RECORD_BYTES;
-        let uriBytes = 0;
         const annotations = Array.from({ length: annotationCount }, (_, index) => {
           const at = annotationsAt + index * DOCUMENT_ANNOTATION_RECORD_BYTES;
           const annotationFlags = view.getUint32(at + 16, true);
@@ -1111,7 +1171,6 @@ export const makePdfCore = (
           const second = view.getUint32(at + 28, true);
           const uriOffset = view.getUint32(at + 64, true);
           const uriLength = view.getUint32(at + 68, true);
-          uriBytes += uriLength;
           const signatureSlot = Match.value(slot).pipe(
             Match.when(1, () => ({ kind: "open", field: { kind: "widget" } })),
             Match.when(2, () => ({
@@ -1142,6 +1201,12 @@ export const makePdfCore = (
             signatureSlot,
           };
         });
+        const uriBytes = Array.from({ length: annotationCount }).reduce<number>(
+          (total, _, index) =>
+            total +
+            view.getUint32(annotationsAt + index * DOCUMENT_ANNOTATION_RECORD_BYTES + 68, true),
+          0,
+        );
         const nameAt = urisAt + uriBytes;
         const fieldName =
           (flags & 2) !== 0
@@ -1670,63 +1735,8 @@ export const makePdfCore = (
       const leftPages = view.getUint32(12, true);
       const rightPages = view.getUint32(16, true);
       const pageCount = view.getUint32(20, true);
-      let cursor = 24;
-      const pages = [];
-      for (let i = 0; i < pageCount; i += 1) {
-        if (cursor + 20 > result.byteLength) return yield* unsupportedFormat(operation);
-        const pageIndex = view.getUint32(cursor, true);
-        const status = PdfCorePageDiffStatusSchema.literals[view.getUint32(cursor + 4, true)];
-        const visualDiffRatio = view.getFloat64(cursor + 8, true);
-        const regionCount = view.getUint32(cursor + 16, true);
-        cursor += 20;
-        if (cursor + regionCount * 32 + 4 > result.byteLength) {
-          return yield* unsupportedFormat(operation);
-        }
-        const changedRegions = [];
-        for (let r = 0; r < regionCount; r += 1) {
-          changedRegions.push([
-            view.getFloat64(cursor, true),
-            view.getFloat64(cursor + 8, true),
-            view.getFloat64(cursor + 16, true),
-            view.getFloat64(cursor + 24, true),
-          ]);
-          cursor += 32;
-        }
-        const changeCount = view.getUint32(cursor, true);
-        cursor += 4;
-        const textChanges = [];
-        for (let c = 0; c < changeCount; c += 1) {
-          if (cursor + 8 > result.byteLength) return yield* unsupportedFormat(operation);
-          const kind = PdfCoreDiffChangeKindSchema.literals[view.getUint32(cursor, true)];
-          const changeFlags = view.getUint32(cursor + 4, true);
-          cursor += 8;
-          let leftText: string | undefined;
-          let rightText: string | undefined;
-          if ((changeFlags & 2) !== 0) {
-            if (cursor + 4 > result.byteLength) return yield* unsupportedFormat(operation);
-            const len = view.getUint32(cursor, true);
-            cursor += 4;
-            if (cursor + len > result.byteLength) return yield* unsupportedFormat(operation);
-            leftText = utf8.decode(result.subarray(cursor, cursor + len));
-            cursor += len;
-          }
-          if ((changeFlags & 4) !== 0) {
-            if (cursor + 4 > result.byteLength) return yield* unsupportedFormat(operation);
-            const len = view.getUint32(cursor, true);
-            cursor += 4;
-            if (cursor + len > result.byteLength) return yield* unsupportedFormat(operation);
-            rightText = utf8.decode(result.subarray(cursor, cursor + len));
-            cursor += len;
-          }
-          textChanges.push({
-            kind,
-            hasNumericChange: (changeFlags & 1) !== 0,
-            ...(leftText === undefined ? {} : { leftText }),
-            ...(rightText === undefined ? {} : { rightText }),
-          });
-        }
-        pages.push({ pageIndex, status, visualDiffRatio, changedRegions, textChanges });
-      }
+      const pages = diffPages(result, view, pageCount);
+      if (pages === undefined) return yield* unsupportedFormat(operation);
       return yield* Schema.decodeUnknownEffect(PdfCoreDiffReportSchema)({
         identical,
         leftPages,
@@ -2023,12 +2033,12 @@ export const makePdfCore = (
           reason: "The PDF core returned malformed font metrics.",
         });
       }
-      const unicode = new Uint16Array(256);
-      const widths = new Uint16Array(256);
-      for (let code = 0; code < 256; code += 1) {
-        unicode[code] = view.getUint16(8 + code * 4, true);
-        widths[code] = view.getUint16(10 + code * 4, true);
-      }
+      const unicode = Uint16Array.from({ length: 256 }, (_, code) =>
+        view.getUint16(8 + code * 4, true),
+      );
+      const widths = Uint16Array.from({ length: 256 }, (_, code) =>
+        view.getUint16(10 + code * 4, true),
+      );
       return { baseFont, unicode, widths };
     });
 
@@ -2079,9 +2089,9 @@ export const makePdfCore = (
           const pageCount = view.getUint32(base + 8, true);
           const copy = (at: number, length: number): Uint8Array =>
             new Uint8Array(block.memory, block.pointer + at, length).slice();
-          const pages = [];
-          let cursor = base + RENDER_HEADER_BYTES;
-          for (let index = 0; index < pageCount; index += 1) {
+          const pageCursor = new Cursor(base + RENDER_HEADER_BYTES);
+          const pages = Array.from({ length: pageCount }, () => {
+            const cursor = pageCursor.position;
             const opsLength = view.getUint32(cursor + 8, true);
             const blobCount = view.getUint32(cursor + 12, true);
             const opsAt = cursor + RENDER_PAGE_HEADER_BYTES;
@@ -2094,7 +2104,8 @@ export const makePdfCore = (
               ),
             );
             const unsupported = view.getUint32(cursor + 60, true);
-            pages.push({
+            pageCursor.advance(view.getUint32(cursor + 48, true));
+            return {
               diagnostics: {
                 truncated: view.getUint32(cursor + 52, true) !== 0,
                 substitutedImages: view.getUint32(cursor + 56, true),
@@ -2113,9 +2124,8 @@ export const makePdfCore = (
               scale,
               ops: copy(opsAt, opsLength),
               blobs,
-            });
-            cursor += view.getUint32(cursor + 48, true);
-          }
+            };
+          });
           if (collectCopySizes) {
             const copiedBytes = pages.reduce(
               (total, { ops, blobs }) =>
@@ -2461,21 +2471,26 @@ export const makePdfCore = (
             if ((status !== 1 && status !== 3) || payload < 12 || (payload - 4) % 8 !== 0) {
               return yield* Effect.die("The PDF core returned an invalid lazy plan.");
             }
-            const ranges = [];
-            let previousEnd = 0;
-            let totalBytes = 0;
-            for (let cursor = RESULT_HEADER_BYTES + 4; cursor < result.length; cursor += 8) {
-              const offset = view.getUint32(cursor, true);
-              const length = view.getUint32(cursor + 4, true);
-              if (length === 0 || offset < previousEnd || offset + length > size) {
-                return yield* Effect.die(
-                  "The PDF core returned overlapping or out-of-bounds ranges.",
-                );
-              }
-              ranges.push({ offset, length });
-              previousEnd = offset + length;
-              totalBytes += length;
+            const ranges = Array.from({ length: (payload - 4) / 8 }, (_, index) => ({
+              offset: view.getUint32(RESULT_HEADER_BYTES + 4 + index * 8, true),
+              length: view.getUint32(RESULT_HEADER_BYTES + 8 + index * 8, true),
+            }));
+            const orderedEnd = ranges.reduce<number | undefined>(
+              (previousEnd, { offset, length }) =>
+                previousEnd !== undefined &&
+                length !== 0 &&
+                offset >= previousEnd &&
+                offset + length <= size
+                  ? offset + length
+                  : undefined,
+              0,
+            );
+            if (orderedEnd === undefined) {
+              return yield* Effect.die(
+                "The PDF core returned overlapping or out-of-bounds ranges.",
+              );
             }
+            const totalBytes = ranges.reduce((total, { length }) => total + length, 0);
             if (totalBytes > maxRoundBytes) {
               return yield* Effect.die("The lazy plan exceeds the round byte limit.");
             }
@@ -2527,89 +2542,89 @@ export const makePdfCore = (
                   "signature_kit.pdf.requested_pages": indexes.length,
                   ...(collectCopySizes ? { "signature_kit.wasm.input_bytes": pages.length } : {}),
                 });
-                let recovery = 0;
-                let rounds = 0;
-                while (true) {
-                  rounds += 1;
-                  if (rounds > 2 * maxLazyRounds) {
-                    return yield* new PdfCoreError({
-                      code: PdfCoreErrorCodeValue.limitExceeded,
-                      operation,
-                      reason: `The lazy PDF plan did not settle within ${2 * maxLazyRounds} rounds.`,
-                    });
-                  }
-                  if (rounds > maxLazyRounds) {
-                    recovery = FLAG_LAZY_RECOVER;
-                  }
-                  const next = yield* plan(operation, profile, readFlags | recovery, pages);
-                  const fallback = next.status === 2 || next.status === 3;
-                  if (fallback && tuning.allowFullRead === false) {
-                    return yield* new PdfCoreError({
-                      code: PdfCoreErrorCodeValue.unsupportedFeature,
-                      operation,
-                      reason:
-                        "This PDF requires full-file recovery, which is disabled for this source.",
-                    });
-                  }
-                  if (fallback && Ref.getUnsafe(state).strategy !== "fallback") {
-                    yield* Ref.update(state, (current): LazyState => ({
-                      ...current,
-                      strategy: "fallback",
-                    }));
-                  }
-                  if (next.status === 1 || next.status === 3) {
-                    yield* Effect.yieldNow;
-                    yield* supply(next.ranges);
-                    continue;
-                  }
-                  const decoded = yield* Effect.scoped(
-                    Effect.gen(function* () {
-                      yield* ensureOpen;
-                      const pointer = fallback
-                        ? yield* wasmCall(operation, () => lazyFullBytes(handle) >>> 0)
-                        : 0;
-                      if (fallback && pointer === 0) {
-                        return yield* Effect.die(
-                          "The PDF core did not retain its recovered input.",
-                        );
-                      }
-                      const result = yield* resultBlock(
+                const attempt = (
+                  rounds: number,
+                  carried: number,
+                ): Effect.Effect<Effect.Success<ReturnType<typeof decode>>, PdfCoreError> =>
+                  Effect.gen(function* () {
+                    if (rounds > 2 * maxLazyRounds) {
+                      return yield* new PdfCoreError({
+                        code: PdfCoreErrorCodeValue.limitExceeded,
                         operation,
-                        () =>
-                          fallback
-                            ? entry(pointer, size, readFlags, pages.pointer, pages.count)
-                            : (runLazy?.(handle) ??
-                              lazyRun(handle, profile, readFlags, scale ?? 1)),
-                        closed,
-                      );
-                      const view = new DataView(result.memory, result.pointer, result.length);
-                      if (!fallback && view.getUint32(4, true) === STATUS_OK) {
-                        if (result.length === RESULT_HEADER_BYTES) {
-                          return { recovery: FLAG_LAZY_RECOVER };
+                        reason: `The lazy PDF plan did not settle within ${2 * maxLazyRounds} rounds.`,
+                      });
+                    }
+                    const recovery = rounds > maxLazyRounds ? FLAG_LAZY_RECOVER : carried;
+                    const next = yield* plan(operation, profile, readFlags | recovery, pages);
+                    const fallback = next.status === 2 || next.status === 3;
+                    if (fallback && tuning.allowFullRead === false) {
+                      return yield* new PdfCoreError({
+                        code: PdfCoreErrorCodeValue.unsupportedFeature,
+                        operation,
+                        reason:
+                          "This PDF requires full-file recovery, which is disabled for this source.",
+                      });
+                    }
+                    if (fallback && Ref.getUnsafe(state).strategy !== "fallback") {
+                      yield* Ref.update(state, (current): LazyState => ({
+                        ...current,
+                        strategy: "fallback",
+                      }));
+                    }
+                    if (next.status === 1 || next.status === 3) {
+                      yield* Effect.yieldNow;
+                      yield* supply(next.ranges);
+                      return yield* attempt(rounds + 1, recovery);
+                    }
+                    const decoded = yield* Effect.scoped(
+                      Effect.gen(function* () {
+                        yield* ensureOpen;
+                        const pointer = fallback
+                          ? yield* wasmCall(operation, () => lazyFullBytes(handle) >>> 0)
+                          : 0;
+                        if (fallback && pointer === 0) {
+                          return yield* Effect.die(
+                            "The PDF core did not retain its recovered input.",
+                          );
                         }
-                        if (result.length === RESULT_HEADER_BYTES + 4) {
-                          if (view.getUint32(RESULT_HEADER_BYTES, true) !== 1) {
-                            return yield* Effect.die(
-                              "The PDF core returned an invalid lazy retry.",
-                            );
+                        const result = yield* resultBlock(
+                          operation,
+                          () =>
+                            fallback
+                              ? entry(pointer, size, readFlags, pages.pointer, pages.count)
+                              : (runLazy?.(handle) ??
+                                lazyRun(handle, profile, readFlags, scale ?? 1)),
+                          closed,
+                        );
+                        const view = new DataView(result.memory, result.pointer, result.length);
+                        if (!fallback && view.getUint32(4, true) === STATUS_OK) {
+                          if (result.length === RESULT_HEADER_BYTES) {
+                            return { recovery: FLAG_LAZY_RECOVER };
                           }
-                          return { recovery: 0 };
+                          if (result.length === RESULT_HEADER_BYTES + 4) {
+                            if (view.getUint32(RESULT_HEADER_BYTES, true) !== 1) {
+                              return yield* Effect.die(
+                                "The PDF core returned an invalid lazy retry.",
+                              );
+                            }
+                            return { recovery: 0 };
+                          }
                         }
-                      }
-                      return { value: yield* decodeResult(result, decode) };
-                    }),
-                  );
-                  if ("value" in decoded) {
-                    const stats = Ref.getUnsafe(state);
-                    yield* Effect.annotateCurrentSpan({
-                      "signature_kit.pdf.lazy_strategy": stats.strategy,
-                      "signature_kit.pdf.lazy_rounds": stats.rounds,
-                      "signature_kit.pdf.lazy_bytes_read": stats.bytesRead,
-                    });
-                    return decoded.value;
-                  }
-                  recovery = decoded.recovery;
-                }
+                        return { value: yield* decodeResult(result, decode) };
+                      }),
+                    );
+                    if ("value" in decoded) {
+                      const stats = Ref.getUnsafe(state);
+                      yield* Effect.annotateCurrentSpan({
+                        "signature_kit.pdf.lazy_strategy": stats.strategy,
+                        "signature_kit.pdf.lazy_rounds": stats.rounds,
+                        "signature_kit.pdf.lazy_bytes_read": stats.bytesRead,
+                      });
+                      return decoded.value;
+                    }
+                    return yield* attempt(rounds + 1, decoded.recovery);
+                  });
+                return yield* attempt(1, 0);
               }),
             ),
           ).pipe(Effect.ensuring(trim)),

@@ -1,4 +1,5 @@
 import { readTimestamp } from "./cms/timestamp.js";
+import { Cursor } from "./cursor.js";
 import type { Digest, Signature } from "effect/crypto";
 import { digestAlgorithm } from "./crypto/config.js";
 import { evaluateRevocation } from "./validation/revocation.js";
@@ -22,7 +23,7 @@ import { A1Hash } from "./a1-certificate.js";
 import type { CertificationPathFailure, CodecsService, SignerReport } from "./wasm/codecs.js";
 import {
   decodeSignatureContents,
-  isPdfWhitespace,
+  hasPdfContent,
   signaturePartsContents,
   signedPartsBytes,
   sliceParts,
@@ -48,14 +49,25 @@ const equalRange = (
   rightOffset: number,
   length: number,
 ) => {
+  if (length < 16) {
+    const index = new Cursor();
+    while (index.position < length) {
+      if (left[leftOffset + index.position] !== right[rightOffset + index.position]) return false;
+      index.advance();
+    }
+    return true;
+  }
   const leftView = new DataView(left.buffer, left.byteOffset + leftOffset, length);
   const rightView = new DataView(right.buffer, right.byteOffset + rightOffset, length);
-  let offset = 0;
-  for (; offset + 4 <= length; offset += 4) {
-    if (leftView.getUint32(offset, true) !== rightView.getUint32(offset, true)) return false;
+  const offset = new Cursor();
+  while (offset.position + 4 <= length) {
+    if (leftView.getUint32(offset.position, true) !== rightView.getUint32(offset.position, true))
+      return false;
+    offset.advance(4);
   }
-  for (; offset < length; offset += 1) {
-    if (leftView.getUint8(offset) !== rightView.getUint8(offset)) return false;
+  while (offset.position < length) {
+    if (leftView.getUint8(offset.position) !== rightView.getUint8(offset.position)) return false;
+    offset.advance();
   }
   return true;
 };
@@ -95,6 +107,59 @@ export const contentEvidence = <A, E>(effect: Effect.Effect<A, E>) =>
     ),
   );
 
+class PrefixWalk {
+  #sentIndex = 0;
+  #sentOffset = 0;
+  #returnedIndex = 0;
+  #returnedOffset = 0;
+  #remaining: number;
+
+  constructor(
+    readonly sentParts: ReadonlyArray<Uint8Array>,
+    readonly returnedParts: ReadonlyArray<Uint8Array>,
+    sentLength: number,
+  ) {
+    this.#remaining = sentLength;
+  }
+
+  matches(): boolean {
+    while (this.#remaining > 0) {
+      while (
+        this.#sentIndex < this.sentParts.length &&
+        (this.sentParts[this.#sentIndex]?.byteLength ?? 0) === this.#sentOffset
+      ) {
+        this.#sentIndex += 1;
+        this.#sentOffset = 0;
+      }
+      while (
+        this.#returnedIndex < this.returnedParts.length &&
+        (this.returnedParts[this.#returnedIndex]?.byteLength ?? 0) === this.#returnedOffset
+      ) {
+        this.#returnedIndex += 1;
+        this.#returnedOffset = 0;
+      }
+      const sent = this.sentParts[this.#sentIndex];
+      const returned = this.returnedParts[this.#returnedIndex];
+      if (sent === undefined || returned === undefined) return false;
+      const length = Math.min(
+        sent.byteLength - this.#sentOffset,
+        returned.byteLength - this.#returnedOffset,
+        this.#remaining,
+      );
+      if (
+        (sent !== returned || this.#sentOffset !== this.#returnedOffset) &&
+        !equalRange(sent, this.#sentOffset, returned, this.#returnedOffset, length)
+      ) {
+        return false;
+      }
+      this.#sentOffset += length;
+      this.#returnedOffset += length;
+      this.#remaining -= length;
+    }
+    return true;
+  }
+}
+
 export const partsHavePrefix = (
   sentParts: ReadonlyArray<Uint8Array>,
   sentLength: number,
@@ -103,42 +168,7 @@ export const partsHavePrefix = (
 ) => {
   if (sentLength > returnedLength) return false;
   if (sentParts.every((part, index) => returnedParts[index] === part)) return true;
-  let sentIndex = 0;
-  let sentOffset = 0;
-  let returnedIndex = 0;
-  let returnedOffset = 0;
-  let remaining = sentLength;
-  while (remaining > 0) {
-    while (sentIndex < sentParts.length && (sentParts[sentIndex]?.byteLength ?? 0) === sentOffset) {
-      sentIndex += 1;
-      sentOffset = 0;
-    }
-    while (
-      returnedIndex < returnedParts.length &&
-      (returnedParts[returnedIndex]?.byteLength ?? 0) === returnedOffset
-    ) {
-      returnedIndex += 1;
-      returnedOffset = 0;
-    }
-    const sent = sentParts[sentIndex];
-    const returned = returnedParts[returnedIndex];
-    if (sent === undefined || returned === undefined) return false;
-    const length = Math.min(
-      sent.byteLength - sentOffset,
-      returned.byteLength - returnedOffset,
-      remaining,
-    );
-    if (
-      (sent !== returned || sentOffset !== returnedOffset) &&
-      !equalRange(sent, sentOffset, returned, returnedOffset, length)
-    ) {
-      return false;
-    }
-    sentOffset += length;
-    returnedOffset += length;
-    remaining -= length;
-  }
-  return true;
+  return new PrefixWalk(sentParts, returnedParts, sentLength).matches();
 };
 
 const reportChanges = ({ changes, pageContentChanged }: PdfCoreRevisionChanges) => {
@@ -275,21 +305,21 @@ const isSingleBytes = (value: Uint8Array | ReadonlyArray<Uint8Array>): value is 
 const partsByteLength = (parts: ReadonlyArray<Uint8Array>) =>
   parts.reduce((sum, part) => sum + part.byteLength, 0);
 
+const CONTENT_SCAN_BYTES = 64 * 1024;
+
 export const hasNonWhitespaceFrom = (
   parts: ReadonlyArray<Uint8Array>,
   fromOffset: number,
 ): boolean => {
-  let offset = 0;
+  const start = new Cursor();
   for (const part of parts) {
-    const partEnd = offset + part.byteLength;
-    if (partEnd > fromOffset) {
-      const start = Math.max(0, fromOffset - offset);
-      for (let index = start; index < part.byteLength; index += 1) {
-        const byte = part[index];
-        if (byte !== undefined && !isPdfWhitespace(byte)) return true;
-      }
+    const chunk = new Cursor(Math.max(0, fromOffset - start.position));
+    while (chunk.position < part.byteLength) {
+      if (hasPdfContent(part.subarray(chunk.position, chunk.position + CONTENT_SCAN_BYTES)))
+        return true;
+      chunk.advance(CONTENT_SCAN_BYTES);
     }
-    offset = partEnd;
+    start.advance(part.byteLength);
   }
   return false;
 };
@@ -569,23 +599,18 @@ export const readVerification = Effect.fn(function* (
           content,
           services,
         ).pipe(Effect.result);
-        let firstTrustError: PdfSignatureVerification["trustError"] = undefined;
-        let reusedTrusted = roots !== undefined;
-        let verifiedValue: Effect.Success<ReturnType<typeof verifyDetachedSignedDataEvidence>>;
-        if (Result.isFailure(primaryAttempt)) {
-          if (roots === undefined || primaryAttempt.failure._tag === "PdfCoreError")
-            return yield* unverifiedSignature(covered, primaryAttempt.failure);
-          firstTrustError = primaryAttempt.failure.code;
-          reusedTrusted = false;
-          const fallback = yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(
-            Effect.result,
-          );
-          if (Result.isFailure(fallback))
-            return yield* unverifiedSignature(covered, fallback.failure);
-          verifiedValue = fallback.success;
-        } else {
-          verifiedValue = primaryAttempt.success;
-        }
+        const retried = Result.isFailure(primaryAttempt) ? primaryAttempt.failure : undefined;
+        if (retried?._tag === "PdfCoreError" || (retried !== undefined && roots === undefined))
+          return yield* unverifiedSignature(covered, retried);
+        const verified =
+          retried === undefined
+            ? primaryAttempt
+            : yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(Effect.result);
+        if (Result.isFailure(verified))
+          return yield* unverifiedSignature(covered, verified.failure);
+        const verifiedValue = verified.success;
+        const firstTrustError: PdfSignatureVerification["trustError"] = retried?.code;
+        const reusedTrusted = roots !== undefined && retried === undefined;
 
         const { result, revocation, timestampTokens, signatureValue, claimedSigningTime } =
           verifiedValue;

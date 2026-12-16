@@ -71,7 +71,7 @@ it.effect(
       yield* extract;
       plan();
       automatic();
-      for (let round = 0; round < 9; round += 1) {
+      for (const _round of Array.from({ length: 9 }, (_, index) => index)) {
         const started = performance.now();
         yield* extract;
         extraction.push(performance.now() - started);

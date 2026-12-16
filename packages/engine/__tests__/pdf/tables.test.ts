@@ -30,24 +30,30 @@ const buildPdf = (contents: ReadonlyArray<string>): Uint8Array => {
     );
     objects.set(number + 1, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
   });
-  let pdf = "%PDF-1.7\n";
-  const offsets = new Map<number, number>();
-  for (const [number, body] of objects) {
-    offsets.set(number, encoder.encode(pdf).byteLength);
-    pdf += `${number} 0 obj\n${body}\nendobj\n`;
-  }
-  const xref = encoder.encode(pdf).byteLength;
+  const header = "%PDF-1.7\n";
+  const chunks = Array.from(objects, ([number, body]) => ({
+    number,
+    text: `${number} 0 obj\n${body}\nendobj\n`,
+  }));
+  const starts = chunks.reduce(
+    (list, { text }) => {
+      list.push((list.at(-1) ?? 0) + encoder.encode(text).byteLength);
+      return list;
+    },
+    [encoder.encode(header).byteLength],
+  );
+  const offsets = new Map(chunks.map(({ number }, index) => [number, starts[index] ?? 0]));
+  const xref = starts.at(-1) ?? 0;
   const max = Math.max(...objects.keys());
-  pdf += `xref\n0 ${max + 1}\n`;
-  for (let number = 0; number <= max; number += 1) {
+  const rows = Array.from({ length: max + 1 }, (_, number) => {
     const offset = offsets.get(number);
-    pdf +=
-      offset === undefined
-        ? "0000000000 65535 f \n"
-        : `${String(offset).padStart(10, "0")} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Size ${max + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return encoder.encode(pdf);
+    return offset === undefined
+      ? "0000000000 65535 f \n"
+      : `${String(offset).padStart(10, "0")} 00000 n \n`;
+  }).join("");
+  return encoder.encode(
+    `${header}${chunks.map(({ text }) => text).join("")}xref\n0 ${max + 1}\n${rows}trailer\n<< /Size ${max + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`,
+  );
 };
 
 const show = (x: number, y: number, value: string, font = "F1"): string =>
@@ -64,18 +70,26 @@ const ruledTable = (
   heights: ReadonlyArray<number> = [],
   emphasizeHeader = false,
 ): string => {
-  let edge = top;
-  let grid = line(50, top, 350, top);
-  let content = "";
-  for (const [index, [left, right]] of body.entries()) {
-    const height = heights[index] ?? 20;
-    const baseline = edge - Math.min(12, height - 3);
-    const font = index === 0 && emphasizeHeader ? "F2" : "F1";
-    content += show(55, baseline, left, font) + show(205, baseline, right, font);
-    edge -= height;
-    grid += line(50, edge, 350, edge);
-  }
-  for (const x of [50, 200, 350]) grid += line(x, edge, x, top);
+  const edges = body.reduce(
+    (list, _, index) => {
+      list.push((list.at(-1) ?? top) - (heights[index] ?? 20));
+      return list;
+    },
+    [top],
+  );
+  const edge = edges.at(-1) ?? top;
+  const content = body
+    .map(([left, right], index) => {
+      const height = heights[index] ?? 20;
+      const baseline = (edges[index] ?? top) - Math.min(12, height - 3);
+      const font = index === 0 && emphasizeHeader ? "F2" : "F1";
+      return show(55, baseline, left, font) + show(205, baseline, right, font);
+    })
+    .join("");
+  const grid = [
+    ...edges.map((y) => line(50, y, 350, y)),
+    ...[50, 200, 350].map((x) => line(x, edge, x, top)),
+  ].join("");
   return grid + content;
 };
 

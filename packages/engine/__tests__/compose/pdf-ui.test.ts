@@ -447,9 +447,10 @@ layer(testLayer)((it) => {
   it.effect("renders a three-page proposal fast", () =>
     Effect.gen(function* () {
       const props = { count: 36 };
-      for (let index = 0; index < 3; index++) yield* composeView(Proposal, props);
+      for (const _index of Array.from({ length: 3 }, (_, index) => index))
+        yield* composeView(Proposal, props);
       const samples: number[] = [];
-      for (let index = 0; index < 9; index++) {
+      for (const _index of Array.from({ length: 9 }, (_, index) => index)) {
         const start = performance.now();
         yield* composeView(Proposal, props);
         samples.push(performance.now() - start);

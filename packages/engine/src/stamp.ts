@@ -301,11 +301,10 @@ const simplify = (points: StampStroke, limit: number): StampStroke => {
 };
 
 const smooth = (points: StampStroke): ReadonlyArray<readonly [number, number]> => {
-  const out: Array<readonly [number, number]> = [];
   const at = (index: number) => points[Math.max(0, Math.min(points.length - 1, index))] ?? [0, 0];
-  for (let index = 0; index < points.length - 1; index += 1) {
+  const segments = Array.from({ length: Math.max(0, points.length - 1) }, (_, index) => {
     const [p0, p1, p2, p3] = [at(index - 1), at(index), at(index + 1), at(index + 2)];
-    for (let step = 0; step < 4; step += 1) {
+    return Array.from({ length: 4 }, (__, step): readonly [number, number] => {
       const t = step / 4;
       const blend = (a: number, b: number, c: number, d: number) =>
         0.5 *
@@ -313,11 +312,10 @@ const smooth = (points: StampStroke): ReadonlyArray<readonly [number, number]> =
           (c - a) * t +
           (2 * a - 5 * b + 4 * c - d) * t * t +
           (3 * b - a - 3 * c + d) * t ** 3);
-      out.push([blend(p0[0], p1[0], p2[0], p3[0]), blend(p0[1], p1[1], p2[1], p3[1])]);
-    }
-  }
-  out.push(at(points.length - 1));
-  return out;
+      return [blend(p0[0], p1[0], p2[0], p3[0]), blend(p0[1], p1[1], p2[1], p3[1])];
+    });
+  });
+  return [...segments.flat(), at(points.length - 1)];
 };
 
 export const handwritingPath = (

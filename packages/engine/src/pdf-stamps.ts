@@ -913,10 +913,10 @@ export const resolveStampOptions = Effect.fn(
     const { field, session } = rest;
     const explicit = typeof rubric === "object" ? rubric : undefined;
     const configured = explicit !== undefined && "kind" in explicit;
-    let mark: PdfPrepareOptions["rubric"] = configured ? undefined : explicit;
+    const initialMark: PdfPrepareOptions["rubric"] = configured ? undefined : explicit;
     const automatic = rubric === "auto" || rubric === "required";
     if (appearance.kind !== "stampConfig" && !configured && !automatic)
-      return { ...rest, appearance, rubric: mark };
+      return { ...rest, appearance, rubric: initialMark };
     const identity = facts ?? (yield* signatures.stampFacts(session));
     if (appearance.kind === "stampConfig") {
       const main = stampConfig(appearance.config);
@@ -941,7 +941,42 @@ export const resolveStampOptions = Effect.fn(
       existing?.startsWith("signature-") === true
         ? rubricFieldName(existing.slice("signature-".length))
         : undefined;
-    let resolved: PdfPrepareOptions["appearance"];
+    const automaticMark = (
+      source: Parameters<typeof composeRubric>[2],
+      data: Parameters<typeof composeRubric>[3],
+    ) =>
+      automaticName !== undefined && report !== undefined
+        ? composeRubric(report, automaticName, source, data, "shrink")
+        : Effect.succeed(initialMark);
+    const finish = Effect.fnUntraced(function* (
+      resolved: PdfPrepareOptions["appearance"],
+      mark: PdfPrepareOptions["rubric"],
+    ) {
+      if (rubric === "required" && mark === undefined)
+        return yield* new LocalError({ code: "fieldNotFound" });
+      if (!configured || report === undefined) {
+        return { ...rest, appearance: resolved, rubric: mark } satisfies PdfPrepareOptions;
+      }
+      const name = explicit.name ?? automaticName;
+      if (name === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+      const config = stampConfig(explicit.config);
+      const data = {
+        ...identity,
+        ...freeStampFields(explicit.fields),
+        signedAt:
+          explicit.signedAt ?? (resolved.kind === "stamp" ? resolved.signedAt : identity.signedAt),
+        timeZone: config.timeZone ?? DEFAULT_STAMP_TIME_ZONE,
+      };
+      const configuredMark = yield* composeRubric(
+        report,
+        name,
+        rubricSource(config),
+        data,
+        "shrink",
+      );
+      if (configuredMark === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+      return { ...rest, appearance: resolved, rubric: configuredMark } satisfies PdfPrepareOptions;
+    });
     if (appearance.kind === "stampConfig") {
       const config = stampConfig(appearance.config);
       const signedAt = appearance.signedAt ?? identity.signedAt;
@@ -961,41 +996,16 @@ export const resolveStampOptions = Effect.fn(
                   : stampSize(config);
       if (size === undefined) return yield* new LocalError({ code: "fieldNotFound" });
       const pdf = yield* renderStamp({ config, data, size });
-      resolved = { kind: "stamp", pdf, signedAt, timeZone };
-      if (
-        (rubric === undefined || automatic) &&
-        automaticName !== undefined &&
-        report !== undefined
-      )
-        mark = yield* composeRubric(report, automaticName, rubricSource(config), data, "shrink");
-    } else {
-      resolved = appearance;
-      if (automatic && report !== undefined && automaticName !== undefined)
-        mark = yield* composeRubric(
-          report,
-          automaticName,
-          RubricMark(),
-          { ...identity, timeZone: DEFAULT_STAMP_TIME_ZONE },
-          "shrink",
-        );
+      const mark =
+        rubric === undefined || automatic
+          ? yield* automaticMark(rubricSource(config), data)
+          : initialMark;
+      return yield* finish({ kind: "stamp", pdf, signedAt, timeZone }, mark);
     }
-    if (rubric === "required" && mark === undefined)
-      return yield* new LocalError({ code: "fieldNotFound" });
-    if (configured && report !== undefined) {
-      const name = explicit.name ?? automaticName;
-      if (name === undefined) return yield* new LocalError({ code: "fieldNotFound" });
-      const config = stampConfig(explicit.config);
-      const data = {
-        ...identity,
-        ...freeStampFields(explicit.fields),
-        signedAt:
-          explicit.signedAt ?? (resolved.kind === "stamp" ? resolved.signedAt : identity.signedAt),
-        timeZone: config.timeZone ?? DEFAULT_STAMP_TIME_ZONE,
-      };
-      mark = yield* composeRubric(report, name, rubricSource(config), data, "shrink");
-      if (mark === undefined) return yield* new LocalError({ code: "fieldNotFound" });
-    }
-    return { ...rest, appearance: resolved, rubric: mark } satisfies PdfPrepareOptions;
+    const mark = automatic
+      ? yield* automaticMark(RubricMark(), { ...identity, timeZone: DEFAULT_STAMP_TIME_ZONE })
+      : initialMark;
+    return yield* finish(appearance, mark);
   },
   Effect.catchTag("ComposeError", ({ code, reason }) =>
     Effect.fail(new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason })),

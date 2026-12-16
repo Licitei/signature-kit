@@ -106,11 +106,10 @@ layer(layers)((it) => {
       const projected = bookProjection(plan.index)(pdf, range);
       expect(projected.bytes).toBeLessThan(pdf.byteLength);
       const input = new Uint8Array(projected.bytes);
-      let cursor = 0;
-      for (const part of bookParts(pdf, projected.segments)) {
-        input.set(part, cursor);
-        cursor += part.byteLength;
-      }
+      bookParts(pdf, projected.segments).reduce((offset, part) => {
+        input.set(part, offset);
+        return offset + part.byteLength;
+      }, 0);
       expect(yield* core.bookPlanned(input, projected.index, range)).toEqual(
         yield* core.book(pdf, range),
       );

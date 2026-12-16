@@ -52,15 +52,9 @@ const signedAttributes = Effect.fnUntraced(function* (
 });
 const containsBytes = (haystack: Uint8Array, needle: Uint8Array): boolean => {
   if (needle.length === 0) return true;
-  const lastStart = haystack.length - needle.length;
-  for (let start = 0; start <= lastStart; start += 1) {
-    let matched = true;
-    for (let offset = 0; offset < needle.length; offset += 1) {
-      if (haystack[start + offset] !== needle[offset]) matched = false;
-    }
-    if (matched) return true;
-  }
-  return false;
+  return Array.from({ length: Math.max(0, haystack.length - needle.length + 1) }).some((_, start) =>
+    needle.every((byte, offset) => haystack[start + offset] === byte),
+  );
 };
 
 describe("CMS contracts", () => {

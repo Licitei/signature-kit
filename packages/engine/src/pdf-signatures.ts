@@ -207,31 +207,37 @@ const writeVri = Effect.fn(function* (
         ({ code }) => new LocalError({ code: "validationDataFailed", pdfCode: code }),
       ),
     );
-  let next = nextObjectNumber;
   const target = { base: { kind: "catalog" }, path: ["DSS"] } as const;
-  const operations: PdfCoreEditOperation[] = [{ op: "set", target, key: "Type", value: "/DSS" }];
-  const fields = [];
-  let size = 0;
-  for (const [key, name, entries] of [
-    ["Certs", "Cert", evidence.certificates],
-    ["OCSPs", "OCSP", evidence.ocsp],
-    ["CRLs", "CRL", evidence.crls],
-  ] as const) {
-    if (entries.length === 0) continue;
-    const refs = [];
-    for (const data of entries) {
-      size += data.length;
-      if (size > 8 * 1024 * 1024) return yield* new LocalError({ code: "validationDataFailed" });
-      const ref = { number: next++, generation: 0 };
-      const value = ref.number + " 0 R";
-      operations.push(
-        { op: "setStream", ref, dict: "<< >>", data, compress: true },
-        { op: "append", target, key, value },
-      );
-      refs.push(value);
-    }
-    fields.push("/" + name + " [" + refs.join(" ") + "]");
-  }
+  const groups = (
+    [
+      ["Certs", "Cert", evidence.certificates],
+      ["OCSPs", "OCSP", evidence.ocsp],
+      ["CRLs", "CRL", evidence.crls],
+    ] as const
+  ).filter(([, , entries]) => entries.length > 0);
+  const items = groups.flatMap(([key, name, entries]) =>
+    entries.map((data) => ({ key, name, data })),
+  );
+  const size = items.reduce((total, item) => total + item.data.length, 0);
+  if (size > 8 * 1024 * 1024) return yield* new LocalError({ code: "validationDataFailed" });
+  const values = items.map((_, index) => `${nextObjectNumber + index} 0 R`);
+  const operations: PdfCoreEditOperation[] = [
+    { op: "set", target, key: "Type", value: "/DSS" },
+    ...items.flatMap((item, index): PdfCoreEditOperation[] => [
+      {
+        op: "setStream",
+        ref: { number: nextObjectNumber + index, generation: 0 },
+        dict: "<< >>",
+        data: item.data,
+        compress: true,
+      },
+      { op: "append", target, key: item.key, value: values[index] ?? "" },
+    ]),
+  ];
+  const fields = groups.map(
+    ([, name]) =>
+      "/" + name + " [" + values.filter((_, index) => items[index]?.name === name).join(" ") + "]",
+  );
   operations.push({
     op: "set",
     target: { base: target.base, path: ["DSS", "VRI"] },
@@ -499,7 +505,7 @@ export const pdfSignaturesLayer = Layer.effect(
             };
             const sourceLength = source.byteLength;
             const key = `${revision.handle}/${yield* random.uuidV4()}`;
-            let held = true;
+            const held = yield* Ref.make(true);
             return yield* Effect.gen(function* () {
               const { widget, prepared } = yield* compute
                 .prepare(
@@ -621,7 +627,7 @@ export const pdfSignaturesLayer = Layer.effect(
                   yield* documents.release(previewRevision.handle).pipe(Effect.ignore);
                   return yield* new LocalError({ code: "runtimeClosed" });
                 }
-                if (stored === "stored") held = false;
+                if (stored === "stored") yield* Ref.set(held, false);
                 return {
                   preparationId,
                   previewRevision,
@@ -630,7 +636,11 @@ export const pdfSignaturesLayer = Layer.effect(
                 };
               }).pipe(Effect.uninterruptible);
             }).pipe(
-              Effect.ensuring(Effect.suspend(() => (held ? compute.release(key) : Effect.void))),
+              Effect.ensuring(
+                Effect.flatMap(Ref.get(held), (holding) =>
+                  holding ? compute.release(key) : Effect.void,
+                ),
+              ),
             );
           }),
         );

@@ -22,7 +22,7 @@ const syntheticPdf = (
       { op: "repairCatalog" },
       { op: "standardFont", ref: font, baseFont: "Helvetica" },
     ];
-    for (let pageIndex = 0; pageIndex < pages; pageIndex += 1) {
+    for (const pageIndex of Array.from({ length: pages }, (_, index) => index)) {
       const text = encoder.encode(`Synthetic contract | Page ${pageIndex + 1}`);
       operations.push(
         { op: "addResource", pageIndex, category: "Font", name: "F1", value: `${font.number} 0 R` },
@@ -80,7 +80,7 @@ export const signingOptions = (session: A1SessionBinding): PdfPrepareOptions => 
 export const medianSigningTime = <E, R>(sample: Effect.Effect<number, E, R>) =>
   Effect.gen(function* () {
     const coldMs = yield* sample;
-    for (let i = 0; i < 2; i += 1) yield* sample;
+    for (const _i of Array.from({ length: 2 }, (_, index) => index)) yield* sample;
     const samples = yield* Effect.forEach(Array.from({ length: 7 }), () => sample);
     const medianMs = samples.sort((a, b) => a - b)[Math.floor(samples.length / 2)];
     return { coldMs, medianMs };

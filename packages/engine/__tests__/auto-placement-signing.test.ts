@@ -99,17 +99,24 @@ describe("auto placement end to end", () => {
                   source,
                   yield* signatureFieldsFor(context.pages, [first, ...rest]),
                 );
-          let revision = withFields;
-          for (const placement of plan.placements) {
-            const preparation = yield* pdf.prepare(revision, {
-              session,
-              field: { kind: "existing", name: placement.field ?? `Signer-${placement.signer}` },
-              appearance: { kind: "badge" },
-              policy: "cades",
-            });
-            expect(preparation.widget.kind).toBe("visible");
-            revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
-          }
+          const revision = yield* Effect.reduce(
+            plan.placements,
+            (): RevisionRef => withFields,
+            (current, placement) =>
+              Effect.gen(function* () {
+                const preparation = yield* pdf.prepare(current, {
+                  session,
+                  field: {
+                    kind: "existing",
+                    name: placement.field ?? `Signer-${placement.signer}`,
+                  },
+                  appearance: { kind: "badge" },
+                  policy: "cades",
+                });
+                expect(preparation.widget.kind).toBe("visible");
+                return (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+              }),
+          );
           const report = yield* verification.verify(revision);
           expect(report.signatures).toHaveLength(plan.placements.length);
           expect(report.signatures.every(({ integrity }) => integrity === "valid")).toBe(true);

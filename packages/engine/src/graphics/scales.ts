@@ -17,25 +17,46 @@ export interface LinearScale {
   readonly unit: (value: number) => number;
 }
 
+type NiceDomain = { readonly low: number; readonly high: number; readonly step: number };
+
+const niceDomain = (
+  low: number,
+  high: number,
+  step: number,
+  count: number,
+  round: number,
+): NiceDomain => {
+  if (round === 3) return { low, high, step };
+  const nextLow = Math.floor(low / step) * step;
+  const nextHigh = Math.ceil(high / step) * step;
+  const nextStep = tickStep(nextLow, nextHigh, count);
+  return nextStep === step
+    ? { low: nextLow, high: nextHigh, step }
+    : niceDomain(nextLow, nextHigh, nextStep, count, round + 1);
+};
+
 export const linearScale = (values: readonly number[], zero: boolean, count = 5): LinearScale => {
   const finite = values.filter(Number.isFinite);
-  let low = Math.min(...finite, ...(zero ? [0] : []));
-  let high = Math.max(...finite, ...(zero ? [0] : []));
-  if (!Number.isFinite(low) || !Number.isFinite(high)) [low, high] = [0, 1];
-  if (low === high) [low, high] = low === 0 ? [0, 1] : [Math.min(0, low), Math.max(0, high)];
-  let step = tickStep(low, high, count);
-  for (let round = 0; round < 3; round++) {
-    const nextLow = Math.floor(low / step) * step;
-    const nextHigh = Math.ceil(high / step) * step;
-    const nextStep = tickStep(nextLow, nextHigh, count);
-    [low, high] = [nextLow, nextHigh];
-    if (nextStep === step) break;
-    step = nextStep;
-  }
-  const ticks: number[] = [];
-  const total = Math.round((high - low) / step);
-  for (let index = 0; index <= total; index++)
-    ticks.push(Number((low + index * step).toPrecision(12)));
+  const minimum = Math.min(...finite, ...(zero ? [0] : []));
+  const maximum = Math.max(...finite, ...(zero ? [0] : []));
+  const [rawLow, rawHigh] =
+    Number.isFinite(minimum) && Number.isFinite(maximum) ? [minimum, maximum] : [0, 1];
+  const [startLow, startHigh] =
+    rawLow !== rawHigh
+      ? [rawLow, rawHigh]
+      : rawLow === 0
+        ? [0, 1]
+        : [Math.min(0, rawLow), Math.max(0, rawHigh)];
+  const { low, high, step } = niceDomain(
+    startLow,
+    startHigh,
+    tickStep(startLow, startHigh, count),
+    count,
+    0,
+  );
+  const ticks = Array.from({ length: Math.round((high - low) / step) + 1 }, (_, index) =>
+    Number((low + index * step).toPrecision(12)),
+  );
   const span = high - low || 1;
   return { domain: [low, high], step, ticks, unit: (value) => (value - low) / span };
 };
@@ -68,32 +89,49 @@ const addMonths = (time: number, months: number): number => {
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, 1);
 };
 
+const MAX_TIME_TICKS = 64;
+
+const tickSeries = (
+  first: number,
+  next: (previous: number) => number,
+  within: (value: number) => boolean,
+): number[] =>
+  Array.from({ length: MAX_TIME_TICKS }).reduce<number[]>((values) => {
+    const previous = values.at(-1);
+    const value = previous === undefined ? first : next(previous);
+    if (within(value)) values.push(value);
+    return values;
+  }, []);
+
 export const timeTicks = (low: number, high: number, count = 6): readonly TimeTick[] => {
   const span = Math.max(high - low, day);
   if (span / day <= count * 7) {
     const every = Math.max(1, Math.ceil(span / day / count));
-    const ticks: TimeTick[] = [];
-    for (let time = low; time <= high && ticks.length < 64; time += every * day)
-      ticks.push({ time, unit: "day" });
-    return ticks;
+    return tickSeries(
+      low,
+      (time) => time + every * day,
+      (time) => time <= high,
+    ).map((time) => ({ time, unit: "day" }));
   }
   const months = span / (day * 30.44);
   if (months <= count * 12) {
     const every = [1, 2, 3, 6, 12].find((value) => months / value <= count) ?? 12;
     const start = new Date(low);
-    let time = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1);
-    if (time < low) time = addMonths(time, 1);
-    while (new Date(time).getUTCMonth() % every !== 0) time = addMonths(time, 1);
-    const ticks: TimeTick[] = [];
-    for (; time <= high && ticks.length < 64; time = addMonths(time, every))
-      ticks.push({ time, unit: every === 12 ? "year" : "month" });
-    return ticks;
+    const monthStart = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1);
+    const opening = monthStart < low ? addMonths(monthStart, 1) : monthStart;
+    const first = addMonths(opening, (every - (new Date(opening).getUTCMonth() % every)) % every);
+    return tickSeries(
+      first,
+      (time) => addMonths(time, every),
+      (time) => time <= high,
+    ).map((time) => ({ time, unit: every === 12 ? "year" : "month" }));
   }
   const years = months / 12;
   const every = tickStep(0, years, count);
   const first = Math.ceil(new Date(low).getUTCFullYear() / every) * every;
-  const ticks: TimeTick[] = [];
-  for (let year = first; Date.UTC(year, 0, 1) <= high && ticks.length < 64; year += every)
-    ticks.push({ time: Date.UTC(year, 0, 1), unit: "year" });
-  return ticks;
+  return tickSeries(
+    first,
+    (year) => year + every,
+    (year) => Date.UTC(year, 0, 1) <= high,
+  ).map((year) => ({ time: Date.UTC(year, 0, 1), unit: "year" }));
 };

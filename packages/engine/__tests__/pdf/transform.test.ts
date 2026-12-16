@@ -15,16 +15,22 @@ const testLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const encoder = new TextEncoder();
 
 const buildPdf = (objects: ReadonlyArray<string>): Uint8Array => {
-  let pdf = "%PDF-1.7\n";
-  const offsets: Array<number> = [];
-  objects.forEach((body, index) => {
-    offsets.push(pdf.length);
-    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  pdf += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const pdfHeader = "%PDF-1.7\n";
+  const pdfBodies = objects.map((body, index) => `${index + 1} 0 obj\n${body}\nendobj\n`);
+  const pdfStarts = pdfBodies.reduce<number[]>(
+    (list, chunk) => {
+      list.push((list.at(-1) ?? 0) + chunk.length);
+      return list;
+    },
+    [pdfHeader.length],
+  );
+  const offsets = pdfStarts.slice(0, pdfBodies.length);
+  const xref = pdfStarts[pdfBodies.length] ?? pdfHeader.length;
+  const pdf =
+    `${pdfHeader}${pdfBodies.join("")}` +
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+    offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("") +
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return encoder.encode(pdf);
 };
 

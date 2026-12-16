@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { ManagedRuntime, Effect, Layer } from "effect";
+import { ManagedRuntime, Effect, Layer, MutableRef } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { readFile } from "node:fs/promises";
 import { afterAll, describe } from "vitest";
@@ -63,18 +63,17 @@ describe("createFontFamily", () => {
   it.effect("retries after a failed load instead of caching the failure", () =>
     Effect.gen(function* () {
       const regular = yield* Effect.promise(() => font("Geist-Regular.ttf"));
-      let calls = 0;
+      const calls = MutableRef.make(0);
       const family = yield* createFontFamily({
         family: "Instável",
         faces: [
           {
             weight: 400,
-            src: Effect.suspend(() => {
-              calls += 1;
-              return calls === 1
+            src: Effect.suspend(() =>
+              MutableRef.incrementAndGet(calls) === 1
                 ? Effect.fail(new ComposeError({ code: "assetLoadFailed", reason: "offline" }))
-                : Effect.succeed(regular);
-            }),
+                : Effect.succeed(regular),
+            ),
           },
         ],
       });
@@ -83,25 +82,24 @@ describe("createFontFamily", () => {
       const fonts = yield* family.load;
       expect(fonts).toHaveLength(1);
       yield* family.load;
-      expect(calls).toBe(2);
+      expect(MutableRef.get(calls)).toBe(2);
     }).pipe(Effect.provide(localLoader)),
   );
 
   it("loads with a managed runtime and embeds the faces in a composed PDF", async () => {
     const regular = await font("Geist-Regular.ttf");
-    let calls = 0;
+    const calls = MutableRef.make(0);
     const family = await Effect.runPromise(
       createFontFamily({
         family: "Marca Effect",
         faces: [
           {
             weight: 400,
-            src: Effect.suspend(() => {
-              calls += 1;
-              return calls === 1
+            src: Effect.suspend(() =>
+              MutableRef.incrementAndGet(calls) === 1
                 ? Effect.fail(new ComposeError({ code: "assetLoadFailed", reason: "first try" }))
-                : Effect.succeed(regular);
-            }),
+                : Effect.succeed(regular),
+            ),
           },
         ],
       }).pipe(Effect.provide(localLoader)),
@@ -115,7 +113,7 @@ describe("createFontFamily", () => {
       runtime.runPromise(family.load),
     ]);
     expect(loaded).toBe(again);
-    expect(calls).toBe(2);
+    expect(MutableRef.get(calls)).toBe(2);
     const pdf = await runtime.runPromise(
       composeDocument(Document(Page([Text("Fonte da marca", { family: "Marca Effect" })])), {
         fonts: [...loaded],

@@ -22,21 +22,19 @@ const runtimeLayer = pdfEngineLayer.pipe(
   Layer.provideMerge(coreLayer),
 );
 
-const crc32Table = Array.from({ length: 256 }, (_, index) => {
-  let value = index;
-  for (let bit = 0; bit < 8; bit += 1) {
-    value = (value & 1) !== 0 ? 0xedb8_8320 ^ (value >>> 1) : value >>> 1;
-  }
-  return value >>> 0;
-});
+const crc32Table = Array.from(
+  { length: 256 },
+  (_, index) =>
+    Array.from({ length: 8 }).reduce<number>(
+      (value) => ((value & 1) !== 0 ? 0xedb8_8320 ^ (value >>> 1) : value >>> 1),
+      index,
+    ) >>> 0,
+);
 
-const crc32 = (bytes: Uint8Array): number => {
-  let crc = 0xffff_ffff;
-  for (const byte of bytes) {
-    crc = (crc32Table[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffff_ffff) >>> 0;
-};
+const crc32 = (bytes: Uint8Array): number =>
+  (bytes.reduce((crc, byte) => (crc32Table[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8), 0xffff_ffff) ^
+    0xffff_ffff) >>>
+  0;
 
 const rawStoredZip = (rawName: string, data: Uint8Array): Uint8Array => {
   const nameBytes = new TextEncoder().encode(rawName);
@@ -119,7 +117,7 @@ it.effect("exports a 50-PDF batch directly from resident Documents handles and r
 
     const extracted = yield* pdf.extractZip(zipBytes);
     expect(extracted).toHaveLength(50);
-    for (let index = 0; index < 50; index += 1) {
+    for (const index of Array.from({ length: 50 }, (_, index) => index)) {
       const entry = extracted[index];
       const expected = sources[index];
       expect(entry?.name).toBe(expected?.name);

@@ -121,8 +121,8 @@ for (const mode of modes) {
       const samples = engines.map((): number[] => []);
       const outputs = new Map<number, string>();
       const errors = new Map<number, string>();
-      for (let round = 0; round <= trials; round += 1) {
-        for (let step = 0; step < engines.length; step += 1) {
+      for (const round of Array.from({ length: trials + 1 }, (_, index) => index)) {
+        for (const step of Array.from({ length: engines.length }, (_, index) => index)) {
           const index = (fileIndex + round + step) % engines.length;
           const operation = parse[index];
           if (operation === undefined || errors.has(index)) {

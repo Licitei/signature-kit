@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Digest } from "effect/crypto";
 import { expect, it } from "@effect/vitest";
 import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
-import { Cause, Effect, Exit, Layer, Redacted } from "effect";
+import { Cause, Effect, Exit, Layer, MutableRef, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
 import {
@@ -31,11 +31,11 @@ const read = (path: string) =>
   Effect.promise(async () => new Uint8Array(await readFile(new URL(path, import.meta.url))));
 
 const random = (seed: number) => {
-  let state = seed >>> 0;
+  const state = MutableRef.make(seed >>> 0);
   return (bound: number) => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    const current = MutableRef.updateAndGet(state, (value) => (value + 0x6d2b79f5) >>> 0);
+    const spread = Math.imul(current ^ (current >>> 15), current | 1);
+    const mixed = spread ^ (spread + Math.imul(spread ^ (spread >>> 7), spread | 61));
     return Math.floor((((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296) * bound);
   };
 };
@@ -60,7 +60,7 @@ const mutate = (source: Uint8Array, next: (bound: number) => number): Mutation =
   const kind = mutationKinds[next(mutationKinds.length)] ?? "flip";
   if (kind === "flip") {
     const bytes = source.slice();
-    for (let flips = 1 + next(16); flips > 0; flips--) bytes[next(bytes.length)] = next(256);
+    for (const _flip of Array.from({ length: 1 + next(16) })) bytes[next(bytes.length)] = next(256);
     return { kind, bytes };
   }
   if (kind === "truncate") return { kind, bytes: source.slice(0, next(source.length)) };
@@ -116,7 +116,7 @@ it.effect(
       const outcomes = { signed: 0, typed: 0 };
       const kinds = new Map<string, number>();
       const keywordHits = new Set<string>();
-      for (let round = 0; round < 240; round++) {
+      for (const round of Array.from({ length: 240 }, (_, index) => index)) {
         const mutation = mutate(round % 2 === 0 ? plain : signed, next);
         kinds.set(mutation.kind, (kinds.get(mutation.kind) ?? 0) + 1);
         if (mutation.keyword !== undefined) keywordHits.add(mutation.keyword);

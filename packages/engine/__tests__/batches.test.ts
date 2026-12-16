@@ -1,6 +1,6 @@
 import { stampingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { expect, it } from "@effect/vitest";
-import { Deferred, Effect, Fiber, Layer, Queue, Redacted, Stream } from "effect";
+import { Deferred, Effect, Fiber, Layer, Queue, Redacted, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
 import { Batches, batchRuntimeLayer, nextBatchState } from "../src/batches.js";
@@ -72,7 +72,7 @@ it.effect(
         const secondEntered = yield* Deferred.make<void>();
         const firstContinues = yield* Deferred.make<void>();
         const secondContinues = yield* Deferred.make<void>();
-        let signs = 0;
+        const signs = yield* Ref.make(0);
         const instrumentedA1 = Layer.effect(
           A1Keys,
           Effect.gen(function* () {
@@ -80,12 +80,12 @@ it.effect(
             return A1Keys.of({
               ...service,
               sign: Effect.fn(function* (id, generation, bytes) {
-                signs += 1;
-                if (signs === 1) {
+                const count = yield* Ref.updateAndGet(signs, (value) => value + 1);
+                if (count === 1) {
                   yield* Deferred.succeed(firstEntered, undefined);
                   yield* Deferred.await(firstContinues);
                 }
-                if (signs === 2) {
+                if (count === 2) {
                   yield* Deferred.succeed(secondEntered, undefined);
                   yield* Deferred.await(secondContinues);
                 }
@@ -111,7 +111,7 @@ it.effect(
           const reviewed = yield* batches.prepare(input);
           const id = reviewed.batchId;
           expect(reviewed.state).toBe("reviewing");
-          expect(signs).toBe(0);
+          expect(yield* Ref.get(signs)).toBe(0);
           const approved = yield* selection(reviewed.items);
           expect(new Set(approved.map(({ preparationId }) => preparationId)).size).toBe(3);
           expect((yield* Effect.flip(signatures.confirm(approved[0].preparationId))).code).toBe(
@@ -148,7 +148,7 @@ it.effect(
           yield* batches.confirm(id, approved);
           yield* Deferred.await(firstEntered);
           expect((yield* Effect.flip(batches.confirm(id, approved))).code).toBe("batchTransition");
-          expect(signs).toBe(1);
+          expect(yield* Ref.get(signs)).toBe(1);
           yield* Deferred.succeed(firstContinues, undefined);
           yield* Deferred.await(secondEntered);
           expect((yield* batches.cancel(id)).state).toBe("draining");
@@ -161,7 +161,8 @@ it.effect(
           const final = yield* batches.snapshot(id);
           expect(final.state).toBe("cancelled");
           expect(final.items.map(({ state }) => state)).toEqual(["signed", "signed", "cancelled"]);
-          expect(signs).toBe(2);
+          expect(final.progress).toMatchObject({ signed: 2, failed: 0, cancelled: 1, total: 3 });
+          expect(yield* Ref.get(signs)).toBe(2);
           expect(fastEvents.at(-1)?.seq).toBe(final.seq);
           expect(
             slowEvents.some(
@@ -265,7 +266,7 @@ it.effect(
         const input = yield* prepareInput.pipe(Effect.provide(shared));
         const entered = yield* Queue.unbounded<number>();
         const unblocks = yield* Deferred.make<void>();
-        let calls = 0;
+        const calls = yield* Ref.make(0);
         const instrumented = Layer.effect(
           A1Keys,
           Effect.gen(function* () {
@@ -273,9 +274,9 @@ it.effect(
             return A1Keys.of({
               ...runtimeA1,
               sign: Effect.fn(function* (session, generation, bytes) {
-                calls += 1;
-                yield* Queue.offer(entered, calls);
-                if (calls === 1) yield* Deferred.await(unblocks);
+                const call = yield* Ref.updateAndGet(calls, (value) => value + 1);
+                yield* Queue.offer(entered, call);
+                if (call === 1) yield* Deferred.await(unblocks);
                 return yield* runtimeA1.sign(session, generation, bytes);
               }),
             });
@@ -421,6 +422,7 @@ it.effect(
         "needsAttention",
         "signed",
       ]);
+      expect(final.progress).toMatchObject({ signed: 2, failed: 2, cancelled: 0, total: 4 });
       for (const { receipt } of final.items) {
         if (receipt !== undefined)
           yield* verifyIndependently(yield* documents.export(receipt.signedRevision.handle), 1);

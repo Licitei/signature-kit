@@ -70,12 +70,13 @@ const render = Effect.fn(function* (
     const at = offset + (y * width + x) * 3;
     return `${ppm[at] ?? -1},${ppm[at + 1] ?? -1},${ppm[at + 2] ?? -1}`;
   };
-  const count = (color: string, [left, top, right, bottom]: readonly number[]) => {
-    let total = 0;
-    for (let y = top ?? 0; y < (bottom ?? 0); y += 1)
-      for (let x = left ?? 0; x < (right ?? 0); x += 1) if (pixel(x, y) === color) total += 1;
-    return total;
-  };
+  const span = (from: number, to: number) =>
+    Array.from({ length: Math.max(0, Math.ceil(to - from)) }, (_, offset) => from + offset);
+  const count = (color: string, [left = 0, top = 0, right = 0, bottom = 0]: readonly number[]) =>
+    span(top, bottom).reduce(
+      (total, y) => total + span(left, right).filter((x) => pixel(x, y) === color).length,
+      0,
+    );
   const text = Buffer.from(pdf).toString("latin1");
   const forms = text.split("/Subtype /Form").length - 1;
   return { pdf, text, words, pixel, count, forms, width, height };
@@ -182,9 +183,10 @@ layer(testLayer)((it) => {
       expect(words.trim()).toBe("");
       const dark = count(inked, [0, 0, 200, 120]);
       expect(dark).toBeGreaterThan(800);
-      let column = 0;
-      for (let x = 0; x < 200; x += 1)
-        if (pixel(x, 60) === inked || pixel(x, 62) === inked) column = x;
+      const column = Array.from({ length: 200 }, (_, index) => index).reduce(
+        (found, x) => (pixel(x, 60) === inked || pixel(x, 62) === inked ? x : found),
+        0,
+      );
       const rows = Array.from({ length: 40 }, (_, row) => pixel(column, 40 + row) === inked);
       expect(rows.filter(Boolean).length).toBeGreaterThan(12);
       expect(rows.filter((on) => !on).length).toBeGreaterThan(12);
@@ -317,7 +319,8 @@ layer(testLayer)((it) => {
         ]),
       ]);
       expect(text.includes("/Subtype /Image")).toBe(false);
-      for (let x = 5; x < 100; x += 10) expect(pixel(x, 5)).toBe("255,0,0");
+      for (const x of Array.from({ length: 10 }, (_, index) => 5 + index * 10))
+        expect(pixel(x, 5)).toBe("255,0,0");
       expect(pixel(95, 15)).toBe("255,0,0");
       expect(pixel(45, 15)).toBe("255,255,255");
       expect(pixel(5, 25)).toBe("0,0,255");

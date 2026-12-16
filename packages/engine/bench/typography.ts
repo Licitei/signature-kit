@@ -19,9 +19,10 @@ const program = Effect.gen(function* () {
   const document = yield* renderDocument(Edital, {});
   const options = yield* withFonts(document, typographyOptions);
   const pdf = yield* compose(document, options);
-  for (let index = 0; index < 3; index++) yield* compose(document, options);
+  for (const _index of Array.from({ length: 3 }, (_, index) => index))
+    yield* compose(document, options);
   const samples: number[] = [];
-  for (let index = 0; index < trials; index++) {
+  for (const _index of Array.from({ length: trials }, (_, index) => index)) {
     const start = performance.now();
     yield* compose(document, options);
     samples.push(performance.now() - start);

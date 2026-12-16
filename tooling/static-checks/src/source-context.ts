@@ -11,18 +11,19 @@ export const parseSourceFile = (path: string, source: string): ts.SourceFile =>
     path.endsWith(".tsx") || path.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
 
+const parseManifest = (source: string): unknown => {
+  try {
+    return JSON.parse(source);
+  } catch {
+    return undefined;
+  }
+};
+
 export const createCheckContexts = (path: string, source: string): readonly CheckContext[] => {
   const rawLines = source.split(/\r?\n/);
   const lines = normalizeSource(source).split(/\r?\n/);
   const sourceFile = parseSourceFile(path, source);
-  let manifest: unknown = undefined;
-  if (path.endsWith("package.json")) {
-    try {
-      manifest = JSON.parse(source);
-    } catch {
-      manifest = undefined;
-    }
-  }
+  const manifest = path.endsWith("package.json") ? parseManifest(source) : undefined;
   return rawLines.map((rawLine, index) => ({
     line: (lines[index] ?? "").trim(),
     rawLine,

@@ -127,17 +127,23 @@ layer(testLayer)((it) => {
   );
 
   const pdfFrom = (objects: ReadonlyArray<string>) => {
-    let body = "%PDF-1.7\n";
-    const offsets = objects.map((object, index) => {
-      const offset = body.length;
-      body += `${index + 1} 0 obj\n${object}\nendobj\n`;
-      return offset;
-    });
-    const xref = body.length;
-    body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-    body += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-    body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-    return new TextEncoder().encode(body);
+    const header = "%PDF-1.7\n";
+    const chunks = objects.map((object, index) => `${index + 1} 0 obj\n${object}\nendobj\n`);
+    const starts = chunks.reduce(
+      (list, chunk) => {
+        list.push((list.at(-1) ?? 0) + chunk.length);
+        return list;
+      },
+      [header.length],
+    );
+    const xref = starts.at(-1) ?? header.length;
+    const rows = starts
+      .slice(0, -1)
+      .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+      .join("");
+    return new TextEncoder().encode(
+      `${header}${chunks.join("")}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${rows}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`,
+    );
   };
 
   it.effect("reports rotated pages and the names of non-signature fields", () =>

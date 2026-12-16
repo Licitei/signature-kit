@@ -164,8 +164,8 @@ const result = await Effect.runPromise(
       yield* compose(entry.document);
       cold[entry.name] = round(performance.now() - started);
     }
-    for (let roundIndex = 0; roundIndex < trials; roundIndex += 1) {
-      for (let offset = 0; offset < cases.length; offset += 1) {
+    for (const roundIndex of Array.from({ length: trials }, (_, index) => index)) {
+      for (const offset of Array.from({ length: cases.length }, (_, index) => index)) {
         const entry = cases[(roundIndex + offset) % cases.length];
         if (entry === undefined) return yield* Effect.die("Missing compose benchmark case");
         const measurement = yield* measured(entry.document);

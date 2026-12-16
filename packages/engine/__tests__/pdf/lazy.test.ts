@@ -23,17 +23,21 @@ const pdfObjects = (
   objects: ReadonlyArray<string>,
   padding?: { readonly after: number; readonly bytes: number },
 ): Uint8Array => {
-  let pdf = "%PDF-1.7\n";
-  const offsets = objects.map((object, index) => {
-    const offset = pdf.length;
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    if (padding?.after === index + 1) {
-      pdf += " ".repeat(padding.bytes);
-    }
-    return offset.toString().padStart(10, "0");
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${offset} 00000 n \n`).join("")}trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
+  const header = "%PDF-1.7\n";
+  const chunks = objects.map(
+    (object, index) =>
+      `${index + 1} 0 obj\n${object}\nendobj\n${padding?.after === index + 1 ? " ".repeat(padding.bytes) : ""}`,
+  );
+  const starts = chunks.reduce(
+    (list, chunk) => {
+      list.push((list.at(-1) ?? 0) + chunk.length);
+      return list;
+    },
+    [header.length],
+  );
+  const offsets = starts.slice(0, -1).map((offset) => offset.toString().padStart(10, "0"));
+  const xref = starts.at(-1) ?? header.length;
+  const pdf = `${header}${chunks.join("")}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${offset} 00000 n \n`).join("")}trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
   return new TextEncoder().encode(pdf);
 };
 
@@ -57,7 +61,7 @@ layer(testLayer)("PdfCore byte-range documents", (it) => {
                   return pdf.subarray(offset, offset + length);
                 }),
             });
-            for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+            for (const pageIndex of Array.from({ length: pageCount }, (_, index) => index)) {
               const pageIndexes = [pageIndex];
               const markdown = { pageIndexes, format: "markdown" } satisfies Parameters<
                 typeof doc.text
@@ -95,11 +99,12 @@ layer(testLayer)("PdfCore byte-range documents", (it) => {
             const stats = yield* doc.stats;
             expect(stats.bytesRead).toBe(reads.reduce((sum, [, length]) => sum + length, 0));
             const ordered = reads.slice().sort(([left], [right]) => left - right);
-            let end = 0;
-            for (const [offset, length] of ordered) {
-              expect(offset).toBeGreaterThanOrEqual(end);
-              end = offset + length;
-            }
+            ordered.forEach(([offset], index) => {
+              const previous = ordered[index - 1];
+              expect(offset).toBeGreaterThanOrEqual(
+                previous === undefined ? 0 : previous[0] + previous[1],
+              );
+            });
             expect(stats.bytesRead).toBeLessThanOrEqual(pdf.byteLength);
             if (stats.strategy === "fallback") {
               expect(stats.bytesRead).toBe(pdf.byteLength);

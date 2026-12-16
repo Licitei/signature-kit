@@ -10,25 +10,14 @@ const hasDecodeCall = (source: string, schemaName: string): boolean => {
     true,
     ts.ScriptKind.TS,
   );
-  let found = false;
-  const visit = (node: ts.Node): void => {
-    if (found) {
-      return;
-    }
-    if (
-      ts.isCallExpression(node) &&
+  const visit = (node: ts.Node): boolean =>
+    (ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
       node.expression.name.text === "decodeUnknownEffect" &&
       node.arguments.length > 0 &&
-      node.arguments[0]?.getText(sourceFile) === schemaName
-    ) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return found;
+      node.arguments[0]?.getText(sourceFile) === schemaName) ||
+    ts.forEachChild(node, (child) => (visit(child) ? true : undefined)) === true;
+  return visit(sourceFile);
 };
 
 describe("typed report construction", () => {

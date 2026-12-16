@@ -72,6 +72,7 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
   directly in `catch`. Push typing down to the wrapper so consumers only see
   tagged errors.
 - Effect 4 renamed `Either` → `Result`: use `Effect.result` + `Result.isSuccess`/`isFailure`.
+- No `let` anywhere in the repository's TypeScript or JavaScript (`bun run lint:no-let`).
 - Use `Effect.fn(function* (args) { ... })` for service methods that `yield*` so
   argument inference is preserved; reserve `Effect.fnUntraced` for untraced leaf
   helpers, and write plain functions when no `yield*` is needed.

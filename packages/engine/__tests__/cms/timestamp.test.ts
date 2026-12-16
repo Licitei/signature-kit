@@ -2,7 +2,7 @@ import { timestampResponse } from "../fixtures/timestamp-response.js";
 import type { TimestampSigner } from "../fixtures/timestamp-response.js";
 import { describe, expect, it } from "@effect/vitest";
 import * as asn1js from "asn1js";
-import { Effect, Fiber, Layer } from "effect";
+import { Effect, Fiber, Layer, MutableRef } from "effect";
 import * as pkijs from "pkijs";
 import { Digest } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
@@ -287,14 +287,13 @@ describe("RFC 3161 timestamps", () => {
     Effect.gen(function* () {
       const signer = yield* Effect.promise(() => createTsaSigner());
       const closed = Promise.withResolvers<void>();
-      let count = 0;
+      const count = MutableRef.make(0);
       const local = yield* localHttpServer(async () => ({
         status: 503,
         body: "busy",
         keepOpen: true,
         onClose: () => {
-          count += 1;
-          if (count === 3) closed.resolve();
+          if (MutableRef.incrementAndGet(count) === 3) closed.resolve();
         },
       }));
       const error = yield* Effect.flip(requestTimestamp(timestampInput(local.baseUrl, signer)));

@@ -96,27 +96,18 @@ const romans = [
   [4, "iv"],
   [1, "i"],
 ] satisfies ReadonlyArray<readonly [number, string]>;
-const roman = (value: number): string => {
-  let rest = value;
-  let out = "";
-  for (const [amount, letters] of romans) {
-    while (rest >= amount) {
-      out += letters;
-      rest -= amount;
-    }
-  }
-  return out;
-};
-const alpha = (value: number): string => {
-  let rest = value;
-  let out = "";
-  while (rest > 0) {
-    const digit = (rest - 1) % 26;
-    out = String.fromCharCode(97 + digit) + out;
-    rest = Math.floor((rest - 1) / 26);
-  }
-  return out;
-};
+const roman = (value: number): string =>
+  romans.reduce(
+    ({ rest, out }, [amount, letters]) => {
+      const count = rest >= amount ? Math.floor(rest / amount) : 0;
+      return { rest: rest - count * amount, out: out + letters.repeat(count) };
+    },
+    { rest: value, out: "" },
+  ).out;
+const alpha = (value: number): string =>
+  value > 0
+    ? alpha(Math.floor((value - 1) / 26)) + String.fromCharCode(97 + ((value - 1) % 26))
+    : "";
 export const rasterImage = (bytes: Uint8Array): boolean => {
   const format = detectPhotoFormat(bytes);
   return format === "png" || format === "jpeg";
@@ -254,19 +245,16 @@ export const nearestFace = <F extends FaceRequest>(
   faces: Iterable<F>,
   request: FaceRequest,
 ): F | undefined => {
-  let best: F | undefined;
-  let score = Number.POSITIVE_INFINITY;
-  for (const face of faces) {
-    if (face.family !== request.family) continue;
-    const distance = Math.abs(face.weight - request.weight);
-    const lean = face.weight > request.weight === request.weight >= 500 ? 0 : 0.5;
-    const value = (face.style === request.style ? 0 : 10_000) + distance + lean;
-    if (value < score) {
-      score = value;
-      best = face;
-    }
-  }
-  return best;
+  const score = (face: F) =>
+    (face.style === request.style ? 0 : 10_000) +
+    Math.abs(face.weight - request.weight) +
+    (face.weight > request.weight === request.weight >= 500 ? 0 : 0.5);
+  return [...faces]
+    .filter((face) => face.family === request.family)
+    .reduce<F | undefined>(
+      (best, face) => (best === undefined || score(face) < score(best) ? face : best),
+      undefined,
+    );
 };
 
 class Encoder {

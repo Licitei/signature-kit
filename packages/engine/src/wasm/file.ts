@@ -95,26 +95,25 @@ export const pdfCoreFileSource = Effect.fn(function* (location: string) {
     size: Number(info.size),
     read: Effect.fn(function* (offset: number, length: number) {
       const bytes = new Uint8Array(length);
-      let total = 0;
-      while (total < length) {
-        const count = yield* file
-          .read(bytes.subarray(total), { position: BigInt(offset + total) })
-          .pipe(
-            Effect.mapError(
-              () =>
-                new PdfCoreError({
-                  code: PdfCoreErrorCodeValue.rangeReadFailed,
-                  operation: PdfCoreOperationValue.readRange,
-                  reason: `The PDF file could not read ${length} bytes at offset ${offset}.`,
-                }),
-            ),
-          );
-        if (count === 0) {
-          break;
-        }
-        total += count;
-      }
-      return bytes.subarray(0, total);
+      const readFrom = (total: number): Effect.Effect<Uint8Array, PdfCoreError> =>
+        total >= length
+          ? Effect.succeed(bytes.subarray(0, total))
+          : file.read(bytes.subarray(total), { position: BigInt(offset + total) }).pipe(
+              Effect.mapError(
+                () =>
+                  new PdfCoreError({
+                    code: PdfCoreErrorCodeValue.rangeReadFailed,
+                    operation: PdfCoreOperationValue.readRange,
+                    reason: `The PDF file could not read ${length} bytes at offset ${offset}.`,
+                  }),
+              ),
+              Effect.flatMap((count) =>
+                count === 0
+                  ? Effect.succeed(bytes.subarray(0, total))
+                  : readFrom(total + Number(count)),
+              ),
+            );
+      return yield* readFrom(0);
     }),
   } satisfies PdfCoreRangeSource;
 });

@@ -28,12 +28,10 @@ describe("certificate parsing performance", () => {
       const frobenius = yield* readFixture("lacuna-frobenius.pfx");
       const fermat = yield* readFixture("lacuna-fermat.pfx");
       const wayne = yield* readFixture("lacuna-wayne.pfx");
-      let parsedCount = 0;
-      let sawCpf = false;
-      let sawCnpj = false;
+      const profiles: Array<{ readonly cpf: boolean; readonly cnpj: boolean }> = [];
 
       const startedAt = performance.now();
-      for (let round = 0; round < 4; round++) {
+      for (const _round of Array.from({ length: 4 })) {
         for (const fixture of [
           { pfx: testCertificate, password: testPassword },
           { pfx: turing, password: lacunaPassword },
@@ -46,9 +44,10 @@ describe("certificate parsing performance", () => {
             parseX509(certificate, codecs),
             a1Profile(certificate, digest, codecs),
           ]);
-          parsedCount += 1;
-          sawCpf = sawCpf || profile.brazilian.cpf !== null;
-          sawCnpj = sawCnpj || profile.brazilian.cnpj !== null;
+          profiles.push({
+            cpf: profile.brazilian.cpf !== null,
+            cnpj: profile.brazilian.cnpj !== null,
+          });
           expect(profile.fingerprintSha256).toHaveLength(64);
           expect(certificate.byteLength).toBeGreaterThan(0);
           expect(x509.publicKeyDer.byteLength).toBeGreaterThan(0);
@@ -57,9 +56,9 @@ describe("certificate parsing performance", () => {
       const elapsedMillis = performance.now() - startedAt;
       console.info(`bench-v1-internal certificates.parse-20 ${elapsedMillis}`);
 
-      expect(parsedCount).toBe(20);
-      expect(sawCpf).toBe(true);
-      expect(sawCnpj).toBe(true);
+      expect(profiles).toHaveLength(20);
+      expect(profiles.some(({ cpf }) => cpf)).toBe(true);
+      expect(profiles.some(({ cnpj }) => cnpj)).toBe(true);
       expect(elapsedMillis).toBeLessThan(10_000);
     }).pipe(Effect.provide([webCryptoLayer, codecsTestLayer])),
   );

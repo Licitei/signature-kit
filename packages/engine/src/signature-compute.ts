@@ -370,38 +370,42 @@ export const makeLocalCompute = (
     const widget = yield* resolveWidget(report, options);
     const size = displayedSize(report, widget);
     yield* checkAppearanceClaims(options.appearance);
-    let appearance = appearanceFor(size, defaultLines);
-    if (options.appearance.kind === "badge" && size !== undefined) {
-      if (input.badgePdf !== undefined) {
-        appearance = { kind: "vector", pdf: input.badgePdf };
-      } else {
-        if (renderBadge === undefined) {
-          return yield* new LocalError({ code: "operationUnavailable" });
-        }
-        if (
-          input.profile === undefined ||
-          input.signedAt === undefined ||
-          input.level === undefined
-        ) {
-          return yield* new LocalError({ code: "pdfPrepareFailed" });
-        }
-        const vector = yield* renderBadge(
-          options.session,
-          size,
-          options.appearance,
-          input.profile,
-          input.signedAt,
-          input.level,
-        );
-        appearance = { kind: "vector", pdf: vector };
+    const badgePdf = Effect.fnUntraced(function* (
+      badge: Extract<typeof options.appearance, { readonly kind: "badge" }>,
+      badgeSize: readonly [number, number],
+    ) {
+      if (input.badgePdf !== undefined) return input.badgePdf;
+      if (renderBadge === undefined) {
+        return yield* new LocalError({ code: "operationUnavailable" });
       }
-    }
-    if (options.appearance.kind === "stamp") {
-      if (widget.kind !== "visible" || size === undefined || size[0] <= 0 || size[1] <= 0) {
-        return yield* new LocalError({ code: "stampNeedsVisibleField" });
+      if (
+        input.profile === undefined ||
+        input.signedAt === undefined ||
+        input.level === undefined
+      ) {
+        return yield* new LocalError({ code: "pdfPrepareFailed" });
       }
-      appearance = { kind: "vector", pdf: options.appearance.pdf };
+      return yield* renderBadge(
+        options.session,
+        badgeSize,
+        badge,
+        input.profile,
+        input.signedAt,
+        input.level,
+      );
+    });
+    if (
+      options.appearance.kind === "stamp" &&
+      (widget.kind !== "visible" || size === undefined || size[0] <= 0 || size[1] <= 0)
+    ) {
+      return yield* new LocalError({ code: "stampNeedsVisibleField" });
     }
+    const appearance: ReturnType<typeof appearanceFor> | { kind: "vector"; pdf: Uint8Array } =
+      options.appearance.kind === "badge" && size !== undefined
+        ? { kind: "vector", pdf: yield* badgePdf(options.appearance, size) }
+        : options.appearance.kind === "stamp"
+          ? { kind: "vector", pdf: options.appearance.pdf }
+          : appearanceFor(size, defaultLines);
     const requested = options.rubric;
     const rubric =
       requested === undefined
@@ -470,16 +474,20 @@ const prewarmPdf = (): Uint8Array => {
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 120] /Contents 3 0 R /Resources << >> >>",
   ];
-  let source = "%PDF-1.7\n";
-  const offsets = objects.map((object, index) => {
-    const offset = source.length;
-    source += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return String(offset).padStart(10, "0");
-  });
-  const xref = source.length;
-  source += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  source += offsets.map((offset) => `${offset} 00000 n \n`).join("");
-  source += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
+  const header = "%PDF-1.7\n";
+  const bodies = objects.map((object, index) => `${index + 1} 0 obj\n${object}\nendobj\n`);
+  const offsets = bodies.map(
+    (_, index) =>
+      header.length + bodies.slice(0, index).reduce((total, body) => total + body.length, 0),
+  );
+  const xref = header.length + bodies.reduce((total, body) => total + body.length, 0);
+  const source = [
+    header,
+    ...bodies,
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`,
+    ...offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`),
+    `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`,
+  ].join("");
   return new TextEncoder().encode(source);
 };
 

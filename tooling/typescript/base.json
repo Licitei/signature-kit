@@ -10,7 +10,7 @@
     "declarationMap": true,
     "incremental": true,
     "isolatedDeclarations": false,
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "ES2023.Array", "DOM"],
     "module": "ESNext",
     "moduleDetection": "force",
     "moduleResolution": "bundler",

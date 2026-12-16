@@ -2,23 +2,12 @@ import * as ts from "typescript";
 import type { Check, CheckContext } from "../model";
 
 const hasInlineImportType = (context: CheckContext): boolean => {
-  let found = false;
-  const visit = (node: ts.Node): void => {
-    if (found) {
-      return;
-    }
-    if (
-      ts.isImportTypeNode(node) &&
+  const visit = (node: ts.Node): boolean =>
+    (ts.isImportTypeNode(node) &&
       context.sourceFile.getLineAndCharacterOfPosition(node.getStart(context.sourceFile)).line ===
-        context.lineNumber - 1
-    ) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(context.sourceFile);
-  return found;
+        context.lineNumber - 1) ||
+    ts.forEachChild(node, (child) => (visit(child) ? true : undefined)) === true;
+  return visit(context.sourceFile);
 };
 
 export const typeSafetyChecks: readonly Check[] = [

@@ -28,112 +28,123 @@ const wasmPath = resolve(pathArg ?? join(pkg, "dist/wasm/signature-kit.wasm"));
 
 const data = new Uint8Array(readFileSync(wasmPath));
 
-function readLeb(offset: number): { value: number; next: number } {
-  let result = 0;
-  let shift = 0;
-  let pos = offset;
-  while (pos < data.length) {
-    const byte = data[pos];
-    pos += 1;
-    result |= (byte & 0x7f) << shift;
-    if ((byte & 0x80) === 0) break;
-    shift += 7;
-  }
-  return { value: result >>> 0, next: pos };
-}
+class WasmReader {
+  #position: number;
 
-function readName(offset: number): { name: string; next: number } {
-  const { value: len, next } = readLeb(offset);
-  const bytes = data.subarray(next, next + len);
-  return { name: new TextDecoder().decode(bytes), next: next + len };
+  constructor(position: number) {
+    this.#position = position;
+  }
+
+  get position(): number {
+    return this.#position;
+  }
+
+  seek(position: number): void {
+    this.#position = position;
+  }
+
+  byte(): number {
+    const value = data[this.#position] ?? 0;
+    this.#position += 1;
+    return value;
+  }
+
+  leb(): number {
+    const start = this.#position;
+    const terminator = data.subarray(start).findIndex((byte) => (byte & 0x80) === 0);
+    const stop = terminator < 0 ? data.length : start + terminator + 1;
+    this.#position = Math.max(start, stop);
+    return (
+      data
+        .subarray(start, stop)
+        .reduce((value, byte, index) => value | ((byte & 0x7f) << (7 * index)), 0) >>> 0
+    );
+  }
+
+  name(): string {
+    const length = this.leb();
+    const bytes = data.subarray(this.#position, this.#position + length);
+    this.#position += length;
+    return new TextDecoder().decode(bytes);
+  }
 }
 
 type Section = { id: number; size: number; start: number };
+const sectionReader = new WasmReader(8);
 const sections: Section[] = [];
-let off = 8;
-while (off < data.length) {
-  const id = data[off];
-  off += 1;
-  const { value: size, next } = readLeb(off);
-  sections.push({ id, size, start: next });
-  off = next + size;
+while (sectionReader.position < data.length) {
+  const id = sectionReader.byte();
+  const size = sectionReader.leb();
+  sections.push({ id, size, start: sectionReader.position });
+  sectionReader.seek(sectionReader.position + size);
 }
 
+const times = (count: number, read: () => void): void => {
+  Array.from({ length: count }).forEach(read);
+};
+
 const customNames = new Map<number, string>();
-let importFuncCount = 0;
-let declaredFuncCount = 0;
 const codeBodies: { size: number; start: number }[] = [];
 
-for (const section of sections) {
-  if (section.id === 0) {
-    const { name, next } = readName(section.start);
-    if (name === "name") {
-      let pos = next;
-      const end = section.start + section.size;
-      while (pos < end) {
-        const id = data[pos];
-        pos += 1;
-        const size = readLeb(pos);
-        pos = size.next;
-        const subEnd = pos + size.value;
-        if (id === 1) {
-          const count = readLeb(pos);
-          pos = count.next;
-          for (let i = 0; i < count.value; i += 1) {
-            const idx = readLeb(pos);
-            pos = idx.next;
-            const nm = readName(pos);
-            pos = nm.next;
-            customNames.set(idx.value, nm.name);
-          }
-        }
-        pos = subEnd;
-      }
+for (const section of sections.filter(({ id }) => id === 0)) {
+  const reader = new WasmReader(section.start);
+  if (reader.name() !== "name") continue;
+  const end = section.start + section.size;
+  while (reader.position < end) {
+    const id = reader.byte();
+    const size = reader.leb();
+    const subEnd = reader.position + size;
+    if (id === 1) {
+      times(reader.leb(), () => {
+        const index = reader.leb();
+        customNames.set(index, reader.name());
+      });
     }
-  } else if (section.id === 2) {
-    let pos = section.start;
-    const count = readLeb(pos);
-    pos = count.next;
-    for (let i = 0; i < count.value; i += 1) {
-      const mod = readName(pos);
-      pos = mod.next;
-      const field = readName(pos);
-      pos = field.next;
-      const kind = data[pos];
-      pos += 1;
-      if (kind === 0) {
-        importFuncCount += 1;
-        const ty = readLeb(pos);
-        pos = ty.next;
-      } else if (kind === 1) {
-        pos = readLeb(pos).next;
-        pos += 1;
-        pos = readLeb(pos).next;
-      } else if (kind === 2) {
-        pos += 1;
-        const hasMax = data[pos];
-        pos += 1;
-        pos = readLeb(pos).next;
-        if (hasMax === 1) pos = readLeb(pos).next;
-      } else if (kind === 3) {
-        pos = readLeb(pos).next;
-        pos += 1;
-      }
-    }
-  } else if (section.id === 3) {
-    const count = readLeb(section.start);
-    declaredFuncCount = count.value;
-  } else if (section.id === 10) {
-    let pos = section.start;
-    const count = readLeb(pos);
-    pos = count.next;
-    for (let i = 0; i < count.value; i += 1) {
-      const body = readLeb(pos);
-      pos = body.next;
-      codeBodies.push({ size: body.value, start: pos });
-      pos += body.value;
-    }
+    reader.seek(subEnd);
   }
+}
+
+const importFuncCount = sections
+  .filter(({ id }) => id === 2)
+  .reduce((total, section) => {
+    const reader = new WasmReader(section.start);
+    return (
+      total +
+      Array.from({ length: reader.leb() }).filter(() => {
+        reader.name();
+        reader.name();
+        const kind = reader.byte();
+        if (kind === 0) {
+          reader.leb();
+        } else if (kind === 1) {
+          reader.leb();
+          reader.byte();
+          reader.leb();
+        } else if (kind === 2) {
+          reader.byte();
+          const hasMax = reader.byte();
+          reader.leb();
+          if (hasMax === 1) reader.leb();
+        } else if (kind === 3) {
+          reader.leb();
+          reader.byte();
+        }
+        return kind === 0;
+      }).length
+    );
+  }, 0);
+
+const declaredFuncCount = sections
+  .filter(({ id }) => id === 3)
+  .reduce((_, section) => new WasmReader(section.start).leb(), 0);
+
+for (const section of sections.filter(({ id }) => id === 10)) {
+  const reader = new WasmReader(section.start);
+  times(reader.leb(), () => {
+    const size = reader.leb();
+    codeBodies.push({ size, start: reader.position });
+    reader.seek(reader.position + size);
+  });
 }
 
 type Row = { index: number; name: string; size: number; group: string };

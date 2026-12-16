@@ -68,12 +68,11 @@ const cnpjCheck = (base: ReadonlyArray<number>) => {
   return [...base, first, step([...base, first])];
 };
 
-const fill = (template: string, digits: ReadonlyArray<number>) => {
-  let next = 0;
-  return Array.from(template, (slot) => (slot === "#" ? String(digits[next++] ?? 0) : slot)).join(
-    "",
-  );
-};
+const fill = (template: string, digits: ReadonlyArray<number>) =>
+  template
+    .split("#")
+    .map((part, index) => (index === 0 ? part : `${String(digits[index - 1] ?? 0)}${part}`))
+    .join("");
 
 const alphabet = ["A", "0", "7", ".", "/", "-", " ", "a", "\n", "٣", "０", "😀"];
 

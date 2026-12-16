@@ -75,11 +75,8 @@ const exifJpeg = (width: number, height: number, orientation: number) => {
 };
 
 const stall = () => {
-  let release = () => {};
-  const stalled = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { stalled, release: () => release() };
+  const { promise: stalled, resolve } = Promise.withResolvers<void>();
+  return { stalled, release: () => resolve() };
 };
 
 const abortSlowLoad = async (
@@ -233,6 +230,12 @@ describe("loadImage", () => {
         expect(yield* loadBytes("data:application/octet-stream;base64,AAEC%2F%2F8%3D")).toEqual(
           new Uint8Array([0, 1, 2, 0xff, 0xff]),
         );
+        const escaped = yield* loadBytes(
+          `data:application/octet-stream,${"%41%0A%e9".repeat(8000)}%%4`,
+        );
+        expect(escaped.byteLength).toBe(24_003);
+        expect(Array.from(escaped.subarray(0, 3))).toEqual([0x41, 0x0a, 0xe9]);
+        expect(Array.from(escaped.subarray(-3))).toEqual([0x25, 0x25, 0x34]);
       }),
     ),
   );

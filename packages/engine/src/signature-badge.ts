@@ -1,4 +1,4 @@
-import { Cache, Effect, Equal, Exit, Hash } from "effect";
+import { Cache, Effect, Equal, Exit, Hash, Ref } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { composeSignatureBadge } from "./composition/runtime.js";
@@ -95,7 +95,7 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
     capacity: 32,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? "5 minutes" : 0),
   });
-  let binding: A1SessionBinding | undefined;
+  const binding = yield* Ref.make<A1SessionBinding | undefined>(undefined);
   return Effect.fn(function* (
     session: A1SessionBinding,
     [width, height]: readonly [number, number],
@@ -137,10 +137,11 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
       badge.theme,
       logo === undefined ? undefined : Base64.encode(yield* digest.digest(Digest.sha256, logo)),
     ]);
-    if (binding?.sessionId !== session.sessionId || binding.generation !== session.generation) {
-      yield* Cache.invalidateAll(cache);
-      binding = session;
-    }
+    const rebound = yield* Ref.modify(binding, (current) => [
+      current?.sessionId !== session.sessionId || current.generation !== session.generation,
+      session,
+    ]);
+    if (rebound) yield* Cache.invalidateAll(cache);
     const render = Effect.suspend(() => {
       const detail = legible(full ? Math.max(6, stampType.detail * scale) : 5.4 * scale);
       const tight = full && (width < 215 || height < 68);

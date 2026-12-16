@@ -87,34 +87,59 @@ const spanOf = (cell: RichTextNode, name: "colspan" | "rowspan") => {
   return typeof value === "number" && Number.isInteger(value) && value > 1 ? value : 1;
 };
 
+class Pending<A> {
+  #items: A[] = [];
+
+  get size(): number {
+    return this.#items.length;
+  }
+
+  push(item: A): void {
+    this.#items.push(item);
+  }
+
+  take(): A[] {
+    const items = this.#items;
+    this.#items = [];
+    return items;
+  }
+}
+
 type TableSlot = { readonly cell?: RichTextNode; readonly span: number };
 
+type Covering = Map<number, { readonly rows: number; readonly span: number }>;
+
+interface GridRow {
+  readonly slots: Array<TableSlot>;
+  column: number;
+}
+
+const reserve = (grid: GridRow, covering: Covering, at: number): boolean => {
+  const cover = covering.get(at);
+  if (cover === undefined) return false;
+  if (at > grid.column) grid.slots.push({ span: at - grid.column });
+  grid.slots.push({ span: cover.span });
+  if (cover.rows <= 1) covering.delete(at);
+  else covering.set(at, { rows: cover.rows - 1, span: cover.span });
+  grid.column = at + cover.span;
+  return true;
+};
+
 const tableGrid = (rows: ReadonlyArray<RichTextNode>): ReadonlyArray<ReadonlyArray<TableSlot>> => {
-  const covering = new Map<number, { readonly rows: number; readonly span: number }>();
+  const covering: Covering = new Map();
   return rows.map((row) => {
-    const slots: Array<TableSlot> = [];
-    let column = 0;
-    const reserve = (at: number) => {
-      const cover = covering.get(at);
-      if (cover === undefined) return false;
-      if (at > column) slots.push({ span: at - column });
-      slots.push({ span: cover.span });
-      if (cover.rows <= 1) covering.delete(at);
-      else covering.set(at, { rows: cover.rows - 1, span: cover.span });
-      column = at + cover.span;
-      return true;
-    };
+    const grid: GridRow = { slots: [], column: 0 };
     for (const cell of row.content ?? []) {
-      while (reserve(column));
+      while (reserve(grid, covering, grid.column));
       const span = spanOf(cell, "colspan");
       const rowspan = spanOf(cell, "rowspan");
-      slots.push({ cell, span });
-      if (rowspan > 1) covering.set(column, { rows: rowspan - 1, span });
-      column += span;
+      grid.slots.push({ cell, span });
+      if (rowspan > 1) covering.set(grid.column, { rows: rowspan - 1, span });
+      grid.column += span;
     }
-    const pending = [...covering.keys()].filter((at) => at >= column).sort((a, b) => a - b);
-    for (const at of pending) reserve(at);
-    return slots;
+    const pending = [...covering.keys()].filter((at) => at >= grid.column).sort((a, b) => a - b);
+    for (const at of pending) reserve(grid, covering, at);
+    return grid.slots;
   });
 };
 
@@ -123,48 +148,51 @@ const textAlignOf = (node: RichTextNode): Style["textAlign"] => {
   return alignments.find((alignment) => alignment === value);
 };
 
-const markStyle = (marks: ReadonlyArray<RichTextMark>, mono: string) => {
-  let style: TextStyle = {};
-  let href: string | undefined;
-  for (const mark of marks) {
-    switch (mark.type) {
-      case "bold":
-      case "strong":
-        style = { ...style, fontWeight: 700 };
-        break;
-      case "italic":
-      case "em":
-        style = { ...style, fontStyle: "italic" };
-        break;
-      case "underline":
-        style =
+type MarkedStyle = { readonly style: TextStyle; readonly href: string | undefined };
+
+const applyMark = ({ style, href }: MarkedStyle, mark: RichTextMark, mono: string): MarkedStyle => {
+  switch (mark.type) {
+    case "bold":
+    case "strong":
+      return { style: { ...style, fontWeight: 700 }, href };
+    case "italic":
+    case "em":
+      return { style: { ...style, fontStyle: "italic" }, href };
+    case "underline":
+      return {
+        style:
           style.textDecoration === "lineThrough"
             ? style
-            : { ...style, textDecoration: "underline" };
-        break;
-      case "strike":
-        style = { ...style, textDecoration: "lineThrough" };
-        break;
-      case "code":
-        style = { ...style, family: mono, fontSize: "small" };
-        break;
-      case "textStyle": {
-        const color = attribute(mark, "color");
-        if (typeof color === "string" && hex.test(color)) style = { ...style, color };
-        break;
-      }
-      case "link": {
-        const target = attribute(mark, "href");
-        if (typeof target === "string" && /^(https?:\/\/|mailto:|tel:)\S+$/.test(target)) {
-          href = target;
-          style = { color: "accent", textDecoration: "underline", ...style };
-        }
-        break;
-      }
+            : { ...style, textDecoration: "underline" },
+        href,
+      };
+    case "strike":
+      return { style: { ...style, textDecoration: "lineThrough" }, href };
+    case "code":
+      return { style: { ...style, family: mono, fontSize: "small" }, href };
+    case "textStyle": {
+      const color = attribute(mark, "color");
+      return typeof color === "string" && hex.test(color)
+        ? { style: { ...style, color }, href }
+        : { style, href };
+    }
+    case "link": {
+      const target = attribute(mark, "href");
+      return typeof target === "string" && /^(https?:\/\/|mailto:|tel:)\S+$/.test(target)
+        ? { style: { color: "accent", textDecoration: "underline", ...style }, href: target }
+        : { style, href };
     }
   }
   return { style, href };
 };
+
+const markStyle = (marks: ReadonlyArray<RichTextMark>, mono: string): MarkedStyle =>
+  marks.length === 0
+    ? { style: {}, href: undefined }
+    : marks.reduce<MarkedStyle>((state, mark) => applyMark(state, mark, mono), {
+        style: {},
+        href: undefined,
+      });
 
 const mentionName = (node: RichTextNode) => {
   const label = attribute(node, "label");
@@ -227,11 +255,12 @@ const flow = (
   text: (runs: Inline[]) => ComposeNode,
 ): ComposeNode[] => {
   const out: ComposeNode[] = [];
-  let pending: Inline[] = [];
+  const pending = new Pending<Inline>();
   const flush = () => {
-    if (pending.some((run) => typeof run === "string" || run.kind !== "hardBreak"))
-      out.push(text(pending));
-    pending = [];
+    if (pending.size === 0) return;
+    const runs = pending.take();
+    if (runs.some((run) => typeof run === "string" || run.kind !== "hardBreak"))
+      out.push(text(runs));
   };
   for (const piece of pieces(nodes, context.mono)) {
     if (isInline(piece)) {
@@ -296,14 +325,16 @@ const blocks = (nodes: ReadonlyArray<RichTextNode>, context: Context): ComposeNo
   if (context.options.plainTextBullets !== true)
     return nodes.flatMap((node) => block(node, context));
   const out: ComposeNode[] = [];
-  let items: RichTextNode[][] = [];
+  const items = new Pending<RichTextNode[]>();
   const flush = () => {
-    if (items.length > 0)
+    if (items.size === 0) return;
+    const collected = items.take();
+    if (collected.length > 0)
       out.push(
         ...block(
           {
             type: "bulletList",
-            content: items.map((content) => ({
+            content: collected.map((content) => ({
               type: "listItem",
               content: [{ type: "paragraph", content }],
             })),
@@ -311,14 +342,13 @@ const blocks = (nodes: ReadonlyArray<RichTextNode>, context: Context): ComposeNo
           context,
         ),
       );
-    items = [];
   };
   for (const node of nodes) {
     const found = bulletItems(node);
     if (found === undefined) {
       flush();
       out.push(...block(node, context));
-    } else items.push(...found);
+    } else for (const entry of found) items.push(entry);
   }
   flush();
   return out;
