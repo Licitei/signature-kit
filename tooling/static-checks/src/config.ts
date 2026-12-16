@@ -35,7 +35,10 @@ export const directiveScopes = {
 } satisfies Record<string, readonly string[]>;
 export type DirectiveKind = keyof typeof directiveScopes;
 
-export const nodeBoundaryModules: readonly string[] = ["packages/engine/src/wasm/node.ts"];
+export const nodeBoundaryModules: readonly string[] = [
+  "packages/engine/src/wasm/node.ts",
+  "packages/engine/src/wasm/node-vision.ts",
+];
 
 export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   "packages/engine/src/wasm/node.ts": [
@@ -43,6 +46,7 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "nodeEngineLayer",
     "nodePdfEngineLayer",
   ],
+  "packages/engine/src/wasm/node-vision.ts": ["NodeFileSystem.layer"],
   "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
   "packages/engine/src/wasm/instance.ts": ["FetchHttpClient.layer"],
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],

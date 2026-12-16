@@ -121,6 +121,30 @@ describe("vision schemas and error contracts", () => {
     });
     expect(customErr.message).toBe("SHA-256 mismatch on sign-spotter.skvm");
   });
+
+  it.effect("bounds page indices to the WASM uint32 range", () =>
+    Effect.gen(function* () {
+      const page = { width: 1, height: 1, rgba: new Uint8Array(4) };
+      const accepted = yield* Schema.decodeUnknownEffect(OcrPageInputSchema)({
+        ...page,
+        pageIndex: 2 ** 32 - 1,
+      });
+      expect(accepted.pageIndex).toBe(2 ** 32 - 1);
+      const rejected = yield* Effect.flip(
+        Schema.decodeUnknownEffect(OcrPageInputSchema)({ ...page, pageIndex: 2 ** 32 }),
+      );
+      expect(String(rejected)).toContain("pageIndex");
+      const result = yield* Effect.result(
+        Schema.decodeUnknownEffect(VisionPageResultSchema)({
+          pageIndex: 2 ** 32,
+          detections: [],
+          orientation: 0,
+          backend: "js-cpu",
+        }),
+      );
+      expect(result._tag).toBe("Failure");
+    }),
+  );
 });
 
 describe("needsOcrPages", () => {

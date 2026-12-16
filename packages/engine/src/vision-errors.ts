@@ -18,6 +18,14 @@ export const VisionOperationSchema = Schema.Literals([
 ]);
 export type VisionOperation = (typeof VisionOperationSchema)["Type"];
 
+export const VisionSchemaNameSchema = Schema.Literals([
+  "OcrPageInput",
+  "VisionDetectorOptions",
+  "VisionPageResult",
+  "WasmVisionBindings",
+]);
+export type VisionSchemaName = (typeof VisionSchemaNameSchema)["Type"];
+
 const visionErrorMessagesEnUs = {
   "vision.MODEL_NOT_LOADED": "The vision model has not been loaded.",
   "vision.MODEL_CORRUPT": "The vision model weights failed integrity verification.",
@@ -48,6 +56,8 @@ export class VisionError extends Schema.TaggedError<
   code: VisionErrorCodeSchema,
   operation: Schema.optional(VisionOperationSchema),
   reason: Schema.optional(Schema.String),
+  schemaName: Schema.optional(VisionSchemaNameSchema),
+  issueMessage: Schema.optional(Schema.String),
 }) {
   get message(): string {
     return this.reason ?? visionErrorMessagesEnUs[this.code];
