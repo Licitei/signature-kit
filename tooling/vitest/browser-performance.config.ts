@@ -1,8 +1,10 @@
 import { createReadStream } from "node:fs";
+import { ConfigProvider, Effect } from "effect";
 import { configDefaults, defineConfig } from "vitest/config";
 import browser from "./browser.config.ts";
 import { benchmarkWriter, sampleRuntimeMemory } from "./benchmark-command.ts";
 import { benchmarkWorkerAssets } from "./benchmark-worker-bundle.ts";
+import { performanceOptions } from "./performance-options.ts";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -13,15 +15,16 @@ declare module "vitest" {
   }
 }
 
-const novelPdf = process.env.SIGNATURE_KIT_BENCH_NOVEL_PDF ?? "";
-const benchmarkLabel = process.env.SIGNATURE_KIT_BENCH_LABEL ?? "current";
-const parsedPerfTrials = Number(process.env.SIGNATURE_KIT_PERF_TRIALS);
-const perfTrials =
-  Number.isInteger(parsedPerfTrials) && parsedPerfTrials > 0 ? parsedPerfTrials : undefined;
-const benchmarkBaselineDirectory = process.env.SIGNATURE_KIT_BENCH_BASELINE;
-const benchmarkSaveBaselineDirectory = process.env.SIGNATURE_KIT_BENCH_SAVE_BASELINE;
+const {
+  novelPdf,
+  benchmarkLabel,
+  perfTrials,
+  bookBrowserTrials,
+  bookBrowserModes,
+  benchmarkBaselineDirectory,
+  benchmarkSaveBaselineDirectory,
+} = Effect.runSync(performanceOptions.parse(ConfigProvider.fromEnv()));
 const novelPdfUrl = novelPdf.length > 0 ? "/__signature-kit-novel.pdf" : undefined;
-const bookBrowserModes = process.env.SIGNATURE_KIT_BOOK_BROWSER_MODES?.split(",");
 const isolate =
   novelPdfUrl !== undefined && (bookBrowserModes ?? ["shared"]).some((mode) => mode !== "copy");
 const plugins = [...(browser.plugins ?? []), benchmarkWorkerAssets(benchmarkBaselineDirectory)];
@@ -88,7 +91,7 @@ export default defineConfig({
       ...browser.test?.provide,
       benchmarkNovelPdfUrl: novelPdfUrl,
       bookBrowserModes,
-      bookBrowserTrials: Number(process.env.SIGNATURE_KIT_BOOK_BROWSER_TRIALS ?? 9),
+      bookBrowserTrials,
       perfTrials,
       benchmarkBaselineDirectory,
       benchmarkSaveBaselineDirectory,

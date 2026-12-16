@@ -1,16 +1,24 @@
 import { readFile } from "node:fs/promises";
 import {
+  Context,
   Deferred,
-  Duration,
   Effect,
   Exit,
   Fiber,
+  Latch,
   Layer,
   ManagedRuntime,
+  Queue,
   Redacted,
+  Ref,
+  References,
   Scope,
+  Tracer,
 } from "effect";
-import type * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcClient from "effect/rpc/RpcClient";
+import type * as RpcGroup from "effect/rpc/RpcGroup";
+import type * as RpcMessage from "effect/rpc/RpcMessage";
+import * as RpcServer from "effect/rpc/RpcServer";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as TestClock from "effect/testing/TestClock";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
@@ -18,6 +26,7 @@ import { describe, expect, it } from "vitest";
 import { composeDocumentInput } from "../dist/compose-input.js";
 import { Document, Page, Text } from "../dist/compose.js";
 import { LocalServerRpcs } from "../dist/rpc.js";
+import type { Handle } from "../dist/contracts/signing.js";
 import type { PdfReceipt, PreparationId, RegisteredFont } from "../dist/rpc.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../dist/pdf-signatures.js";
 import { Documents } from "../dist/engine.js";
@@ -31,6 +40,20 @@ const fixture = (path: string) =>
 
 const local = <A, E>(effect: Effect.Effect<A, E | RpcClientError>) =>
   effect.pipe(Effect.catchTag("RpcClientError", (error) => Effect.die(error)));
+
+class EndHookSpan extends Tracer.NativeSpan {
+  constructor(
+    options: Parameters<Tracer.Tracer["span"]>[0],
+    private readonly onEnd: (name: string, exit: Exit.Exit<unknown, unknown>) => void,
+  ) {
+    super(options);
+  }
+
+  override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>) {
+    super.end(endTime, exit);
+    this.onEnd(this.name, exit);
+  }
+}
 
 describe("composeDocumentInput", () => {
   it("composes markdown with a letterhead and signatories outside the browser worker", async () => {
@@ -108,9 +131,107 @@ describe("RegisterFonts", () => {
 });
 
 describe("signing handler ownership", () => {
+  const PhaseGate = Effect.gen(function* () {
+    const entry = yield* Latch.make(true);
+    const exit = yield* Latch.make(true);
+    const reached = yield* Queue.unbounded<void>();
+    const left = yield* Queue.unbounded<void>();
+    return {
+      wrap: <A, E>(call: Effect.Effect<A, E>) =>
+        entry.await.pipe(
+          Effect.andThen(call),
+          Effect.tap(() => Queue.offer(reached, undefined)),
+          Effect.tap(() => exit.await),
+          Effect.tap(() => Queue.offer(left, undefined)),
+        ),
+      hold: Effect.all([entry.close, exit.close, Queue.clear(reached), Queue.clear(left)]),
+      enter: entry.open.pipe(Effect.andThen(Queue.take(reached))),
+      leave: exit.open.pipe(Effect.andThen(Queue.take(left))),
+      release: Effect.all([entry.open, exit.open]),
+    };
+  });
+  class SigningGates extends Context.Service<
+    SigningGates,
+    {
+      readonly prepare: Effect.Success<typeof PhaseGate>;
+      readonly confirm: Effect.Success<typeof PhaseGate>;
+    }
+  >()("test/SigningGates") {}
+  const signingGatesLayer = Layer.effect(
+    SigningGates,
+    Effect.all({ prepare: PhaseGate, confirm: PhaseGate }),
+  );
+  const gatedSignaturesLayer = Layer.effect(
+    PdfSignatures,
+    Effect.gen(function* () {
+      const base = yield* PdfSignatures;
+      const gates = yield* SigningGates;
+      return PdfSignatures.of({
+        ...base,
+        prepare: (revision, options, allocation, rollback) =>
+          gates.prepare.wrap(base.prepare(revision, options, allocation, rollback)),
+        confirm: (preparationId, owner) => gates.confirm.wrap(base.confirm(preparationId, owner)),
+      });
+    }),
+  ).pipe(Layer.provide([pdfSignaturesLayer, signingGatesLayer]));
+  const sweepHandlersLayer = Layer.merge(nodeHandlers({}, gatedSignaturesLayer), signingGatesLayer);
+  const trackedClient = Effect.gen(function* () {
+    const inFlight = yield* Ref.make(new Map<string, Deferred.Deferred<void>>());
+    const peer =
+      yield* Deferred.make<
+        (
+          message: RpcMessage.FromServer<RpcGroup.Rpcs<typeof LocalServerRpcs>>,
+        ) => Effect.Effect<void>
+      >();
+    const server = yield* RpcServer.makeNoSerialization(LocalServerRpcs, {
+      onFromServer: (response) =>
+        Effect.gen(function* () {
+          if (response._tag === "Exit") {
+            const id = String(response.requestId);
+            const done = yield* Ref.modify(inFlight, (current) => {
+              const next = new Map(current);
+              next.delete(id);
+              return [current.get(id), next] as const;
+            });
+            if (done !== undefined) yield* Deferred.succeed(done, undefined);
+          }
+          return yield* (yield* Deferred.await(peer))(response);
+        }),
+    });
+    const client = yield* RpcClient.makeNoSerialization(LocalServerRpcs, {
+      supportsAck: true,
+      onFromClient: ({ message }) =>
+        Effect.gen(function* () {
+          if (message._tag === "Request") {
+            const done = yield* Deferred.make<void>();
+            yield* Ref.update(inFlight, (current) =>
+              new Map(current).set(String(message.id), done),
+            );
+          }
+          return yield* server.write(0, message);
+        }),
+    });
+    yield* Deferred.succeed(peer, client.write);
+    const settled = Ref.get(inFlight).pipe(
+      Effect.flatMap((current) =>
+        Effect.forEach(current.values(), Deferred.await, { discard: true }),
+      ),
+    );
+    return { client: client.client, settled };
+  });
+  type Sweep = {
+    readonly client: RpcClient.FromGroup<typeof LocalServerRpcs>;
+    readonly settled: Effect.Effect<void>;
+    readonly gates: SigningGates["Service"];
+  };
+  const sweep = <A, E, R>(body: (sweep: Sweep) => Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const { client, settled } = yield* trackedClient;
+      return yield* body({ client, settled, gates: yield* SigningGates });
+    }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 32));
   const serve = <A, E>(
     body: (
-      client: RpcClient.FromGroup<typeof LocalServerRpcs>,
+      sweep: Sweep,
       services: { readonly documents: Documents["Service"]; readonly pdf: Uint8Array<ArrayBuffer> },
     ) => Effect.Effect<A, E, Scope.Scope>,
   ) =>
@@ -118,19 +239,26 @@ describe("signing handler ownership", () => {
       const pdf = yield* Effect.promise(() =>
         fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
       );
-      const client = yield* RpcTest.makeClient(LocalServerRpcs);
-      return yield* body(client, { documents: yield* Documents, pdf });
-    }).pipe(Effect.scoped, Effect.provide(nodeHandlersLayer), Effect.runPromise);
+      const documents = yield* Documents;
+      return yield* sweep((context) => body(context, { documents, pdf }));
+    }).pipe(Effect.scoped, Effect.provide(sweepHandlersLayer), Effect.runPromise);
   const steps = Array.from({ length: 60 }, (_, index) => index);
-  const interruptAfter = <A, E>(step: number, request: Effect.Effect<A, E>) =>
+  const interruptAt = <A, E>(
+    step: number,
+    {
+      gate,
+      settled,
+    }: { readonly gate: Effect.Success<typeof PhaseGate>; readonly settled: Effect.Effect<void> },
+    fiber: Fiber.Fiber<A, E>,
+  ) =>
     Effect.gen(function* () {
-      const fiber = yield* Effect.forkChild(request);
-      yield* step < 40
-        ? Effect.yieldNow.pipe(Effect.repeat({ times: step }))
-        : Effect.sleep(Duration.millis(step - 39));
+      if (step >= 20) yield* gate.enter;
+      if (step >= 40) yield* gate.leave;
+      yield* Effect.yieldNow.pipe(Effect.repeat({ times: step % 20 }));
       yield* Fiber.interrupt(fiber);
       const exit = yield* Fiber.await(fiber);
-      yield* Effect.sleep("5 millis");
+      yield* gate.release;
+      yield* settled;
       return exit;
     });
   const signingSession = (client: RpcClient.FromGroup<typeof LocalServerRpcs>) =>
@@ -252,15 +380,17 @@ describe("signing handler ownership", () => {
     ));
 
   it("keeps a delivered receipt when a duplicate confirm is interrupted", () =>
-    serve((client, { documents, pdf }) =>
+    serve(({ client, settled, gates }, { documents, pdf }) =>
       Effect.gen(function* () {
         const { open, options } = yield* preparing(client, pdf);
         yield* Effect.forEach(steps, (step) =>
           Effect.gen(function* () {
             const revision = yield* open;
             const { preparationId } = yield* local(client.PdfPrepare({ revision, options }));
+            yield* gates.confirm.hold;
             const first = yield* Effect.forkChild(local(client.PdfConfirm({ preparationId })));
-            yield* interruptAfter(step, local(client.PdfConfirm({ preparationId })));
+            const duplicate = yield* Effect.forkChild(local(client.PdfConfirm({ preparationId })));
+            yield* interruptAt(step, { gate: gates.confirm, settled }, duplicate);
             const receipt = yield* Fiber.join(first);
             yield* documents.export(receipt.signedRevision.handle);
             const retried = yield* local(client.PdfConfirm({ preparationId }));
@@ -271,21 +401,18 @@ describe("signing handler ownership", () => {
     ));
 
   it("keeps the receipt of a waiting confirm when the first confirm is interrupted", () =>
-    serve((client, { documents, pdf }) =>
+    serve(({ client, settled, gates }, { documents, pdf }) =>
       Effect.gen(function* () {
         const { open, options } = yield* preparing(client, pdf);
         yield* Effect.forEach(steps, (step) =>
           Effect.gen(function* () {
             const revision = yield* open;
             const { preparationId } = yield* local(client.PdfPrepare({ revision, options }));
+            yield* gates.confirm.hold;
             const first = yield* Effect.forkChild(local(client.PdfConfirm({ preparationId })));
             const second = yield* Effect.forkChild(local(client.PdfConfirm({ preparationId })));
-            yield* step < 40
-              ? Effect.yieldNow.pipe(Effect.repeat({ times: step }))
-              : Effect.sleep(Duration.millis(step - 39));
-            yield* Fiber.interrupt(first);
+            yield* interruptAt(step, { gate: gates.confirm, settled }, first);
             const receipt = yield* Fiber.join(second);
-            yield* Effect.sleep("5 millis");
             yield* documents.export(receipt.signedRevision.handle);
             const retried = yield* local(client.PdfConfirm({ preparationId }));
             expect(retried.signedRevision.handle).toBe(receipt.signedRevision.handle);
@@ -295,14 +422,18 @@ describe("signing handler ownership", () => {
     ));
 
   it("keeps a shared preparation when an equivalent prepare is interrupted", () =>
-    serve((client, { pdf }) =>
+    serve(({ client, settled, gates }, { pdf }) =>
       Effect.gen(function* () {
         const { open, options } = yield* preparing(client, pdf);
         yield* Effect.forEach(steps, (step) =>
           Effect.gen(function* () {
             const revision = yield* open;
             const first = yield* local(client.PdfPrepare({ revision, options }));
-            yield* interruptAfter(step, local(client.PdfPrepare({ revision, options })));
+            yield* gates.prepare.hold;
+            const equivalent = yield* Effect.forkChild(
+              local(client.PdfPrepare({ revision, options })),
+            );
+            yield* interruptAt(step, { gate: gates.prepare, settled }, equivalent);
             const receipt = yield* local(client.PdfConfirm({ preparationId: first.preparationId }));
             expect(receipt.preparationId).toBe(first.preparationId);
           }),
@@ -310,42 +441,100 @@ describe("signing handler ownership", () => {
       }),
     ));
 
+  it("rolls back an equivalent preparation interrupted as its prepare span ends", () => {
+    const armed = { interrupt: false };
+    const tracer = Tracer.make({
+      span: (options) =>
+        new EndHookSpan(options, (name, exit) => {
+          if (!armed.interrupt || name !== "local.pdf.prepare" || !Exit.isSuccess(exit)) return;
+          armed.interrupt = false;
+          Fiber.getCurrent()?.interruptUnsafe();
+        }),
+    });
+    return Effect.gen(function* () {
+      const pdf = yield* Effect.promise(() =>
+        fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
+      );
+      const documents = yield* Documents;
+      const released: Handle[] = [];
+      yield* documents.onRelease((handle) => Effect.sync(() => released.push(handle)));
+      yield* sweep(({ client, settled }) =>
+        Effect.gen(function* () {
+          const { open, options } = yield* preparing(client, pdf);
+          const revision = yield* open;
+          const first = yield* local(client.PdfPrepare({ revision, options }));
+          const beforeControl = released.length;
+          const control = yield* local(client.PdfPrepare({ revision, options }));
+          const intermediates = released.length - beforeControl;
+          expect(control.preparationId).toBe(first.preparationId);
+          const before = released.length;
+          armed.interrupt = true;
+          const exit = yield* Effect.exit(local(client.PdfPrepare({ revision, options })));
+          yield* settled;
+          expect(armed.interrupt).toBe(false);
+          expect(Exit.hasInterrupts(exit)).toBe(true);
+          const rolledBack = released.slice(before);
+          expect(rolledBack).toHaveLength(intermediates + 1);
+          for (const kept of [revision, first.previewRevision, control.previewRevision])
+            expect(rolledBack).not.toContain(kept.handle);
+          for (const handle of rolledBack)
+            expect(yield* Effect.flip(documents.export(handle))).toMatchObject({
+              code: "unknownHandle",
+            });
+          yield* documents.export(first.previewRevision.handle);
+          const receipt = yield* local(client.PdfConfirm({ preparationId: first.preparationId }));
+          expect(receipt.preparationId).toBe(first.preparationId);
+        }),
+      );
+    }).pipe(
+      Effect.withTracer(tracer),
+      Effect.withTracerEnabled(true),
+      Effect.scoped,
+      Effect.provide(sweepHandlersLayer),
+      Effect.runPromise,
+    );
+  });
+
   it("cancels and releases a batch whose prepare is interrupted after it was created", async () => {
     const pdf = await fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf");
     const released = new Set<string>();
     const hooks = Scope.makeUnsafe();
-    const runtime = ManagedRuntime.make(nodeHandlersLayer);
+    const runtime = ManagedRuntime.make(sweepHandlersLayer);
     const interrupted = await runtime.runPromise(
       Effect.gen(function* () {
         const documents = yield* Documents;
         yield* documents
           .onRelease((handle) => Effect.sync(() => released.add(handle)))
           .pipe(Scope.provide(hooks));
-        const client = yield* RpcTest.makeClient(LocalServerRpcs);
-        const session = yield* signingSession(client);
-        return yield* Effect.forEach(steps, (step) =>
+        return yield* sweep(({ client, settled, gates }) =>
           Effect.gen(function* () {
-            const revision = yield* local(client.DocumentsOpen({ bytes: pdf.slice() }));
-            const exit = yield* interruptAfter(
-              step,
-              local(
-                client.BatchPrepare({
-                  session,
-                  documents: [{ itemId: "contract", revision }],
-                  template: {
-                    field: { kind: "lastPage", size: { width: 220, height: 70 } },
-                    policy: "cades",
-                    stampConfig: "classic",
-                  },
-                }),
-              ),
+            const session = yield* signingSession(client);
+            return yield* Effect.forEach(steps, (step) =>
+              Effect.gen(function* () {
+                const revision = yield* local(client.DocumentsOpen({ bytes: pdf.slice() }));
+                yield* gates.prepare.hold;
+                const preparing = yield* Effect.forkChild(
+                  local(
+                    client.BatchPrepare({
+                      session,
+                      documents: [{ itemId: "contract", revision }],
+                      template: {
+                        field: { kind: "lastPage", size: { width: 220, height: 70 } },
+                        policy: "cades",
+                        stampConfig: "classic",
+                      },
+                    }),
+                  ),
+                );
+                const exit = yield* interruptAt(step, { gate: gates.prepare, settled }, preparing);
+                if (Exit.isSuccess(exit)) {
+                  yield* local(client.BatchCancel({ batchId: exit.value.batchId }));
+                  yield* local(client.BatchRelease({ batchId: exit.value.batchId }));
+                }
+                yield* local(client.DocumentsRelease({ handle: revision.handle }));
+                return Exit.isFailure(exit);
+              }),
             );
-            if (Exit.isSuccess(exit)) {
-              yield* local(client.BatchCancel({ batchId: exit.value.batchId }));
-              yield* local(client.BatchRelease({ batchId: exit.value.batchId }));
-            }
-            yield* local(client.DocumentsRelease({ handle: revision.handle }));
-            return Exit.isFailure(exit);
           }),
         );
       }).pipe(Effect.scoped),
