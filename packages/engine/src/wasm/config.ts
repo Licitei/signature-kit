@@ -517,7 +517,22 @@ export const parsersErrorMessages = {
   },
 } satisfies Record<Locale, Record<ParsersErrorCode, string>>;
 
-export const ParsersSchemaName = Schema.Literals(["ExtractTextBytes", "ExtractTextOptions"]);
+export const ParsersSchemaName = Schema.Literals([
+  "ExtractTextBytes",
+  "ExtractTextOptions",
+  "ParserBytes",
+  "CsvOptions",
+  "CsvWriteRows",
+  "CsvWriteOptions",
+  "XlsxWriteWorkbook",
+  "XmlLimits",
+  "OfficeLimits",
+  "RtfLimits",
+  "ZipLimits",
+  "ZipEntryName",
+  "ZipCreateEntries",
+  "ZipCreateOptions",
+]);
 export type ParsersSchemaName = typeof ParsersSchemaName.Type;
 
 export class ParsersError extends Schema.TaggedError<
@@ -528,6 +543,8 @@ export class ParsersError extends Schema.TaggedError<
   reason: Schema.optional(Schema.String),
   schemaName: Schema.optional(ParsersSchemaName),
   issueMessage: Schema.optional(Schema.String),
+  status: Schema.optional(Schema.Int),
+  phase: Schema.optional(WasmLoadPhase),
 }) {
   get message(): string {
     return this.reason ?? parsersErrorMessagesEnUs[this.code];
