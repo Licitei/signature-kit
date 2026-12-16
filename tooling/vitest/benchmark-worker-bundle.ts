@@ -9,6 +9,8 @@ declare module "vitest" {
   export interface ProvidedContext {
     bundledWorkerUrl: string;
     bundledSigningWorkerUrl: string;
+    otlpMissingSigningWorkerUrl: string;
+    otlpStalledSigningWorkerUrl: string;
     probedSigningWorkerUrl: string;
     baselineSigningWorkerUrl: string | undefined;
     bundleSizes: Record<string, Record<string, number>>;
@@ -76,17 +78,26 @@ export const benchmarkWorkerAssets = (baseline: string | undefined): Plugin => (
       const legacyPfx = pathname === legacyPfxUrl;
       const asset =
         legacyPfx ||
-        /^\/(?:worker|signing-worker|signing-probe|baseline)\/(?:worker\.js|assets\/[\w.-]+\.(?:js|wasm|ttf|otf))$/.test(
+        /^\/(?:worker|signing-worker|signing-probe|baseline|otlp-missing|otlp-stalled)\/(?:worker\.js|assets\/[\w.-]+\.(?:js|wasm|ttf|otf))$/.test(
           pathname,
         );
       if (!asset) {
         next();
         return;
       }
+      const otlpVariant = /^\/(otlp-missing|otlp-stalled)\//.exec(pathname)?.[1];
+      if (otlpVariant !== undefined && pathname.includes("/assets/observability-otlp-")) {
+        if (otlpVariant === "otlp-missing") response.writeHead(404).end();
+        else setTimeout(() => response.destroy(), 60_000).unref();
+        return;
+      }
       const file =
         pathname.startsWith("/baseline/") && baseline !== undefined
           ? path.join(baseline, pathname.slice("/baseline/".length))
-          : path.join(output, pathname);
+          : path.join(
+              output,
+              pathname.replace(/^\/otlp-(?:missing|stalled)\//, "/signing-worker/"),
+            );
       void readFile(file).then(
         (bytes) => {
           const contentType = pathname.endsWith(".wasm")
@@ -203,6 +214,8 @@ export default async function setup(project: TestProject) {
     project.provide("benchmarkLegacyPfxUrl", base + legacyPfxUrl);
     project.provide("bundledWorkerUrl", `${base}/worker/worker.js`);
     project.provide("bundledSigningWorkerUrl", `${base}/signing-worker/worker.js`);
+    project.provide("otlpMissingSigningWorkerUrl", `${base}/otlp-missing/worker.js`);
+    project.provide("otlpStalledSigningWorkerUrl", `${base}/otlp-stalled/worker.js`);
     project.provide("bundleSizes", sizes);
     project.provide("probedSigningWorkerUrl", `${base}/signing-probe/worker.js`);
   } catch (error) {

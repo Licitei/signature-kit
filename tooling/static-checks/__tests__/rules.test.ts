@@ -306,6 +306,51 @@ Effect.provide(Layer.empty);
     ).toBe(false);
   });
 
+  it("allows only declared lazy chunk imports at their boundary module", () => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/observability.ts",
+        'const module = import("./observability-otlp.js");',
+      ),
+    ).toBe(false);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/observability.ts",
+        'const module = import("./runtime-helper.js");',
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/client.ts",
+        'const module = import("./observability-otlp.js");',
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/client.ts",
+        "const module = import(`./observability-otlp.js`);",
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/client.ts",
+        'const module = import("./observability-otlp.js", {});',
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/observability.ts",
+        'const module = import("./observability-otlp.js", {});',
+      ),
+    ).toBe(false);
+  });
+
   it("rejects named Effect escapes and direct Node platform imports only in library source", () => {
     expect(
       anyCheckMatchesSource(

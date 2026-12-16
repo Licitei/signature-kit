@@ -1,6 +1,6 @@
 import * as ts from "typescript";
 import type { Check, CheckContext } from "../model";
-import { allowedEffectProvideSites, nodeBoundaryModules } from "../config";
+import { allowedEffectProvideSites, lazyChunkBoundaries, nodeBoundaryModules } from "../config";
 import { hasDirectiveFor } from "../directives";
 
 const librarySourcePathPattern =
@@ -71,21 +71,22 @@ const getForbiddenEffectLines = (sourceFile: ts.SourceFile): ReadonlySet<number>
 const hasForbiddenEffectConstruct = (context: CheckContext): boolean =>
   getForbiddenEffectLines(context.sourceFile).has(context.lineNumber - 1);
 
-const getDynamicImportLines = (sourceFile: ts.SourceFile): ReadonlySet<number> => {
+const getDynamicImportLines = (sourceFile: ts.SourceFile, path: string): ReadonlySet<number> => {
   const cached = dynamicImportLines.get(sourceFile);
   if (cached !== undefined) {
     return cached;
   }
+  const lazyChunks = lazyChunkBoundaries[path] ?? [];
   const lines = new Set<number>();
   const visit = (node: ts.Node): void => {
     const argument = ts.isCallExpression(node) ? node.arguments[0] : undefined;
     if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments.length === 1 &&
       argument !== undefined &&
-      ts.isStringLiteral(argument) &&
-      /^(?:\.{1,2}\/|node:|effect(?:\/|$)|@effect\/|@signature-kit\/)/.test(argument.text)
+      ts.isStringLiteralLike(argument) &&
+      /^(?:\.{1,2}\/|node:|effect(?:\/|$)|@effect\/|@signature-kit\/)/.test(argument.text) &&
+      !lazyChunks.includes(argument.text)
     ) {
       lines.add(lineOf(sourceFile, node));
     }
@@ -98,7 +99,7 @@ const getDynamicImportLines = (sourceFile: ts.SourceFile): ReadonlySet<number> =
 
 const hasKnownDynamicImport = (context: CheckContext): boolean =>
   librarySourcePathPattern.test(context.path) &&
-  getDynamicImportLines(context.sourceFile).has(context.lineNumber - 1);
+  getDynamicImportLines(context.sourceFile, context.path).has(context.lineNumber - 1);
 
 const getDirectNodeImportLines = (sourceFile: ts.SourceFile): ReadonlySet<number> => {
   const cached = directNodeImportLines.get(sourceFile);

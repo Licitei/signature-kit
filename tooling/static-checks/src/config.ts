@@ -37,6 +37,10 @@ export type DirectiveKind = keyof typeof directiveScopes;
 
 export const nodeBoundaryModules: readonly string[] = ["packages/engine/src/wasm/node.ts"];
 
+export const lazyChunkBoundaries: Record<string, readonly string[]> = {
+  "packages/browser/src/observability.ts": ["./observability-otlp.js"],
+};
+
 export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   "packages/engine/src/wasm/node.ts": [
     "nodeFileSystemLayer",
@@ -54,7 +58,7 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   ],
   "packages/engine/src/rpc-tools-handlers.ts": ["PdfCore,", "Parsers,"],
   "packages/engine/src/pdf-stamps.ts": ["PdfCore,", "ComposeRuntime,", "FontLibrary,"],
-  "packages/browser/src/observability.ts": ["exporterTransport"],
+  "packages/browser/src/observability-otlp.ts": ["exporterTransport"],
   "packages/browser/src/local-worker-runtime.ts": [
     "workerObservabilityLayer",
     "RpcServer.layerProtocolWorkerRunner",
