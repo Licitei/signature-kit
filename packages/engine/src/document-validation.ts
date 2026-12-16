@@ -43,7 +43,13 @@ import type {
 } from "./validation/report.js";
 import { codecsUnavailable, fetchOnline, makeCertificates } from "./validation/online-evidence.js";
 import type { FetchedEvidence, Network } from "./validation/online-evidence.js";
-import { loadTrustStore, TrustStore, trustStoreLayer } from "./validation/trust-store.js";
+import {
+  loadTrustStore,
+  TrustStore,
+  trustStoreLayer,
+  TrustStoreSource,
+} from "./validation/trust-store.js";
+import { NetworkPolicyOptionsSchema } from "./network-policy.js";
 import { matchVerificationLink, parseVerificationLink } from "./verification-link.js";
 import { Codecs } from "./wasm/codecs.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
@@ -60,10 +66,18 @@ import * as Traced from "./tracing.js";
 
 export * from "./validation/report.js";
 export { TrustStore, trustStoreLayer, loadTrustStore };
-export type { TrustAnchor, TrustStoreData, TrustStoreSource } from "./validation/trust-store.js";
+export type { TrustAnchor, TrustStoreData } from "./validation/trust-store.js";
+export { decodedTrustStoreLayer } from "./validation/trust-store.js";
+export { TrustStoreSource };
 export { icpBrasilTrustStoreSource };
 
 export const icpBrasilTrustStoreLayer = trustStoreLayer(icpBrasilTrustStoreSource);
+
+export const ValidationRuntimeOptionsSchema = Schema.Struct({
+  trustStore: Schema.optional(TrustStoreSource),
+  network: Schema.optional(NetworkPolicyOptionsSchema),
+});
+export type ValidationRuntimeOptions = typeof ValidationRuntimeOptionsSchema.Type;
 
 const revisionTimeline = (
   revisions: ReadonlyArray<number>,

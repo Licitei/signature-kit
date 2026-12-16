@@ -4,15 +4,18 @@ import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
 import { pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
 import {
+  decodedTrustStoreLayer,
   documentValidationLayer,
   offlineDocumentValidationLayer,
   icpBrasilTrustStoreLayer,
+  ValidationRuntimeOptionsSchema,
 } from "@signature-kit/engine/document-validation";
+import type { ValidationRuntimeOptions } from "@signature-kit/engine/document-validation";
 import {
-  defaultNetworkPolicyLayer,
   evidenceFetcherHttpLayer,
+  networkPolicyLayer,
 } from "@signature-kit/engine/evidence-fetcher";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import {
   BatchConfigSchema,
   LocalError,
@@ -35,9 +38,16 @@ import { scopedOffscreenCanvas } from "./offscreen-canvas.js";
 
 export const LocalWorkerOptionsSchema = Schema.Struct({
   batchConfig: Schema.optional(BatchConfigSchema),
-  validationNetwork: Schema.optional(Schema.Boolean),
+  validation: Schema.optional(ValidationRuntimeOptionsSchema),
 });
 export type LocalWorkerOptions = (typeof LocalWorkerOptionsSchema)["Type"];
+
+const checkLocalWorkerOptions = Schema.decodeUnknownEffect(
+  Schema.toType(LocalWorkerOptionsSchema),
+  {
+    onExcessProperty: "error",
+  },
+);
 
 const MAX_CACHED_IMAGE_DOCUMENTS = 8;
 
@@ -96,19 +106,39 @@ const pageRendererLayer = Layer.effect(PageRenderer, renderPage).pipe(
   Layer.provide(documentImageCachesLayer),
 );
 
-const documentValidation = (options: LocalWorkerOptions) =>
-  (options.validationNetwork === true
-    ? documentValidationLayer.pipe(
+const anonymousRequest: RequestInit = {
+  credentials: "omit",
+  referrerPolicy: "no-referrer",
+  cache: "no-store",
+  redirect: "manual",
+};
+
+const anonymousFetchLayer = Layer.effect(
+  HttpClient.HttpClient,
+  Effect.map(HttpClient.HttpClient, (client) =>
+    HttpClient.transform(client, (response) =>
+      Effect.provideService(response, FetchHttpClient.RequestInit, anonymousRequest),
+    ),
+  ),
+).pipe(Layer.provide(FetchHttpClient.layer));
+
+const documentValidation = ({ trustStore, network }: ValidationRuntimeOptions) =>
+  (network === undefined
+    ? offlineDocumentValidationLayer
+    : documentValidationLayer.pipe(
         Layer.provide(
           evidenceFetcherHttpLayer.pipe(
-            Layer.provide([FetchHttpClient.layer, defaultNetworkPolicyLayer]),
+            Layer.provide([anonymousFetchLayer, networkPolicyLayer(network)]),
           ),
         ),
       )
-    : offlineDocumentValidationLayer
-  ).pipe(Layer.provide(icpBrasilTrustStoreLayer));
+  ).pipe(
+    Layer.provide(
+      trustStore === undefined ? icpBrasilTrustStoreLayer : decodedTrustStoreLayer(trustStore),
+    ),
+  );
 
-export const localWorker = (options: LocalWorkerOptions = {}) =>
+const runLocalWorker = (options: LocalWorkerOptions) =>
   localWorkerRuntime(
     RpcServer.layer(LocalServerRpcs, { spanPrefix: "signatureKit.worker" }).pipe(
       Layer.provide(
@@ -116,15 +146,23 @@ export const localWorker = (options: LocalWorkerOptions = {}) =>
           Layer.provide([
             pdfVerificationLayer,
             fontLibraryBrowserLayer,
-            documentValidation(options),
+            documentValidation(options.validation ?? {}),
             pageRendererLayer,
           ]),
         ),
       ),
     ),
-    options,
+    {
+      batchConfig: options.batchConfig,
+      onlineValidation: options.validation?.network !== undefined,
+    },
     workerModuleLoaderLayer,
     registeredStampResolverLayer.pipe(Layer.provide(fontLibraryBrowserLayer)),
     ToolMethod.literals,
     composeBrowserLayer,
+  );
+
+export const localWorker = (options: LocalWorkerOptions = {}) =>
+  Effect.flatMap(Effect.orDie(checkLocalWorkerOptions(options)), (checked) =>
+    runLocalWorker(checked),
   );

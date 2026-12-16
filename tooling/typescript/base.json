@@ -100,6 +100,7 @@
       "@signature-kit/browser/canvas": ["../../packages/browser/src/canvas.ts"],
       "@signature-kit/browser/viewer": ["../../packages/browser/src/viewer.ts"],
       "@signature-kit/browser/worker": ["../../packages/browser/src/worker.ts"],
+      "@signature-kit/browser/worker-server": ["../../packages/browser/src/worker-server.ts"],
       "@signature-kit/browser/signing-worker": ["../../packages/browser/src/signing-worker.ts"],
       "@signature-kit/browser/vision": ["../../packages/browser/src/vision.ts"]
     }

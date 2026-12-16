@@ -338,6 +338,51 @@ can be inspected with `pdfSignatureFields` and verified with `verifyPdf`. Trust 
 requires explicit DER roots and accepts an optional evaluation date. `validatePdf` returns a
 `ValidationReport` checked against the ICP-Brasil trust store; the bundled worker runs validation offline.
 
+### Online validation and a custom trust store
+
+The bundled `@signature-kit/browser/worker` validates offline against the ICP-Brasil trust
+store: `onlineValidation` is `false` and `mode: "online"` fails with `networkUnavailable`. To
+fetch OCSP and CRL evidence from the worker, or to validate against your own roots, build your
+own worker module with `localWorker` from `@signature-kit/browser/worker-server`. It takes the
+same `validation` options as `nodeValidationLayer` in Node: `trustStore` replaces the
+ICP-Brasil store and `network` turns online validation on with the `NetworkPolicy` options.
+Both runtimes use one schema, `ValidationRuntimeOptionsSchema` from
+`@signature-kit/engine/document-validation`.
+
+`localWorker` takes decoded options (`certificate` is a `Uint8Array`, `notAfter` a `Date`).
+Decode JSON with `LocalWorkerOptionsSchema` and `{ onExcessProperty: "error" }`: without it a
+JSON decode drops unknown keys, such as a misspelled network option, before `localWorker` can
+see them. A malformed trust store fails in two stages. The schema and each anchor's SHA-256 pin
+are checked when the worker starts, and it dies with a defect before it answers `Hello`. The
+certificate itself is parsed on the first validation, which fails with `ValidationError`
+code `invalidTrustAnchor` if an anchor is not a readable X.509 certificate.
+
+```ts
+import * as BrowserRuntime from "@effect/platform-browser/BrowserRuntime";
+import { LocalWorkerOptionsSchema, localWorker } from "@signature-kit/browser/worker-server";
+import { Effect, Schema } from "effect";
+
+declare const optionsJson: string;
+
+BrowserRuntime.runMain(
+  Schema.decodeUnknownEffect(Schema.fromJsonString(LocalWorkerOptionsSchema), {
+    onExcessProperty: "error",
+  })(optionsJson).pipe(Effect.orDie, Effect.flatMap(localWorker)),
+);
+```
+
+Each `validatePdf(revision, { mode: "online", network: { hosts } })` call still lists the hosts
+it may reach. Evidence requests use `fetch` with only `credentials: "omit"`,
+`referrerPolicy: "no-referrer"`, `cache: "no-store"` and `redirect: "manual"`: a
+`FetchHttpClient.RequestInit` in the worker's context, with its headers, is never applied to
+them. Loopback, private and link-local address literals are refused unless
+`network: { allowPrivateHosts: true }`; the browser cannot resolve DNS, so a host name that
+resolves to a private address is not refused as it is in Node. A refused host, like any failed
+lookup, shows in the report as the `revocationFetchFailed` issue on that signature when no other
+source answers, and revocation stays unchecked. OCSP and CRL responders must send CORS headers;
+most ICP-Brasil responders do not, so run online validation for them on a server. The signing
+worker never validates and stays offline.
+
 Open both the sent and returned PDFs and call `comparePdf(sent, returned, { trust, at })`.
 The report identifies the preserved revision, new signatures, their coverage and trust, and
 changes across the returned revisions. Embedded CMS revocation evidence carries OCSP and CRL

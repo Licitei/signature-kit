@@ -1,5 +1,6 @@
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
-import { Effect, ManagedRuntime } from "effect";
+import { Cause, Effect, Exit, ManagedRuntime } from "effect";
+import { localWorkerFromJson } from "./worker-options.js";
 import { expect, it } from "vitest";
 import cosignedUrl from "../../../tooling/testing/fixtures/cosign/cosigned.pdf?url";
 
@@ -19,7 +20,7 @@ const validateBoth = (client: LocalClient["Service"], pdf: Uint8Array<ArrayBuffe
     };
   });
 
-it("wires online validation only into the worker built with validationNetwork", async () => {
+it("wires online validation only into a worker built with validation.network", async () => {
   const pdf = await fixtureBytes(cosignedUrl);
   await using connected = ManagedRuntime.make(
     localClientLayer(
@@ -49,4 +50,19 @@ it("wires online validation only into the worker built with validationNetwork", 
     code: "networkUnavailable",
   });
   expect(withoutNetwork.unreadable.issues.map(({ code }) => code)).toEqual(["unreadableDocument"]);
+});
+
+it("rejects worker options outside the schema from JSON to worker start", async () => {
+  const start = async (json: string) => {
+    const exit = await Effect.runPromiseExit(localWorkerFromJson(json));
+    return Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : "success";
+  };
+  expect(await start('{"validationNetwork":true}')).toContain("validationNetwork");
+  expect(await start('{"validation":{"network":{"allowPrivateHost":true}}}')).toContain(
+    "allowPrivateHost",
+  );
+  expect(await start('{"validation":{"network":false}}')).toContain("network");
+  expect(await start('{"validation":{"network":{}}}')).toContain(
+    "SignatureKit requires a dedicated worker",
+  );
 });

@@ -1,5 +1,6 @@
 import { Effect, MutableRef } from "effect";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,13 +21,18 @@ export type RuntimeContractPki = {
   readonly crlUrl: string;
   readonly tsaUrl: string;
   readonly ca: Uint8Array<ArrayBuffer>;
+  readonly caSha256: string;
+  readonly caNotAfter: Date;
   readonly ocspSigner: Uint8Array<ArrayBuffer>;
   readonly ocspSignerCertificate: Uint8Array<ArrayBuffer>;
   readonly tsaCertificate: Uint8Array<ArrayBuffer>;
   readonly revokedSigner: Uint8Array<ArrayBuffer>;
   readonly revokedSignerCertificate: Uint8Array<ArrayBuffer>;
   readonly requests: () => ReadonlyArray<string>;
+  readonly identifyingHeaders: () => ReadonlyArray<string>;
 };
+
+const identifying = ["cookie", "authorization", "referer", "x-app-id"];
 
 export const runtimeContractPki = (host: string) =>
   Effect.gen(function* () {
@@ -233,12 +239,18 @@ export const runtimeContractPki = (host: string) =>
     });
     const bytes = (name: string) =>
       Effect.promise(async () => new Uint8Array(await readFile(file(name))));
+    const ca = yield* bytes("ca.der");
+    const caNotAfter = yield* Effect.promise(() =>
+      openssl("x509", "-in", "ca.pem", "-noout", "-enddate"),
+    );
     return {
       host,
       ocspUrl: `${base}/ocsp`,
       crlUrl: `${base}/crl`,
       tsaUrl: `${base}/tsa`,
-      ca: yield* bytes("ca.der"),
+      ca,
+      caSha256: createHash("sha256").update(ca).digest("hex"),
+      caNotAfter: new Date(caNotAfter.trim().replace(/^notAfter=/, "")),
       ocspSigner: yield* bytes("ocsp.p12"),
       ocspSignerCertificate: yield* bytes("ocsp.der"),
       tsaCertificate: yield* bytes("tsa.der"),
@@ -247,6 +259,10 @@ export const runtimeContractPki = (host: string) =>
       requests: () =>
         server.requests.flatMap(({ method, pathname }) =>
           method === "OPTIONS" ? [] : [`${method} ${pathname}`],
+        ),
+      identifyingHeaders: () =>
+        server.requests.flatMap(({ method, headers }) =>
+          method === "OPTIONS" ? [] : identifying.filter((name) => name in headers),
         ),
     } satisfies RuntimeContractPki;
   });

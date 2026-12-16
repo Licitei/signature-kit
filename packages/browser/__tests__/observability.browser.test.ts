@@ -175,7 +175,8 @@ it("links page spans to worker spans, isolates app metrics and logs zero-PII lin
   const { requests } = await commands.otlpReceiver("read");
   const fromWorker = requests.filter(({ body }) => !body.includes("page-test"));
   expect(fromWorker.length).toBeGreaterThan(0);
-  for (const request of fromWorker) expect(request).toMatchObject({ cookie: null, referer: null });
+  for (const request of fromWorker)
+    expect(request).toMatchObject({ cookie: null, referer: null, authorization: null });
   const lines = await commands.captureConsole("read");
   const operations = lines.filter((line) => line.includes("SignatureKit operation"));
   expect(operations.map((line) => JSON.parse(line))).toContainEqual(
@@ -326,6 +327,12 @@ it("ends failed spans with sanitized causes on the page, over RPC and in the wor
     ]),
   );
   const { requests } = await commands.otlpReceiver("read");
+  const fromWorker = requests.filter(({ body }) => !body.includes("page-test"));
+  expect(new Set(fromWorker.map(({ path }) => path))).toEqual(
+    new Set(["/v1/traces", "/v1/metrics", "/v1/logs"]),
+  );
+  for (const request of fromWorker)
+    expect(request).toMatchObject({ cookie: null, referer: null, authorization: null });
   const logs = requests.filter(({ path }) => path === "/v1/logs").map(({ body }) => body);
   expect(logs.join("\n")).toContain("SignatureKit operation");
   const bodies = requests.map(({ body }) => body).join("\n");
