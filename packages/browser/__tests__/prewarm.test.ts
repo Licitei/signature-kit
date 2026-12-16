@@ -14,28 +14,42 @@ const workers = (spawned: Deferred.Deferred<void>) => ({
   },
 });
 
+const withClient = <A, E, R>(
+  use: (spawned: Deferred.Deferred<void>, scope: Scope.Closeable) => Effect.Effect<A, E, R>,
+) =>
+  Effect.acquireUseRelease(
+    Scope.make(),
+    (scope) =>
+      Effect.gen(function* () {
+        const spawned = yield* Deferred.make<void>();
+        yield* Layer.buildWithScope(
+          localClientLayer(workers(spawned), { prewarmOnIdle: true }),
+          scope,
+        );
+        return yield* use(spawned, scope);
+      }),
+    (scope) => Scope.close(scope, Exit.void),
+  );
+
 it.effect("prewarms the signer on the Effect clock when requestIdleCallback is unavailable", () =>
-  Effect.gen(function* () {
-    expect(globalThis.requestIdleCallback).toBeUndefined();
-    const spawned = yield* Deferred.make<void>();
-    const scope = yield* Scope.make();
-    yield* Layer.buildWithScope(localClientLayer(workers(spawned), { prewarmOnIdle: true }), scope);
-    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(yield* Deferred.isDone(spawned)).toBe(false);
-    yield* TestClock.adjust("1 millis");
-    yield* Deferred.await(spawned);
-    yield* Scope.close(scope, Exit.void);
-  }),
+  withClient((spawned) =>
+    Effect.gen(function* () {
+      expect(globalThis.requestIdleCallback).toBeUndefined();
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(yield* Deferred.isDone(spawned)).toBe(false);
+      yield* TestClock.adjust("1 millis");
+      yield* Deferred.await(spawned);
+    }),
+  ),
 );
 
 it.effect("cancels the pending idle prewarm when the client closes first", () =>
-  Effect.gen(function* () {
-    const spawned = yield* Deferred.make<void>();
-    const scope = yield* Scope.make();
-    yield* Layer.buildWithScope(localClientLayer(workers(spawned), { prewarmOnIdle: true }), scope);
-    yield* Scope.close(scope, Exit.void);
-    yield* TestClock.adjust("1 second");
-    yield* Effect.yieldNow;
-    expect(yield* Deferred.isDone(spawned)).toBe(false);
-  }),
+  withClient((spawned, scope) =>
+    Effect.gen(function* () {
+      yield* Scope.close(scope, Exit.void);
+      yield* TestClock.adjust("1 second");
+      yield* Effect.yieldNow;
+      expect(yield* Deferred.isDone(spawned)).toBe(false);
+    }),
+  ),
 );

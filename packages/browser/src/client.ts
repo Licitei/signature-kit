@@ -2,6 +2,7 @@ import { fontKey, type RegisteredFont } from "./font-rpc.js";
 import { BROWSER_VERSION } from "./version.js";
 import { makeHandleRouting } from "./handle-routing.js";
 import {
+  clientScope,
   LocalClientOptionsSchema,
   rpcClient,
   rpcUnavailable,
@@ -32,6 +33,7 @@ import {
   Ref,
   Schema,
   SchemaIssue,
+  type Scope,
   Semaphore,
   Stream,
 } from "effect";
@@ -126,6 +128,7 @@ type ParserMethods = {
 };
 
 export interface LocalClientService extends ParserMethods {
+  readonly [clientScope]: Scope.Scope;
   readonly extractText: (
     bytes: Uint8Array,
     options?: ExtractTextOptions,
@@ -487,7 +490,7 @@ export const localClientLayer = (
         );
       if (options.prewarmOnIdle === true) {
         const idleTime =
-          typeof requestIdleCallback === "function"
+          typeof requestIdleCallback === "function" && typeof cancelIdleCallback === "function"
             ? Effect.callback<void>((resume) => {
                 const id = requestIdleCallback(() => resume(Effect.void));
                 return Effect.sync(() => cancelIdleCallback(id));
@@ -545,21 +548,13 @@ export const localClientLayer = (
         );
         return { ...item, revision, rendered };
       });
-      const confirmed = yield* Ref.make<ReadonlySet<PreparationId>>(new Set());
       const confirm = (preparationId: PreparationId) =>
-        Ref.get(confirmed).pipe(
-          Effect.flatMap((settled) =>
-            call(
-              signer,
-              "sign",
-              (rpc) => rpc.PdfConfirm({ preparationId }),
-              settled.has(preparationId)
-                ? {}
-                : { retain: ({ signedRevision }) => [signedRevision.handle] },
-            ),
-          ),
-          Effect.tap(() => Ref.update(confirmed, (settled) => new Set(settled).add(preparationId))),
-        );
+        call(signer, "sign", (rpc) => rpc.PdfConfirm({ preparationId }), {
+          receipt: ({ signedRevision }) => ({
+            group: preparationId,
+            handle: signedRevision.handle,
+          }),
+        });
       const batchRevisions = yield* Ref.make(new Map<string, ReadonlySet<Handle>>());
       const trackBatch = (batchId: string, items: ReadonlyArray<BatchSnapshot["items"][number]>) =>
         Ref.update(batchRevisions, (tracked) => {
@@ -591,6 +586,7 @@ export const localClientLayer = (
           undefined,
         );
       const client: Omit<LocalClientService, "fitPdf" | "withA1"> = {
+        [clientScope]: yield* Effect.scope,
         instanceId: Effect.map(hello, ({ instanceId }) => instanceId),
         capabilities: Effect.map(hello, ({ capabilities }) => capabilities),
         offscreenCanvas: Effect.map(hello, ({ offscreenCanvas }) => offscreenCanvas),
@@ -966,15 +962,7 @@ export const localClientLayer = (
             signFailed("pades"),
           ),
         releasePdf: (preparationId) =>
-          call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId })).pipe(
-            Effect.ensuring(
-              Ref.update(confirmed, (settled) => {
-                const next = new Set(settled);
-                next.delete(preparationId);
-                return next;
-              }),
-            ),
-          ),
+          call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId })),
         prepareBatch: (input) =>
           progress(
             Effect.gen(function* () {

@@ -61,17 +61,26 @@ export const rpcClient = RpcClient.make(LocalRpcs.add(RegisterFonts), {
   spanPrefix: "signatureKit.rpc",
 });
 export type Rpc = Effect.Success<typeof rpcClient>;
+export const clientScope: unique symbol = Symbol("LocalClient.scope");
 const timeout = (kind: OperationClass) =>
   new LocalError({ code: "workerTimeout", workerReason: "requestDeadline", detail: kind });
 
 export type Lane = "tools" | "signer";
 type Hello = Effect.Success<ReturnType<Rpc["Hello"]>>;
 
-type Usage = { readonly calls: number; readonly handles: ReadonlySet<Handle> };
+type Receipt = { readonly generation: number; readonly group: string; readonly handle: Handle };
+type Usage = {
+  readonly calls: number;
+  readonly handles: ReadonlyMap<Handle, number>;
+  readonly receipts: ReadonlyArray<Receipt>;
+};
 type Session = { readonly generation: number; readonly rpc: Rpc; readonly hello: Hello };
 export type Binding<A> = {
   readonly handles?: ReadonlyArray<Handle> | undefined;
   readonly retain?: ((value: A) => ReadonlyArray<Handle>) | undefined;
+  readonly receipt?:
+    | ((value: A) => { readonly group: string; readonly handle: Handle })
+    | undefined;
 };
 
 const owned = (session: Session, handle: Handle) =>
@@ -101,7 +110,7 @@ export const supervise = Effect.fn(function* (
   const generations = yield* Ref.make(0);
   const current = yield* Ref.make<Option.Option<Session>>(Option.none());
   const recovering = yield* Ref.make(false);
-  const usage = yield* Ref.make<Usage>({ calls: 0, handles: new Set() });
+  const usage = yield* Ref.make<Usage>({ calls: 0, handles: new Map(), receipts: [] });
   const idler = yield* FiberHandle.make<void, never>();
   const expire = (generation: number) =>
     ScopedCache.invalidateWhen(sessions, lane, (session) => session.generation === generation);
@@ -111,7 +120,11 @@ export const supervise = Effect.fn(function* (
         current,
         Option.filter((session) => session.generation !== generation),
       );
-      yield* Ref.update(usage, ({ calls }): Usage => ({ calls, handles: new Set() }));
+      yield* Ref.update(usage, ({ calls, handles, receipts }): Usage => ({
+        calls,
+        handles: new Map([...handles].filter(([, owner]) => owner !== generation)),
+        receipts: receipts.filter((receipt) => receipt.generation !== generation),
+      }));
       if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
         yield* Ref.set(recovering, true);
         notify("worker.crashed");
@@ -122,9 +135,9 @@ export const supervise = Effect.fn(function* (
       }
       notify("worker.disposed");
     });
-  const spawn = Effect.acquireRelease(
-    Effect.yieldNow.pipe(
-      Effect.andThen(
+  const spawn = Effect.yieldNow.pipe(
+    Effect.andThen(
+      Effect.acquireRelease(
         Effect.try({
           try: () => {
             notify("worker.starting");
@@ -136,9 +149,9 @@ export const supervise = Effect.fn(function* (
           },
           catch: () => unavailable("WorkerSpawnError"),
         }),
+        (worker) => Effect.sync(() => worker.terminate()),
       ),
     ),
-    (worker) => Effect.sync(() => worker.terminate()),
   );
   const sessions: ScopedCache.ScopedCache<Lane, Session, LocalError> = yield* ScopedCache.makeWith({
     capacity: 1,
@@ -223,11 +236,11 @@ export const supervise = Effect.fn(function* (
           onlyIfMissing: true,
         }).pipe(Effect.asVoid)
       : Effect.void;
-  const enter = Ref.update(usage, ({ calls, handles }) => ({ calls: calls + 1, handles })).pipe(
+  const enter = Ref.update(usage, (state) => ({ ...state, calls: state.calls + 1 })).pipe(
     Effect.andThen(FiberHandle.clear(idler)),
   );
   const leave = (exit: Exit.Exit<unknown, unknown>) =>
-    Ref.updateAndGet(usage, ({ calls, handles }) => ({ calls: calls - 1, handles })).pipe(
+    Ref.updateAndGet(usage, (state) => ({ ...state, calls: state.calls - 1 })).pipe(
       Effect.tap((state) =>
         lane === "tools" && state.calls === 0 && Exit.hasInterrupts(exit) ? probe : Effect.void,
       ),
@@ -248,13 +261,34 @@ export const supervise = Effect.fn(function* (
       () => Effect.flatMap(live(), request),
       (_, exit) => leave(exit),
     ).pipe(Traced.withSanitizedSpans);
-  const retain = (kept: ReadonlyArray<Handle>) =>
+  const retain = <A>(session: Session, binding: Binding<A>, value: A) =>
     idle === undefined
       ? Effect.void
-      : Ref.update(usage, ({ calls, handles }) => ({
-          calls,
-          handles: new Set([...handles, ...kept]),
-        }));
+      : Ref.update(usage, (state): Usage => {
+          const receipt = binding.receipt?.(value);
+          if (
+            receipt !== undefined &&
+            state.receipts.some(
+              ({ group, handle }) => group === receipt.group && handle === receipt.handle,
+            )
+          )
+            return state;
+          const kept = [
+            ...(binding.retain?.(value) ?? []),
+            ...(receipt === undefined ? [] : [receipt.handle]),
+          ];
+          return {
+            calls: state.calls,
+            handles: new Map([
+              ...state.handles,
+              ...kept.map((handle) => [handle, session.generation] as const),
+            ]),
+            receipts:
+              receipt === undefined
+                ? state.receipts
+                : [...state.receipts, { generation: session.generation, ...receipt }],
+          };
+        });
   const stale = (session: Session, handles: ReadonlyArray<Handle> = []) =>
     handles.some((handle) => !owned(session, handle));
   const call = <A, E>(
@@ -266,9 +300,7 @@ export const supervise = Effect.fn(function* (
       (stale(session, binding.handles)
         ? Effect.fail(new LocalError({ code: "staleHandle" }))
         : request(session.rpc).pipe(
-            Effect.tap((value) =>
-              binding.retain === undefined ? Effect.void : retain(binding.retain(value)),
-            ),
+            Effect.tap((value) => retain(session, binding, value)),
             Effect.mapError(rpcUnavailable),
             Effect.catchCauseIf(Cause.hasInterruptsOnly, () =>
               Effect.fail(unavailable("WorkerReceiveError")),
@@ -314,9 +346,9 @@ export const supervise = Effect.fn(function* (
   const forget = (handle: Handle) =>
     Ref.modify(usage, (state): [boolean, Usage] => {
       if (!state.handles.has(handle)) return [false, state];
-      const handles = new Set(state.handles);
+      const handles = new Map(state.handles);
       handles.delete(handle);
-      return [true, { calls: state.calls, handles }];
+      return [true, { ...state, handles }];
     }).pipe(
       Effect.flatMap((removed) => (removed ? Effect.flatMap(Ref.get(usage), settle) : Effect.void)),
     );
