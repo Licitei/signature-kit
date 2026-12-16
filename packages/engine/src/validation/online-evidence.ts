@@ -45,7 +45,7 @@ class CertificateKey implements Equal.Equal {
   ) {}
 
   [Equal.symbol](that: Equal.Equal): boolean {
-    return that instanceof CertificateKey && that.sha256 === this.sha256;
+    return "sha256" in that && that.sha256 === this.sha256;
   }
 
   [Hash.symbol](): number {

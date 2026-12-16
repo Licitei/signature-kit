@@ -25,7 +25,7 @@ const stalled = (forward: number, target: string) =>
       const response = await fetch(target, {
         method: request.method,
         headers: { "content-type": request.headers["content-type"] ?? "" },
-        body: request.bodyBytes,
+        body: new Uint8Array(request.bodyBytes),
       });
       return {
         status: response.status,
