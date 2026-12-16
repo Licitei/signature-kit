@@ -1,5 +1,15 @@
 import { expect, it, onTestFinished } from "vitest";
-import { Cause, Deferred, Duration, Effect, Exit, ManagedRuntime, Redacted, Schema } from "effect";
+import {
+  Cause,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  ManagedRuntime,
+  Redacted,
+  Schema,
+  Stream,
+} from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { isSignatureKitError } from "@signature-kit/engine/errors";
 import {
@@ -489,6 +499,49 @@ it("keeps signing previews and receipts open past the idle timeout until they ar
   await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
   expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
 }, 20000);
+
+it("keeps a single worker with a live batch past the idle timeout until the batch is released", async () => {
+  const lifecycle: string[] = [];
+  await using runtime = ManagedRuntime.make(
+    observed(localClientLayer(tools, { idleTimeoutMs: 100 }), {
+      lifecycle: ({ type }) => lifecycle.push(type),
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const idle = () => new Promise((resolve) => setTimeout(resolve, 400));
+  const session = await runtime.runPromise(client.openA1(await credentials()));
+  const source = await runtime.runPromise(client.openDocument(createPages(1)));
+  const batch = await runtime.runPromise(
+    client.prepareBatch({
+      session,
+      documents: [{ itemId: "one", revision: source }],
+      template: {
+        field: { kind: "create", name: "Batch", page: 0, rect: [20, 20, 180, 60] },
+        appearance: { kind: "badge" },
+        policy: "cades",
+      },
+    }),
+  );
+  await runtime.runPromise(client.releaseDocument(source.handle));
+  await idle();
+  expect(lifecycle).not.toContain("worker.disposed");
+  const prepared = batch.items[0]?.preparation ?? expect.fail(JSON.stringify(batch.items));
+  await runtime.runPromise(
+    client.confirmBatch(batch.batchId, [{ itemId: "one", preparationId: prepared.preparationId }]),
+  );
+  await runtime.runPromise(Stream.runDrain(client.batchEvents(batch.batchId)));
+  await idle();
+  expect(lifecycle).not.toContain("worker.disposed");
+  const completed = await runtime.runPromise(client.batchSnapshot(batch.batchId));
+  expect(completed.state).toBe("completed");
+  expect(completed.items[0]?.receipt).toBeDefined();
+  await runtime.runPromise(client.releaseBatch(batch.batchId));
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
+  await expect(runtime.runPromise(client.releaseBatch(batch.batchId))).rejects.toMatchObject({
+    code: "batchUnknown",
+  });
+}, 30000);
 
 const scriptedSigner = (name: string) => () =>
   new Worker(new URL("./scripted-signer.worker.ts", import.meta.url), { type: "module", name });

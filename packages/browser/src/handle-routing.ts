@@ -38,10 +38,11 @@ export const makeHandleRouting = Effect.fnUntraced(function* (
       yield* ScopedCache.invalidate(copies, handle);
       return yield* new LocalError({ code: "staleHandle" });
     }
-    const copy = yield* ScopedCache.get(copies, handle);
-    if (yield* target.owns(copy.handle)) return copy.handle;
-    yield* ScopedCache.invalidate(copies, handle);
-    return (yield* ScopedCache.get(copies, handle)).handle;
+    for (;;) {
+      const copy = yield* ScopedCache.get(copies, handle);
+      if (yield* target.owns(copy.handle)) return copy.handle;
+      yield* ScopedCache.invalidateWhen(copies, handle, (current) => current === copy);
+    }
   });
   const localRevision = (target: WorkerSession, revision: RevisionRef) =>
     localHandle(target, revision.handle).pipe(

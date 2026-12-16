@@ -25,9 +25,11 @@ import {
   Deferred,
   Duration,
   Effect,
-  type Exit,
+  Exit,
   Layer,
   MutableRef,
+  Option,
+  Predicate,
   Redacted,
   Ref,
   Schema,
@@ -755,7 +757,7 @@ export const localClientLayer = (
             }),
             (cause) => ({
               type: "pdf.composeFailed",
-              format: "markdown" in input ? "markdown" : "document",
+              format: Predicate.hasProperty(input, "markdown") ? "markdown" : "document",
               composeCode: Schema.is(LocalError)(cause)
                 ? (cause.composeCode ?? "unexpected")
                 : "unexpected",
@@ -1120,6 +1122,7 @@ export const localClientLayer = (
                 "sign",
                 (rpc) => rpc.BatchPrepare({ ...input, documents }),
                 {
+                  batch: ({ batchId }) => batchId,
                   orphan: (rpc, { batchId }) =>
                     rpc
                       .BatchCancel({ batchId })
@@ -1142,18 +1145,22 @@ export const localClientLayer = (
           ),
         releaseBatch: (batchId) =>
           progress(call(signer, "control", (rpc) => rpc.BatchRelease({ batchId }))).pipe(
-            Effect.tap(() =>
-              Ref.modify(batchRevisions, (tracked) => {
-                const next = new Map(tracked);
-                next.delete(batchId);
-                return [tracked.get(batchId) ?? new Set<Handle>(), next];
-              }).pipe(
-                Effect.flatMap((handles) =>
-                  Effect.forEach(handles, forgetCopy, {
-                    discard: true,
-                  }),
-                ),
-              ),
+            Effect.onExit((exit) =>
+              Exit.isSuccess(exit) ||
+              Exit.findErrorOption(exit).pipe(Option.exists(({ code }) => code === "batchUnknown"))
+                ? Ref.modify(batchRevisions, (tracked) => {
+                    const next = new Map(tracked);
+                    next.delete(batchId);
+                    return [tracked.get(batchId) ?? new Set<Handle>(), next];
+                  }).pipe(
+                    Effect.flatMap((handles) =>
+                      Effect.forEach(handles, forgetCopy, {
+                        discard: true,
+                      }),
+                    ),
+                    Effect.ensuring(signer.forgetBatch(batchId)),
+                  )
+                : Effect.void,
             ),
           ),
         verifyPdf: (revision, options = {}) =>

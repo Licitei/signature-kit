@@ -73,13 +73,19 @@ type Usage = {
   readonly calls: number;
   readonly orphans: number;
   readonly handles: ReadonlyMap<Handle, number>;
+  readonly batches: ReadonlyMap<string, number>;
   readonly receipts: ReadonlyArray<Receipt>;
 };
-type Retained = { readonly handles: ReadonlyArray<Handle>; readonly receipt?: Receipt | undefined };
+type Retained = {
+  readonly handles: ReadonlyArray<Handle>;
+  readonly batch?: string | undefined;
+  readonly receipt?: Receipt | undefined;
+};
 type Session = { readonly generation: number; readonly rpc: Rpc; readonly hello: Hello };
 export type Binding<A> = {
   readonly handles?: ReadonlyArray<Handle> | undefined;
   readonly retain?: ((value: A) => ReadonlyArray<Handle>) | undefined;
+  readonly batch?: ((value: A) => string) | undefined;
   readonly receipt?:
     | ((value: A) => { readonly group: string; readonly handle: Handle })
     | undefined;
@@ -123,7 +129,13 @@ export const supervise = Effect.fn(function* (
   const generations = yield* Ref.make(0);
   const current = yield* Ref.make<Option.Option<Session>>(Option.none());
   const recovering = yield* Ref.make(false);
-  const usage = yield* Ref.make<Usage>({ calls: 0, orphans: 0, handles: new Map(), receipts: [] });
+  const usage = yield* Ref.make<Usage>({
+    calls: 0,
+    orphans: 0,
+    handles: new Map(),
+    batches: new Map(),
+    receipts: [],
+  });
   const idler = yield* FiberHandle.make<void, never>();
   const expire = (generation: number) =>
     ScopedCache.invalidateWhen(sessions, lane, (session) => session.generation === generation);
@@ -133,10 +145,11 @@ export const supervise = Effect.fn(function* (
         current,
         Option.filter((session) => session.generation !== generation),
       );
-      yield* Ref.update(usage, ({ calls, orphans, handles, receipts }): Usage => ({
+      yield* Ref.update(usage, ({ calls, orphans, handles, batches, receipts }): Usage => ({
         calls,
         orphans,
         handles: new Map([...handles].filter(([, owner]) => owner !== generation)),
+        batches: new Map([...batches].filter(([, owner]) => owner !== generation)),
         receipts: receipts.filter((receipt) => receipt.generation !== generation),
       }));
       if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
@@ -232,7 +245,8 @@ export const supervise = Effect.fn(function* (
     Effect.forkIn(scope),
     Effect.asVoid,
   );
-  const unused = ({ calls, handles }: Usage) => calls === 0 && handles.size === 0;
+  const unused = ({ calls, handles, batches }: Usage) =>
+    calls === 0 && handles.size === 0 && batches.size === 0;
   const evict = Ref.get(current).pipe(
     Effect.flatMap(
       Option.match({
@@ -295,10 +309,15 @@ export const supervise = Effect.fn(function* (
           ].filter((handle) => !state.handles.has(handle));
           const added =
             receipt === undefined ? undefined : { generation: session.generation, ...receipt };
+          const batch = binding.batch?.(value);
           return [
-            { handles: kept, receipt: added },
+            { handles: kept, batch, receipt: added },
             {
               ...state,
+              batches:
+                batch === undefined
+                  ? state.batches
+                  : new Map(state.batches).set(batch, session.generation),
               handles: new Map([
                 ...state.handles,
                 ...kept.map((handle) => [handle, session.generation] as const),
@@ -307,13 +326,16 @@ export const supervise = Effect.fn(function* (
             },
           ];
         });
-  const unretain = ({ handles, receipt }: Retained) =>
+  const unretain = ({ handles, batch, receipt }: Retained) =>
     Ref.updateAndGet(usage, (state): Usage => {
       const kept = new Map(state.handles);
       for (const handle of handles) kept.delete(handle);
+      const batches = new Map(state.batches);
+      if (batch !== undefined) batches.delete(batch);
       return {
         ...state,
         handles: kept,
+        batches,
         receipts: state.receipts.filter((entry) => entry !== receipt),
       };
     }).pipe(Effect.flatMap(settle));
@@ -426,12 +448,21 @@ export const supervise = Effect.fn(function* (
     }).pipe(
       Effect.flatMap((removed) => (removed ? Effect.flatMap(Ref.get(usage), settle) : Effect.void)),
     );
+  const forgetBatch = (batchId: string) =>
+    Ref.modify(usage, (state): [boolean, Usage] => {
+      if (!state.batches.has(batchId)) return [false, state];
+      const batches = new Map(state.batches);
+      batches.delete(batchId);
+      return [true, { ...state, batches }];
+    }).pipe(
+      Effect.flatMap((removed) => (removed ? Effect.flatMap(Ref.get(usage), settle) : Effect.void)),
+    );
   const owns = (handle: Handle) =>
     Effect.map(
       Ref.get(current),
       Option.exists((session) => owned(session, handle)),
     );
-  return { call, stream, connect, owns, forget };
+  return { call, stream, connect, owns, forget, forgetBatch };
 });
 
 export type WorkerSession = Effect.Success<ReturnType<typeof supervise>>;
