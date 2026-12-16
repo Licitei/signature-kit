@@ -19,11 +19,11 @@ it("applies the worker's configured download deadline to a call that joins the P
   const started = performance.now();
   const failure = await runtime.runPromise(Effect.flip(client.inspectPdf(revision.handle)));
   const elapsed = performance.now() - started;
-  expect({ ...failure }).toEqual({
-    _tag: "LocalError",
-    code: "pdfInspectFailed",
-    pdfCode: "pdfCore.WASM_LOAD_TIMEOUT",
-  });
+  expect([failure._tag, failure.code, failure.pdfCode]).toEqual([
+    "LocalError",
+    "pdfInspectFailed",
+    "pdfCore.WASM_LOAD_TIMEOUT",
+  ]);
   expect(elapsed).toBeLessThan(5_000);
   expect(await commands.stallWasmDownload("release", "signature-kit.wasm")).toBe(1);
   expect((await runtime.runPromise(client.inspectPdf(revision.handle))).pageCount).toBe(2);

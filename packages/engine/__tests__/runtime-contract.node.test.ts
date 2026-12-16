@@ -192,8 +192,7 @@ describe("shared runtime contract over a Node worker thread", () => {
           version: 24,
         });
       }).pipe(Effect.scoped, Effect.provide(nodeWorker(undefined))),
-    ),
-  );
+    ));
 
   it.for(runtimeContractCases)("%s", { timeout: 60_000 }, ([, run], { signal }) =>
     Effect.runPromise(
