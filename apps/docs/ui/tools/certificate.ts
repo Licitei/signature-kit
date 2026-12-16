@@ -351,16 +351,6 @@ const CertificateView = CertificateDef.make({
                     ["Organização", report.organization],
                     ["Emissor", report.issuer],
                     ["Tipo", "A1, em arquivo PKCS#12 (.pfx ou .p12)"],
-                    [
-                      "Cadeia no arquivo",
-                      report.chainLength === 0
-                        ? "Nenhum certificado intermediário"
-                        : plural(
-                            report.chainLength,
-                            "certificado intermediário",
-                            "certificados intermediários",
-                          ),
-                    ],
                     ["Número de série", report.serialNumber, true],
                     ["SHA-256", report.fingerprint, true],
                   ]),

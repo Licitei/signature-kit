@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
 
 const selectedBlocks = new WeakMap<Document, { blockId: string; blockBody: string }>();
 const selectionOwners = new WeakMap<Document, () => void>();
@@ -47,18 +47,28 @@ export const installFeedbackSelection = (document: Document, endpointOrigin = ""
   return dispose;
 };
 
+const feedbackDeadline = Duration.seconds(15);
+
 const postFeedback = (path: string, body: unknown) =>
   Effect.tryPromise({
-    try: async () => {
+    try: async (signal) => {
       const response = await fetch(`${feedbackOrigins.get(document) ?? ""}${path}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
+        signal,
       });
+      await response.body?.cancel();
       return response.ok;
     },
-    catch: () => null,
-  }).pipe(Effect.orElseSucceed(() => false));
+    catch: () => "unavailable" as const,
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: feedbackDeadline,
+      orElse: () => Effect.fail("unavailable" as const),
+    }),
+    Effect.match({ onFailure: () => false, onSuccess: (ok) => ok }),
+  );
 
 export const submitFeedbackEffect = (route: string, opinion: "good" | "bad") =>
   Effect.gen(function* () {

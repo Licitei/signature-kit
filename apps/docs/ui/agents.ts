@@ -1,5 +1,6 @@
 import { toolPages } from "./tool-pages";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { readRequestText, requestBodyErrorResponse } from "./request-body";
 import { pagePath } from "./routes";
 import { contentPaths, contentSourcePath, docsNavigation, resolveContent } from "./content";
 import { searchDocs } from "./search";
@@ -201,26 +202,25 @@ const text = (body: string, type: string, method: string) =>
     },
   });
 
-const queryFromBody = (body: string, type: string) => {
-  if (!type.includes("application/json")) return body.trim();
-  const parsed = /"q"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(body)?.[1];
-  return parsed === undefined ? "" : parsed.replace(/\\(.)/g, "$1");
-};
+export const maxSearchQueryBytes = 4096;
+
+const SearchQueryBody = Schema.fromJsonString(Schema.Struct({ q: Schema.String }));
+
+const queryFromBody = (body: string, type: string) =>
+  type.includes("application/json")
+    ? Schema.decodeUnknownEffect(SearchQueryBody)(body).pipe(Effect.map(({ q }) => q))
+    : Effect.succeed(body.trim());
 
 export const agentResponse = (request: Request): Effect.Effect<Response | undefined> =>
-  Effect.gen(function* () {
-    if (new URL(request.url).pathname === "/.well-known/search" && request.method === "QUERY") {
-      const body = yield* Effect.promise(() => request.text());
-      return text(
-        searchMarkdown(
-          queryFromBody(body, request.headers.get("content-type") ?? "").slice(0, 200),
-        ),
-        "text/markdown",
-        "GET",
-      );
-    }
-    return yield* agentGet(request);
-  });
+  new URL(request.url).pathname === "/.well-known/search" && request.method === "QUERY"
+    ? readRequestText(request, maxSearchQueryBytes).pipe(
+        Effect.flatMap((body) => queryFromBody(body, request.headers.get("content-type") ?? "")),
+        Effect.match({
+          onFailure: requestBodyErrorResponse,
+          onSuccess: (query) => text(searchMarkdown(query.slice(0, 200)), "text/markdown", "GET"),
+        }),
+      )
+    : agentGet(request);
 
 const agentGet = (request: Request): Effect.Effect<Response | undefined> =>
   Effect.sync(() => {

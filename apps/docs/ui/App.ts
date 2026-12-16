@@ -2,7 +2,7 @@ import { Command, Component, Head, Mount, Router, UiSchema } from "effect/ui";
 import type { View } from "effect/ui";
 import { Html, HtmlHead, HtmlSubscription } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Option, Schema, Stream } from "effect";
+import { Duration, Effect, Option, Schema, Stream } from "effect";
 import type { Scope } from "effect";
 import { Banner } from "./fluid/components/banner";
 import { Button } from "./fluid/components/button";
@@ -130,31 +130,46 @@ const Model = Schema.Struct({
 type Model = typeof Model.Type;
 type AppInput = View.Input<AppMessage, Scope.Scope | MermaidIds>;
 
+const pageMarkdownDeadline = Duration.seconds(15);
+
 const CopyPageMarkdown = Command.make(
   "CopyPageMarkdown",
   { args: { path: Schema.String, mode: PageCopyMode } },
   ({ path, mode }) =>
     Effect.tryPromise({
-      try: async () => {
-        const response = await fetch(`${path}.md`);
-        if (!response.ok) return AppMessage.CopiedPageMarkdown({ ok: false, mode });
-        const markdown = await response.text();
-        await navigator.clipboard.writeText(
-          mode === "markdown"
-            ? markdown
-            : [
-                "Você vai me ajudar a usar o SignatureKit, biblioteca open source de assinatura digital com certificado A1 em TypeScript.",
-                `Use a página da documentação abaixo como referência. Para outras páginas, consulte ${siteOrigin}/llms.txt.`,
-                `<pagina url="${siteOrigin}${path}">`,
-                markdown,
-                "</pagina>",
-                "Minha pergunta: ",
-              ].join("\n\n"),
-        );
-        return AppMessage.CopiedPageMarkdown({ ok: true, mode });
+      try: async (signal) => {
+        const response = await fetch(`${path}.md`, { signal });
+        return response.ok ? response.text() : Promise.reject(new Error(String(response.status)));
       },
-      catch: () => AppMessage.CopiedPageMarkdown({ ok: false, mode }),
-    }).pipe(Effect.catch((failure) => Effect.succeed(failure))),
+      catch: () => "unavailable" as const,
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: pageMarkdownDeadline,
+        orElse: () => Effect.fail("unavailable" as const),
+      }),
+      Effect.flatMap((markdown) =>
+        Effect.tryPromise({
+          try: () =>
+            navigator.clipboard.writeText(
+              mode === "markdown"
+                ? markdown
+                : [
+                    "Você vai me ajudar a usar o SignatureKit, biblioteca open source de assinatura digital com certificado A1 em TypeScript.",
+                    `Use a página da documentação abaixo como referência. Para outras páginas, consulte ${siteOrigin}/llms.txt.`,
+                    `<pagina url="${siteOrigin}${path}">`,
+                    markdown,
+                    "</pagina>",
+                    "Minha pergunta: ",
+                  ].join("\n\n"),
+            ),
+          catch: () => "clipboardDenied" as const,
+        }),
+      ),
+      Effect.match({
+        onFailure: () => AppMessage.CopiedPageMarkdown({ ok: false, mode }),
+        onSuccess: () => AppMessage.CopiedPageMarkdown({ ok: true, mode }),
+      }),
+    ),
 );
 
 const OpenPageTarget = Command.make(

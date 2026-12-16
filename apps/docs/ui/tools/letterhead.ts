@@ -26,7 +26,7 @@ import {
   stampSize,
 } from "@signature-kit/engine/stamp";
 import type { StampConfig, StampHandwriting } from "@signature-kit/engine/stamp";
-import { Clock, Effect, Layer, Option, Schema, Stream } from "effect";
+import { Clock, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
 import { Accordion, toggleExpanded } from "../fluid/components/accordion";
 import type { Options as AccordionOptions } from "../fluid/components/accordion";
 import { Button } from "../fluid/components/button";
@@ -516,6 +516,8 @@ const logoSlot = "logo";
 const photoSlot = "photo";
 const samplePhoto = { href: "/photos/canteiro-de-obras.webp", name: "canteiro-de-obras.webp" };
 
+const assetDeadline = Duration.seconds(30);
+
 const asset = (name: string) =>
   Effect.tryPromise({
     try: async (signal) => {
@@ -525,7 +527,10 @@ const asset = (name: string) =>
         : Promise.reject(response.status);
     },
     catch: () => "unavailable",
-  }).pipe(Effect.option);
+  }).pipe(
+    Effect.timeoutOrElse({ duration: assetDeadline, orElse: () => Effect.fail("unavailable") }),
+    Effect.option,
+  );
 
 const SampleDocument = pdfComponent({
   name: "LetterheadSample",
@@ -702,12 +707,16 @@ class LoadSamplePhoto extends Command.Service<LoadSamplePhoto>()(
       const urls = yield* ObjectUrls;
       return ({ previous }) =>
         Effect.tryPromise({
-          try: async () => {
-            const response = await fetch(samplePhoto.href);
+          try: async (signal) => {
+            const response = await fetch(samplePhoto.href, { signal });
             return response.ok ? await response.blob() : undefined;
           },
           catch: () => new LocalError({ code: "pdfReadFailed" }),
         }).pipe(
+          Effect.timeoutOrElse({
+            duration: assetDeadline,
+            orElse: () => Effect.succeed(undefined),
+          }),
           Effect.flatMap((blob) =>
             blob === undefined
               ? Effect.succeed(
