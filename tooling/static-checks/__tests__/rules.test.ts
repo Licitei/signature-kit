@@ -282,6 +282,37 @@ Effect.provide(Layer.empty);
     ).toBe(true);
   });
 
+  it.each([
+    "return yield* program.pipe(Effect.provideContext(context));",
+    "return yield* program.pipe(Effect.provideServiceEffect(Clock, clock));",
+    "return yield* program.pipe(Effect.provideService(Clock, clock));",
+  ])("rejects unlisted library provide sites: %s", (source) => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/engine/src/certificates/runtime.ts",
+        source,
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/engine/src/certificates/runtime.ts",
+        `// [allow-provide: library boundary]\n${source}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("accepts the allowlisted client worker context provide site", () => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/browser/src/client.ts",
+        "return yield* rpcClient.pipe(Effect.provideContext(context));",
+      ),
+    ).toBe(false);
+  });
+
   it("rejects deprecated Effect either/effect and dynamic imports in library source", () => {
     expect(
       anyCheckMatchesSource(

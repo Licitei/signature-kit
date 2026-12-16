@@ -6,7 +6,7 @@ import { describe } from "vitest";
 import { PdfCoreErrorCodeValue, pdfCoreErrorMessages } from "../../dist/wasm/config.js";
 import type { PdfCoreError } from "../../dist/wasm/config.js";
 import type { PdfCoreService } from "../../dist/wasm/pdf-core.js";
-import { isWasmTrap } from "../../dist/wasm/instance.js";
+import { isWasmTrap } from "./wasm-trap.js";
 import { pdfCoreBytesSource, pooledPdfCore } from "../../dist/wasm/pdf-core.js";
 import { ResultReader, align8 } from "../../dist/wasm/result-reader.js";
 

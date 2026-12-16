@@ -6,7 +6,7 @@ import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { WasmTraceMetricNameValue } from "@signature-kit/engine/wasm/config";
 import { makeWasmTrace } from "@signature-kit/engine/wasm/trace";
 import { makeWasmHost } from "../../dist/wasm/host.js";
-import { isWasmTrap } from "../../dist/wasm/instance.js";
+import { isWasmTrap } from "./wasm-trap.js";
 import { Traced } from "@signature-kit/engine/rpc";
 import { Clock, Effect, Fiber, Layer, Metric, Option, References, Tracer } from "effect";
 import { Digest } from "effect/crypto";

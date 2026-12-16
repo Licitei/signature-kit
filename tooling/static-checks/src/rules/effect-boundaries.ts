@@ -241,7 +241,9 @@ const hasLocalEffectBoundary = (context: CheckContext): boolean =>
 const hasEffectProvideCall = (context: CheckContext): boolean =>
   effectMethodCallOnLine(context, "Effect", [
     "provide",
+    "provideContext",
     "provideService",
+    "provideServiceEffect",
     "provideLayer",
     "provideMerge",
   ]) || effectMethodCallOnLine(context, "Layer", ["provide", "provideMerge", "provideLayer"]);

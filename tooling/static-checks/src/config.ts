@@ -53,7 +53,11 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   "packages/engine/src/wasm/node-vision.ts": ["NodeFileSystem.layer"],
   "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
   "packages/engine/src/wasm/instance.ts": ["FetchHttpClient.layer"],
-  "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
+  "packages/browser/src/client.ts": [
+    "RpcClient.layerProtocolWorker",
+    "BrowserWorker.layer",
+    "Effect.provideContext(context)",
+  ],
   "packages/browser/src/index.ts": ["Layer.provideMerge(clientLayer)", "lifecycleLayer"],
   "packages/browser/src/worker-server.ts": [
     "pdfVerificationLayer",

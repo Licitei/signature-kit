@@ -40,6 +40,8 @@
     "effecttsgo/abort-controller-in-effect": "error",
     "effecttsgo/global-random": "error",
     "effecttsgo/crypto-random-uuid": "error",
+    "effecttsgo/global-random-in-effect": "error",
+    "effecttsgo/crypto-random-uuid-in-effect": "error",
     "import/namespace": "warn",
     "typescript/no-base-to-string": "warn",
     "typescript/no-explicit-any": "error",
@@ -154,6 +156,16 @@
   },
   "overrides": [
     {
+      "files": ["**/packages/*/src/**"],
+      "rules": {
+        "effecttsgo/global-fetch": "error",
+        "effecttsgo/global-fetch-in-effect": "error",
+        "effecttsgo/global-timers": "error",
+        "effecttsgo/global-timers-in-effect": "error",
+        "effecttsgo/new-promise": "error"
+      }
+    },
+    {
       "files": [
         "**/__tests__/**",
         "**/tooling/testing/**",
@@ -171,7 +183,9 @@
         "effecttsgo/multiple-effect-provide": "off",
         "effecttsgo/unknown-in-effect-catch": "off",
         "effecttsgo/global-random": "off",
-        "effecttsgo/crypto-random-uuid": "off"
+        "effecttsgo/global-random-in-effect": "off",
+        "effecttsgo/crypto-random-uuid": "off",
+        "effecttsgo/crypto-random-uuid-in-effect": "off"
       }
     },
     {

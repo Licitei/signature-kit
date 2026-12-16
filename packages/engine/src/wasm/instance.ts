@@ -70,8 +70,6 @@ export const wasmInstanceRef = <A, E, R>(
 ): Effect.Effect<RcRef.RcRef<A, E>, never, R | Scope.Scope> =>
   RcRef.make({ acquire, idleTimeToLive });
 
-export const isWasmTrap = Schema.is(Schema.instanceOf(WebAssembly.RuntimeError));
-
 export const withWasmInstance = <I, IE, A, E, R>(
   ref: RcRef.RcRef<I, IE>,
   use: (instance: I) => Effect.Effect<A, E, R>,
