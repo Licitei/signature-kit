@@ -7,6 +7,7 @@ import { Asn1ErrorCodeSchema } from "../asn1.js";
 import { CmsErrorCodeSchema } from "../cms/config.js";
 import { DedicatedBytes } from "../composition/config.js";
 import { ComposeOptionsSchema, DocumentSchema } from "../composition/schemas.js";
+import type { ComposeFont } from "../composition/schemas.js";
 import * as P from "../parser-schemas.js";
 import { Signatories } from "../signatories.js";
 import { StampFactsSchema } from "../stamp-facts.js";
@@ -53,6 +54,7 @@ import {
   LocalError,
   PageIndex,
   PdfPrepareOptionsSchema,
+  RegisteredFontsSchema,
   WorkerPrepareOptionsSchema,
   workerPayload,
   RevisionRef,
@@ -573,3 +575,15 @@ export const ToolsRpcs: RpcGroup.RpcGroup<
 export const LocalRpcs: RpcGroup.RpcGroup<
   RpcGroup.Rpcs<typeof SigningRpcs> | RpcGroup.Rpcs<typeof ToolsRpcs>
 > = SigningRpcs.merge(ToolsRpcs);
+
+export { fontKey } from "./fonts.js";
+
+export type RegisteredFont = ComposeFont;
+
+export const RegisterFonts = Rpc.make("RegisterFonts", {
+  payload: Schema.Struct({ fonts: RegisteredFontsSchema }),
+  error: LocalError,
+});
+
+export const ToolsServerRpcs = ToolsRpcs.add(RegisterFonts);
+export const LocalServerRpcs = LocalRpcs.add(RegisterFonts);

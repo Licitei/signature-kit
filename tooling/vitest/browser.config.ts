@@ -5,6 +5,11 @@ import { sampleBatchPageHeap, verifyPdfIndependently } from "./batch-command.ts"
 import { runCosignMilestone } from "./cosign-command.ts";
 import { captureConsole, otlpReceiver } from "./observability-commands.ts";
 import { evidenceHost, runLtvMilestone } from "./ltv-command.ts";
+import {
+  runtimeContractPkiRequests,
+  startRuntimeContractPki,
+  stopRuntimeContractPki,
+} from "./runtime-contract-command.ts";
 
 export default defineConfig({
   assetsInclude: ["**/*.p12"],
@@ -46,7 +51,10 @@ export default defineConfig({
         trackLocalRuntimeRequests,
         runCosignMilestone,
         runLtvMilestone,
+        runtimeContractPkiRequests,
         sampleBatchPageHeap,
+        startRuntimeContractPki,
+        stopRuntimeContractPki,
         verifyPdfIndependently,
       },
       headless: true,

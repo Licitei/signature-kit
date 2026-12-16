@@ -1,6 +1,4 @@
 import { readFile } from "node:fs/promises";
-import { Worker } from "node:worker_threads";
-import * as NodeWorker from "@effect/platform-node/NodeWorker";
 import {
   Duration,
   Effect,
@@ -12,30 +10,25 @@ import {
   Result,
   Scope,
 } from "effect";
-import * as RpcClient from "effect/rpc/RpcClient";
+import type * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcTest from "effect/rpc/RpcTest";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { describe, expect, it } from "vitest";
 import { composeDocumentInput } from "../dist/compose-input.js";
 import { Document, Page, Text } from "../dist/compose.js";
-import { LocalServerRpcs } from "../dist/contracts/font-registration.js";
-import type { RegisteredFont } from "../dist/contracts/font-registration.js";
+import { LocalServerRpcs } from "../dist/rpc.js";
+import type { RegisteredFont } from "../dist/rpc.js";
 import { Documents } from "../dist/engine.js";
 import { extractTextWithPdf } from "../dist/extract-text.js";
-import { makeWithA1, PROTOCOL_VERSION } from "../dist/rpc.js";
-import type { LocalError, RevisionRef } from "../dist/rpc.js";
 import { signingOptions } from "../dist/rpc-signing.js";
-import type { ParsersError } from "../dist/wasm/parsers.js";
-import type { ValidationError } from "../dist/document-validation.js";
 import { nodeComposeLayer, nodeParsersLayer, nodePdfCoreLayer } from "../dist/wasm/node.js";
-import { runRuntimeContract } from "../../../tooling/testing/runtime-contract.js";
-import { nodeCapabilities, nodeHandlersLayer } from "./node-rpc-server.ts";
+import { nodeHandlersLayer } from "./node-rpc-server.ts";
 
 const fixture = (path: string) =>
   readFile(new URL(`../../../${path}`, import.meta.url)).then((bytes) => new Uint8Array(bytes));
 
-const fontBounds = (pdf: Uint8Array) =>
-  new TextDecoder().decode(pdf).match(/\/FontBBox \[[^\]]+\]/)?.[0];
+const local = <A, E>(effect: Effect.Effect<A, E | RpcClientError>) =>
+  effect.pipe(Effect.catchTag("RpcClientError", (error) => Effect.die(error)));
 
 describe("composeDocumentInput", () => {
   it("composes markdown with a letterhead and signatories outside the browser worker", async () => {
@@ -297,98 +290,3 @@ describe("signing handler ownership", () => {
     await Effect.runPromise(Scope.close(hooks, Exit.void));
   });
 });
-
-const nodeWorkerClientLayer = RpcClient.layerProtocolWorker({ size: 1 }).pipe(
-  Layer.provide(
-    NodeWorker.layer(() => new Worker(new URL("./rpc-server.worker.ts", import.meta.url))),
-  ),
-);
-
-const local = <A, E>(effect: Effect.Effect<A, E | RpcClientError>) =>
-  effect.pipe(Effect.catchTag("RpcClientError", (error) => Effect.die(error)));
-
-it("serves the shared runtime contract and font registration over a Node worker thread", async () => {
-  const [pfx, brand] = await Promise.all([
-    fixture("tooling/testing/fixtures/local/ecpf.p12"),
-    fixture("packages/engine/assets/fonts/Geist-Regular.ttf"),
-  ]);
-  await using runtime = ManagedRuntime.make(nodeWorkerClientLayer);
-  await runtime.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const client = yield* RpcClient.make(LocalServerRpcs);
-        expect(
-          yield* Effect.flip(local(client.Hello({ version: PROTOCOL_VERSION + 1 }))),
-        ).toMatchObject({ _tag: "LocalError", code: "protocolMismatch" });
-        const hello = yield* local(client.Hello({ version: PROTOCOL_VERSION, init: {} }));
-        expect(hello.capabilities).toEqual(nodeCapabilities);
-        expect(hello.offscreenCanvas).toBe(false);
-        expect(hello.onlineValidation).toBe(false);
-
-        const documents = {
-          open: (bytes: Uint8Array) =>
-            local(client.DocumentsOpen({ bytes: new Uint8Array(bytes) })),
-          export: (handle: RevisionRef["handle"]) => local(client.DocumentsExport({ handle })),
-          release: (handle: RevisionRef["handle"]) => local(client.DocumentsRelease({ handle })),
-        };
-        const withA1 = makeWithA1(
-          { withPermit: (effect) => effect },
-          documents,
-          {
-            open: (input) => local(client.A1Open(input)),
-            close: (generation) => local(client.A1Close({ generation })),
-            details: (session) => local(client.A1Details({ session })),
-          },
-          {
-            prepare: (revision, options) => local(client.PdfPrepare({ revision, options })),
-            confirm: (preparationId) => local(client.PdfConfirm({ preparationId })),
-            release: (preparationId) => local(client.PdfRelease({ preparationId })),
-          },
-        );
-        yield* runRuntimeContract<LocalError | ParsersError | ValidationError>(
-          {
-            compose: (document) => local(client.PdfComposeDocument(document)),
-            open: documents.open,
-            export: documents.export,
-            release: documents.release,
-            signA1: (credentials, document) =>
-              withA1(credentials, (signer) => signer.signPdf(document)).pipe(
-                Effect.map(({ pdf }) => pdf),
-              ),
-            verify: (revision) => local(client.PdfVerify({ revision, options: {} })),
-            validateOffline: (revision) =>
-              local(client.PdfValidate({ revision, options: { mode: "offline" } })),
-            extractText: (bytes) => local(client.ParserExtractText({ bytes: bytes.slice() })),
-          },
-          pfx,
-        );
-
-        const composeBounds = Effect.fn(function* (options: { readonly fonts?: [RegisteredFont] }) {
-          const revision = yield* local(
-            client.PdfComposeDocument({
-              document: Document(Page([Text("Hello")])),
-              options: { theme: { fontFamily: "Brand" }, ...options },
-            }),
-          );
-          const pdf = yield* documents.export(revision.handle);
-          yield* documents.release(revision.handle);
-          return fontBounds(pdf);
-        });
-        const brandFont = (): RegisteredFont => ({
-          family: "Brand",
-          weight: 400,
-          style: "normal",
-          bytes: brand.slice(),
-        });
-        const expected = yield* composeBounds({ fonts: [brandFont()] });
-        expect(expected).toBeDefined();
-        expect(yield* Effect.flip(composeBounds({}))).toMatchObject({
-          code: "pdfComposeFailed",
-          composeCode: "invalidFont",
-        });
-        yield* local(client.RegisterFonts({ fonts: [brandFont()] }));
-        expect(yield* composeBounds({})).toEqual(expected);
-      }),
-    ),
-  );
-}, 60_000);
