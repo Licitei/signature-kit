@@ -61,7 +61,7 @@ export const rpcClient = RpcClient.make(LocalRpcs.add(RegisterFonts), {
   spanPrefix: "signatureKit.rpc",
 });
 export type Rpc = Effect.Success<typeof rpcClient>;
-export const clientScope: unique symbol = Symbol("LocalClient.scope");
+export const clientScope: unique symbol = Symbol.for("@signature-kit/browser/LocalClient.scope");
 const timeout = (kind: OperationClass) =>
   new LocalError({ code: "workerTimeout", workerReason: "requestDeadline", detail: kind });
 
