@@ -3,7 +3,7 @@ import type { Handle } from "./contracts/signing.js";
 import { Digest, Signature } from "effect/crypto";
 import { requestTimestampForImprint, SignatureTimestampSchema } from "./cms/timestamp.js";
 import { Documents } from "./engine.js";
-import { DocumentStore, PdfRevisions } from "./engine-internals.js";
+import { PdfRevisions } from "./engine-internals.js";
 import { decodeSignatureContents, sliceParts } from "./pdf-contents.js";
 import { PdfSignatures, PdfTimestamps } from "./pdf-signatures.js";
 import type { PdfSigningInput } from "./pdf-signatures.js";
@@ -11,11 +11,11 @@ import { NetworkPolicy, permitsHost } from "./network-policy.js";
 import { LocalError } from "./rpc-signing.js";
 import type { RevisionRef } from "./rpc-signing.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
+import { codecsUnavailable } from "./validation/online-evidence.js";
 import { makeRevocationCaches, resolveRevocation } from "./validation/resolve-revocation.js";
 import { evaluateRevocation } from "./validation/revocation.js";
 import { readVerification } from "./verification-evidence.js";
 import { Codecs } from "./wasm/codecs.js";
-import type { PdfCoreError } from "./wasm/config.js";
 import * as Traced from "./tracing.js";
 
 const ValidationSourcesSchema = Schema.Struct({
@@ -39,8 +39,6 @@ const IcpBrasilPdfOptionsSchema = Schema.Union([
 export type IcpBrasilPdfOptions = PdfSigningInput & typeof IcpBrasilPdfOptionsSchema.Type;
 
 const failed = () => new LocalError({ code: "validationDataFailed" });
-const codecsUnavailable = ({ code }: PdfCoreError) =>
-  new LocalError({ code: "operationUnavailable", pdfCode: code });
 
 export const collectValidationData = Effect.fn(function* (
   revision: RevisionRef,
@@ -49,25 +47,24 @@ export const collectValidationData = Effect.fn(function* (
   tsaTrust: readonly Uint8Array[],
 ) {
   const engine = yield* PdfRevisions;
-  const store = yield* DocumentStore;
   const services = {
     codecs: yield* Codecs,
     digest: yield* Digest.Digest,
     signature: yield* Signature.Signature,
   };
-  const { parts, hash } = yield* store.loadRevision(revision.handle);
   const at = new Date(yield* Clock.currentTimeMillis);
-  const report = yield* engine.withRevision(revision, (source) =>
+  const { report, parts } = yield* engine.withRevision(revision, (source) =>
     source.signing.pipe(
       Effect.flatMap((signing) =>
         readVerification(
           signing,
           services,
-          parts,
+          source.parts,
           { trust: validation.trustedRoots, tsaTrust, at },
-          hash.checkpoint,
+          source.hash.checkpoint,
         ),
       ),
+      Effect.map((report) => ({ report, parts: source.parts })),
     ),
   );
   const index = report.signatures.findIndex(
@@ -149,9 +146,7 @@ const signWith = <E, R>(
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       yield* Schema.decodeUnknownEffect(IcpBrasilPdfOptionsSchema)(options).pipe(
-        Effect.mapError(
-          () => new LocalError({ code: "validationDataFailed", detail: "IcpBrasilPdfOptions" }),
-        ),
+        Effect.mapError(LocalError.fromSchemaIssue("validationDataFailed", "IcpBrasilPdfOptions")),
       );
       const pdf = yield* PdfSignatures;
       const documents = yield* Documents;

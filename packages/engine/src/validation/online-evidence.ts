@@ -3,7 +3,6 @@ import { Digest } from "effect/crypto";
 import { LocalError } from "../rpc.js";
 import type { SignatureEvidence, VerificationServices } from "../verification-evidence.js";
 import type { CodecCertificate, CodecsService } from "../wasm/codecs.js";
-import type { PdfCoreError } from "../wasm/config.js";
 import * as Traced from "../tracing.js";
 import type { EvidenceFetchError } from "./config.js";
 import { conclusiveRevocation } from "./decisions.js";
@@ -27,8 +26,7 @@ export type Network = Effect.Success<ReturnType<typeof makeRevocationCaches>> & 
   readonly issuers: Cache.Cache<{ readonly url: string }, Uint8Array, EvidenceFetchError>;
 };
 
-export const codecsUnavailable = ({ code }: PdfCoreError) =>
-  new LocalError({ code: "operationUnavailable", pdfCode: code });
+export const codecsUnavailable = LocalError.fromPdfCore("operationUnavailable");
 
 export const certificateInfo = (codecs: CodecsService, der: Uint8Array) =>
   codecs.certificate(der).pipe(

@@ -52,6 +52,7 @@ const pure = new Set([
   "vision-errors.ts",
   "wasm/config.ts",
   "wasm/integers.ts",
+  "wasm/pdf-schemas.ts",
   "wasm/tool-schemas.ts",
 ]);
 
@@ -203,5 +204,98 @@ describe("shared schema owners", () => {
       expect(Schema.is(PdfSignaturePlacementSpecSchema)({ ...rect, pageIndex: index })).toBe(valid);
       expect(Schema.is(PdfWidget)({ ...widget, page: index })).toBe(valid);
     }
+  });
+});
+
+describe("LocalError.fromSchemaIssue", () => {
+  type Tree = { readonly value: number; readonly children: Readonly<Record<string, Tree>> };
+  const Tree: Schema.Codec<Tree> = Schema.Struct({
+    value: Schema.Finite,
+    children: Schema.Record(
+      Schema.String,
+      Schema.suspend(() => Tree),
+    ),
+  });
+  class Owner extends Schema.Class<Owner, { readonly brand: unique symbol }>("Owner")({
+    labels: Schema.Record(Schema.String, Schema.String),
+  }) {}
+  const Input = Schema.Struct({
+    choice: Schema.Union([
+      Schema.Struct({ scores: Schema.Record(Schema.String, Schema.Finite) }),
+      Schema.Struct({ name: Schema.String }),
+    ]),
+    tree: Schema.optional(Tree),
+    owner: Schema.optional(Owner),
+  });
+  const marker = "review-marker@example.invalid";
+  const message = (input: unknown) =>
+    Effect.runSync(
+      Schema.decodeUnknownEffect(Input)(input, { errors: "all", onExcessProperty: "error" }).pipe(
+        Effect.flip,
+        Effect.map(
+          (error) =>
+            LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions")(error)
+              .issueMessage ?? "",
+        ),
+      ),
+    );
+
+  it("keeps declared property names and replaces caller-controlled keys", () => {
+    const text = message({
+      choice: { scores: { [marker]: "high" } },
+      tree: { value: 1, children: { [marker]: { value: "deep", children: {} } } },
+      owner: { labels: { [marker]: 7 } },
+      [marker]: true,
+    });
+    expect(text).not.toContain(marker);
+    expect(text).toContain('["choice"]["scores"][<key>]');
+    expect(text).toContain('["tree"]["children"][<key>]["value"]');
+    expect(text).toContain('["owner"]["labels"][<key>]');
+    expect(text).toContain("at [<key>]");
+  });
+
+  it("never formats input retained with reportInput", () => {
+    const Reported = Schema.Struct({
+      name: Schema.String.check(Schema.isMinLength(64)),
+      count: Schema.Finite,
+      kind: Schema.Literals(["a", "b"]),
+    });
+    const text = Effect.runSync(
+      Schema.decodeUnknownEffect(Reported)(
+        { name: marker, count: marker, kind: marker, [marker]: marker },
+        { errors: "all", onExcessProperty: "error", reportInput: true },
+      ).pipe(
+        Effect.flip,
+        Effect.map(
+          (error) =>
+            LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions")(error)
+              .issueMessage ?? "",
+        ),
+      ),
+    );
+    expect(text).not.toContain(marker);
+    expect(text).toContain('at ["name"]');
+    expect(text).toContain('at ["count"]');
+    expect(text).toContain('at ["kind"]');
+    expect(text).toContain("at [<key>]");
+  });
+
+  it("classifies a key by the union member that reported it", () => {
+    const Shared = Schema.Union([
+      Schema.Record(Schema.String, Schema.Finite),
+      Schema.Struct({ total: Schema.String }),
+    ]);
+    const text = Effect.runSync(
+      Schema.decodeUnknownEffect(Shared)({ total: true }, { errors: "all" }).pipe(
+        Effect.flip,
+        Effect.map(
+          (error) =>
+            LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions")(error)
+              .issueMessage ?? "",
+        ),
+      ),
+    );
+    expect(text).toContain("at [<key>]");
+    expect(text).toContain('at ["total"]');
   });
 });

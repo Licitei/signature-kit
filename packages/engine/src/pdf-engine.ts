@@ -144,9 +144,7 @@ export const pdfEngineLayer = Layer.effectContext(
           core.pipe(
             Effect.flatMap((backend) => backend.inspect(bytes(), { links: false, text: false })),
             Effect.map(({ pages }) => ({ pageCount: pages.length, pages })),
-            Effect.mapError(
-              ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
-            ),
+            Effect.mapError(LocalError.fromPdfCore("pdfInspectFailed")),
           ),
           localDocumentFault,
         );
@@ -159,19 +157,13 @@ export const pdfEngineLayer = Layer.effectContext(
               Scope.provide(attempt),
               Effect.onError((cause) => Scope.close(attempt, Exit.failCause(cause))),
             ),
-          ).pipe(
-            Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-          ),
+          ).pipe(Effect.mapError(LocalError.fromPdfCore("pdfReadFailed"))),
           localDocumentFault,
         );
         const fields = yield* Effect.cachedWithTTL(
           signing.pipe(
             Effect.flatMap(({ fields }) =>
-              fields.pipe(
-                Effect.mapError(
-                  ({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code }),
-                ),
-              ),
+              fields.pipe(Effect.mapError(LocalError.fromPdfCore("pdfReadFailed"))),
             ),
           ),
           localDocumentFault,
@@ -190,9 +182,7 @@ export const pdfEngineLayer = Layer.effectContext(
                 graphics,
                 textLimited: false,
               })),
-              Effect.mapError(
-                ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
-              ),
+              Effect.mapError(LocalError.fromPdfCore("pdfInspectFailed")),
               Effect.catchIf(
                 ({ pdfCode }) => pdfCode === PdfCoreErrorCodeValue.limitExceeded,
                 () =>
@@ -310,8 +300,8 @@ export const pdfEngineLayer = Layer.effectContext(
     const getView = (handle: Handle) =>
       ScopedCache.get(views, handle).pipe(
         Effect.onError(() => ScopedCache.invalidate(views, handle)),
-        Effect.catchTag("PdfCoreError", ({ code }) =>
-          Effect.fail(new LocalError({ code: "pdfInspectFailed", pdfCode: code })),
+        Effect.catchTag("PdfCoreError", (error) =>
+          Effect.fail(LocalError.fromPdfCore("pdfInspectFailed")(error)),
         ),
       );
 
@@ -493,8 +483,7 @@ export const pdfEngineLayer = Layer.effectContext(
                 .pipe(
                   Effect.catchIf(
                     ({ code }) => code === PdfCoreErrorCodeValue.encryptedPdf,
-                    ({ code }) =>
-                      Effect.fail(new LocalError({ code: "pdfWrongPassword", pdfCode: code })),
+                    (error) => Effect.fail(LocalError.fromPdfCore("pdfWrongPassword")(error)),
                   ),
                 );
               return yield* documents.open(bytes, { transfer: true });

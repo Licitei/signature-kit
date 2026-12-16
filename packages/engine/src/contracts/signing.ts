@@ -49,7 +49,7 @@ import { PlacementContext, PlacementCorner } from "./placement.js";
 import { DeclaredSignatorySchema, StampFactsSchema, StampTimeZone } from "../stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "../stamp-facts.js";
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Predicate, Schema, SchemaAST, SchemaIssue } from "effect";
 import { Locale } from "../locale.js";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -497,6 +497,15 @@ export const LocalErrorCode = Schema.Literals([
 ]);
 export type LocalErrorCode = (typeof LocalErrorCode)["Type"];
 
+export const LocalErrorSchemaName = Schema.Literals([
+  "IcpBrasilPdfOptions",
+  "PdfVerifyOptions",
+  "WorkerBatchPrepareInput",
+  "ExternalSigner",
+  "DocumentOpenOptions",
+]);
+export type LocalErrorSchemaName = (typeof LocalErrorSchemaName)["Type"];
+
 export const LocalErrorMessagesSchema = Schema.Record(
   Locale,
   Schema.Record(LocalErrorCode, Schema.String),
@@ -659,6 +668,70 @@ export const SelfVerificationCheck = Schema.Literals([
 ]);
 export type SelfVerificationCheck = (typeof SelfVerificationCheck)["Type"];
 
+const redactedKey: unique symbol = Symbol("redactedKey");
+
+const declaredKey = (owner: SchemaAST.AST | undefined, key: PropertyKey): PropertyKey =>
+  (typeof key === "number" && owner !== undefined && SchemaAST.isArrays(owner)) ||
+  (typeof key === "string" &&
+    owner !== undefined &&
+    SchemaAST.isObjects(owner) &&
+    owner.propertySignatures.some(({ name }) => name === key))
+    ? key
+    : redactedKey;
+
+const withoutInput = (
+  issue: SchemaIssue.Issue,
+  owner: SchemaAST.AST | undefined,
+): SchemaIssue.Issue => {
+  switch (issue._tag) {
+    case "Filter":
+      return new SchemaIssue.Filter(issue.filter, withoutInput(issue.issue, owner));
+    case "Encoding":
+      return new SchemaIssue.Encoding(issue.ast, withoutInput(issue.issue, issue.ast));
+    case "Pointer":
+      return new SchemaIssue.Pointer(
+        issue.path.map((key) => declaredKey(owner, key)),
+        withoutInput(issue.issue, undefined),
+      );
+    case "Composite": {
+      const [first, ...rest] = issue.issues;
+      return new SchemaIssue.Composite(issue.ast, [
+        withoutInput(first, issue.ast),
+        ...rest.map((child) => withoutInput(child, issue.ast)),
+      ]);
+    }
+    case "AnyOf":
+      return new SchemaIssue.AnyOf(
+        issue.ast,
+        issue.issues.map((child) => withoutInput(child, undefined)),
+      );
+    case "InvalidType":
+      return new SchemaIssue.InvalidType(issue.ast);
+    case "InvalidValue":
+      return new SchemaIssue.InvalidValue(issue.annotations);
+    case "MissingKey":
+      return new SchemaIssue.MissingKey(issue.annotations);
+    case "UnexpectedKey":
+      return new SchemaIssue.UnexpectedKey(issue.ast);
+    case "Forbidden":
+      return new SchemaIssue.Forbidden(issue.annotations);
+    case "OneOf":
+      return new SchemaIssue.OneOf(issue.ast, issue.successes);
+  }
+};
+
+const issueLocation = (path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>): string =>
+  path
+    .map((segment) => (typeof segment === "object" ? segment.key : segment))
+    .map((key) =>
+      typeof key === "number"
+        ? `[${key}]`
+        : typeof key === "string"
+          ? `[${JSON.stringify(key)}]`
+          : "[<key>]",
+    )
+    .join("");
+
 export class LocalError extends Schema.TaggedError<LocalError, { readonly brand: unique symbol }>()(
   "LocalError",
   {
@@ -673,12 +746,31 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
     detail: Schema.optional(Schema.String),
     check: Schema.optional(SelfVerificationCheck),
     workerReason: Schema.optional(WorkerUnavailableReason),
+    schemaName: Schema.optional(LocalErrorSchemaName),
+    issueMessage: Schema.optional(Schema.String),
   },
 ) {
   static fromPdfCore =
     (code: LocalErrorCode) =>
     (error: Pick<PdfCoreError, "code">): LocalError =>
       new LocalError({ code, pdfCode: error.code });
+
+  static fromSchemaIssue =
+    (code: LocalErrorCode, schemaName: LocalErrorSchemaName) =>
+    (error: Schema.SchemaError): LocalError =>
+      new LocalError({
+        code,
+        schemaName,
+        issueMessage: SchemaIssue.makeFormatterStandardSchemaV1()(
+          withoutInput(error.issue, undefined),
+        )
+          .issues.map(({ message, path }) =>
+            path === undefined || path.length === 0
+              ? message
+              : `${message}\n  at ${issueLocation(path)}`,
+          )
+          .join("\n"),
+      });
 
   static fromCompose = (error: Pick<ComposeError, "code" | "reason">): LocalError =>
     new LocalError({ code: "pdfComposeFailed", composeCode: error.code, detail: error.reason });

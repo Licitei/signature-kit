@@ -32,7 +32,7 @@ import {
   Ref,
   Schema,
   SchemaIssue,
-  type Scope,
+  Scope,
   Semaphore,
   Stream,
 } from "effect";
@@ -55,6 +55,7 @@ import {
   LocalError,
   makeWithA1,
   makeFitPdf,
+  withRollback,
   PdfComposeDocumentInputSchema,
   fontKey,
 } from "@signature-kit/engine/rpc";
@@ -507,13 +508,13 @@ export const localClientLayer = (
       const generation = yield* Semaphore.make(1);
       const holds = yield* Ref.make<{
         readonly preparing: number;
-        readonly prepared: ReadonlySet<PreparationId>;
+        readonly prepared: ReadonlyMap<PreparationId, number>;
         readonly confirming: ReadonlyMap<PreparationId, number>;
         readonly signed: ReadonlySet<PreparationId>;
         readonly abandoned: ReadonlyMap<PreparationId, Handle | undefined>;
       }>({
         preparing: 0,
-        prepared: new Set(),
+        prepared: new Map(),
         confirming: new Map(),
         signed: new Set(),
         abandoned: new Map(),
@@ -572,7 +573,34 @@ export const localClientLayer = (
           { handles: [local.handle] },
         );
       });
-      const prepare = Effect.fn(function* (revision: RevisionRef, options: WorkerPrepareOptions) {
+      const openA1 = (input: A1OpenInput, rollback?: Scope.Scope) =>
+        withRollback(rollback, (owned) =>
+          observe(
+            "a1.open",
+            call(signer, "sign", (rpc) => rpc.A1Open(transferA1(input)), {
+              orphan: (rpc, { generation }) => rpc.A1Close({ generation }),
+              rollback: owned,
+            }),
+            (info) => ({ type: "a1.opened", holderKind: info.profile.holderKind }),
+            a1Failed,
+          ),
+        );
+      const claimPrepared = (preparationId: PreparationId, delta: number) =>
+        Ref.update(holds, (held) => {
+          const count = (held.prepared.get(preparationId) ?? 0) + delta;
+          const prepared = new Map(held.prepared);
+          if (count > 0) prepared.set(preparationId, count);
+          else prepared.delete(preparationId);
+          const abandoned = new Map(held.abandoned);
+          if (delta > 0 && abandoned.get(preparationId) === undefined)
+            abandoned.delete(preparationId);
+          return { ...held, prepared, abandoned };
+        });
+      const prepareWith = Effect.fn(function* (
+        revision: RevisionRef,
+        options: WorkerPrepareOptions,
+        rollback: Scope.Scope,
+      ) {
         yield* checkAppearanceClaims(options.appearance);
         const resolved =
           signer !== tools && needsStampRenderer(options)
@@ -589,17 +617,18 @@ export const localClientLayer = (
                 rpc
                   .DocumentsRelease({ handle: previewRevision.handle })
                   .pipe(Effect.ensuring(abandon(preparationId))),
+              rollback,
             }).pipe(
               Effect.tap(({ preparationId }) =>
-                Ref.update(holds, (held) => {
-                  const abandoned = new Map(held.abandoned);
-                  if (abandoned.get(preparationId) === undefined) abandoned.delete(preparationId);
-                  return {
-                    ...held,
-                    prepared: new Set(held.prepared).add(preparationId),
-                    abandoned,
-                  };
-                }),
+                claimPrepared(preparationId, 1).pipe(
+                  Effect.andThen(
+                    Scope.addFinalizer(
+                      rollback,
+                      claimPrepared(preparationId, -1).pipe(Effect.andThen(reconcile)),
+                    ),
+                  ),
+                  Effect.uninterruptible,
+                ),
               ),
             ),
           () =>
@@ -803,23 +832,27 @@ export const localClientLayer = (
           ),
         prewarm: () => call(signer, "sign", (rpc) => rpc.Prewarm(undefined)),
         openDocument: (bytes, options) =>
-          call(
-            tools,
-            "heavy",
-            Effect.fnUntraced(function* (rpc: Rpc) {
-              if (isBlob(bytes)) return yield* rpc.DocumentsOpenBlob({ blob: bytes });
-              const parsed =
-                options === undefined
-                  ? undefined
-                  : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
-                      Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
-                    );
-              const transfer = parsed?.transfer !== false && isDedicatedBuffer(bytes);
-              return yield* rpc.DocumentsOpen({
-                bytes: transfer ? bytes : new Uint8Array(bytes),
-              });
-            }),
-            { retain: retainRevision },
+          withRollback(undefined, (rollback) =>
+            call(
+              tools,
+              "heavy",
+              Effect.fnUntraced(function* (rpc: Rpc) {
+                if (isBlob(bytes)) return yield* rpc.DocumentsOpenBlob({ blob: bytes });
+                const parsed =
+                  options === undefined
+                    ? undefined
+                    : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
+                        Effect.mapError(
+                          LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions"),
+                        ),
+                      );
+                const transfer = parsed?.transfer !== false && isDedicatedBuffer(bytes);
+                return yield* rpc.DocumentsOpen({
+                  bytes: transfer ? bytes : new Uint8Array(bytes),
+                });
+              }),
+              { retain: retainRevision, rollback },
+            ),
           ),
         documentDigest: (revision) =>
           callOwner(revision.handle, "heavy", (rpc) => rpc.DocumentsDigest({ revision })),
@@ -982,15 +1015,7 @@ export const localClientLayer = (
             }),
             undefined,
           ),
-        openA1: (input) =>
-          observe(
-            "a1.open",
-            call(signer, "sign", (rpc) => rpc.A1Open(transferA1(input)), {
-              orphan: (rpc, { generation }) => rpc.A1Close({ generation }),
-            }),
-            (info) => ({ type: "a1.opened", holderKind: info.profile.holderKind }),
-            a1Failed,
-          ),
+        openA1: (input) => openA1(input),
         readA1: (input) =>
           observe(
             "a1.read",
@@ -1044,7 +1069,14 @@ export const localClientLayer = (
             ),
           ),
         preparePdf: (revision, options) =>
-          observe("pdf.prepare", prepare(revision, options), undefined, signFailed("pades")),
+          withRollback(undefined, (rollback) =>
+            observe(
+              "pdf.prepare",
+              prepareWith(revision, options, rollback),
+              undefined,
+              signFailed("pades"),
+            ),
+          ),
         confirmPdf: (preparationId) =>
           observe(
             "pdf.sign",
@@ -1060,7 +1092,7 @@ export const localClientLayer = (
           call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId })).pipe(
             Effect.tap(() =>
               Ref.update(holds, (held) => {
-                const prepared = new Set(held.prepared);
+                const prepared = new Map(held.prepared);
                 const signed = new Set(held.signed);
                 const abandoned = new Map(held.abandoned);
                 prepared.delete(preparationId);
@@ -1180,13 +1212,14 @@ export const localClientLayer = (
           generation,
           {
             ...documents,
-            open: (bytes) =>
+            open: (bytes, rollback) =>
               call(signer, "heavy", (rpc) => rpc.DocumentsOpen({ bytes: new Uint8Array(bytes) }), {
                 retain: retainRevision,
+                rollback,
               }),
           },
-          { open: client.openA1, close: client.closeA1, details: client.a1Details },
-          { prepare, confirm, release: client.releasePdf },
+          { open: openA1, close: client.closeA1, details: client.a1Details },
+          { prepare: prepareWith, confirm, release: client.releasePdf },
         ),
       });
     }),

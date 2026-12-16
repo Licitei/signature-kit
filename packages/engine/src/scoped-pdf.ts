@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Schema, Semaphore } from "effect";
+import { Cause, Effect, Exit, Scope, Semaphore } from "effect";
 import {
   makeObserver,
   currentEvents,
@@ -23,7 +23,7 @@ import type {
   WorkerPrepareOptions,
 } from "./rpc-signing.js";
 import type { PdfOptimizeToTargetResult, PdfSplitResult } from "./rpc.js";
-import { PdfCoreOptimizeOptionsSchema } from "./wasm/tool-schemas.js";
+import type { PdfFitOptions } from "./pdf-fit-options.js";
 
 type Documents = {
   readonly open: (bytes: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
@@ -58,18 +58,22 @@ export const finalizeRelease = <E extends LocalError>(release: Effect.Effect<voi
     ),
   );
 
-export const PdfFitOptionsSchema = Schema.Struct({
-  maxBytes: Schema.Int.check(Schema.isGreaterThan(0)),
-  reserveSignature: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  split: Schema.optional(Schema.Boolean),
-  options: Schema.optional(PdfCoreOptimizeOptionsSchema),
-}).check(
-  Schema.makeFilter(
-    ({ maxBytes, reserveSignature = 0 }) =>
-      reserveSignature < maxBytes || "reserveSignature must leave room below maxBytes",
-  ),
-);
-export type PdfFitOptions = typeof PdfFitOptionsSchema.Type;
+const acquireWithRollback = <A, E, R>(
+  create: (rollback: Scope.Scope) => Effect.Effect<A, E, R>,
+  release: (value: A) => Effect.Effect<void>,
+): Effect.Effect<A, E, R | Scope.Scope> =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const rollback = yield* Scope.make();
+      const exit = yield* Effect.exit(restore(create(rollback)));
+      if (Exit.isFailure(exit)) {
+        yield* Scope.close(rollback, exit);
+        return yield* Effect.failCause(exit.cause);
+      }
+      yield* Effect.addFinalizer(() => release(exit.value));
+      return exit.value;
+    }),
+  );
 
 export const makeFitPdf = (
   documents: Pick<Documents, "release">,
@@ -117,9 +121,17 @@ export const makeWithA1 =
     generation: {
       readonly withPermit: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     },
-    documents: Documents,
+    documents: Omit<Documents, "open"> & {
+      readonly open: (
+        bytes: Uint8Array,
+        rollback: Scope.Scope,
+      ) => Effect.Effect<RevisionRef, LocalError>;
+    },
     sessions: {
-      readonly open: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
+      readonly open: (
+        input: A1OpenInput,
+        rollback: Scope.Scope,
+      ) => Effect.Effect<A1SessionInfo, LocalError>;
       readonly close: (generation: number) => Effect.Effect<void, LocalError>;
       readonly details: (binding: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
     },
@@ -127,6 +139,7 @@ export const makeWithA1 =
       readonly prepare: (
         revision: RevisionRef,
         options: WorkerPrepareOptions,
+        rollback: Scope.Scope,
       ) => Effect.Effect<PdfPreparation, LocalError, Services>;
       readonly confirm: (id: PreparationId) => Effect.Effect<PdfReceipt, LocalError>;
       readonly release: (id: PreparationId) => Effect.Effect<void, LocalError>;
@@ -137,8 +150,9 @@ export const makeWithA1 =
     generation.withPermit(
       Effect.scoped(
         Effect.gen(function* () {
-          const session = yield* Effect.acquireRelease(sessions.open(input), ({ generation }) =>
-            finalizeRelease(sessions.close(generation)),
+          const session = yield* acquireWithRollback(
+            (rollback) => sessions.open(input, rollback),
+            ({ generation }) => finalizeRelease(sessions.close(generation)),
           );
           const lock = yield* Semaphore.make(1);
           const { observe } = observer ?? makeObserver(yield* currentEvents);
@@ -147,9 +161,12 @@ export const makeWithA1 =
             function* (request: A1SignDocument) {
               const options = signingOptions(request, session);
               if (options === undefined) return yield* new LocalError({ code: "fieldNotFound" });
-              const revision = yield* Effect.acquireRelease(documents.open(request.pdf), release);
-              const prepared = yield* Effect.acquireRelease(
-                signatures.prepare(revision, options),
+              const revision = yield* acquireWithRollback(
+                (rollback) => documents.open(request.pdf, rollback),
+                release,
+              );
+              const prepared = yield* acquireWithRollback(
+                (rollback) => signatures.prepare(revision, options, rollback),
                 ({ preparationId, previewRevision }) =>
                   finalizeRelease(signatures.release(preparationId)).pipe(
                     Effect.ensuring(release(previewRevision)),

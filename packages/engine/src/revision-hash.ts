@@ -7,7 +7,7 @@ import { successTimeToLive } from "./engine-internals.js";
 import { digestAlgorithm } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
 import type { PdfCoreError } from "./wasm/config.js";
-import type { SigningPdfCoreService } from "./wasm/pdf-bindings.js";
+import type { SigningPdfCoreService } from "./wasm/pdf-signing-session.js";
 import * as Traced from "./tracing.js";
 type HashBackend = Effect.Effect<Pick<SigningPdfCoreService, "sha2">, PdfCoreError>;
 

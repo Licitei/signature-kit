@@ -1,5 +1,4 @@
-import { Array as Arr, Bytes, Context, Effect, HashMap, Layer, Ref } from "effect";
-import type { Scope } from "effect";
+import { Array as Arr, Bytes, Context, Effect, HashMap, Layer, Ref, Scope } from "effect";
 import { Digest, SecureRandom } from "effect/crypto";
 import { copiedBytes, recordCopy } from "./bytes.js";
 import { isArrayBufferBytes } from "./composition/config.js";
@@ -14,6 +13,7 @@ import type {
   RevisionRef,
   ZipExportEntry,
 } from "./rpc.js";
+import { withRollback } from "./rpc-ownership.js";
 import * as Traced from "./tracing.js";
 import { SigningPdfCore } from "./wasm/pdf-signing-core.js";
 
@@ -23,6 +23,7 @@ export class Documents extends Context.Service<
     readonly open: (
       bytes: Uint8Array,
       options?: DocumentOpenOptions,
+      rollback?: Scope.Scope,
     ) => Effect.Effect<RevisionRef, LocalError>;
     readonly openBlob: (blob: Blob) => Effect.Effect<RevisionRef, LocalError>;
     readonly retain: (revision: RevisionRef) => Effect.Effect<RevisionRef, LocalError>;
@@ -141,45 +142,74 @@ export const documentsLayer = (instanceId: InstanceId) =>
         loadSource: sourceFor,
       });
 
-      const service = Documents.of({
-        openBlob: Effect.fn(function* (blob) {
-          const byteLength = blob.size;
-          const materialize = yield* Effect.cachedWithTTL(
-            Effect.gen(function* () {
-              const bytes = yield* Effect.tryPromise({
-                try: async () => new Uint8Array(await blob.arrayBuffer()),
-                catch: () => new LocalError({ code: "pdfReadFailed" }),
-              });
-              const parts = [bytes];
-              return {
-                parts,
-                byteLength,
-                hash: yield* makeRevisionHash(core, digest, parts, byteLength),
-              };
-            }),
-            successTimeToLive,
+      const release = Effect.fn(
+        function* (handle: Handle) {
+          if (!handle.startsWith(prefix)) return yield* new LocalError({ code: "staleHandle" });
+          const removed = yield* Ref.modify(documents, (current) =>
+            current === undefined || !HashMap.has(current, handle)
+              ? [false, current]
+              : [true, HashMap.remove(current, handle)],
           );
-          return yield* storeOne({ blob, byteLength, materialize });
-        }),
-        open: Effect.fn(
-          function* (bytes, options: DocumentOpenOptions = {}) {
-            const transfer = options.transfer === true;
-            const owned = transfer && isDedicatedBuffer(bytes);
-            const stored = owned ? bytes : new Uint8Array(bytes);
-            if (!owned) yield* recordCopy("documentCopy", stored.byteLength);
-            const parts = [stored];
-            const byteLength = stored.byteLength;
-            const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
-            return yield* storeOne({ parts, byteLength, hash });
-          },
-          (effect, bytes) =>
-            effect.pipe(
-              Traced.withSpan("local.documents.open", {
-                attributes: { byteLength: bytes.byteLength },
-              }),
-            ),
-        ),
-        retain: (revision) => readRevision(revision).pipe(Effect.flatMap(storeOne)),
+          if (!removed) return;
+          yield* Effect.forEach(yield* Ref.get(hooks), (hook) => hook.invalidate(handle), {
+            discard: true,
+          });
+        },
+        Effect.uninterruptible,
+        Traced.withSpan("local.documents.release"),
+      );
+      const storeOwned = (stored: StoredRevision, rollback: Scope.Scope) =>
+        storeOne(stored).pipe(
+          Effect.tap(({ handle }) =>
+            Scope.addFinalizer(rollback, release(handle).pipe(Effect.ignore)),
+          ),
+          Effect.uninterruptible,
+        );
+      const openWith = Effect.fn(
+        function* (bytes: Uint8Array, options: DocumentOpenOptions, rollback: Scope.Scope) {
+          const transfer = options.transfer === true;
+          const owned = transfer && isDedicatedBuffer(bytes);
+          const stored = owned ? bytes : new Uint8Array(bytes);
+          if (!owned) yield* recordCopy("documentCopy", stored.byteLength);
+          const parts = [stored];
+          const byteLength = stored.byteLength;
+          const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
+          return yield* storeOwned({ parts, byteLength, hash }, rollback);
+        },
+        (effect, bytes: Uint8Array) =>
+          effect.pipe(
+            Traced.withSpan("local.documents.open", {
+              attributes: { byteLength: bytes.byteLength },
+            }),
+          ),
+      );
+      const openBlobWith = Effect.fn(function* (blob: Blob, rollback: Scope.Scope) {
+        const byteLength = blob.size;
+        const materialize = yield* Effect.cachedWithTTL(
+          Effect.gen(function* () {
+            const bytes = yield* Effect.tryPromise({
+              try: async () => new Uint8Array(await blob.arrayBuffer()),
+              catch: () => new LocalError({ code: "pdfReadFailed" }),
+            });
+            const parts = [bytes];
+            return {
+              parts,
+              byteLength,
+              hash: yield* makeRevisionHash(core, digest, parts, byteLength),
+            };
+          }),
+          successTimeToLive,
+        );
+        return yield* storeOwned({ blob, byteLength, materialize }, rollback);
+      });
+      const service = Documents.of({
+        openBlob: (blob) => withRollback(undefined, (rollback) => openBlobWith(blob, rollback)),
+        open: (bytes, options, rollback) =>
+          withRollback(rollback, (owned) => openWith(bytes, options ?? {}, owned)),
+        retain: (revision) =>
+          withRollback(undefined, (rollback) =>
+            readRevision(revision).pipe(Effect.flatMap((stored) => storeOwned(stored, rollback))),
+          ),
         read: (revision) =>
           readRevision(revision).pipe(
             Effect.flatMap(({ parts }) => {
@@ -224,22 +254,7 @@ export const documentsLayer = (instanceId: InstanceId) =>
             ),
           );
         }, Traced.withSpan("local.documents.exportZip")),
-        release: Effect.fn(
-          function* (handle) {
-            if (!handle.startsWith(prefix)) return yield* new LocalError({ code: "staleHandle" });
-            const removed = yield* Ref.modify(documents, (current) =>
-              current === undefined || !HashMap.has(current, handle)
-                ? [false, current]
-                : [true, HashMap.remove(current, handle)],
-            );
-            if (!removed) return;
-            yield* Effect.forEach(yield* Ref.get(hooks), (hook) => hook.invalidate(handle), {
-              discard: true,
-            });
-          },
-          Effect.uninterruptible,
-          Traced.withSpan("local.documents.release"),
-        ),
+        release,
         onRelease: (invalidate) =>
           Effect.acquireRelease(
             Effect.sync((): ReleaseHook => ({ invalidate })).pipe(

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Redacted, Ref, Semaphore } from "effect";
+import { Context, Effect, Layer, Redacted, Ref, Scope, Semaphore } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import {
   a1Details,
@@ -19,13 +19,17 @@ import { isBrowserMainThread } from "./main-thread.js";
 import { LocalError } from "./rpc-signing.js";
 import type { A1SessionInfo } from "./rpc-signing.js";
 import type { A1Details, A1OpenInput, A1SessionBinding } from "./rpc.js";
+import { withRollback } from "./rpc-ownership.js";
 import * as Traced from "./tracing.js";
 import { Codecs } from "./wasm/codecs.js";
 
 export class A1Sessions extends Context.Service<
   A1Sessions,
   {
-    readonly open: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
+    readonly open: (
+      input: A1OpenInput,
+      rollback?: Scope.Scope,
+    ) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly close: (generation?: number) => Effect.Effect<void, LocalError>;
     readonly validate: (session: A1SessionBinding) => Effect.Effect<void, LocalError>;
     readonly details: (session: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
@@ -134,67 +138,70 @@ export const a1SessionsLayer = (hash: A1Hash) =>
       });
 
       const exclusive = yield* Semaphore.make(1);
+      const openWith = Effect.fn(
+        function* ({ pfx, password, validateValidity }: A1OpenInput, rollback: Scope.Scope) {
+          if (isBrowserMainThread()) return yield* new LocalError({ code: "operationUnavailable" });
+          const generation = yield* advance();
+          const owned = new Uint8Array(Redacted.value(pfx));
+
+          const { certificate, chain, profile, keyKind, sessionHash, imported, signatureBytes } =
+            yield* openA1Pkcs12(owned, password, codecs, ({ certificate, chain, privateKey }) =>
+              Effect.gen(function* () {
+                const { profile, keyKind } = yield* a1SessionCertificate(
+                  certificate,
+                  digest,
+                  codecs,
+                );
+                if (validateValidity === true) yield* validateA1Validity(profile);
+                const sessionHash = a1KeyHash(keyKind, hash);
+                const imported = yield* importA1PrivateKey(privateKey, sessionHash, keyKind);
+                const signatureBytes =
+                  imported.algorithm._tag === "RsaPkcs1v15"
+                    ? Math.ceil(imported.algorithm.modulusLength / 8)
+                    : imported.algorithm.namedCurve === "P-256"
+                      ? 72
+                      : 104;
+                return {
+                  certificate,
+                  chain,
+                  profile,
+                  keyKind,
+                  sessionHash,
+                  imported,
+                  signatureBytes,
+                };
+              }),
+            );
+          const sessionId = yield* random.uuidV4();
+          const active = yield* activate({
+            sessionId,
+            signingKey: imported,
+            keyKind,
+            hash: sessionHash,
+            profile,
+            certificateDer: certificate,
+            chainDer: chain,
+            signatureBytes,
+          });
+
+          yield* install(generation, active).pipe(
+            Effect.andThen(Scope.addFinalizer(rollback, advance(generation).pipe(Effect.ignore))),
+            Effect.uninterruptible,
+          );
+          yield* Effect.annotateCurrentSpan("holderKind", profile.holderKind);
+          return { sessionId, generation, profile: a1PublicProfile(profile) };
+        },
+        (effect) =>
+          observe(
+            "a1.open",
+            effect,
+            ({ profile }) => ({ type: "a1.opened", holderKind: profile.holderKind }),
+            a1Failed,
+          ),
+        Traced.withSpan("local.a1.open"),
+      );
       const sessions = A1Sessions.of({
-        open: Effect.fn(
-          function* ({ pfx, password, validateValidity }) {
-            if (isBrowserMainThread())
-              return yield* new LocalError({ code: "operationUnavailable" });
-            const generation = yield* advance();
-            const owned = new Uint8Array(Redacted.value(pfx));
-
-            const { certificate, chain, profile, keyKind, sessionHash, imported, signatureBytes } =
-              yield* openA1Pkcs12(owned, password, codecs, ({ certificate, chain, privateKey }) =>
-                Effect.gen(function* () {
-                  const { profile, keyKind } = yield* a1SessionCertificate(
-                    certificate,
-                    digest,
-                    codecs,
-                  );
-                  if (validateValidity === true) yield* validateA1Validity(profile);
-                  const sessionHash = a1KeyHash(keyKind, hash);
-                  const imported = yield* importA1PrivateKey(privateKey, sessionHash, keyKind);
-                  const signatureBytes =
-                    imported.algorithm._tag === "RsaPkcs1v15"
-                      ? Math.ceil(imported.algorithm.modulusLength / 8)
-                      : imported.algorithm.namedCurve === "P-256"
-                        ? 72
-                        : 104;
-                  return {
-                    certificate,
-                    chain,
-                    profile,
-                    keyKind,
-                    sessionHash,
-                    imported,
-                    signatureBytes,
-                  };
-                }),
-              );
-            const sessionId = yield* random.uuidV4();
-            const active = yield* activate({
-              sessionId,
-              signingKey: imported,
-              keyKind,
-              hash: sessionHash,
-              profile,
-              certificateDer: certificate,
-              chainDer: chain,
-              signatureBytes,
-            });
-
-            yield* install(generation, active);
-            yield* Effect.annotateCurrentSpan("holderKind", profile.holderKind);
-            return { sessionId, generation, profile: a1PublicProfile(profile) };
-          },
-          (effect, _input) =>
-            observe(
-              "a1.open",
-              effect,
-              ({ profile }) => ({ type: "a1.opened", holderKind: profile.holderKind }),
-              a1Failed,
-            ),
-          Traced.withSpan("local.a1.open"),
-        ),
+        open: (input, rollback) => withRollback(rollback, (owned) => openWith(input, owned)),
         close: (generation) =>
           advance(generation).pipe(Effect.asVoid, Traced.withSpan("local.a1.close")),
         validate: ({ sessionId, generation }) =>

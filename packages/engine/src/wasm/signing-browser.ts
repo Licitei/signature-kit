@@ -15,7 +15,7 @@ import { isBrowserMainThread } from "../main-thread.js";
 import { fetchWasmModule, wasmInstanceRef } from "./instance.js";
 import { Parsers, parsersBrowserLayer } from "./parsers.js";
 import { livePdfCoreInstance, pooledPdfCoreInstance, zipFailure } from "./pdf-bindings.js";
-import type { SigningPdfCoreService } from "./pdf-bindings.js";
+import type { SigningPdfCoreService } from "./pdf-signing-session.js";
 import {
   makeSigningPdfCore,
   PdfTools,

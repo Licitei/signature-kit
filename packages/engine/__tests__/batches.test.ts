@@ -787,6 +787,26 @@ it.effect("rejects a malformed direct prepare before touching any document", () 
   }).pipe(Effect.provide(batchesOver(loggedDocuments(log))));
 });
 
+it.effect("reports a malformed anchor without echoing the caller's anchor key", () => {
+  const log = releaseLog();
+  return Effect.gen(function* () {
+    const batches = yield* Batches;
+    const input = yield* prepareInput;
+    const marker = "review-marker@example.invalid";
+    const document = { ...input.documents[0] };
+    Reflect.set(document, "anchors", { [marker]: { page: "first", rect: [0, 0, 10, 10] } });
+    const rejected = yield* Effect.flip(batches.prepare({ ...input, documents: [document] }));
+    expect(rejected).toMatchObject({
+      code: "batchSelection",
+      schemaName: "WorkerBatchPrepareInput",
+      issueMessage: expect.stringContaining('["documents"][0]["anchors"][<key>]["page"]'),
+    });
+    expect(JSON.stringify(rejected)).not.toContain(marker);
+    expect(String(rejected.issueMessage)).not.toContain(marker);
+    expect(log.retained).toHaveLength(0);
+  }).pipe(Effect.provide(batchesOver(loggedDocuments(log))));
+});
+
 it.effect("fails the batch without signing when discarding an unselected item dies", () => {
   const log = releaseLog();
   return Effect.gen(function* () {

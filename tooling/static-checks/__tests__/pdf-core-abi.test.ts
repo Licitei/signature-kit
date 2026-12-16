@@ -51,6 +51,7 @@ const writeWorkspace = async (files: {
   await writeFile(join(root, "packages/engine/src/wasm/zip.ts"), "");
   await writeFile(join(root, "crates/pdf/src/edit.rs"), "const EDIT_VERSION: u32 = 1;\n");
   await writeFile(join(root, "packages/engine/src/wasm/pdf-core.ts"), files.decoder);
+  await writeFile(join(root, "packages/engine/src/wasm/pdf-wire.ts"), "");
   await writeFile(
     join(root, "packages/engine/src/wasm/pdf-bindings.ts"),
     files.signingDecoder ?? signingDecoder,

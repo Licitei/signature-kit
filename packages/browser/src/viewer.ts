@@ -809,7 +809,7 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
   const settle = Effect.fnUntraced(function* (ticket: number) {
     if ((yield* Ref.get(generation)) !== ticket) return;
     yield* Ref.set(painting, Option.none());
-    yield* SubscriptionRef.update(state, (current): ViewerState => ({
+    yield* SubscriptionRef.update(state, (current) => ({
       ...current,
       rendering: false,
       status: idleIfLoading(current),
@@ -1034,7 +1034,7 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
       Effect.onInterrupt(() =>
         Effect.gen(function* () {
           if ((yield* Ref.get(checks)) !== ticket) return;
-          yield* SubscriptionRef.update(state, (current): ViewerState => ({
+          yield* SubscriptionRef.update(state, (current) => ({
             ...current,
             validation: validationIdleIfLoading(current),
           }));
@@ -1058,7 +1058,7 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
     yield* Ref.update(generation, (value) => value + 1);
     yield* Effect.forEach([paints, searches, validations], FiberHandle.clear, { discard: true });
     yield* ScopedRef.set(page, Effect.succeedNone);
-    yield* SubscriptionRef.update(state, (current): ViewerState => ({
+    yield* SubscriptionRef.update(state, (current) => ({
       ...current,
       mounted: false,
       rendering: false,

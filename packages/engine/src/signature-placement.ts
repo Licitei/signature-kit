@@ -267,9 +267,7 @@ export const resolveSignaturePlacement = (
             occurrence: spec.occurrence,
             pageIndexes: spec.pageIndexes,
           })
-          .pipe(
-            Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-          );
+          .pipe(Effect.mapError(LocalError.fromPdfCore("pdfReadFailed")));
         if (search.matches.length > 1) return yield* new LocalError({ code: "placementAmbiguous" });
         const [found] = search.matches;
         if (found !== undefined) {
