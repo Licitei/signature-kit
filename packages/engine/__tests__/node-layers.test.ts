@@ -42,6 +42,7 @@ import {
   nodePdfEngineLayer,
   nodePdfSigningLayer,
   nodeValidationLayer,
+  NodeValidationOptionsSchema,
   PdfCore,
   PdfCoreErrorCodeValue,
   pdfCoreFileSource,
@@ -149,9 +150,9 @@ describe("nodeValidationLayer", () => {
               id: "external",
               name: "External",
               kind: "custom",
-              certificate: Buffer.from(der).toString("base64"),
+              certificate: der,
               sha256: createHash("sha256").update(der).digest("hex"),
-              notAfter: "2036-11-22T00:00:00.000Z",
+              notAfter: new Date("2036-11-22T00:00:00.000Z"),
             },
           ],
         },
@@ -453,7 +454,7 @@ describe("node layer configuration", () => {
 
 const run = promisify(execFile);
 
-const trustStore = (id: string, ca: Uint8Array): TrustStoreSource => ({
+const encodedTrustStore = (id: string, ca: Uint8Array): TrustStoreSource => ({
   id,
   version: "1",
   source: "test",
@@ -468,6 +469,15 @@ const trustStore = (id: string, ca: Uint8Array): TrustStoreSource => ({
       notAfter: "2036-12-15T00:00:00.000Z",
     },
   ],
+});
+
+const trustStore = (id: string, ca: Uint8Array) => ({
+  ...encodedTrustStore(id, ca),
+  anchors: encodedTrustStore(id, ca).anchors.map((anchor) => ({
+    ...anchor,
+    certificate: ca,
+    notAfter: new Date(anchor.notAfter),
+  })),
 });
 
 const loopbackPki = Effect.fn(function* (base: string) {
@@ -641,19 +651,30 @@ describe("node layer isolation", () => {
     },
   );
 
-  it("decodes the trust store at the nodeValidationLayer boundary", async () => {
-    await using runtime = ManagedRuntime.make(
-      nodeValidationLayer({
-        trustStore: {
-          ...trustStore("broken", new Uint8Array([0x30, 0x00])),
-          anchors: trustStore("broken", new Uint8Array([0x30, 0x00])).anchors.map((anchor) => ({
-            ...anchor,
-            certificate: "not base64!",
-          })),
-        },
-      }),
+  it("takes decoded options and rejects malformed ones at the decode boundary", async () => {
+    const pdf = await fixture("tooling/testing/fixtures/cosign/cosigned.pdf");
+    const ca = await fixture("tooling/testing/fixtures/validation/ca.der");
+    const encoded = encodedTrustStore("decoded", ca);
+    const malformed = Schema.decodeUnknownExit(NodeValidationOptionsSchema)({
+      trustStore: {
+        ...encoded,
+        anchors: encoded.anchors.map((anchor) => ({ ...anchor, certificate: "not base64!" })),
+      },
+    });
+    expect(Exit.isFailure(malformed) && Cause.squash(malformed.cause)).toMatchObject({
+      _tag: "SchemaError",
+    });
+    const decoded = Schema.decodeUnknownExit(NodeValidationOptionsSchema)({ trustStore: encoded });
+    if (!Exit.isSuccess(decoded)) throw new Error("expected the options to decode");
+    expect(decoded.value.trustStore?.anchors[0]?.certificate).toBeInstanceOf(Uint8Array);
+    await using runtime = ManagedRuntime.make(nodeValidationLayer(decoded.value));
+    const report = await runtime.runPromise(validateDocument(pdf, { mode: "offline" }));
+    expect(report.trustStore).toEqual({ id: "decoded", version: "1" });
+    const encodedInput: NodeValidationOptions = JSON.parse(
+      `{"trustStore":${JSON.stringify(encoded)}}`,
     );
-    const exit = await runtime.runPromiseExit(Effect.service(DocumentValidation));
+    await using rejected = ManagedRuntime.make(nodeValidationLayer(encodedInput));
+    const exit = await rejected.runPromiseExit(Effect.service(DocumentValidation));
     expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
       _tag: "SchemaError",
     });
@@ -716,7 +737,14 @@ describe("node layer isolation", () => {
           expect(online.signatures[0]).toMatchObject({ integrity: "valid", ltvLevel: "B-T" });
           const sent = tsaRequests();
           expect(sent).toBeGreaterThan(0);
-          yield* Effect.flip(sign("AD-RT").pipe(Effect.provide(nodePdfSigningLayer())));
+          const blocked = yield* Effect.flip(
+            sign("AD-RT").pipe(Effect.provide(nodePdfSigningLayer())),
+          );
+          expect(blocked).toMatchObject({
+            _tag: "LocalError",
+            code: "signFailed",
+            cmsCode: "cms.TIMESTAMP_ERROR",
+          });
           expect(tsaRequests()).toBe(sent);
           const offline = yield* sign("AD-RB").pipe(Effect.provide(nodePdfSigningLayer()));
           expect(offline.signatures[0]).toMatchObject({ integrity: "valid", ltvLevel: "B-B" });

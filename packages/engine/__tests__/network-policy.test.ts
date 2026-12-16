@@ -421,16 +421,27 @@ describe("NetworkPolicy", () => {
 
   it.effect("fails an asset load from a server that never answers once the deadline passes", () =>
     Effect.gen(function* () {
-      const server = yield* localHttpServer(() => new Promise(() => {}));
+      const received = Promise.withResolvers<void>();
+      const closed = Promise.withResolvers<void>();
+      const server = yield* localHttpServer(() => {
+        received.resolve();
+        return new Promise(() => {});
+      });
+      server.server.on("connection", (socket) => {
+        socket.once("close", () => closed.resolve());
+      });
       const loader = yield* ResourceLoader;
       const fiber = yield* Effect.forkChild(
         Effect.flip(loader.load(new URL(`${server.baseUrl}/never`))),
       );
+      yield* Effect.promise(() => received.promise);
       yield* TestClock.adjust("1 second");
       expect(yield* Fiber.join(fiber)).toMatchObject({
         code: "assetLoadFailed",
         reason: "Asset request timed out after 1000 ms",
       });
+      yield* Effect.promise(() => closed.promise);
+      expect(server.requests.map(({ pathname }) => pathname)).toEqual(["/never"]);
     }).pipe(
       Effect.scoped,
       Effect.provide(

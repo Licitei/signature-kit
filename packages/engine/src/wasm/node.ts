@@ -15,7 +15,7 @@ import {
   documentValidationLayer,
   icpBrasilTrustStoreLayer,
   offlineDocumentValidationLayer,
-  trustStoreLayer,
+  TrustStore,
 } from "../document-validation.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
 import { evidenceFetcherHttpLayer } from "../evidence-fetcher.js";
@@ -205,26 +205,45 @@ export const NodeValidationOptionsSchema = Schema.Struct({
   trustStore: Schema.optional(TrustStoreSource),
   network: Schema.optional(NetworkPolicyOptionsSchema),
 });
-export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Encoded;
+export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Type;
 
-const decodeNodeValidationOptions = Schema.decodeUnknownEffect(NodeValidationOptionsSchema, {
-  onExcessProperty: "error",
-});
+const checkNodeValidationOptions = Schema.decodeUnknownEffect(
+  Schema.toType(NodeValidationOptionsSchema),
+  { onExcessProperty: "error" },
+);
+
+const pinnedTrustStoreLayer = ({ id, version, anchors }: typeof TrustStoreSource.Type) =>
+  Layer.effect(
+    TrustStore,
+    Effect.gen(function* () {
+      const digest = yield* Digest.Digest;
+      const pinned = yield* Effect.forEach(
+        anchors,
+        ({ id, name, kind, certificate, sha256, notAfter }) =>
+          Effect.flatMap(digest.digestHex(Digest.sha256, certificate), (actual) =>
+            actual === sha256
+              ? Effect.succeed({ id, name, kind, certificate, sha256, notAfter })
+              : Effect.die(`Trust anchor ${id} does not match its SHA-256 pin.`),
+          ),
+      );
+      return TrustStore.of({ id, version, anchors: pinned });
+    }),
+  );
 
 export const nodeValidationLayer = (options: NodeValidationOptions = {}) =>
   Layer.unwrap(
-    decodeNodeValidationOptions(options).pipe(
+    checkNodeValidationOptions(options).pipe(
       Effect.orDie,
-      Effect.map(({ network }) =>
+      Effect.map(({ trustStore, network }) =>
         Layer.fresh(
           (network === undefined
             ? offlineDocumentValidationLayer
             : documentValidationLayer.pipe(Layer.provide(nodeEvidenceFetcherLayer(network)))
           ).pipe(
             Layer.provideMerge(
-              options.trustStore === undefined
+              trustStore === undefined
                 ? icpBrasilTrustStoreLayer
-                : trustStoreLayer(options.trustStore),
+                : pinnedTrustStoreLayer(trustStore),
             ),
           ),
         ),
