@@ -2,8 +2,11 @@ import { Schema } from "effect";
 import {
   MAX_PDF_CORE_SIGNATURE_CONTENTS,
   PdfCoreBoxSchema,
+  PdfCoreColorChannelSchema,
+  PdfCoreDiffChangeKindSchema,
   PdfCoreObjectRefSchema,
 } from "./config.js";
+import { ArrayBufferBytes } from "../composition/config.js";
 import { byteOffsetSchema, maxUint32, pageIndexSchema, safeOffsetSchema } from "./integers.js";
 
 export const PdfCoreTextFormatSchema = Schema.Literals(["text", "markdown"]);
@@ -63,7 +66,7 @@ export const PdfCorePageDiagnosticsSchema = Schema.Array(
 export type PdfCorePageDiagnostics = (typeof PdfCorePageDiagnosticsSchema)["Type"];
 
 export const PDF_CORE_DEFAULT_RENDER_SCALE = 150 / 72;
-const renderScaleSchema = Schema.Finite.check(
+export const renderScaleSchema = Schema.Finite.check(
   Schema.isGreaterThan(0),
   Schema.isLessThanOrEqualTo(64),
 );
@@ -195,17 +198,16 @@ export const PdfCoreTargetSizeResultSchema = Schema.Struct({
   achieved: Schema.Boolean,
   appliedDpi: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   appliedQuality: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
-  bytes: Schema.instanceOf(Uint8Array<ArrayBuffer>),
+  bytes: ArrayBufferBytes,
   finalBytes: optimizeCountSchema,
   originalBytes: optimizeCountSchema,
 });
 export type PdfCoreTargetSizeResult = (typeof PdfCoreTargetSizeResultSchema)["Type"];
 
-const colorChannelSchema = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
 export const PdfCoreRgbColorSchema = Schema.Struct({
-  red: colorChannelSchema,
-  green: colorChannelSchema,
-  blue: colorChannelSchema,
+  red: PdfCoreColorChannelSchema,
+  green: PdfCoreColorChannelSchema,
+  blue: PdfCoreColorChannelSchema,
 });
 export type PdfCoreRgbColor = (typeof PdfCoreRgbColorSchema)["Type"];
 
@@ -270,7 +272,7 @@ export type PdfCorePageRedaction = (typeof PdfCorePageRedactionSchema)["Type"];
 
 export const PdfCoreRedactionRequestSchema = Schema.Struct({
   fillColor: Schema.optional(
-    Schema.Tuple([colorChannelSchema, colorChannelSchema, colorChannelSchema]),
+    Schema.Tuple([PdfCoreColorChannelSchema, PdfCoreColorChannelSchema, PdfCoreColorChannelSchema]),
   ),
   ...rewriteOptions.fields,
   label: Schema.optional(Schema.String),
@@ -280,7 +282,7 @@ export const PdfCoreRedactionRequestSchema = Schema.Struct({
 export type PdfCoreRedactionRequest = (typeof PdfCoreRedactionRequestSchema)["Type"];
 
 export const PdfCoreRedactionReportSchema = Schema.Struct({
-  bytes: Schema.instanceOf(Uint8Array<ArrayBuffer>),
+  bytes: ArrayBufferBytes,
   redactedImageOps: optimizeCountSchema,
   redactedPages: optimizeCountSchema,
   redactedTextOps: optimizeCountSchema,
@@ -313,9 +315,6 @@ export const PdfCoreDiffOptionsSchema = Schema.Struct({
   ),
 });
 export type PdfCoreDiffOptions = (typeof PdfCoreDiffOptionsSchema)["Type"];
-
-export const PdfCoreDiffChangeKindSchema = Schema.Literals(["added", "modified", "removed"]);
-export type PdfCoreDiffChangeKind = (typeof PdfCoreDiffChangeKindSchema)["Type"];
 
 export const PdfCoreTextDiffChangeSchema = Schema.Struct({
   hasNumericChange: Schema.Boolean,
@@ -372,7 +371,7 @@ export const PdfCoreSanitizeStatsSchema = Schema.Struct({
 export type PdfCoreSanitizeStats = (typeof PdfCoreSanitizeStatsSchema)["Type"];
 
 export const PdfCoreSanitizeResultSchema = Schema.Struct({
-  bytes: Schema.instanceOf(Uint8Array<ArrayBuffer>),
+  bytes: ArrayBufferBytes,
   stats: PdfCoreSanitizeStatsSchema,
 });
 export type PdfCoreSanitizeResult = (typeof PdfCoreSanitizeResultSchema)["Type"];
@@ -703,7 +702,7 @@ export type PdfCoreSplitOptions = (typeof PdfCoreSplitOptionsSchema)["Type"];
 
 export const PdfCoreSplitDocumentsSchema = Schema.NonEmptyArray(
   Schema.Struct({
-    bytes: Schema.instanceOf(Uint8Array<ArrayBuffer>),
+    bytes: ArrayBufferBytes,
     overBudget: Schema.Boolean,
   }),
 );

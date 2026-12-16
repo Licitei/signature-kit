@@ -1,4 +1,4 @@
-import { Effect, Match } from "effect";
+import { absurd, Effect, Match } from "effect";
 import {
   BlendMode,
   ComposeError,
@@ -230,6 +230,8 @@ function pathCommand(wire: Wire, command: PathCommand): void {
     case "close":
       wire.byte(3);
       break;
+    default:
+      absurd(command);
   }
 }
 
@@ -373,6 +375,8 @@ class Encoder {
         wire.byte(["left", "center", "right"].indexOf(source.align ?? "left"));
         wire.text(source.text);
         break;
+      default:
+        absurd(source);
     }
     if (node.kind === "dither") {
       wire.byte(DitherMethod.literals.indexOf(node.method ?? "blueNoise"));
@@ -703,6 +707,8 @@ class Encoder {
           case "squares":
             wire.byte(3);
             break;
+          default:
+            absurd(marks);
         }
         wire.number(node.size);
         wire.number(node.pitch?.[0] ?? node.size * 0.6);
@@ -837,6 +843,8 @@ class Encoder {
         payload.word(node.labels.length);
         for (const label of node.labels) yield* this.label(payload, label, appearance);
         break;
+      default:
+        absurd(node);
     }
     if (payload.overflowed) {
       return yield* new ComposeError({

@@ -1,7 +1,6 @@
-import { Clock, Duration, Effect, Schema } from "effect";
+import { Bytes, Clock, Duration, Effect, Schema } from "effect";
 import type { Handle } from "./contracts/signing.js";
 import { Digest, Signature } from "effect/crypto";
-import { bytesEqual } from "./bytes.js";
 import { requestTimestampForImprint, SignatureTimestampSchema } from "./cms/timestamp.js";
 import { Documents } from "./engine.js";
 import { DocumentStore, PdfRevisions } from "./engine-internals.js";
@@ -92,7 +91,7 @@ export const collectValidationData = Effect.fn(function* (
   for (const path of paths) {
     if (path.length < 2) return yield* failed();
     for (const [offset, certificate] of path.entries()) {
-      if (certificates.some((der) => bytesEqual(der, certificate))) continue;
+      if (certificates.some((der) => Bytes.Equivalence(der, certificate))) continue;
       certificates.push(certificate);
       const issuer = path[offset + 1];
       if (issuer === undefined) continue;
@@ -115,7 +114,8 @@ export const collectValidationData = Effect.fn(function* (
       ).pipe(Effect.mapError(codecsUnavailable));
       if (resolved === undefined) return yield* failed();
       const list = resolved.source === "ocsp" ? ocsp : crls;
-      if (!list.some((bytes) => bytesEqual(bytes, resolved.bytes))) list.push(resolved.bytes);
+      if (!list.some((bytes) => Bytes.Equivalence(bytes, resolved.bytes)))
+        list.push(resolved.bytes);
     }
     const status = yield* evaluateRevocation(entries, path, at, services).pipe(
       Effect.mapError(codecsUnavailable),

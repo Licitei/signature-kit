@@ -1,10 +1,9 @@
 import { Schema } from "effect";
-import { PdfLtvLevel, ValidationLocale } from "./config.js";
+import type { Locale } from "../locale.js";
+import { PdfLtvLevel } from "./config.js";
 import { PageIndex, Sha256 } from "../contracts/signing.js";
 
 export const VALIDATION_REPORT_VERSION = 1;
-
-export { ValidationLocale };
 
 export const ValidationStatus = Schema.Literals([
   "valid",
@@ -278,7 +277,7 @@ export const validationMessages = {
     documentTimestampInvalid: "The document timestamp is invalid or untrusted.",
     documentTimestampValid: "The document timestamp is valid.",
   },
-} satisfies Record<ValidationLocale, Record<ValidationCode, string>>;
+} satisfies Record<Locale, Record<ValidationCode, string>>;
 
 export const ValidationIssue = Schema.Struct({
   code: ValidationCode,
@@ -639,7 +638,7 @@ export const validationErrorMessages = {
     invalidTrustAnchor:
       "A trust anchor in the provided trust store is not a valid X.509 certificate.",
   },
-} satisfies Record<ValidationLocale, Record<ValidationErrorCode, string>>;
+} satisfies Record<Locale, Record<ValidationErrorCode, string>>;
 
 export class ValidationError extends Schema.TaggedError<
   ValidationError,

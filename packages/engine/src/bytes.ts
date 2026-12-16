@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option, Ref, Schema } from "effect";
-import { isDedicatedBuffer } from "./rpc-signing.js";
+import { isDedicatedBuffer } from "./composition/config.js";
 
 export const CopyKind = Schema.Literals([
   "documentJoin",
@@ -44,23 +44,6 @@ export const recordCopy = (kind: CopyKind, bytes: number) =>
       Option.isNone(slot) || bytes <= 0 ? Effect.void : slot.value.record(kind, bytes),
     ),
   );
-
-const objectTag = (value: unknown) => Object.prototype.toString.call(value);
-
-export const isArrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
-  objectTag(bytes.buffer) === "[object ArrayBuffer]";
-
-export const joinBytes = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
-  const joined = new Uint8Array(parts.reduce((length, part) => length + part.byteLength, 0));
-  parts.reduce((offset, part) => {
-    joined.set(part, offset);
-    return offset + part.byteLength;
-  }, 0);
-  return joined;
-};
-
-export const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean =>
-  left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
 
 export const copiedBytes = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(bytes);
 

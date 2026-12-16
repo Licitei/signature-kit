@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { Locale } from "../locale.js";
 import * as Transferable from "effect/workers/Transferable";
 import { byteOffsetSchema, maxUint32, pageIndexSchema, safeOffsetSchema } from "./integers.js";
 
@@ -45,10 +46,8 @@ export const PdfCoreErrorCodeValue = {
   invalidResult: "pdfCore.INVALID_RESULT",
 } satisfies Record<string, PdfCoreErrorCode>;
 
-export const PdfCoreErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
-export type PdfCoreErrorMessageLocale = (typeof PdfCoreErrorMessageLocaleSchema)["Type"];
 export const PdfCoreErrorMessagesSchema = Schema.Record(
-  PdfCoreErrorMessageLocaleSchema,
+  Locale,
   Schema.Record(PdfCoreErrorCodeSchema, Schema.String),
 );
 export type PdfCoreErrorMessages = (typeof PdfCoreErrorMessagesSchema)["Type"];
@@ -99,7 +98,7 @@ export const pdfCoreErrorMessages = {
     "pdfCore.INCOMPLETE_REVISION": "O deslocamento não termina uma revisão completa do PDF.",
     "pdfCore.INVALID_RESULT": "O módulo WebAssembly devolveu um resultado inválido.",
   },
-} satisfies Record<PdfCoreErrorMessageLocale, Record<PdfCoreErrorCode, string>>;
+} satisfies Record<Locale, Record<PdfCoreErrorCode, string>>;
 
 export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.load",
@@ -396,10 +395,8 @@ export const ParsersErrorCode = Schema.Literals([
 ]);
 
 export type ParsersErrorCode = (typeof ParsersErrorCode)["Type"];
-export const ParsersErrorMessageLocale = Schema.Literals(["en-US", "pt-BR"]);
-export type ParsersErrorMessageLocale = (typeof ParsersErrorMessageLocale)["Type"];
 export const ParsersErrorMessagesSchema = Schema.Record(
-  ParsersErrorMessageLocale,
+  Locale,
   Schema.Record(ParsersErrorCode, Schema.String),
 );
 export type ParsersErrorMessages = (typeof ParsersErrorMessagesSchema)["Type"];
@@ -509,7 +506,10 @@ export const parsersErrorMessages = {
     "zip.UNSUPPORTED_COMPRESSION": "Uma entrada do ZIP usa um método de compressão não suportado.",
     "zip.UNSUPPORTED_FEATURE": "O arquivo ZIP usa um recurso não suportado.",
   },
-} satisfies Record<ParsersErrorMessageLocale, Record<ParsersErrorCode, string>>;
+} satisfies Record<Locale, Record<ParsersErrorCode, string>>;
+
+export const ParsersSchemaName = Schema.Literals(["ExtractTextBytes", "ExtractTextOptions"]);
+export type ParsersSchemaName = typeof ParsersSchemaName.Type;
 
 export class ParsersError extends Schema.TaggedError<
   ParsersError,
@@ -517,6 +517,8 @@ export class ParsersError extends Schema.TaggedError<
 >()("ParsersError", {
   code: ParsersErrorCode,
   reason: Schema.optional(Schema.String),
+  schemaName: Schema.optional(ParsersSchemaName),
+  issueMessage: Schema.optional(Schema.String),
 }) {
   get message(): string {
     return this.reason ?? parsersErrorMessagesEnUs[this.code];
@@ -664,6 +666,9 @@ export const PdfCoreFieldSpanSchema = Schema.Struct({
 });
 export type PdfCoreFieldSpan = (typeof PdfCoreFieldSpanSchema)["Type"];
 
+export const PdfCoreDiffChangeKindSchema = Schema.Literals(["added", "modified", "removed"]);
+export type PdfCoreDiffChangeKind = (typeof PdfCoreDiffChangeKindSchema)["Type"];
+
 export const PdfCoreSignatureDictionaryKindSchema = Schema.Literals([
   "signature",
   "documentTimestamp",
@@ -705,16 +710,12 @@ export const MAX_PDF_CORE_SIGNATURE_CONTENTS = 16 * 1024 * 1024;
 
 const pdfSignatureNameSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const pdfSignaturePermissionSchema = Schema.Literals([1, 2, 3]);
-const pdfSignatureColorComponentSchema = Schema.Finite.check(
+export const PdfCoreColorChannelSchema = Schema.Finite.check(
   Schema.isBetween({ minimum: 0, maximum: 1 }),
 );
 const pdfSignatureColorSchema = Schema.Union([
-  Schema.Tuple([pdfSignatureColorComponentSchema]),
-  Schema.Tuple([
-    pdfSignatureColorComponentSchema,
-    pdfSignatureColorComponentSchema,
-    pdfSignatureColorComponentSchema,
-  ]),
+  Schema.Tuple([PdfCoreColorChannelSchema]),
+  Schema.Tuple([PdfCoreColorChannelSchema, PdfCoreColorChannelSchema, PdfCoreColorChannelSchema]),
 ]);
 const pdfSignaturePositiveSizeSchema = Schema.Finite.check(
   Schema.isGreaterThan(0),
@@ -924,7 +925,7 @@ export const PdfCoreRevisionChangesSchema = Schema.Struct({
     Schema.Struct({
       ref: PdfCoreObjectRefSchema,
       kind: PdfCoreRevisionChangeKindSchema,
-      change: Schema.Literals(["added", "modified", "removed"]),
+      change: PdfCoreDiffChangeKindSchema,
       revisionEnd: byteOffsetSchema,
       fieldNames: Schema.Array(Schema.String),
     }),

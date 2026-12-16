@@ -1,3 +1,4 @@
+import { absurd } from "effect";
 import type {
   ComposeNode,
   Gradient,
@@ -47,6 +48,8 @@ function segment(wire: Wire, value: PathSegment): void {
       numbers(wire, [...radii(value.radius), value.rotation ?? 0, ...value.to]);
       wire.byte((value.largeArc === true ? 1 : 0) | (value.sweep === true ? 2 : 0));
       break;
+    default:
+      absurd(value);
   }
 }
 
@@ -147,6 +150,8 @@ function shapes(wire: Wire, values: readonly VectorShape[], colors: Colors): voi
         if (value.opacity !== undefined) wire.number(value.opacity);
         shapes(wire, value.children, colors);
         break;
+      default:
+        absurd(value);
     }
   }
 }

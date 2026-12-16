@@ -544,7 +544,7 @@ export const localClientLayer = (
         if (options === undefined || !needsStampRenderer(options)) return { ...item, revision };
         const rendered = yield* renderStamp(item.revision, options).pipe(
           Effect.map(({ appearance, rubric }) => ({ appearance, rubric })),
-          Effect.catch((error) => Effect.succeed(error)),
+          Effect.result,
         );
         return { ...item, revision, rendered };
       });

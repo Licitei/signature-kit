@@ -1,7 +1,8 @@
-import { Array as Arr, Context, Effect, HashMap, Layer, Ref } from "effect";
+import { Array as Arr, Bytes, Context, Effect, HashMap, Layer, Ref } from "effect";
 import type { Scope } from "effect";
 import { Digest, SecureRandom } from "effect/crypto";
-import { copiedBytes, isArrayBufferBytes, joinBytes, recordCopy } from "./bytes.js";
+import { copiedBytes, recordCopy } from "./bytes.js";
+import { isArrayBufferBytes } from "./composition/config.js";
 import { DocumentStore, successTimeToLive } from "./engine-internals.js";
 import type { StoredRevision } from "./engine-internals.js";
 import { makeRevisionHash } from "./revision-hash.js";
@@ -49,7 +50,7 @@ const materialize = (
   const [part] = parts;
   return parts.length === 1 && part !== undefined && isArrayBufferBytes(part)
     ? { bytes: copiedBytes(part), kind: "documentCopy" }
-    : { bytes: joinBytes(parts), kind: "documentJoin" };
+    : { bytes: Bytes.concat(parts), kind: "documentJoin" };
 };
 
 type ReleaseHook = { readonly invalidate: (handle: Handle) => Effect.Effect<void> };

@@ -5,6 +5,7 @@ import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Parsers, parsersFileLayer, xlsxRows, xlsxSparseRows } from "@signature-kit/engine/parsers";
 import type { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Effect, Layer } from "effect";
+import { parsersErrorMessages } from "@signature-kit/engine/wasm/config";
 import { expectTypeOf } from "vitest";
 import { readFile } from "node:fs/promises";
 
@@ -203,6 +204,26 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
         expect(yield* extractText(bytes("{\\rtf1\\ansi\\ansicpg1251 text}"))).toMatchObject({
           truncated: false,
           diagnostics: [{ code: "unsupportedCodepage", codepage: 1251 }],
+        });
+      }),
+    );
+    test.effect("reports malformed extractText input with the schema name and issue", () =>
+      Effect.gen(function* () {
+        const options = yield* Effect.flip(
+          extractText(bytes("text"), JSON.parse('{ "format": "pptx" }')),
+        );
+        expect(options).toMatchObject({
+          _tag: "ParsersError",
+          code: "invalidOptions",
+          schemaName: "ExtractTextOptions",
+          issueMessage: expect.stringContaining("format"),
+        });
+        expect(options.message).toBe(parsersErrorMessages["en-US"].invalidOptions);
+        const input = yield* Effect.flip(extractText(JSON.parse('"text"')));
+        expect(input).toMatchObject({
+          code: "invalidOptions",
+          schemaName: "ExtractTextBytes",
+          issueMessage: expect.stringContaining("Uint8Array"),
         });
       }),
     );

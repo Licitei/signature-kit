@@ -1,8 +1,7 @@
-import { Cache, Effect, Equal, Exit, Hash } from "effect";
+import { Bytes, Cache, Effect, Equal, Exit, Hash } from "effect";
 import type { Signature } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import type { A1Hash } from "./a1-certificate.js";
-import { bytesEqual } from "./bytes.js";
 import { CmsOperationValue } from "./cms/config.js";
 import { digestAlgorithm } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
@@ -49,7 +48,8 @@ export const trustedWindow = Effect.fnUntraced(function* (
   const path = report.signer?.path;
   if (path?.kind !== "valid") return undefined;
   const anchor = path.chain.at(-1);
-  if (anchor === undefined || !roots.some((root) => bytesEqual(root, anchor))) return undefined;
+  if (anchor === undefined || !roots.some((root) => Bytes.Equivalence(root, anchor)))
+    return undefined;
   const checks = yield* Effect.forEach(path.checks, (check) =>
     verifySignatureCheck(signature, check),
   );

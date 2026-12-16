@@ -1,4 +1,5 @@
 import { Schema, SchemaGetter } from "effect";
+import { Locale } from "../locale.js";
 
 export const Hex = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
 
@@ -122,10 +123,20 @@ export const composeLimits = {
   registryCapacity: 512,
 } as const;
 
+export const isArrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
+  Object.prototype.toString.call(bytes.buffer) === "[object ArrayBuffer]";
+
+const isUint8Array = Schema.is(Schema.Uint8Array);
+
+export const ArrayBufferBytes = Schema.declare(
+  (value): value is Uint8Array<ArrayBuffer> => isUint8Array(value) && isArrayBufferBytes(value),
+  { expected: "Uint8Array<ArrayBuffer>" },
+);
+
 export const isDedicatedBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
   bytes.byteOffset === 0 &&
   bytes.byteLength === bytes.buffer.byteLength &&
-  Object.prototype.toString.call(bytes.buffer) === "[object ArrayBuffer]";
+  isArrayBufferBytes(bytes);
 
 export const DedicatedBytes = Schema.Uint8Array.pipe(
   Schema.decode({
@@ -148,10 +159,8 @@ export const ComposeErrorCode = Schema.Literals([
 ]);
 export type ComposeErrorCode = (typeof ComposeErrorCode)["Type"];
 
-export const ComposeErrorMessageLocale = Schema.Literals(["en-US", "pt-BR"]);
-export type ComposeErrorMessageLocale = (typeof ComposeErrorMessageLocale)["Type"];
 export const ComposeErrorMessagesSchema = Schema.Record(
-  ComposeErrorMessageLocale,
+  Locale,
   Schema.Record(ComposeErrorCode, Schema.String),
 );
 export type ComposeErrorMessages = (typeof ComposeErrorMessagesSchema)["Type"];

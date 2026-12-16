@@ -44,7 +44,7 @@ export const ImagesToPdfOptionsSchema = Schema.Struct({
 });
 export type ImagesToPdfOptions = typeof ImagesToPdfOptionsSchema.Type;
 
-const formatIssue = (issue: SchemaIssue.Issue) => SchemaIssue.makeFormatterDefault()(issue);
+const formatIssue = SchemaIssue.makeFormatterDefault();
 
 export { readImageDimensions };
 export type { ImageDimensions };

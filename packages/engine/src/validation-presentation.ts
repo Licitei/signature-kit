@@ -1,8 +1,8 @@
 import { Match, Schema } from "effect";
+import { Locale } from "./locale.js";
 import { StampTimeZone } from "./stamp-facts.js";
 import {
   ValidationCode,
-  ValidationLocale,
   validationMessages,
   ValidationRect,
   ValidationSeverity,
@@ -20,7 +20,7 @@ export const PresentationTone = Schema.Literals(["success", "warning", "danger",
 export type PresentationTone = (typeof PresentationTone)["Type"];
 
 export const PresentationOptionsSchema = Schema.Struct({
-  locale: ValidationLocale,
+  locale: Locale,
   timeZone: Schema.optional(StampTimeZone),
 });
 export type PresentationOptions = (typeof PresentationOptionsSchema)["Type"];
@@ -272,7 +272,7 @@ export const statusTone = (status: ValidationReport["verdict"]["status"]): Prese
     Match.exhaustive,
   );
 
-export const validationMessage = (code: ValidationCode, locale: ValidationLocale): string =>
+export const validationMessage = (code: ValidationCode, locale: Locale): string =>
   validationMessages[locale][code];
 
 const formatTime = (date: Date, { locale, timeZone }: PresentationOptions) =>
@@ -289,15 +289,12 @@ const formatTime = (date: Date, { locale, timeZone }: PresentationOptions) =>
 
 const severityOrder = { error: 0, indeterminate: 1, warning: 2, info: 3 };
 
-const messages = (
-  issues: SignatureValidation["issues"],
-  locale: ValidationLocale,
-): PresentedMessage[] =>
+const messages = (issues: SignatureValidation["issues"], locale: Locale): PresentedMessage[] =>
   [...issues]
     .sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity])
     .map(({ code, severity }) => ({ code, severity, text: validationMessages[locale][code] }));
 
-const revocationText = (revocation: ValidationRevocation, locale: ValidationLocale) => {
+const revocationText = (revocation: ValidationRevocation, locale: Locale) => {
   const text = copy[locale];
   const base = text.revocation[revocation.status];
   const source =
@@ -312,7 +309,7 @@ const digestName = (digest: string) => {
   return bits === undefined ? digest.toUpperCase() : `SHA-${bits}`;
 };
 
-const signatureName = (algorithms: SignatureValidation["algorithms"], locale: ValidationLocale) =>
+const signatureName = (algorithms: SignatureValidation["algorithms"], locale: Locale) =>
   Match.value(algorithms.signature).pipe(
     Match.when("rsaPkcs1", () => "RSA PKCS#1 v1.5"),
     Match.when("rsaPss", () => "RSA-PSS"),
@@ -323,7 +320,7 @@ const signatureName = (algorithms: SignatureValidation["algorithms"], locale: Va
     Match.orElse((other) => other),
   );
 
-const algorithmText = (signature: SignatureValidation, locale: ValidationLocale) => {
+const algorithmText = (signature: SignatureValidation, locale: Locale) => {
   const text = copy[locale];
   const { algorithms } = signature;
   const identified =
@@ -342,7 +339,7 @@ const algorithmText = (signature: SignatureValidation, locale: ValidationLocale)
 
 const generatedFieldName = /^signature-/u;
 
-const legalText = (level: LegalLevel, locale: ValidationLocale) =>
+const legalText = (level: LegalLevel, locale: Locale) =>
   `${copy[locale].legal[level]}${copy[locale].lawSuffix}`;
 
 export const summarizeSignature = (

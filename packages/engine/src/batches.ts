@@ -321,16 +321,22 @@ export const batchRuntimeLayer = (
             );
             const options = batchSigningOptions(input, item);
             if (options === undefined) return yield* new LocalError({ code: "fieldNotFound" });
-            if (Schema.is(LocalError)(rendered)) return yield* rendered;
+            const stamp =
+              rendered === undefined
+                ? undefined
+                : yield* Result.match(rendered, {
+                    onSuccess: Effect.succeed,
+                    onFailure: Effect.fail,
+                  });
             const sourceBytes = revision.byteLength;
             yield* reserveReview(sourceBytes, 0, sourceBytes);
             yield* Ref.set(owned, sourceBytes);
             const source = yield* documents.retain(revision);
             yield* Ref.set(retainedSource, source);
             const resolved =
-              rendered === undefined
+              stamp === undefined
                 ? yield* resolve(source, options)
-                : { ...options, appearance: rendered.appearance, rubric: rendered.rubric };
+                : { ...options, appearance: stamp.appearance, rubric: stamp.rubric };
             const preparation = yield* signatures.prepare(source, resolved, {
               identity: owner,
               nonce: yield* random.uuidV4(),

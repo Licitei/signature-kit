@@ -1,11 +1,10 @@
 import { Schema, SchemaTransformation } from "effect";
 import { cnpjIssue, formattedCnpj, tryCnpj } from "../cnpj.js";
-import { DedicatedBytes } from "../composition/config.js";
+import { DedicatedBytes, Hex } from "../composition/config.js";
 import { readImageDimensions } from "../composition/images.js";
 import { PhotoAdjustments, PhotoFocus, PhotoSource } from "../composition/schemas.js";
 import { FontFamilyName } from "./fonts.js";
 
-const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
 const FormattedCnpj = Schema.String.check(
   Schema.isPattern(formattedCnpj),
   Schema.makeFilter((value: string) => cnpjIssue(value) ?? true),
@@ -43,9 +42,9 @@ export const BrandContact = Schema.Struct({
   site: Schema.optional(Schema.NonEmptyString),
 });
 export const BrandColors = Schema.Struct({
-  primary: Schema.optional(HexColor),
-  secondary: Schema.optional(HexColor),
-  neutral: Schema.optional(HexColor),
+  primary: Schema.optional(Hex),
+  secondary: Schema.optional(Hex),
+  neutral: Schema.optional(Hex),
 });
 export const BrandTypography = Schema.Struct({
   heading: Schema.optional(FontFamilyName),

@@ -1,4 +1,5 @@
 import { Match, Schema } from "effect";
+import type { Locale } from "../locale.js";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import { HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
@@ -59,7 +60,7 @@ export const cmsErrorMessages = {
       "A estrutura SignedData do CMS deve conter exatamente um SignerInfo.",
     "cms.UNKNOWN": "Falha desconhecida no CMS.",
   },
-} satisfies Record<"en-US" | "pt-BR", Record<CmsErrorCode, string>>;
+} satisfies Record<Locale, Record<CmsErrorCode, string>>;
 
 const cmsErrorReasonOverridableByCode = {
   "cms.ENCODE_ERROR": true,

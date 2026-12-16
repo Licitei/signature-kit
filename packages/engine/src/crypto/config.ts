@@ -1,3 +1,4 @@
+import type { Locale } from "../locale.js";
 import { Match, Schema } from "effect";
 import { Digest } from "effect/crypto";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
@@ -78,7 +79,7 @@ export const cryptoErrorMessages = {
       "Chaves privadas PKCS#12 só podem ser abertas em um worker dedicado ou em um runtime de servidor.",
     "crypto.UNKNOWN": "Falha de criptografia desconhecida.",
   },
-} satisfies Record<"en-US" | "pt-BR", Record<CryptoErrorCode, string>>;
+} satisfies Record<Locale, Record<CryptoErrorCode, string>>;
 
 const cryptoErrorReasonOverridableByCode = {
   "crypto.DECODE_ERROR": true,

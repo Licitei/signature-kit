@@ -1,5 +1,5 @@
+import { Bytes } from "effect";
 import type { RevocationReport } from "./config.js";
-import { bytesEqual } from "../bytes.js";
 import type {
   ProfileEvidence,
   ValidationPolicy,
@@ -100,7 +100,7 @@ export const embeddedCaRevocation = (
       origin === "embedded" &&
       embeddedIssuer !== undefined &&
       issuerDer !== undefined &&
-      bytesEqual(embeddedIssuer, issuerDer)
+      Bytes.Equivalence(embeddedIssuer, issuerDer)
     );
   });
 

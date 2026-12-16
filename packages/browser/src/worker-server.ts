@@ -169,10 +169,7 @@ const viewerHandlers = Effect.gen(function* () {
   const openComposed = (input: PdfComposeDocumentInput) =>
     Ref.get(registered).pipe(
       Effect.flatMap((faces) => composeInput(input, faces)),
-      Effect.mapError(
-        ({ code, reason }) =>
-          new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason }),
-      ),
+      Effect.mapError(LocalError.fromCompose),
       Effect.flatMap((bytes) => documents.open(bytes, { transfer: true })),
     );
   type Ticket = { priority: number; ready: Deferred.Deferred<void>; done: Deferred.Deferred<void> };
@@ -251,9 +248,7 @@ const viewerHandlers = Effect.gen(function* () {
       const service = yield* parsers;
       if (tools._tag === "Unavailable")
         return yield* new LocalError({ code: "operationUnavailable" });
-      const core = yield* tools.load.pipe(
-        Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-      );
+      const core = yield* tools.load.pipe(Effect.mapError(LocalError.fromPdfCore("pdfReadFailed")));
       return yield* extractTextWithPdf(bytes, options).pipe(
         Effect.provideService(Parsers, service),
         Effect.provideService(PdfCore, core),
@@ -285,9 +280,7 @@ const viewerHandlers = Effect.gen(function* () {
           const imageCache = yield* imageCaches.forDocument(input.handle);
           const diagnostics = yield* prepareDisplayListImages(list, imageCache).pipe(
             Effect.flatMap((images) => paintDisplayList(context, list, images)),
-            Effect.mapError(
-              ({ code }) => new LocalError({ code: "pdfRenderFailed", pdfCode: code }),
-            ),
+            Effect.mapError(LocalError.fromPdfCore("pdfRenderFailed")),
           );
           return yield* Effect.try({
             try: () => ({

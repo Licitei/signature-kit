@@ -1,6 +1,5 @@
-import { Clock, Effect, Option, Result, Schema } from "effect";
+import { Bytes, Clock, Effect, Option, Result, Schema } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
-import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import { Codecs, verifySignatureCheck } from "../wasm/codecs.js";
@@ -132,7 +131,7 @@ export const verifyTimestampTokenImprint = Effect.fn(function* (
       operation: CmsOperationValue.timestamp,
     });
   const imprint = yield* hash(info.hash);
-  if (!bytesEqual(imprint, info.hashedMessage)) {
+  if (!Bytes.Equivalence(imprint, info.hashedMessage)) {
     return yield* timestampError("TSA timestamp message imprint does not match the request.");
   }
   yield* validateTimestampToken(signature, report);
@@ -232,9 +231,12 @@ export const makeTimestampRequester = Effect.gen(function* () {
       valid.trustedRoots,
       new Date(yield* Clock.currentTimeMillis),
     );
-    if (info.nonce === undefined || !bytesEqual(info.nonce, request.nonce))
+    if (info.nonce === undefined || !Bytes.Equivalence(info.nonce, request.nonce))
       return yield* timestampError("TSA timestamp nonce does not match the request.");
-    if (info.hash !== valid.hashAlgorithm || !bytesEqual(info.hashedMessage, valid.imprint)) {
+    if (
+      info.hash !== valid.hashAlgorithm ||
+      !Bytes.Equivalence(info.hashedMessage, valid.imprint)
+    ) {
       return yield* timestampError("TSA timestamp message imprint does not match the request.");
     }
     if (info.genTime.getTime() > (yield* Clock.currentTimeMillis))

@@ -24,6 +24,7 @@ import {
   PdfCorePageSchema,
   PdfCorePrepareSignatureRequestSchema,
   PdfCoreRevisionChangesSchema,
+  PdfCoreSignatureDictionaryKindSchema,
 } from "../wasm/config.js";
 import {
   PdfCoreMergeOptionsSchema,
@@ -41,6 +42,7 @@ import {
   PdfCoreSplitPlanSchema,
   PdfCoreTransformOptionsSchema,
   PdfCoreTransformStepsSchema,
+  renderScaleSchema,
 } from "../wasm/tool-schemas.js";
 import { Brand, CustomImageLetterhead, LetterheadDesign } from "./letterheads.js";
 import {
@@ -188,7 +190,7 @@ export type PdfSplitResult = (typeof PdfSplitResultSchema)["Type"];
 export const PdfRenderInputSchema = Schema.Struct({
   handle: Handle,
   pageIndex: PageIndex,
-  scale: Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(64)),
+  scale: renderScaleSchema,
   priority: Schema.optional(Schema.Literals(["visible", "thumbnail"])),
   rotation: Schema.optional(PdfRotation),
 });
@@ -241,7 +243,7 @@ const PdfReportedChanges = Schema.Struct({
 
 const PdfSignatureVerification = Schema.Struct({
   fieldName: Schema.optional(Schema.String),
-  kind: Schema.Literals(["signature", "documentTimestamp"]),
+  kind: PdfCoreSignatureDictionaryKindSchema,
   integrity: Schema.Literals(["valid", "invalid", "unsupported"]),
   coverage: Schema.Struct({
     kind: Schema.Literals(["wholeFile", "partial", "invalid"]),

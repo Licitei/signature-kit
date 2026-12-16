@@ -6,11 +6,11 @@ import {
   RevocationError,
   revocationErrorMessages,
   RevocationReason,
-  ValidationLocale,
 } from "../../src/validation/config.js";
+import { Locale } from "../../src/locale.js";
 
 describe("validation error catalogs", () => {
-  it.each(ValidationLocale.literals)("covers every revocation reason in %s", (locale) => {
+  it.each(Locale.literals)("covers every revocation reason in %s", (locale) => {
     for (const code of RevocationReason.literals) {
       const message = revocationErrorMessages[locale][code];
       expect(message.length).toBeGreaterThan(0);
@@ -18,7 +18,7 @@ describe("validation error catalogs", () => {
     }
   });
 
-  it.each(ValidationLocale.literals)("covers every evidence fetch code in %s", (locale) => {
+  it.each(Locale.literals)("covers every evidence fetch code in %s", (locale) => {
     for (const code of EvidenceFetchCode.literals) {
       const message = evidenceFetchErrorMessages[locale][code];
       expect(message.length).toBeGreaterThan(0);

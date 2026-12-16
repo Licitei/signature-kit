@@ -14,6 +14,7 @@ import { RevocationReason } from "../../../packages/engine/src/validation/config
 import {
   MAX_PDF_CORE_SIGNATURE_CONTENTS,
   ParsersErrorCode,
+  PdfCoreDiffChangeKindSchema,
   PdfCoreErrorCodeSchema,
   PdfCoreErrorCodeValue,
   PdfCoreRevisionChangeKindSchema,
@@ -22,7 +23,6 @@ import {
 } from "../../../packages/engine/src/wasm/config.js";
 import {
   MAX_PDF_CORE_PAGE_SIDE,
-  PdfCoreDiffChangeKindSchema,
   PdfCorePageDiffStatusSchema,
   PdfCoreTextLayerSchema,
 } from "../../../packages/engine/src/wasm/tool-schemas.js";

@@ -1,7 +1,5 @@
 import { Schema } from "effect";
-
-export const ValidationLocale = Schema.Literals(["pt-BR", "en-US"]);
-export type ValidationLocale = (typeof ValidationLocale)["Type"];
+import type { Locale } from "../locale.js";
 
 export const PdfLtvLevel = Schema.Literals(["B-B", "B-T", "B-LT", "B-LTA"]);
 export type PdfLtvLevel = (typeof PdfLtvLevel)["Type"];
@@ -64,7 +62,7 @@ export const revocationErrorMessages = {
     certificateMismatch: "A evidência de revogação não corresponde a este certificado.",
     unsupportedScope: "O escopo da evidência de revogação não é suportado.",
   },
-} satisfies Record<ValidationLocale, Record<RevocationReason, string>>;
+} satisfies Record<Locale, Record<typeof RevocationReason.Type, string>>;
 
 export class RevocationError extends Schema.TaggedError<
   RevocationError,
@@ -110,7 +108,7 @@ export const evidenceFetchErrorMessages = {
     response: "A resposta do servidor de evidências está vazia, grande demais ou ilegível.",
     timeout: "A requisição de evidência excedeu o tempo limite.",
   },
-} satisfies Record<ValidationLocale, Record<EvidenceFetchCode, string>>;
+} satisfies Record<Locale, Record<EvidenceFetchCode, string>>;
 
 export class EvidenceFetchError extends Schema.TaggedError<
   EvidenceFetchError,

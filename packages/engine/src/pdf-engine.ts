@@ -1,5 +1,6 @@
 import {
   Array as Arr,
+  Bytes,
   Cache,
   Context,
   Duration,
@@ -13,7 +14,6 @@ import {
   Semaphore,
 } from "effect";
 import type { A1Hash } from "./a1-certificate.js";
-import { joinBytes } from "./bytes.js";
 import { Documents } from "./documents.js";
 import { DocumentStore, PdfRevisions, retainedDocumentFaultCodes } from "./engine-internals.js";
 import type { PdfRevision } from "./engine-internals.js";
@@ -139,7 +139,7 @@ export const pdfEngineLayer = Layer.effectContext(
         const { parts, byteLength } = source;
         const scope = yield* Effect.scope;
         const bytes = () =>
-          parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
+          parts.length === 1 && parts[0] !== undefined ? parts[0] : Bytes.concat(parts);
         const inspection = yield* Effect.cachedWithTTL(
           core.pipe(
             Effect.flatMap((backend) => backend.inspect(bytes(), { links: false, text: false })),
@@ -256,7 +256,7 @@ export const pdfEngineLayer = Layer.effectContext(
           parts,
           hash: source.hash,
           byteLength,
-          read: Effect.sync(() => joinBytes(parts)),
+          read: Effect.sync(() => Bytes.concat(parts)),
           inspection,
           signing,
           fields,
@@ -282,7 +282,7 @@ export const pdfEngineLayer = Layer.effectContext(
             : pdfCoreBytesSource(
                 source.parts.length === 1 && source.parts[0] !== undefined
                   ? source.parts[0]
-                  : joinBytes(source.parts),
+                  : Bytes.concat(source.parts),
               );
         const pdf = yield* backend.openLazy(range);
         const inspection = yield* Effect.cachedWithTTL(
@@ -319,7 +319,7 @@ export const pdfEngineLayer = Layer.effectContext(
       const { parts, byteLength } = yield* store.loadRevision(revision.handle);
       if (revision.byteLength !== byteLength)
         return yield* new LocalError({ code: "preparationStale" });
-      return parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
+      return parts.length === 1 && parts[0] !== undefined ? parts[0] : Bytes.concat(parts);
     });
     const tool = <A>(
       code: "pdfTransformFailed" | "pdfOptimizeFailed" | "pdfInspectFailed" | "pdfSplitFailed",

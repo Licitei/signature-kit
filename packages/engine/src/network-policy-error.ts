@@ -1,3 +1,4 @@
+import type { Locale } from "./locale.js";
 import { Schema } from "effect";
 
 export const NetworkPolicyErrorCode = Schema.Literals(["blockedHost", "resolveFailed"]);
@@ -12,7 +13,7 @@ export const networkPolicyErrorMessages = {
     blockedHost: "O servidor é privado, local ou não é permitido pela política de rede.",
     resolveFailed: "Não foi possível resolver o nome do servidor.",
   },
-} satisfies Record<"en-US" | "pt-BR", Record<NetworkPolicyErrorCode, string>>;
+} satisfies Record<Locale, Record<NetworkPolicyErrorCode, string>>;
 
 export class NetworkPolicyError extends Schema.TaggedError<
   NetworkPolicyError,
