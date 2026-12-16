@@ -124,13 +124,14 @@ const maskedJpegPage = async () =>
 
 const recordingAllocator = (failAt = Number.POSITIVE_INFINITY) => {
   const allocated: Array<OffscreenCanvas> = [];
-  const allocate = (width: number, height: number) => {
-    if (allocated.length + 1 >= failAt) throw new RangeError("canvas allocation refused");
-    const canvas = new OffscreenCanvas(width, height);
-    allocated.push(canvas);
-    return canvas;
-  };
-  return { allocated, allocate };
+  const allocator = OffscreenCanvasAllocator.of({
+    allocate: (width, height) => {
+      const canvas = new OffscreenCanvas(allocated.length + 1 >= failAt ? -1 : width, height);
+      allocated.push(canvas);
+      return canvas;
+    },
+  });
+  return { allocated, allocator };
 };
 
 const syntheticImage = (index: number): Parameters<DisplayListImageCache["acquire"]>[0] => ({
@@ -467,10 +468,10 @@ describe("pdf-core page rendering", () => {
   it("zeroes the page canvas when page image rendering fails", async () => {
     const [list] = await renderList(singlePage("0 0 1 rg 10 10 50 50 re f"));
     if (list === undefined) return expect.fail("missing display list");
-    const { allocated, allocate } = recordingAllocator();
+    const { allocated, allocator } = recordingAllocator();
     const failure = await Effect.runPromise(
       Effect.flip(renderDisplayListImage({ ...list, ops: Uint8Array.from([99]) })).pipe(
-        Effect.provideService(OffscreenCanvasAllocator, allocate),
+        Effect.provideService(OffscreenCanvasAllocator, allocator),
       ),
     );
     expect(failure.code).toBe("pdfCore.PAINT_FAILED");
@@ -496,7 +497,7 @@ describe("pdf-core page rendering", () => {
           }),
         ),
         Effect.scoped,
-        Effect.provideService(OffscreenCanvasAllocator, decoded.allocate),
+        Effect.provideService(OffscreenCanvasAllocator, decoded.allocator),
       ),
     );
     expect(decoded.allocated.length).toBeGreaterThanOrEqual(2);
@@ -505,7 +506,7 @@ describe("pdf-core page rendering", () => {
     const failing = recordingAllocator(decoded.allocated.length);
     const failure = await Effect.runPromise(
       Effect.flip(Effect.scoped(prepareDisplayListImages(list))).pipe(
-        Effect.provideService(OffscreenCanvasAllocator, failing.allocate),
+        Effect.provideService(OffscreenCanvasAllocator, failing.allocator),
       ),
     );
     expect(failure.reason).toBe("An image canvas could not be created.");

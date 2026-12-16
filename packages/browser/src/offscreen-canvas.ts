@@ -1,4 +1,4 @@
-import { Context, Effect, Exit } from "effect";
+import { Context, Effect, Exit, Option } from "effect";
 import type { Scope } from "effect";
 
 export type Offscreen = {
@@ -7,11 +7,10 @@ export type Offscreen = {
 };
 export type OffscreenCanvasStep = "create" | "context";
 
-export const OffscreenCanvasAllocator = Context.Reference<
-  (width: number, height: number) => OffscreenCanvas
->("@signature-kit/browser/OffscreenCanvasAllocator", {
-  defaultValue: () => (width, height) => new OffscreenCanvas(width, height),
-});
+export class OffscreenCanvasAllocator extends Context.Service<
+  OffscreenCanvasAllocator,
+  { readonly allocate: (width: number, height: number) => OffscreenCanvas }
+>()("@signature-kit/browser/OffscreenCanvasAllocator") {}
 
 const createCanvas = <E>(
   width: number,
@@ -19,9 +18,12 @@ const createCanvas = <E>(
   failure: (step: OffscreenCanvasStep) => E,
 ): Effect.Effect<OffscreenCanvas, E> =>
   Effect.gen(function* () {
-    const allocate = yield* OffscreenCanvasAllocator;
+    const allocator = yield* Effect.serviceOption(OffscreenCanvasAllocator);
     return yield* Effect.try({
-      try: () => allocate(width, height),
+      try: () =>
+        Option.isSome(allocator)
+          ? allocator.value.allocate(width, height)
+          : new OffscreenCanvas(width, height),
       catch: () => failure("create"),
     });
   });
