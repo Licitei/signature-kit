@@ -51,12 +51,7 @@ import {
   ZipLimitsSchema,
 } from "./config.js";
 import type { ParsersErrorMessages, ZipCreateOptions, ZipLimits } from "./config.js";
-import {
-  compileWasmResponse,
-  makeWasmModuleCache,
-  wasmInstanceRef,
-  withWasmInstance,
-} from "./instance.js";
+import { fetchWasmModule, readWasmModule, wasmInstanceRef, withWasmInstance } from "./instance.js";
 import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { maxUint32 } from "./integers.js";
 import { makeWasmTrace, wasmTraceImports } from "./trace.js";
@@ -727,20 +722,7 @@ export const parsersFileLayer = parsersLayer(
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const modules = yield* makeWasmModuleCache;
-    return yield* modules.file(fileSystem, path, wasm).pipe(Effect.mapError(loadFailed));
+    return yield* readWasmModule(fileSystem, path, wasm, loadFailed);
   }),
 );
-export const parsersBrowserLayer = parsersLayer(
-  Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch(wasm, { signal });
-      if (!response.ok) {
-        await response.body?.cancel();
-        return undefined;
-      }
-      return compileWasmResponse(response);
-    },
-    catch: loadFailed,
-  }).pipe(Effect.filterOrFail((module) => module !== undefined, loadFailed)),
-);
+export const parsersBrowserLayer = parsersLayer(fetchWasmModule(wasm, loadFailed));

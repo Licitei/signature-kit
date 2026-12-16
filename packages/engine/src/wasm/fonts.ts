@@ -2,6 +2,7 @@ import { Cache, Duration, Effect, Exit, FileSystem, Layer, Path } from "effect";
 import { ComposeError } from "../composition/config.js";
 import { FontLibrary } from "../fonts.js";
 import type { FontFace } from "../fonts.js";
+import { fetchAssetBytes } from "./instance.js";
 
 const bundled = [
   {
@@ -150,16 +151,15 @@ const make = (read: (url: URL) => Effect.Effect<Uint8Array, ComposeError>) =>
   );
 
 export const fontLibraryBrowserLayer = make((url) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch(url, { signal });
-      if (response.ok) return new Uint8Array(await response.arrayBuffer());
-      await response.body?.cancel();
-      return Promise.reject(response.status);
-    },
-    catch: () =>
-      new ComposeError({ code: "assetLoadFailed", reason: "Could not load a bundled font" }),
-  }),
+  fetchAssetBytes(
+    url,
+    (status) =>
+      new ComposeError({
+        code: "assetLoadFailed",
+        reason: "Could not load a bundled font",
+        status,
+      }),
+  ),
 );
 
 export const fontLibraryFileLayer = Layer.unwrap(

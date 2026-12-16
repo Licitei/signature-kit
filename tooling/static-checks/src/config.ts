@@ -44,6 +44,7 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "nodePdfEngineLayer",
   ],
   "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
+  "packages/engine/src/wasm/instance.ts": ["FetchHttpClient.layer"],
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/index.ts": ["Layer.provideMerge(clientLayer)", "lifecycleLayer"],
   "packages/browser/src/worker-server.ts": [

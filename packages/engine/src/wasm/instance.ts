@@ -1,120 +1,57 @@
-import { Cache, Duration, Effect, Equal, Exit, Hash, RcRef, Schema } from "effect";
-import type { FileSystem, Path, Scope } from "effect";
+import { Context, Effect, Layer, RcRef, Schema } from "effect";
+import type { Duration, FileSystem, Path, Scope } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
-const untilAborted = <A>(signal: AbortSignal | undefined, run: () => Promise<A>): Promise<A> => {
-  if (signal === undefined) return run();
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<A>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    void run()
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
-};
-
-const releaseBody = (response: Response) => {
-  if (!response.bodyUsed) void response.body?.cancel().catch(() => undefined);
-};
-
-const streamsWasm = (response: Response) =>
+const compileResponse = (response: Response): Promise<WebAssembly.Module> =>
   typeof WebAssembly.compileStreaming === "function" &&
-  response.headers.get("content-type") === "application/wasm";
+  response.headers.get("content-type") === "application/wasm"
+    ? WebAssembly.compileStreaming(response)
+    : response.arrayBuffer().then((bytes) => WebAssembly.compile(bytes));
 
-export const compileWasmResponse = (
-  response: Response,
-  signal?: AbortSignal,
-): Promise<WebAssembly.Module> =>
-  untilAborted(signal, () =>
-    streamsWasm(response)
-      ? WebAssembly.compileStreaming(response)
-      : response.arrayBuffer().then((bytes) => WebAssembly.compile(bytes)),
-  ).catch((cause: unknown) => {
-    releaseBody(response);
-    return Promise.reject(cause);
-  });
-
-export type WasmFileStage = "location" | "read" | "compile";
-export type WasmFetchStage = "fetch" | "compile";
-
-class WasmSourceKey<Platform extends object, Locator extends object> implements Equal.Equal {
-  constructor(
-    readonly platform: Platform,
-    readonly locator: Locator,
-    readonly url: URL,
-  ) {}
-  [Equal.symbol](that: Equal.Equal): boolean {
-    return (
-      isWasmSourceKey(that) &&
-      that.platform === this.platform &&
-      that.locator === this.locator &&
-      that.url.href === this.url.href
-    );
-  }
-  [Hash.symbol](): number {
-    return Hash.string(this.url.href);
-  }
-}
-
-const isWasmSourceKey = Schema.is(Schema.instanceOf(WasmSourceKey));
-
-type Fetch = typeof globalThis.fetch;
-type FileSourceKey = WasmSourceKey<FileSystem.FileSystem, Path.Path>;
-type FetchSourceKey = WasmSourceKey<Fetch, Fetch>;
-
-export interface WasmModuleCache {
-  readonly file: (
-    fileSystem: FileSystem.FileSystem,
-    path: Path.Path,
-    url: URL,
-  ) => Effect.Effect<WebAssembly.Module, WasmFileStage>;
-  readonly fetch: (url: URL) => Effect.Effect<WebAssembly.Module, WasmFetchStage>;
-}
-
-const isCompileError = Schema.is(Schema.instanceOf(WebAssembly.CompileError));
-
-const readFileModule = ({ platform: fileSystem, locator: path, url }: FileSourceKey) =>
+const fetchWeb = <A, E>(
+  url: URL,
+  read: (response: Response) => Promise<A>,
+  failed: (status?: number) => E,
+): Effect.Effect<A, E> =>
   Effect.gen(function* () {
-    const location = yield* path
-      .fromFileUrl(url)
-      .pipe(Effect.mapError((): WasmFileStage => "location"));
-    const bytes = yield* fileSystem
-      .readFile(location)
-      .pipe(Effect.mapError((): WasmFileStage => "read"));
-    return yield* Effect.tryPromise({
-      try: () => WebAssembly.compile(new Uint8Array(bytes)),
-      catch: (): WasmFileStage => "compile",
-    });
-  });
+    const fetchClient = yield* Layer.build(FetchHttpClient.layer);
+    const client = HttpClient.withScope(Context.get(fetchClient, HttpClient.HttpClient));
+    const response = yield* client.get(url).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.mapError((error) => failed(error.response?.status)),
+    );
+    const web = yield* Effect.orDie(Effect.fromOption(HttpClientResponse.toWeb(response)));
+    return yield* Effect.tryPromise({ try: () => read(web), catch: () => failed() });
+  }).pipe(Effect.scoped, Effect.provideService(HttpClient.TracerPropagationEnabled, false));
 
-const fetchModule = ({ platform: fetch, url }: FetchSourceKey) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch(url, { signal });
-      if (response.ok) return compileWasmResponse(response, signal);
-      releaseBody(response);
-      return Promise.reject(response.status);
-    },
-    catch: (cause): WasmFetchStage => (isCompileError(cause) ? "compile" : "fetch"),
-  });
+export const fetchWasmModule = <E>(
+  url: URL,
+  failed: (status?: number) => E,
+): Effect.Effect<WebAssembly.Module, E> => fetchWeb(url, compileResponse, failed);
 
-const cacheSuccesses = (exit: Exit.Exit<unknown, unknown>) =>
-  Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
+export const fetchAssetBytes = <E>(
+  url: URL,
+  failed: (status?: number) => E,
+): Effect.Effect<Uint8Array, E> =>
+  fetchWeb(
+    url,
+    (response) => response.arrayBuffer().then((bytes) => new Uint8Array(bytes)),
+    failed,
+  );
 
-export const makeWasmModuleCache = Effect.gen(function* () {
-  const files = yield* Cache.makeWith(readFileModule, {
-    capacity: 64,
-    timeToLive: cacheSuccesses,
-  });
-  const fetched = yield* Cache.makeWith(fetchModule, {
-    capacity: 64,
-    timeToLive: cacheSuccesses,
-  });
-  return {
-    file: (fileSystem, path, url) => Cache.get(files, new WasmSourceKey(fileSystem, path, url)),
-    fetch: (url) => Cache.get(fetched, new WasmSourceKey(globalThis.fetch, globalThis.fetch, url)),
-  } satisfies WasmModuleCache;
-});
+export const readWasmModule = <E>(
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  url: URL,
+  failed: () => E,
+): Effect.Effect<WebAssembly.Module, E> =>
+  path.fromFileUrl(url).pipe(
+    Effect.flatMap(fileSystem.readFile),
+    Effect.mapError(failed),
+    Effect.flatMap((bytes) =>
+      Effect.tryPromise({ try: () => WebAssembly.compile(new Uint8Array(bytes)), catch: failed }),
+    ),
+  );
 
 export const wasmInstanceRef = <A, E, R>(
   acquire: Effect.Effect<A, E, R>,
@@ -123,13 +60,6 @@ export const wasmInstanceRef = <A, E, R>(
   RcRef.make({ acquire, idleTimeToLive });
 
 export const isWasmTrap = Schema.is(Schema.instanceOf(WebAssembly.RuntimeError));
-
-const invalidateOnTrap =
-  <I, IE>(ref: RcRef.RcRef<I, IE>) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.tapDefect((defect) => (isWasmTrap(defect) ? RcRef.invalidate(ref) : Effect.void)),
-    );
 
 export const withWasmInstance = <I, IE, A, E, R>(
   ref: RcRef.RcRef<I, IE>,
@@ -142,4 +72,4 @@ export const withWasmInstance = <I, IE, A, E, R>(
         Effect.tapError((error) => (poisoned(error) ? RcRef.invalidate(ref) : Effect.void)),
       ),
     ),
-  ).pipe(invalidateOnTrap(ref));
+  ).pipe(Effect.tapDefect(() => RcRef.invalidate(ref)));
