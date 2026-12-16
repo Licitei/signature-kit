@@ -3,6 +3,7 @@ import { Digest } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { A1Hash } from "./a1-certificate.js";
 import { joinBytes, recordCopy } from "./bytes.js";
+import { successTimeToLive } from "./engine-internals.js";
 import { digestAlgorithm } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
 import type { PdfCoreError } from "./wasm/config.js";
@@ -11,6 +12,7 @@ import * as Traced from "./tracing.js";
 type HashBackend = Effect.Effect<Pick<SigningPdfCoreService, "sha2">, PdfCoreError>;
 
 const checkpointMinBytes = 128 * 1024;
+
 const checkpointChunkBytes = 512 * 1024;
 
 type Checkpoint = {
@@ -78,7 +80,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
             ),
         );
       }).pipe(Traced.withSpan("local.crypto.digestPrefix", { attributes: { byteLength, hash } })),
-    { capacity: A1Hash.literals.length },
+    { capacity: A1Hash.literals.length, timeToLive: successTimeToLive },
   );
   const state = (hash: A1Hash) =>
     Cache.get(checkpoints, hash).pipe(Effect.orElseSucceed(() => undefined));
@@ -127,7 +129,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       yield* recordCopy("documentJoin", joined.byteLength);
       return yield* digest.digest(digestAlgorithm(hash), joined);
     }).pipe(Traced.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }));
-  const documentDigest = yield* Effect.cached(
+  const documentDigest = yield* Effect.cachedWithTTL(
     Effect.gen(function* () {
       const cached = yield* checkpoint("sha256", byteLength);
       if (cached !== undefined) return Hex.encode(yield* cached.resume(new Uint8Array(0)));
@@ -139,6 +141,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
     }).pipe(
       Traced.withSpan("local.crypto.documentDigest", undefined, { captureStackTrace: false }),
     ),
+    successTimeToLive,
   );
   return {
     partCount: parts.length,

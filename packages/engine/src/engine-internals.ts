@@ -1,15 +1,27 @@
-import { Context } from "effect";
+import { Context, Duration, Exit } from "effect";
 import type { Effect } from "effect";
 import type { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import type { makeDetachedSigner } from "./cms/detached.js";
 import type { Handle, LocalError } from "./rpc-signing.js";
 import type { A1SessionBinding, PdfInspection, PdfSplitResult, RevisionRef } from "./rpc.js";
-import type { RevisionBytes } from "./revision-hash.js";
-import type { PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
+import type { RevisionBytes, RevisionHash } from "./revision-hash.js";
+import { PdfCoreErrorCodeValue } from "./wasm/config.js";
+import type { PdfCoreErrorCode, PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
 import type {
   PdfCoreSigningSession,
   PdfCoreSigningVerificationSession,
 } from "./wasm/pdf-bindings.js";
+
+export const retainedDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
+  PdfCoreErrorCodeValue.invalidPdf,
+  PdfCoreErrorCodeValue.encryptedPdf,
+  PdfCoreErrorCodeValue.unsupportedFeature,
+  PdfCoreErrorCodeValue.damagedXref,
+  PdfCoreErrorCodeValue.incompleteRevision,
+]);
+
+export const successTimeToLive = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
 
 export type StoredRevision =
   | RevisionBytes
@@ -66,6 +78,8 @@ export type PdfLayout = Pick<PdfCoreInspection, "pages" | "text" | "graphics"> &
 
 export type PdfRevision = {
   readonly prefersCheckpoint: (hash: A1Hash) => Effect.Effect<boolean>;
+  readonly parts: RevisionBytes["parts"];
+  readonly hash: RevisionHash;
   readonly read: Effect.Effect<Uint8Array<ArrayBuffer>>;
   readonly byteLength: number;
   readonly digest: (
