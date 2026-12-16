@@ -8,7 +8,7 @@ import {
   Option,
   RcMap,
   Schema,
-  SynchronizedRef,
+  Semaphore,
 } from "effect";
 import type { Scope } from "effect";
 import { Digest } from "effect/crypto";
@@ -818,11 +818,35 @@ const releaseImageSource = (source: Option.Option<PdfCoreImageSource>): Effect.E
     if (Option.isSome(source)) closeImageSource(source.value);
   });
 
+type ImageDecode = Effect.Effect<Option.Option<PdfCoreImageSource>, PdfCoreError>;
+
+const releaseWithScope = (
+  source: Option.Option<PdfCoreImageSource>,
+): Effect.Effect<Option.Option<PdfCoreImageSource>, never, Scope.Scope> =>
+  Effect.as(
+    Effect.addFinalizer(() => releaseImageSource(source)),
+    source,
+  );
+
 class ImageCacheKey implements Equal.Equal {
+  private pending: ImageDecode | undefined;
+
   constructor(
     readonly id: string,
-    readonly decode: Effect.Effect<Option.Option<PdfCoreImageSource>, PdfCoreError>,
-  ) {}
+    decode: ImageDecode | undefined,
+  ) {
+    this.pending = decode;
+  }
+
+  get consumed(): boolean {
+    return this.pending === undefined;
+  }
+
+  take(): ImageDecode | undefined {
+    const decode = this.pending;
+    this.pending = undefined;
+    return decode;
+  }
 
   [Equal.symbol](other: Equal.Equal): boolean {
     return "id" in other && other.id === this.id;
@@ -832,16 +856,6 @@ class ImageCacheKey implements Equal.Equal {
     return Hash.string(this.id);
   }
 }
-
-type ResidentImage = { readonly key: ImageCacheKey; readonly bytes: number };
-type ImageCacheState = {
-  readonly closed: boolean;
-  readonly resident: ReadonlyMap<string, ResidentImage>;
-  readonly bytes: number;
-  readonly hits: number;
-  readonly misses: number;
-  readonly evictions: number;
-};
 
 const CanvasMetricNameValue = {
   imageCacheLookups: "signature_kit.canvas.image_cache.lookups",
@@ -858,6 +872,8 @@ const imageCacheEvictions = Metric.counter(CanvasMetricNameValue.imageCacheEvict
   description: "Display-list image cache entries evicted by the entry or byte budget",
   incremental: true,
 });
+
+const sourceBytes = (source: PdfCoreImageSource): number => source.width * source.height * 4;
 
 export const makeDisplayListImageCache = (
   rawOptions: DisplayListImageCacheOptions = {},
@@ -877,33 +893,37 @@ export const makeDisplayListImageCache = (
       ),
     );
     const digest = yield* Digest.Digest;
+    const scope = yield* Effect.scope;
     const maxEntries = options.maxEntries ?? DEFAULT_IMAGE_CACHE_MAX_ENTRIES;
     const maxBytes = options.maxBytes ?? DEFAULT_IMAGE_CACHE_MAX_BYTES;
     const images = yield* RcMap.make({
-      lookup: (key: ImageCacheKey) => Effect.acquireRelease(key.decode, releaseImageSource),
+      lookup: (key: ImageCacheKey) => {
+        const decode = key.take();
+        return decode === undefined
+          ? Effect.die("An image cache entry was decoded twice.")
+          : Effect.uninterruptible(Effect.flatMap(decode, releaseWithScope));
+      },
       idleTimeToLive: Duration.infinity,
     });
-    const state = yield* SynchronizedRef.make<ImageCacheState>({
-      closed: false,
-      resident: new Map(),
-      bytes: 0,
-      hits: 0,
-      misses: 0,
-      evictions: 0,
-    });
+    const permit = yield* Semaphore.make(1);
+    const resident = new Map<string, number>();
+    const totals = { closed: false, bytes: 0, hits: 0, misses: 0, evictions: 0 };
+    const exclusive = <A>(effect: Effect.Effect<A>): Effect.Effect<A> =>
+      Effect.uninterruptible(permit.withPermits(1)(effect));
+    const invalidate = (id: string) => RcMap.invalidate(images, new ImageCacheKey(id, undefined));
 
-    const invalidateAll = (resident: ReadonlyMap<string, ResidentImage>) =>
-      Effect.forEach(resident.values(), ({ key }) => RcMap.invalidate(images, key), {
-        discard: true,
-      });
+    const evictAll = (close: boolean) =>
+      exclusive(
+        Effect.suspend(() => {
+          const ids = Array.from(resident.keys());
+          resident.clear();
+          totals.bytes = 0;
+          if (close) totals.closed = true;
+          return Effect.forEach(ids, invalidate, { discard: true });
+        }),
+      );
 
-    yield* Effect.addFinalizer(() =>
-      SynchronizedRef.updateEffect(state, (current) =>
-        invalidateAll(current.resident).pipe(
-          Effect.as({ ...current, closed: true, resident: new Map(), bytes: 0 }),
-        ),
-      ),
-    );
+    yield* Effect.addFinalizer(() => evictAll(true));
 
     const hashBytes = (bytes: Uint8Array): Effect.Effect<string, PdfCoreError> =>
       digest.digestHex(Digest.sha256, bytes).pipe(
@@ -917,96 +937,96 @@ export const makeDisplayListImageCache = (
         ),
       );
 
-    const cacheKey = (
+    const cacheKey = Effect.fnUntraced(function* (
       image: ImageOp,
       bytes: Uint8Array,
       maskBytes: Uint8Array | undefined,
-    ): Effect.Effect<string, PdfCoreError> =>
-      Effect.gen(function* () {
-        const imageHash = yield* hashBytes(bytes);
-        const maskHash = maskBytes === undefined ? "" : yield* hashBytes(maskBytes);
-        const matteKey = image.matte === undefined ? "" : image.matte.join(",");
-        return `${image.jpeg ? 1 : 0}:${image.width}x${image.height}:${imageHash}:${image.maskJpeg ? 1 : 0}:${image.maskWidth}x${image.maskHeight}:${matteKey}:${maskHash}`;
-      });
-
-    const admit = Effect.fnUntraced(function* (
-      current: ImageCacheState,
-      key: ImageCacheKey,
-      bytes: number,
     ) {
-      const resident = new Map(current.resident);
-      const previous = resident.get(key.id);
-      resident.delete(key.id);
-      resident.set(key.id, { key, bytes });
-      const budget = { bytes: current.bytes - (previous?.bytes ?? 0) + bytes };
-      const evicted: Array<ImageCacheKey> = [];
-      for (const [id, victim] of resident) {
-        if (resident.size <= maxEntries && budget.bytes <= maxBytes) break;
-        if (id === key.id) continue;
-        resident.delete(id);
-        budget.bytes -= victim.bytes;
-        evicted.push(victim.key);
-      }
-      yield* Effect.forEach(evicted, (victim) => RcMap.invalidate(images, victim), {
-        discard: true,
-      });
-      if (evicted.length > 0) yield* Metric.update(imageCacheEvictions, evicted.length);
-      return {
-        ...current,
-        resident,
-        bytes: budget.bytes,
-        evictions: current.evictions + evicted.length,
-      };
+      const imageHash = yield* hashBytes(bytes);
+      const maskHash = maskBytes === undefined ? "" : yield* hashBytes(maskBytes);
+      const matteKey = image.matte === undefined ? "" : image.matte.join(",");
+      return `${image.jpeg ? 1 : 0}:${image.width}x${image.height}:${imageHash}:${image.maskJpeg ? 1 : 0}:${image.maskWidth}x${image.maskHeight}:${matteKey}:${maskHash}`;
     });
 
-    const lease = Effect.fnUntraced(function* (current: ImageCacheState, key: ImageCacheKey) {
-      if (current.closed) {
-        yield* Metric.update(imageCacheMisses, 1);
-        const decoded = yield* Effect.exit(Effect.acquireRelease(key.decode, releaseImageSource));
-        return [decoded, { ...current, misses: current.misses + 1 }] as const;
+    const admit = (id: string, bytes: number): Effect.Effect<void> => {
+      const previous = resident.get(id);
+      resident.delete(id);
+      resident.set(id, bytes);
+      totals.bytes += bytes - (previous ?? 0);
+      const evicted: Array<string> = [];
+      for (const [candidate, candidateBytes] of resident) {
+        if (resident.size <= maxEntries && totals.bytes <= maxBytes) break;
+        if (candidate === id) continue;
+        resident.delete(candidate);
+        totals.bytes -= candidateBytes;
+        evicted.push(candidate);
       }
-      const hit = yield* RcMap.has(images, key);
-      yield* Metric.update(hit ? imageCacheHits : imageCacheMisses, 1);
-      const counted = hit
-        ? { ...current, hits: current.hits + 1 }
-        : { ...current, misses: current.misses + 1 };
-      const decoded = yield* Effect.exit(RcMap.get(images, key));
-      if (Exit.isFailure(decoded) || Option.isNone(decoded.value)) {
-        yield* RcMap.invalidate(images, key);
-        return [decoded, counted] as const;
-      }
-      const source = decoded.value.value;
-      const pixelBytes = source.width * source.height * 4;
-      if (pixelBytes > maxBytes) {
-        yield* RcMap.invalidate(images, key);
-        return [decoded, counted] as const;
-      }
-      return [decoded, yield* admit(counted, key, pixelBytes)] as const;
-    });
+      if (evicted.length === 0) return Effect.void;
+      totals.evictions += evicted.length;
+      return Effect.andThen(
+        Effect.forEach(evicted, invalidate, { discard: true }),
+        Metric.update(imageCacheEvictions, evicted.length),
+      );
+    };
+
+    const settle = (
+      id: string,
+      leased: Exit.Exit<Option.Option<PdfCoreImageSource>, PdfCoreError>,
+    ) =>
+      Effect.suspend(() => {
+        if (totals.closed) return Effect.void;
+        if (Exit.isSuccess(leased) && Option.isSome(leased.value)) {
+          const bytes = sourceBytes(leased.value.value);
+          if (bytes <= maxBytes) return admit(id, bytes);
+        }
+        return resident.has(id) ? Effect.void : invalidate(id);
+      });
+
+    const adopt = (id: string) =>
+      Effect.forkIn(
+        Effect.scoped(
+          RcMap.getOption(images, new ImageCacheKey(id, undefined)).pipe(
+            Effect.exit,
+            Effect.flatMap((leased) =>
+              Exit.isSuccess(leased) && Option.isNone(leased.value)
+                ? Effect.void
+                : exclusive(settle(id, Exit.map(leased, Option.flatten))),
+            ),
+          ),
+        ),
+        scope,
+      );
+
+    const count = (missed: boolean) => {
+      if (missed) totals.misses += 1;
+      else totals.hits += 1;
+      return Metric.update(missed ? imageCacheMisses : imageCacheHits, 1);
+    };
 
     return {
-      acquire: Effect.fn(function* (image, bytes, maskBytes, decode) {
-        const key = new ImageCacheKey(yield* cacheKey(image, bytes, maskBytes), decode);
-        const leased = yield* Effect.uninterruptible(
-          SynchronizedRef.modifyEffect(state, (current) => lease(current, key)),
+      acquire: Effect.fnUntraced(function* (image, bytes, maskBytes, decode) {
+        const id = yield* cacheKey(image, bytes, maskBytes);
+        if (totals.closed) {
+          yield* count(true);
+          return yield* Effect.acquireRelease(decode, releaseImageSource);
+        }
+        const key = new ImageCacheKey(id, decode);
+        const leased = yield* Effect.exit(RcMap.get(images, key)).pipe(
+          Effect.onInterrupt(() => adopt(id)),
         );
+        const missed = key.consumed;
+        key.take();
+        yield* exclusive(Effect.andThen(count(missed), settle(id, leased)));
         return yield* leased;
       }),
-      clear: SynchronizedRef.updateEffect(state, (current) =>
-        invalidateAll(current.resident).pipe(
-          Effect.as({ ...current, resident: new Map(), bytes: 0 }),
-        ),
-      ),
-      stats: Effect.sync(() => {
-        const current = SynchronizedRef.getUnsafe(state);
-        return {
-          entries: current.resident.size,
-          bytes: current.bytes,
-          hits: current.hits,
-          misses: current.misses,
-          evictions: current.evictions,
-        };
-      }),
+      clear: evictAll(false),
+      stats: Effect.sync(() => ({
+        entries: resident.size,
+        bytes: totals.bytes,
+        hits: totals.hits,
+        misses: totals.misses,
+        evictions: totals.evictions,
+      })),
     };
   });
 
