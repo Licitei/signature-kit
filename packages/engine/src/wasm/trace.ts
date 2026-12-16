@@ -13,6 +13,8 @@ import {
 } from "effect";
 import { exportingTracer, sanitizingTracer } from "../tracing.js";
 import { WasmTraceMetricNameValue } from "./config.js";
+import { makeWasmHost } from "./host.js";
+import type { WasmHost } from "./host.js";
 
 export const WasmSpanSchema = Schema.Literals([
   "pdf.open",
@@ -220,7 +222,10 @@ const emitTraced = <A>(traced: WasmTraced<A>): Effect.Effect<A> =>
     ? Effect.succeed(traced.value)
     : Effect.as(emit(traced.records, traced.dropped), traced.value);
 
-export const makeWasmTrace = (exports: WasmTraceExports): WasmTrace => {
+export const makeWasmTrace = (
+  exports: WasmTraceExports,
+  host: WasmHost = makeWasmHost(),
+): WasmTrace => {
   const enable = exports.sk_trace_enable;
   const drain = exports.sk_trace_drain;
   const active = MutableRef.make(LEVEL_OFF);
@@ -240,14 +245,18 @@ export const makeWasmTrace = (exports: WasmTraceExports): WasmTrace => {
     level: traceLevel,
     section,
     emit: emitTraced,
-    run: (call, trapped) =>
+    run: <A, E = never>(call: () => A, trapped?: (cause: unknown) => E) =>
       Effect.withFiber((fiber) => {
         const level = traceLevel(fiber);
-        const traced =
-          trapped === undefined
-            ? Effect.sync(() => section(level, call))
-            : Effect.try({ try: () => section(level, call), catch: trapped });
-        return Effect.flatMap(traced, emitTraced);
+        const guarded = () => host.enter(() => section(level, call));
+        const traced: Effect.Effect<Option.Option<WasmTraced<A>>, E> = trapped === undefined
+          ? Effect.sync(guarded)
+          : Effect.try({ try: guarded, catch: trapped });
+        return Effect.flatMap(traced, (entered) => {
+          if (Option.isSome(entered)) return emitTraced(entered.value);
+          const cause = new WebAssembly.RuntimeError("The WebAssembly instance trapped earlier.");
+          return trapped === undefined ? Effect.die(cause) : Effect.fail(trapped(cause));
+        });
       }),
   };
 };

@@ -21,7 +21,7 @@ type Fn8 = (
   h: number,
 ) => number;
 
-const wasmFn = <F>(arity: number, identifier: string) =>
+export const wasmFn = <F>(arity: number, identifier: string) =>
   Schema.declare((value): value is F => typeof value === "function" && value.length === arity, {
     identifier,
   });
