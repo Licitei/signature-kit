@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Vision CPU backends move to the engine; WebGPU is a service

@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Parsers and compose engines survive traps and bad output

@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Timestamped signing declares its fetcher, and signing errors keep their cause

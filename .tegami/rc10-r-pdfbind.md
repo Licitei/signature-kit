@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## PDF core bindings split into cohesive modules

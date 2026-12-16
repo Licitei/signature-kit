@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## PDF core result blocks: bounded decoding, `pdfCore.INVALID_RESULT`, `pdfCore.MEMORY_EXHAUSTED` and borrow release

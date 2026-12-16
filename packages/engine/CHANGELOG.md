@@ -1,3 +1,133 @@
+## @signature-kit/engine@2.0.0-rc.10 (rc)
+
+### Online validation and a runtime trust store in your own browser worker
+
+`@signature-kit/browser/worker-server` is public again and exports `localWorker` and `LocalWorkerOptionsSchema`. Build your own worker module with `localWorker({ validation: { trustStore, network } })` to get the same validation options as `nodeValidationLayer` in Node: `trustStore` replaces the ICP-Brasil store, and `network` (the `NetworkPolicy` options) turns on online OCSP and CRL fetches, so `onlineValidation` is `true` in `Hello`. The options are checked against the schema before the worker boots (decode JSON with `LocalWorkerOptionsSchema` and `{ onExcessProperty: "error" }` so unknown keys are not dropped first); an unknown option such as the removed `validationNetwork`, or `network: false`, fails the worker with a defect. The published `@signature-kit/browser/worker` and the signing worker stay offline and unchanged in size.
+
+Evidence requests from the worker now send no cookies and no `Referer`: each request gets its own `RequestInit` with only `credentials: "omit"`, `referrerPolicy: "no-referrer"`, `cache: "no-store"` and `redirect: "manual"`, and never inherits a `FetchHttpClient.RequestInit` (or its headers) from the worker's context. Before, the internal online worker sent the default `Referer`.
+
+`@signature-kit/engine/document-validation` now owns the one validation options schema, `ValidationRuntimeOptionsSchema` (`{ trustStore?, network? }`), used by both `localWorker`'s `validation` and `nodeValidationLayer`; `NodeValidationOptionsSchema` and `NodeValidationOptions` stay as aliases of it. The module also exports the `TrustStoreSource` schema and `decodedTrustStoreLayer`, so browser apps can decode trust stores without the Node subpath.
+
+### Batch admission, cleanup and terminal states
+
+`Batches` from `@signature-kit/engine/batches` now counts the working set of every item still being prepared when it admits the next one. Before, two items prepared at the same time could both be admitted, and the larger one could then wait forever for byte permits. A signing item that waits for byte permits now also stops waiting when the batch is cancelled. Each prepared item owns its retained source, preview and preparation in its own scope. Explicit `release` and runtime shutdown run the same cleanup once. That cleanup releases every resource even when one release fails, and it removes the batch even when cleanup reports a defect. Release defects are no longer hidden in a debug log. Typed release failures are still treated as settled. A defect or interruption in a running batch now always ends the batch in a terminal state, so `events` completes and `release` is accepted. The batch reports `batchExecutionFailed` on the wire. The runner fiber exit keeps the original cause, while its span stays sanitized. Interrupting `prepare` while a stamp or font asset is loading, or while the signature is being prepared, now exits at once and releases what the item retained. If discarding an unselected item fails during `confirm`, the batch fails before any document is signed. A consumer still reading `events` when the batch is released now receives the terminal state. `prepare` decodes its input before reading the template, so a malformed direct call fails with `batchSelection` without touching any document.
+
+`finalizeRelease`, which `makeFitPdf` and `makeWithA1` use, now lets defects through to the scope finalizer. `makeFitPdf` releases every split revision even when one release fails.
+
+### Document handles recover from transient failures and A1 profiles are isolated
+
+A document handle no longer remembers a transient failure forever. A failed Blob read, signing-module load, inspection, field read, text search, document digest or hash checkpoint is retried on the next request through the same handle, while a structurally broken PDF (`invalidPdf`, `encryptedPdf`, `unsupportedFeature`, `damagedXref`, `incompleteRevision`) stays cached and is not reparsed. `limitExceeded` is retried, because the PDF core also reports exhausted WebAssembly memory or document slots with that code. Concurrent `PdfEngine.inspect` calls on one handle share a single inspection attempt instead of running one after another under the engine lock. A failed signing-session attempt releases what it acquired before the next attempt.
+
+PDF verification and comparison now read the revision bytes from the lease they hold, so releasing a document while a verification is running no longer fails it with `unknownHandle`. The revision lease is an `RcMap` entry: releasing a document defers closing its parsed state until the last borrower finishes.
+
+`A1Sessions.open` returns an explicit `A1Profile` (no `serialNumber`) with its own `Date` copies, so adjusting a returned date no longer changes later details. A signer activation failure keeps the upstream `cmsCode` or `pdfCode` on the `signFailed` error. ZIP creation and extraction convert each failure once, keeping `zipCreateFailed`/`zipExtractFailed` with `pdfCode` and `zipCode`.
+
+### Smaller signing worker, memory-exhaustion codes and document-fault catalog
+
+The signing worker now creates ZIP archives through `ParsersZip` from the new `@signature-kit/engine/wasm/parsers-zip` subpath, a zip-only service over the same `parsers.wasm` that fetches the module on first use and retries a failed load. The signing worker no longer bundles the full `Parsers` service, its schemas or the file-system loader, which, with pure-annotated `Effect.fn` definitions in the timestamp, PDF contents and raw A1 modules, cuts about 13.6 KB from its entry. `ParsersLoader` and `parsersLoaderBrowserLayer` move from `@signature-kit/engine/wasm/signing-browser` to `@signature-kit/engine/parsers`; the full browser worker provides them to the tools handlers.
+
+When the codecs module cannot allocate a request or a result, or runs out of memory while writing a result, it now fails with `pdfCore.MEMORY_EXHAUSTED` instead of `pdfCore.LIMIT_EXCEEDED`, so the failure is not cached as a property of the input and the next call retries. Running out of memory while writing a parsed signature used to surface as a CMS encoding error and could make verification report a valid signature as broken; it now fails validation with a technical error. Signature verification and document validation no longer treat `pdfCore.LIMIT_EXCEEDED` as a broken document: a resource limit reports a technical read failure (`pdfReadFailed` with its `pdfCode`) instead of an unreadable-document verdict.
+
+### PDF core result blocks: bounded decoding, `pdfCore.INVALID_RESULT`, `pdfCore.MEMORY_EXHAUSTED` and borrow release
+
+The PDF core bindings no longer keep a view of WebAssembly memory across an Effect suspension. Result blocks carry only their pointer and length, and every decoder reads them in one synchronous step through a block-bounded reader, so another operation on the same instance that grows memory can no longer detach a view mid-decode. Resident signing digests build their WebCrypto input inside the call, and SHA-2 checkpoints are read from memory after the guest call returns.
+
+Malformed results (truncated or out-of-block records, offsets that do not fit the block, unknown statuses, unsupported result formats, invalid split bundles, lazy plans and retries, statistics above 2^53 and zero-dimension PNG sizes) now fail with `pdfCore.INVALID_RESULT` instead of `pdfCore.WASM_LOAD_FAILED`, a `RangeError` or a defect. `pdfCore.WASM_LOAD_FAILED` keeps meaning that the module did not load or lacks a required export. `optimize` decodes its statistics with `PdfCoreOptimizeResultSchema`.
+
+A failed scoped open (`openLazy`, `openSigningDocument`) now releases its instance borrow at once instead of pinning it to the caller's scope, so the idle instance can be reclaimed, and a signing handle of `0` is never closed.
+
+Running out of WebAssembly memory, result buffers, signing buffers, document slots or lazy document handles now fails with the new `pdfCore.MEMORY_EXHAUSTED` code (PDF core status 16) instead of `pdfCore.LIMIT_EXCEEDED`, and the parsers report the same condition as `memoryExhausted`. `pdfCore.LIMIT_EXCEEDED` now means only that the document exceeds a processing limit, so `PdfEngine` caches it with the other document faults again, while `pdfCore.MEMORY_EXHAUSTED` is retried on the next call. The PDF core instances share the `WasmHost` trap guard with the codecs module.
+
+A lazy document that closes while a read is in flight no longer lets that read enter the PDF core: the closed check and the guest call (range feed, trim, plan, run and full-file fallback) now happen in one synchronous step. Result decoders also reject unknown signature failure codes and flags, text blocks without their offset table, inspect sections outside the block, overlapping render blobs and table page ranges above the page limit with `pdfCore.INVALID_RESULT`.
+
+### Timestamped signing declares its fetcher, and signing errors keep their cause
+
+An RFC 3161 timestamp request now requires an `EvidenceFetcher` in the Effect environment instead of failing at run time when none was provided. `pdfSignaturesLayer` stays offline and needs no fetcher: preparing an AD-RT, AD-RV or AD-RA signature with it fails at once with `operationUnavailable`. The new `pdfTimestampSignaturesLayer()` builds a layer that requires an `EvidenceFetcher` and provides the same `PdfSignatures` service together with a new `PdfTimestamps` service. `signIcpBrasilPdf` requires `PdfTimestamps` for AD-RT, AD-RV and AD-RA, so running a timestamped policy on the offline layer is now a type error. `nodePdfSigningLayer()` always builds a timestamp-capable layer with its own pinned Node HTTP fetcher. Its network policy blocks loopback and private hosts unless `network` allows them. Each call builds its own signing services, so two signing layers with different network policies in one graph no longer share one. `signDetachedCms` without a timestamp still needs no fetcher; with a timestamp, its type requires one. It validates its options once when the Effect runs and signs from that validated copy: changing the options object after building the Effect can no longer turn an offline signature into an AD-RT one, and missing options fail with a `CmsError` instead of throwing.
+
+`CmsError` gains optional `evidenceCode` and `status` for a failed TSA exchange, and `schemaName` and `issueMessage` for rejected input. The TSA URL and the formatted schema issue are no longer written into `reason`, and the default message is derived from the codes. A trusted TSA root that does not parse is recognized by its structured code instead of its English text. `LocalError` gains optional `evidenceCode` and `status`, so a PDF signature whose TSA request failed reports the same fetch code and HTTP status as the CMS layer. Signing failures now keep the PDF core, CMS, ASN.1 or compose code of their cause on `LocalError` when loading the PDF tools for validation data, checking a document timestamp token, rendering a badge or prewarming fonts. ECDSA CMS finishing and self-verification no longer turn a malformed CMS or a missing module into a generic result: the `CmsError` or `PdfCoreError` is returned.
+
+Batch preparations reserve their budget from the payload size the PDF core measured, before the prepared signature is copied out of WebAssembly. A prepared signature keeps its own copy of the session binding and of a stamp's signing time, so later changes to the objects passed to `prepare` do not alter the confirmation. Badge renders cache per active session generation: a render for an older generation, even of another session, no longer clears the cache of the current one.
+
+### WebAssembly and font loaders on `effect/http`
+
+Browser WebAssembly modules (PDF core, signing core, codecs, parsers and compose) and bundled fonts are now fetched through the `effect/http` fetch client. The request, the response body and the compilation share one scope: an interrupted load aborts the request at once, and a failed response has its body cancelled before the error is returned. A non-OK response keeps its HTTP status on `PdfCoreError.status` and `ComposeError.status`, including bundled font loads from `fontLibraryBrowserLayer`, which used to drop it. These requests carry no trace propagation headers, so modules and fonts served from another origin do not need a CORS preflight. `PdfCoreError` and `ComposeError` load failures now carry a typed `phase` (`fetch`, `read` or `compile`), so a dropped connection, a missing file and an invalid module can be told apart. `codecsPrefetchBrowserLayer` now warms the codecs module directly instead of caching it twice.
+
+The per-layer module caches are removed. Each loader is cached once by the service that owns it: successful loads are kept and failed loads are retried on the next call. `withWasmInstance` now discards the instance after any defect, not only a WebAssembly trap, so a `RangeError` from a bad result header no longer leaves a broken instance in use.
+
+### Parsers and compose engines survive traps and bad output
+
+The parsers and compose WebAssembly engines now track a trap with the shared host flag. After a trap, or a result header outside WebAssembly memory, no further call (including `sk_free` and `pdf_compose_unregister_asset` in finalizers) reaches the broken instance; the call fails with `ParsersError` `invalidResult` or `ComposeError` `wasmFailed`, and the next call uses a fresh instance. Ordinary failures, such as a parser error code, an unknown wire tag or a compose layout error, keep the healthy instance and the compose asset registry.
+
+`ParsersError` for rejected input now carries `schemaName` (`ParserBytes`, `CsvOptions`, `ZipLimits`, ...) and `issueMessage`, with the localized message unchanged, and a new optional `status` keeps the HTTP status of a failed parsers module fetch. Bundled compose fonts from `fetchComposeFont` are fetched through `effect/http`: a failed response body is cancelled and its status is kept on `ComposeError.status`. Export arity is checked for the compose engine.
+
+### README updates for the rc.10 runtime changes
+
+The `@signature-kit/engine` README now documents the offline `pdfSignaturesLayer` and the timestamp-capable `pdfTimestampSignaturesLayer()` with `PdfTimestamps`, the `nodePdfSigningLayer({ fonts, network })` network policy, decoded `nodeValidationLayer` options and per-call isolation, `NetworkPolicy.resolveHost` as an `Option`, the `httpResourceLoaderLayer` deadline, URL-keyed evidence caches and the `fetchedEvidenceUnusable` warning. It adds the `rpc-signing-handlers`, `rpc-tools-handlers`, `vision-cpu` and `node-vision` subpaths with a Node RPC server and a Node vision example, the runtime contract coverage, the typed `phase`/`status` of WebAssembly and font load failures, `schemaName`/`issueMessage` on rejected input, and the nine error families.
+
+The `@signature-kit/browser` README documents the on-demand OTLP exporter chunk (ES module workers, `assets/observability-otlp-*.js`, one-second install deadline, Debug-only exporter codes), batch terminal states and release, and a Vision section for the `WebGpu` service and the browser detector layers.
+
+### README snippet fixes
+
+The `@signature-kit/browser` README now shows a viewer owned by an application `Scope` that is closed on unmount and on Vite HMR dispose, instead of the runtime's internal scope. The `@signature-kit/engine` README guards the first display list before painting it, adds a usage check to the Node `inspect.mjs` example, and lists all seven art letterheads (including `ascii`) and ten classic letterheads (including `photo`).
+
+### Interruptible A1 signing and structured decode failures
+
+`withA1` (engine and `LocalClient`) no longer masks interruption while it opens the A1 session, opens the document, or resolves the stamp and hashes the preparation. Each of these steps registers its rollback in the same atomic step that creates the resource, so an interruption at any point leaves no revision, preparation, or installed A1 session behind. `A1Sessions.open`, `PdfSignatures.prepare` and `Documents.open` accept an optional rollback scope for this. Without one, each owns its rollback until it returns its value from an uninterruptible region, so a standalone call that is interrupted, even at its trace span's end, closes the session, releases the document, or releases the preparation and preview. `Documents.openBlob` and `Documents.retain` follow the same rule. `LocalClient.openDocument`, `openA1` and `preparePdf` roll back the same way. If an interrupted call already recorded its result, the client undoes that bookkeeping too, so an idle worker can still shut down. Equivalent preparations share one preparation id. Each acquisition holds its own claim on the shared preparation. Cancelling any of them, including the one that stored it, no longer releases a preparation that was already returned to another caller. `LocalError` gains two optional fields, `schemaName` and `issueMessage`. They are set when the ICP-Brasil options, verification options, batch input, external signer, or document-open options fail to decode. `issueMessage` names declared fields only. Record keys and unexpected keys supplied by the caller appear as `<key>`, judged by the union member that reported the issue. The message never includes the rejected input, even when the decode ran with `reportInput`. The localized message is unchanged. ICP-Brasil validation data and document validation now read the revision bytes and hash from the leased revision. Releasing the document during the operation no longer fails it.
+
+### Lighter PDF core signing calls
+
+The PDF core signing operations (`openSigningDocument`, `signatureFields`, `prepareSignature`, `signatures`, `revisionChanges`, `inspect`, `findText`, field and validation-data writes) no longer capture a call-site stack on every call. Their `pdfCore.*` spans, the `pdfCore.wasm.copyIn`, `pdfCore.wasm.run`, `pdfCore.wasm.decode` and `pdfCore.wasm.copyOut` phases, and their attributes stay the same.
+
+A resident signing document keeps one parsed revision index per handle, and releasing the handle, interrupting its opening or interrupting an appendix check frees the WebAssembly handle. New tests pin these lifetimes.
+
+### PDF core bindings split into cohesive modules
+
+The PDF core WebAssembly bindings are now assembled from explicit factories: the WASM memory runtime, the result envelope and its errors, the signing wire decoders, the signing operations, the resident signing document, the shared page readers and lazy range documents. The tools wire decoders moved next to their encoders. The ZIP request runner now lives only in the tools core, so the signing worker no longer carries it. Public exports, layer identities and behavior are unchanged.
+
+### Faster batch signing on a single worker
+
+Each item in a batch costs less CPU in the signing worker. In Chromium, a batch of 200 two- and three-page documents went from about 1150 ms to about 980 ms, and a batch of 50 from about 283 ms to about 250 ms (median of 10 runs each).
+
+- Signature stamps reuse their `Intl.DateTimeFormat` instances per time zone. Before, every prepared signature built two new formatters.
+- Engine spans no longer capture a call-site stack trace. The `code.stacktrace` attribute is gone from exported engine spans, and span names, attributes and sanitized exits stay the same.
+- Hot leaf helpers (batch item state changes, self-verification and the revision lookup) are `Effect.fnUntraced`, so they no longer capture a stack on every call.
+- Batch ledger updates skip the byte-budget semaphore resize when retained bytes do not change, and a confirmed item skips its second locked in-flight release when nothing is left in flight.
+
+Batch admission permits, release on failure or interruption, terminal states and the retry contract stay the same.
+
+### Protocol 23: batch stamp outcomes as `Result`, shared schema owners
+
+**Protocol 23.** In `WorkerBatchPrepareInput`, each document's optional `rendered` field is now a `Schema.Result(RenderedStamp, LocalError)` instead of a union of the rendered stamp and a `LocalError`. The browser client records a failed stamp render as a `Result` failure, and the worker turns it into that item's `needsAttention` reason while its siblings still prepare. `RenderedStamp` and `RenderedStampOutcome` are exported from `@signature-kit/engine/rpc`. The stamp bytes still travel as an exact `ArrayBuffer` copy, so a slice or `SharedArrayBuffer` source is copied before it is sent. Upgrade the browser client and worker together for RPC protocol 23.
+
+- `protocolMismatchError` is now an `Effect` that fails with `ProtocolMismatchError`, narrowed with the wire schema instead of `Object.assign`.
+- `LocalError.fromPdfCore(code)` and `LocalError.fromCompose` build a `LocalError` from a PDF core or compose failure.
+- Page indexes in `PdfInspection`, `PdfPlacementContext`, batch anchors, placements, text placement `pageIndexes`, `visibleRect.pageIndex` and `PdfWidget.page` are bounded to the WASM uint32 range. `PlacementBox`, `PlacementPage` and the `PdfInspection` pages reuse the PDF core box and page schemas.
+- `A1Details.cpf` and `A1Details.cnpj` must be 11 and 14 digits, like the certificate's Brazilian fields.
+- PDF core results that promise `Uint8Array<ArrayBuffer>` reject `SharedArrayBuffer`-backed arrays, including ZIP output, through one `ArrayBufferBytes` schema.
+- One `Locale` schema (`"pt-BR" | "en-US"`) replaces the per-family locale literals: `LocalErrorMessageLocaleSchema`, `ComposeErrorMessageLocale`, `PdfCoreErrorMessageLocaleSchema`, `ParsersErrorMessageLocale`, `VisionErrorMessageLocaleSchema` and `ValidationLocale` are removed. `SignatureKitErrorLocale` stays. Each family keeps its own default locale.
+- `PdfCoreDiffChangeKindSchema` moves from `@signature-kit/engine/wasm/tool-schemas` to `@signature-kit/engine/wasm/config`, where revision changes reuse it. `PdfCoreColorChannelSchema` is exported from `@signature-kit/engine/wasm/config` and `renderScaleSchema` from `@signature-kit/engine/wasm/tool-schemas`.
+- `extractText` and `extractTextWithPdf` report malformed bytes or options as `ParsersError` with `code: "invalidOptions"`, a `schemaName` and an `issueMessage`. The localized message is unchanged.
+- Internal: byte joins and comparisons use `Bytes.concat` and `Bytes.Equivalence` from `effect`.
+
+### Vision CPU backends move to the engine; WebGPU is a service
+
+SKVM parsing, CPU inference, detection decoding and the `vision.wasm` backend now live in `@signature-kit/engine/vision-cpu`. `@signature-kit/engine/node-vision` exports `nodeVisionLayer(skvmBytes, options?, wasmUrl?)`, which runs the JavaScript CPU path or reads `vision.wasm` from a file URL. `@signature-kit/browser/vision` keeps only the WebGPU backend and the browser layers.
+
+Breaking changes in `@signature-kit/browser/vision`:
+
+- WebGPU comes from the new `WebGpu` service. Provide `WebGpu.layerNavigator` (it reads `navigator.gpu` and reports no adapter when WebGPU is missing) or `WebGpu.layer(provider)`. `visionDetectorWebGpuLayer` requires `WebGpu`. `visionDetectorBrowserLayer` uses it when provided and runs on the CPU otherwise.
+- The third argument of `visionDetectorBrowserLayer` and `visionDetectorCpuLayer` is the compiled `vision.wasm` module instead of a `{ gpu, wasmModule }` bag, and the `VisionBrowserRuntime` type is removed. `visionDetectorWebGpuLayer` no longer takes a third argument; its GPU comes from `WebGpu`.
+- `parseSkvmModel`, `inferSkvmChwCpu`, `inferSkvmSlotChwCpu`, `decodeSkvmDetections`, `decodeSkvmOrientation`, `VisionDetectorOptionsSchema`, `VisionBackendSelectionSchema` and the `VisionDetectorOptions` and `VisionBackendSelection` types are imported from `@signature-kit/engine/vision-cpu`.
+
+Fixes:
+
+- A lost WebGPU device is observed. Auto mode falls back to the CPU and forced WebGPU fails with `vision.BACKEND_UNAVAILABLE`.
+- `vision.wasm` pointers and lengths are read as unsigned 32-bit values, every upload is released on every exit, and a trapped instance is discarded and rebuilt on the next page.
+- `vision.wasm` results are bounds-checked against memory and must hold exactly the declared records. Unknown class ids, non-finite values and out-of-range values fail with `vision.INFERENCE_FAILED` instead of being skipped or truncated. Class 3 maps to `stampObstacle`.
+- The `vision.wasm` exports are checked for arity as well as presence.
+- `maxDetections` is bounded to the unsigned 32-bit range on every backend, and vision page indices are bounded to the WASM page index range.
+- Schema failures on vision options, page input, results and exports carry `schemaName` and `issueMessage` on `VisionError` and keep the localized message.
+
 ## @signature-kit/engine@2.0.0-rc.9 (rc)
 
 ### Complete printable views, bounded composition memory and tighter worker contracts
