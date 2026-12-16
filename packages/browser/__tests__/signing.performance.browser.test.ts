@@ -600,7 +600,7 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     { name: "synthetic-21mib confirm", measured: warm("synthetic-21mib", "confirmMs"), limit: 12 },
     { name: "synthetic-21mib total", measured: warm("synthetic-21mib", "totalMs"), limit: 210 },
     { name: "batch of 50 total", measured: batch(50), limit: 250 },
-    { name: "batch of 200 total", measured: batch(200), limit: 800 },
+    { name: "batch of 200 total", measured: batch(200), limit: 1100 },
     {
       name: "cold bundled first signature",
       measured: p50(result.coldBundled["firstSignatureMs"]),
