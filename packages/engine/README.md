@@ -124,11 +124,43 @@ const signFile = (content: Uint8Array, signer: ExternalSigner, root: Uint8Array)
 
 Pass the result of `openA1RawSigner` directly or supply `{ certificateDer, chainDer, sign }`. The callback `sign(signedAttributesDer, hash, contentDigest)` returns an Effect with the signature bytes. Sign the DER attributes using RSA PKCS#1 v1.5 or ECDSA. A provider that accepts a digest needs the hash of those DER attributes. The separate content digest identifies the file or PDF byte range. Use fixed-width ECDSA `r || s` by default or set `ecdsaFormat: "der"`. RSA defaults to SHA-256. P-256 uses SHA-256 and P-384 uses SHA-384. The callback runs in the engine runtime and never crosses worker RPC.
 
-`valid` reports integrity. Check `chainValid`, `revocationStatus` and `timestampEvidence` separately. Verification uses explicit roots or the provided `TrustStore`. TSA trust defaults to the signer roots unless you supply `tsaTrust`. Only a verified token changes `evaluatedAt`. To sign with CAdES AD-RT, pass `policy: "AD-RT"` and `timestamp: { tsaUrl, trustedRoots: [tsaRoot] }`. Without `timestamp`, `signDetachedCms` needs no `EvidenceFetcher`; with one, its type requires it. The options are validated once when the Effect runs, so changing the object afterwards cannot turn an offline signature into an AD-RT one. A failed TSA exchange is a `CmsError` with `evidenceCode` and, when the server answered, `status`; the TSA URL is never written into `reason`. Rejected input carries `schemaName` and `issueMessage`.
+`valid` reports integrity. Check `chainValid`, `revocationStatus` and `timestampEvidence` separately. Verification uses explicit roots or the provided `TrustStore`. TSA trust defaults to the signer roots unless you supply `tsaTrust`. Only a verified token changes `evaluatedAt`. To sign with CAdES AD-RT, pass `policy: "AD-RT"` and `timestamp: { tsaUrl, trustedRoots: [tsaRoot] }`. Without `timestamp`, `signDetachedCms` needs no `EvidenceFetcher`; with one, its type requires it. The options are validated once when the Effect runs, so changing the object afterwards cannot turn an offline signature into an AD-RT one. When the TSA fetch itself fails, the `CmsError` carries the fetcher's `evidenceCode`, and `status` only for a non-2xx HTTP response (an empty 200 body is `response` without `status`). A TSA that answers but rejects the request or returns no token fails with `cms.TIMESTAMP_ERROR` and no `evidenceCode`. The TSA URL is never written into `reason`. Rejected input carries `schemaName` and `issueMessage`.
 
 ## ICP-Brasil PDF signing
 
-`PdfSignatures.stampFacts(signer)` and `prepare(revision, { signer, field, appearance, policy })` accept the same external signer. The callback runs on `confirm(preparationId)`. A1 callers continue to pass `session`. `pdfSignaturesLayer` is offline: preparing an AD-RT, AD-RV or AD-RA signature with it fails with `operationUnavailable`. `pdfTimestampSignaturesLayer()` requires an `EvidenceFetcher` (for example `evidenceFetcherHttpLayer` over an `HttpClient` and a `NetworkPolicy`) and provides the same `PdfSignatures` together with `PdfTimestamps`. `signIcpBrasilPdf` requires `PdfTimestamps` for AD-RT, AD-RV and AD-RA, so a timestamped policy over the offline layer is a type error; AD-RV and AD-RA also need the `EvidenceFetcher` for validation data. On Node, `nodePdfSigningLayer()` provides both.
+`PdfSignatures.stampFacts(signer)` and `prepare(revision, { signer, field, appearance, policy })` accept the same external signer. The callback runs on `confirm(preparationId)`. A1 callers continue to pass `session`. `pdfSignaturesLayer` is offline: preparing an AD-RT, AD-RV or AD-RA signature with it fails with `operationUnavailable`. `pdfTimestampSignaturesLayer()` requires an `EvidenceFetcher` (for example `evidenceFetcherHttpLayer` over an `HttpClient` and a `NetworkPolicy`) and provides the same `PdfSignatures` together with `PdfTimestamps`. `signIcpBrasilPdf` requires `PdfTimestamps` for AD-RT, AD-RV and AD-RA, so a timestamped policy over the offline layer is a type error; AD-RV and AD-RA also need an `EvidenceFetcher` and a `NetworkPolicy` in the program's own environment to collect validation data. `nodePdfSigningLayer()` provides `PdfTimestamps`, which is enough for AD-RT, but keeps its fetcher private; for AD-RV and AD-RA merge an evidence layer next to it:
+
+```ts
+import { Layer, ManagedRuntime } from "effect";
+import { evidenceFetcherHttpLayer } from "@signature-kit/engine/evidence-fetcher";
+import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
+import {
+  nodeNetworkPolicyLayer,
+  nodePdfSigningLayer,
+  nodePinnedHttpClientLayer,
+} from "@signature-kit/engine/node";
+import type { ExternalSigner } from "@signature-kit/engine/cades";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+
+declare const revision: RevisionRef;
+declare const signer: ExternalSigner;
+declare const root: Uint8Array;
+
+const network = nodePinnedHttpClientLayer.pipe(Layer.provideMerge(nodeNetworkPolicyLayer()));
+const evidence = evidenceFetcherHttpLayer.pipe(Layer.provideMerge(network));
+await using runtime = ManagedRuntime.make(Layer.merge(nodePdfSigningLayer(), evidence));
+
+const signed = await runtime.runPromise(
+  signIcpBrasilPdf(revision, {
+    signer,
+    field: { kind: "existing", name: "Signature" },
+    appearance: { kind: "visible" },
+    policy: "AD-RA",
+    timestamp: { tsaUrl: "https://tsa.example.org", trustedRoots: [root] },
+    validation: { trustedRoots: [root], hosts: ["ocsp.example.org", "crl.example.org"] },
+  }),
+);
+```
 
 ```ts
 import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
@@ -146,7 +178,7 @@ const archive = (revision: RevisionRef, signer: ExternalSigner, root: Uint8Array
   });
 ```
 
-AD-RB signs a base revision. AD-RT adds a signature timestamp. AD-RV requests B-LT with signer and TSA validation data in DSS/VRI. Provide the PDF tools layer (or its lazy loader) to `pdfSignaturesLayer` for AD-RV and AD-RA. The incremental editor writes each evidence stream once and references it from both dictionaries. The [ITI PAdES policy list](https://www.gov.br/iti/pt-br/assuntos/repositorio/lista-de-politicas-de-assinatura) calls this complete-data policy **AD-RC**. The PDF and report use its actual OID. AD-RA adds a document timestamp covering the evidence. Configure exact allowed hosts for certificate URLs or supply trusted `ocspUrl` and `crlUrl` overrides. Release the returned revision through `Documents` when finished. Every intermediate revision is released when signing fails or is interrupted, including while preparation, the OCSP lookup or the document timestamp request is in flight. Malformed options fail with `LocalError` `validationDataFailed` and `detail: "IcpBrasilPdfOptions"` before any revision is prepared. A failed TSA request reports `cmsCode`, `evidenceCode` and `status` on `LocalError`.
+AD-RB signs a base revision. AD-RT adds a signature timestamp. AD-RV requests B-LT with signer and TSA validation data in DSS/VRI. Use `pdfTimestampSignaturesLayer()` (with the PDF tools layer or its lazy loader) for AD-RT, AD-RV and AD-RA. The incremental editor writes each evidence stream once and references it from both dictionaries. The [ITI PAdES policy list](https://www.gov.br/iti/pt-br/assuntos/repositorio/lista-de-politicas-de-assinatura) calls this complete-data policy **AD-RC**. The PDF and report use its actual OID. AD-RA adds a document timestamp covering the evidence. Configure exact allowed hosts for certificate URLs or supply trusted `ocspUrl` and `crlUrl` overrides. Release the returned revision through `Documents` when finished. Every intermediate revision is released when signing fails or is interrupted, including while preparation, the OCSP lookup or the document timestamp request is in flight. Malformed options fail with `LocalError` `validationDataFailed` and `detail: "IcpBrasilPdfOptions"` before any revision is prepared. When the signature timestamp fetch fails, `LocalError` reports `cmsCode` and the fetcher's `evidenceCode`, plus `status` for a non-2xx HTTP response. A TSA rejection has no `evidenceCode`, and the AD-RA document timestamp request fails with its `CmsError` directly.
 
 `profileEvidence.observedLevel` describes the PDF structure. `verifiedLevel`, `policyHashValid`, `complete` and `missing` describe the evidence the engine verified. A valid B-T timestamp alone leaves revocation unresolved offline. The policy checks cover the signed identifier and digest plus the reported evidence requirements. They do not certify regulatory compliance or replace an independent validator.
 
@@ -852,7 +884,7 @@ Approximations and gaps: JPX and JBIG2 images are drawn as a neutral grey placeh
 
 Failures use `PdfCoreError` with the codes `pdfCore.WASM_LOAD_FAILED`, `pdfCore.INVALID_PDF`, `pdfCore.ENCRYPTED_PDF`, `pdfCore.LIMIT_EXCEEDED`, `pdfCore.UNSUPPORTED_FEATURE`, `pdfCore.INVALID_OPTIONS`, and `pdfCore.PAINT_FAILED` (the browser could not create a canvas, decode an image, or encode the page image). Invalid edit operations (malformed PDF syntax, missing targets, impossible incremental updates) fail with `pdfCore.INVALID_OPTIONS`. `pdfCoreErrorMessages` carries `en-US` and `pt-BR` copy.
 
-WebAssembly module and bundled font loads fail with the owner's error (`PdfCoreError`, `ComposeError`, `ParsersError` or `VisionError`) carrying a typed `phase`: `fetch` for an HTTP error, a transport failure or a body dropped mid-stream, `read` for a missing file or a path that is not a file URL, and `compile` for an invalid module. A non-OK response also keeps its HTTP `status`. Browser loads run on the `effect/http` fetch client in one scope with the compile step: an interrupted load aborts the request, a failed response body is cancelled, and no trace propagation headers are sent, so cross-origin modules and fonts need no CORS preflight. Each loader is cached once by the service that owns it: successes are kept, failures are retried on the next call. Rejected input on `ParsersError`, `CmsError`, `VisionError` and `PdfCoreError` carries `schemaName` and `issueMessage` with the localized message unchanged. A trapped parsers or compose instance is discarded (`ParsersError` `invalidResult`, `ComposeError` `wasmFailed`) and the next call uses a fresh one; ordinary failures keep the healthy instance.
+WebAssembly module loads and browser font fetches fail with the owner's error (`PdfCoreError`, `ComposeError`, `ParsersError` or `VisionError`) carrying a typed `phase`: `fetch` for an HTTP error, a transport failure or a body dropped mid-stream, `read` for a missing file or a path that is not a file URL, and `compile` for an invalid module. On `PdfCoreError`, `ComposeError` and `ParsersError`, a non-OK response also keeps its HTTP `status`; `VisionError` has `phase` only, because `nodeVisionLayer` reads `vision.wasm` from a file. A bundled font read from disk by `fontLibraryFileLayer` fails with `ComposeError` `assetLoadFailed` and no `phase`. Browser loads run on the `effect/http` fetch client in one scope with the compile step: an interrupted load aborts the request, a failed response body is cancelled, and no trace propagation headers are sent, so cross-origin modules and fonts need no CORS preflight. Each loader is cached once by the service that owns it: successes are kept, failures are retried on the next call. Rejected input on `ParsersError`, `CmsError`, `VisionError` and `PdfCoreError` carries `schemaName` and `issueMessage` with the localized message unchanged. A trapped parsers or compose instance is discarded (`ParsersError` `invalidResult`, `ComposeError` `wasmFailed`) and the next call uses a fresh one; ordinary failures keep the healthy instance.
 
 ## Read selected pages from a byte-range source
 

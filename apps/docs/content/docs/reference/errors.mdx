@@ -61,8 +61,9 @@ Além do `code`, os erros guardam a origem da falha em campos tipados. Use esses
 | Campo | Onde aparece | Conteúdo |
 | --- | --- | --- |
 | `pdfCode`, `cmsCode`, `composeCode`, `zipCode`, `asn1Code` | `LocalError` | O código do erro de origem, por exemplo `pdfCore.MEMORY_EXHAUSTED` ou `cms.TIMESTAMP_ERROR`. |
-| `evidenceCode`, `status` | `LocalError`, `CmsError` | Por que o pedido ao TSA falhou (veja [Evidências online](#evidence)) e o status HTTP, quando houve resposta. |
-| `phase`, `status` | `PdfCoreError`, `ComposeError`, `ParsersError`, `VisionError` | Em que fase o carregamento de um módulo WebAssembly ou de uma fonte falhou: `fetch` (rede, status HTTP ou conexão interrompida), `read` (arquivo ausente ou caminho que não é uma URL `file:`) ou `compile` (módulo inválido). `status` traz o status HTTP de uma resposta com erro. |
+| `evidenceCode`, `status` | `LocalError`, `CmsError` | Só quando a busca ao TSA falha: o código do `EvidenceFetchError` (veja [Evidências online](#evidence)) e, para uma resposta HTTP fora da faixa 2xx, o status. Uma resposta 200 vazia dá `response` sem `status`. Um TSA que responde mas recusa o pedido ou não devolve token gera `cms.TIMESTAMP_ERROR` sem `evidenceCode`. |
+| `phase`, `status` | `PdfCoreError`, `ComposeError`, `ParsersError` | Em que fase o carregamento de um módulo WebAssembly ou o download de uma fonte falhou: `fetch` (rede, status HTTP ou conexão interrompida), `read` (arquivo ausente ou caminho que não é uma URL `file:`) ou `compile` (módulo inválido). `status` traz o status HTTP de uma resposta com erro. Uma fonte lida do disco por `fontLibraryFileLayer` falha com `assetLoadFailed` sem `phase`. |
+| `phase` | `VisionError` | A fase em que `nodeVisionLayer` não conseguiu ler (`read`) ou compilar (`compile`) o `vision.wasm`. Sem `status`. |
 | `schemaName`, `issueMessage` | `PdfCoreError`, `ParsersError`, `CmsError`, `VisionError` | O nome do schema que rejeitou a entrada, por exemplo `CsvOptions` ou `OcrPageInput`, e o texto do problema. A mensagem localizada continua a do código. |
 | `detail` | `LocalError` | Contexto curto e estável, como a classe de prazo em `workerTimeout`. |
 

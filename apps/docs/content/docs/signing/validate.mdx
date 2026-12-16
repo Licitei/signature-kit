@@ -120,7 +120,7 @@ const validation = Effect.gen(function* () {
 });
 ```
 
-O `timeout` vale para cada busca, da resolução de DNS ao fim do corpo da resposta, incluindo as novas tentativas. Uma busca que falha vira a constatação `revocationFetchFailed`, e a assinatura fica `indeterminate`.
+O `timeout` vale para cada busca, da resolução de DNS ao fim do corpo da resposta, incluindo as novas tentativas. Uma busca que falha gera o aviso `revocationFetchFailed`, que sozinho não decide o veredito. Se o OCSP falha, a validação ainda tenta a CRL; o veredito depende do conjunto das constatações. Quando nenhuma fonte dá uma resposta conclusiva, entra também `revocationNotChecked`, de gravidade `indeterminate`, e a assinatura fica `indeterminate`.
 
 As evidências buscadas ficam em cache dentro do serviço, com até 64 entradas por tipo. A chave é a URL (no OCSP, a URL e o pedido), então validações com `network.timeout` diferentes reaproveitam a mesma resposta. Respostas OCSP e CRLs valem por 10 minutos, certificados de emissor por 1 hora, e falhas não ficam no cache. O `timeout` de cada chamada limita só a espera dela. Quando várias validações encontram a mesma resposta vencida no cache, uma única busca nova atende todas.
 
