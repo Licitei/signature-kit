@@ -244,7 +244,7 @@ const hasEscapedEffectBoundary = (context: CheckContext): boolean =>
     ]));
 
 const hasLegacyEffectServiceApi = (line: string): boolean =>
-  /\b(?:Context\.(?:Reference|Tag|GenericTag)|Effect\.(?:Tag|Service))\s*[<(]/.test(line);
+  /\b(?:Context\.(?:Tag|GenericTag)|Effect\.(?:Tag|Service))\s*[<(]/.test(line);
 
 const hasLocalEffectBoundary = (context: CheckContext): boolean =>
   hasDirectiveFor(context.sourceFile, context.path, "provide", context.lineNumber - 1);
@@ -490,7 +490,8 @@ export const effectBoundaryChecks: readonly Check[] = [
     ignoreImportLine: false,
   },
   {
-    message: "Use Context.Service/Layer v4; do not use Context.Reference/Context.Tag/Effect.Tag.",
+    message:
+      "Use Context.Service, Context.Reference and Layer v4; do not use Context.Tag/Effect.Tag.",
     test: ({ line }) => hasLegacyEffectServiceApi(line),
     ignoreImportLine: true,
   },

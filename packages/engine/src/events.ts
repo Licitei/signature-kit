@@ -387,15 +387,12 @@ export const disabledEvents: SignatureKitEventsService = {
   subscribe: Effect.succeed(Stream.empty),
 };
 
-export class SignatureKitEvents extends Context.Service<
-  SignatureKitEvents,
-  SignatureKitEventsService
->()("@signature-kit/engine/SignatureKitEvents") {}
+export class SignatureKitEvents extends Context.Reference<SignatureKitEventsService>(
+  "@signature-kit/engine/SignatureKitEvents",
+  { defaultValue: () => disabledEvents },
+) {}
 
-export const currentEvents: Effect.Effect<SignatureKitEventsService> = Effect.map(
-  Effect.serviceOption(SignatureKitEvents),
-  Option.getOrElse(() => disabledEvents),
-);
+export const currentEvents: Effect.Effect<SignatureKitEventsService> = SignatureKitEvents;
 
 export const eventsLayer = (config: TelemetryConfig = {}) =>
   Layer.effect(
@@ -514,14 +511,28 @@ export const makeObserver = (
   events: SignatureKitEventsService,
   annotations: EventAnnotations = {},
 ) => {
-  const observe = <A, E, R>(
-    operation: Operation,
-    effect: Effect.Effect<A, E, R>,
-    success: ((value: A) => EventDetails) | undefined,
-    failure: (cause: unknown) => EventDetails = defaultFailure,
-  ): Effect.Effect<A, E, R> =>
+  const publish = (details: EventDetails, duration: Duration.Duration) =>
     Effect.gen(function* () {
-      const [duration, exit] = yield* Effect.timed(Effect.exit(effect));
+      const timestamp = yield* Clock.currentTimeMillis;
+      const nonce = yield* Random.nextIntBetween(0, 2 ** 31);
+      yield* events.emit({
+        ...details,
+        timestamp,
+        operationId: timestamp.toString(36) + "-" + nonce.toString(36),
+        durationMs: Duration.toMillis(duration),
+        ...(annotations.browserVersion === undefined
+          ? {}
+          : { browserVersion: annotations.browserVersion }),
+      });
+    });
+  const record = <A, E>(
+    operation: Operation,
+    exit: Exit.Exit<A, E>,
+    duration: Duration.Duration,
+    success: ((value: A) => EventDetails) | undefined,
+    failure: (cause: unknown) => EventDetails,
+  ) =>
+    Effect.gen(function* () {
       const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
       const error =
         Exit.isFailure(exit) && !interrupted
@@ -545,25 +556,37 @@ export const makeObserver = (
       yield* Effect.logDebug("SignatureKit operation").pipe(
         Effect.annotateLogs({ ...attributes, durationMs: Duration.toMillis(duration) }),
       );
-      const details = !events.enabled
-        ? undefined
-        : Exit.isSuccess(exit)
+      if (!events.enabled) return;
+      yield* Effect.suspend(() => {
+        const details = Exit.isSuccess(exit)
           ? success?.(exit.value)
           : Option.match(error, { onNone: () => undefined, onSome: failure });
-      if (details !== undefined) {
-        const timestamp = yield* Clock.currentTimeMillis;
-        const nonce = yield* Random.nextIntBetween(0, 2 ** 31);
-        yield* events.emit({
-          ...details,
-          timestamp,
-          operationId: timestamp.toString(36) + "-" + nonce.toString(36),
-          durationMs: Duration.toMillis(duration),
-          ...(annotations.browserVersion === undefined
-            ? {}
-            : { browserVersion: annotations.browserVersion }),
-        });
-      }
-      return yield* exit;
+        return details === undefined ? Effect.void : publish(details, duration);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug("SignatureKit event dropped", cause).pipe(
+            Effect.annotateLogs({ operation }),
+          ),
+        ),
+      );
+    });
+  const observe = <A, E, R>(
+    operation: Operation,
+    effect: Effect.Effect<A, E, R>,
+    success: ((value: A) => EventDetails) | undefined,
+    failure: (cause: unknown) => EventDetails = defaultFailure,
+  ): Effect.Effect<A, E, R> =>
+    Effect.clockWith((clock) => {
+      const start = clock.monotonicTimeNanosUnsafe();
+      return Effect.onExit(effect, (exit) =>
+        record(
+          operation,
+          exit,
+          Duration.nanos(clock.monotonicTimeNanosUnsafe() - start),
+          success,
+          failure,
+        ),
+      );
     }).pipe(
       Traced.withSpan("signatureKit." + operation, {
         attributes: { "signatureKit.operation": operation },

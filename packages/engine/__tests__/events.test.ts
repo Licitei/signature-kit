@@ -1,5 +1,17 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Context, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect";
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Metric,
+  Schema,
+  Scope,
+  Stream,
+} from "effect";
 import { TestClock } from "effect/testing";
 import {
   classifyUnsupportedFeature,
@@ -7,7 +19,9 @@ import {
   ENGINE_VERSION,
   eventsLayer,
   makeObserver,
+  observe,
   observeParser,
+  operationCount,
   SignatureKitEvents,
   SignatureKitEventSchema,
   toByteBucket,
@@ -66,6 +80,7 @@ describe("privacy-preserving events", () => {
     Effect.gen(function* () {
       const events = yield* currentEvents;
       expect(events.enabled).toBe(false);
+      expect(yield* SignatureKitEvents).toBe(events);
       expect(yield* events.emit(parsed("op-1"))).toBe(false);
       expect(yield* observeParser(Effect.succeed(1), "pdf")).toBe(1);
       expect(yield* Stream.runCollect(events.events)).toEqual([]);
@@ -366,5 +381,82 @@ describe("privacy-preserving events", () => {
       expect(exit).toStrictEqual(Exit.succeed(true));
       expect(spans).toEqual([]);
     }),
+  );
+});
+
+const operationCounts = Effect.map(Metric.snapshot, (snapshots) =>
+  snapshots.flatMap((snapshot) =>
+    snapshot.id === operationCount.id && snapshot.type === "Counter"
+      ? [{ ...snapshot.attributes, count: Number(snapshot.state.count) }]
+      : [],
+  ),
+);
+
+const outcome = <A, E>(exit: Exit.Exit<A, E>) =>
+  Exit.isSuccess(exit)
+    ? [{ _tag: "Success", value: exit.value }]
+    : exit.cause.reasons.map((reason) =>
+        Cause.isFailReason(reason)
+          ? { _tag: "Fail", error: reason.error }
+          : Cause.isDieReason(reason)
+            ? { _tag: "Die", defect: reason.defect }
+            : { _tag: "Interrupt" },
+      );
+
+const isolatedMetrics = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.provideService(effect, Metric.MetricRegistry, new Map());
+
+describe("operation accounting", () => {
+  const typedFailure = { code: "wrongPassword" } as const;
+  const defect = new Error("observer defect");
+  const cases = [
+    ["success", Effect.succeed(1), { status: "success" }],
+    ["typed failure", Effect.fail(typedFailure), { status: "error", code: "wrongPassword" }],
+    ["defect", Effect.die(defect), { status: "error", code: "unexpected" }],
+    ["self-interrupt", Effect.interrupt, { status: "interrupted" }],
+  ] as const;
+
+  for (const [name, effect, expected] of cases)
+    it.effect(`counts one ${name} and preserves its exit`, () =>
+      Effect.gen(function* () {
+        const plain = yield* Effect.exit(effect);
+        const observed = yield* Effect.exit(observe("pdf.sign", effect, undefined));
+        expect(outcome(observed)).toEqual(outcome(plain));
+        expect(outcome(observed)).not.toEqual([]);
+        expect(yield* operationCounts).toEqual([{ operation: "pdf.sign", ...expected, count: 1 }]);
+      }).pipe(isolatedMetrics, withEvents({ sampleRate: 1 })),
+    );
+
+  it.effect("counts one external interrupt and keeps the operation interruptible", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const fiber = yield* Effect.forkChild(
+        observe(
+          "pdf.sign",
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+          undefined,
+        ),
+      );
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(fiber);
+      expect(outcome(yield* Fiber.await(fiber))).toEqual([{ _tag: "Interrupt" }]);
+      expect(yield* operationCounts).toEqual([
+        { operation: "pdf.sign", status: "interrupted", count: 1 },
+      ]);
+    }).pipe(isolatedMetrics, withEvents({ sampleRate: 1 })),
+  );
+
+  it.effect("keeps the business exit when an event callback throws", () =>
+    Effect.gen(function* () {
+      const exit = yield* Effect.exit(
+        observe("pdf.sign", Effect.fail(typedFailure), undefined, () => {
+          throw new Error("callback defect");
+        }),
+      );
+      expect(outcome(exit)).toEqual([{ _tag: "Fail", error: typedFailure }]);
+      expect(yield* operationCounts).toEqual([
+        { operation: "pdf.sign", status: "error", code: "wrongPassword", count: 1 },
+      ]);
+    }).pipe(isolatedMetrics, withEvents({ sampleRate: 1 })),
   );
 });
