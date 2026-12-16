@@ -1,11 +1,10 @@
 import { Schema } from "effect";
-import { PdfLtvLevel } from "./config.js";
-import { PageIndex } from "../contracts/signing.js";
+import { PdfLtvLevel, ValidationLocale } from "./config.js";
+import { PageIndex, Sha256 } from "../contracts/signing.js";
 
 export const VALIDATION_REPORT_VERSION = 1;
 
-export const ValidationLocale = Schema.Literals(["pt-BR", "en-US"]);
-export type ValidationLocale = (typeof ValidationLocale)["Type"];
+export { ValidationLocale };
 
 export const ValidationStatus = Schema.Literals([
   "valid",
@@ -70,6 +69,7 @@ export const ValidationCode = Schema.Literals([
   "revocationNotChecked",
   "revocationEvidenceInvalid",
   "revocationFetchFailed",
+  "fetchedEvidenceUnusable",
   "caRevocationNotChecked",
   "timestampInvalid",
   "timestampUntrusted",
@@ -125,6 +125,7 @@ export const validationSeverities = {
   revocationNotChecked: "indeterminate",
   revocationEvidenceInvalid: "warning",
   revocationFetchFailed: "warning",
+  fetchedEvidenceUnusable: "warning",
   caRevocationNotChecked: "warning",
   timestampInvalid: "warning",
   timestampUntrusted: "warning",
@@ -187,6 +188,8 @@ export const validationMessages = {
       "Não foi possível confirmar que o certificado não estava revogado (sem dados de revogação).",
     revocationEvidenceInvalid: "Há dados de revogação embutidos que não puderam ser validados.",
     revocationFetchFailed: "A consulta online de revogação (OCSP/LCR) falhou.",
+    fetchedEvidenceUnusable:
+      "Os certificados obtidos online não puderam ser usados; o resultado considera apenas as evidências do documento.",
     caRevocationNotChecked:
       "A revogação das autoridades certificadoras intermediárias não foi verificada.",
     timestampInvalid: "O carimbo do tempo da assinatura é inválido.",
@@ -250,6 +253,8 @@ export const validationMessages = {
       "It could not be confirmed that the certificate was not revoked (no revocation data).",
     revocationEvidenceInvalid: "Embedded revocation data could not be validated.",
     revocationFetchFailed: "The online revocation lookup (OCSP/CRL) failed.",
+    fetchedEvidenceUnusable:
+      "Certificates fetched online could not be used; the result relies only on the document's own evidence.",
     caRevocationNotChecked:
       "Revocation of the intermediate certification authorities was not checked.",
     timestampInvalid: "The signature timestamp is invalid.",
@@ -395,7 +400,7 @@ export const ValidationCoverage = Schema.Struct({
   kind: Schema.Literals(["wholeDocument", "earlierRevision", "invalid"]),
   revisionIndex: Schema.optional(Count),
   revisionEnd: Schema.optional(Count),
-  revisionSha256: Schema.optional(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  revisionSha256: Schema.optional(Sha256),
   bytesAfter: Schema.optional(Count),
   laterRevisions: Count,
 });
@@ -568,7 +573,7 @@ export const ValidationReport = Schema.Struct({
   format: Schema.Literal("signature-kit/validation-report"),
   version: Schema.Literal(VALIDATION_REPORT_VERSION),
   document: Schema.Struct({
-    sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+    sha256: Sha256,
     byteLength: Count,
     revisionCount: Count,
   }),

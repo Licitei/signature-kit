@@ -4,7 +4,9 @@ import {
   Context,
   Duration,
   Effect,
+  Equal,
   Exit,
+  Hash,
   Layer,
   Match,
   MutableRef,
@@ -13,9 +15,8 @@ import {
   Schema,
 } from "effect";
 import { Digest, Signature } from "effect/crypto";
-import { Hex } from "effect/encoding";
 import {
-  fetchTimeoutMillis,
+  LOOKUP_CEILING_MILLIS,
   makeRevocationCaches,
   resolveRevocation,
 } from "./validation/resolve-revocation.js";
@@ -116,13 +117,9 @@ type CertificateDetails = {
 };
 
 type Network = Effect.Success<ReturnType<typeof makeRevocationCaches>> & {
-  readonly timeoutMillis: number;
+  readonly timeout: Duration.Duration;
   readonly hosts: ReadonlyArray<string>;
-  readonly issuers: Cache.Cache<
-    { readonly url: string; readonly timeoutMillis: number },
-    Uint8Array,
-    EvidenceFetchError
-  >;
+  readonly issuers: Cache.Cache<{ readonly url: string }, Uint8Array, EvidenceFetchError>;
 };
 
 const issue = (code: ValidationCode): ValidationIssue => ({
@@ -220,7 +217,7 @@ const evaluateLink = Effect.fn(function* (
   times: ReadonlyArray<Date>,
   fetchedTimes: ReadonlyArray<Date>,
   services: VerificationServices,
-): Effect.fn.Return<LinkOutcome> {
+): Effect.fn.Return<LinkOutcome, PdfCoreError> {
   const attempt = (
     evidence: SignatureEvidence["revocation"],
     at: Date,
@@ -232,7 +229,6 @@ const evaluateLink = Effect.fn(function* (
   ];
   const outcomes = yield* Effect.forEach(attempts, ({ evidence, at, origin }) =>
     evaluateRevocation(evidence, [certificate, issuer], at, services).pipe(
-      Effect.orElseSucceed((): RevocationReport => ({ kind: "notChecked" })),
       Effect.map((report): LinkOutcome => ({ report, at, origin })),
     ),
   );
@@ -256,18 +252,52 @@ const certificateInfo = (codecs: CodecsService, der: Uint8Array) =>
     }),
   );
 
-const describeCertificates = Effect.fn(function* (
+class CertificateKey implements Equal.Equal {
+  constructor(
+    readonly sha256: string,
+    readonly der: Uint8Array,
+  ) {}
+
+  [Equal.symbol](that: Equal.Equal): boolean {
+    return that instanceof CertificateKey && that.sha256 === this.sha256;
+  }
+
+  [Hash.symbol](): number {
+    return Hash.string(this.sha256);
+  }
+}
+
+type Certificates = (
+  der: Uint8Array,
+) => Effect.Effect<
+  { readonly sha256: string; readonly info: Option.Option<CodecCertificate> },
+  LocalError
+>;
+
+const makeCertificates = Effect.fnUntraced(function* (
   codecs: CodecsService,
   digest: Digest.Digest["Service"],
+) {
+  const cache = yield* Cache.makeWith((key: CertificateKey) => certificateInfo(codecs, key.der), {
+    capacity: 1024,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+  });
+  return Effect.fnUntraced(function* (der: Uint8Array) {
+    const sha256 = yield* digest.digestHex(Digest.sha256, der);
+    return { sha256, info: yield* Cache.get(cache, new CertificateKey(sha256, der)) };
+  }) satisfies Certificates;
+});
+
+const describeCertificates = Effect.fn(function* (
+  certificates: Certificates,
   ders: ReadonlyArray<Uint8Array>,
 ) {
   const byDigest = new Map<string, CertificateDetails | undefined>();
   const digests: string[] = [];
   for (const der of ders) {
-    const sha256 = Hex.encode(yield* digest.digest(Digest.sha256, der).pipe(Effect.orDie));
+    const { sha256, info } = yield* certificates(der);
     digests.push(sha256);
     if (byDigest.has(sha256)) continue;
-    const info = yield* certificateInfo(codecs, der);
     byDigest.set(
       sha256,
       Option.isSome(info)
@@ -343,6 +373,7 @@ type RevocationCheck = {
 const fetchOnline = Effect.fn(function* (
   network: Network,
   services: VerificationServices,
+  certificates: Certificates,
   signatures: ReadonlyArray<SignatureEvidence | undefined>,
   budget: number,
   at: Date,
@@ -368,20 +399,20 @@ const fetchOnline = Effect.fn(function* (
     );
   };
   const fetchIssuer = Effect.fnUntraced(function* (current: Uint8Array, index: number) {
-    const info = yield* certificateInfo(services.codecs, current);
+    const { info } = yield* certificates(current);
     const urls = Option.getOrUndefined(info)?.profile?.caIssuerUrls ?? [];
     const url = urls.find(allowed);
     if (url === undefined || !take()) return undefined;
-    const body = yield* Cache.get(network.issuers, {
-      url,
-      timeoutMillis: fetchTimeoutMillis(Duration.millis(network.timeoutMillis)),
-    }).pipe(Effect.timeout(Duration.millis(network.timeoutMillis)), Effect.option);
+    const body = yield* Cache.get(network.issuers, { url }).pipe(
+      Effect.timeout(network.timeout),
+      Effect.option,
+    );
     if (Option.isNone(body)) {
       fetched.failures.add(index);
       return undefined;
     }
-    const direct = yield* certificateInfo(services.codecs, body.value);
-    const certificates = Option.isSome(direct)
+    const direct = yield* certificates(body.value);
+    const found = Option.isSome(direct.info)
       ? [body.value]
       : (Option.getOrUndefined(
           yield* services.codecs
@@ -394,8 +425,8 @@ const fetchOnline = Effect.fn(function* (
               }),
             ),
         )?.certificates ?? []);
-    fetched.certificates.push(...certificates);
-    return certificates.find((candidate) => candidate !== current);
+    fetched.certificates.push(...found);
+    return found.find((candidate) => candidate !== current);
   });
   for (const [index, entry] of signatures.entries()) {
     if (entry === undefined) continue;
@@ -422,9 +453,9 @@ const fetchOnline = Effect.fn(function* (
         [certificate, issuer],
         at,
         services,
-      ).pipe(Effect.orElseSucceed((): RevocationReport => ({ kind: "notChecked" })));
+      ).pipe(Effect.mapError(codecsUnavailable));
       if (conclusiveRevocation(known)) continue;
-      const info = yield* certificateInfo(services.codecs, certificate);
+      const { info } = yield* certificates(certificate);
       const profile = Option.getOrUndefined(info)?.profile;
       const ocspUrl = profile?.ocspUrls.find(allowed);
       const crlUrl = profile?.crlUrls.find(allowed);
@@ -436,9 +467,9 @@ const fetchOnline = Effect.fn(function* (
         at,
         ocspUrl,
         crlUrl,
-        Duration.millis(network.timeoutMillis),
+        network.timeout,
         take,
-      );
+      ).pipe(Effect.mapError(codecsUnavailable));
       if (resolved !== undefined) {
         fetched[resolved.source === "ocsp" ? "ocsp" : "crls"].push(resolved.bytes);
       } else if (ocspUrl !== undefined || crlUrl !== undefined) {
@@ -470,6 +501,7 @@ type SignatureContext = {
   readonly anchorSubjects: ReadonlySet<string>;
   readonly verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp>;
   readonly fetched: FetchedEvidence | undefined;
+  readonly certificates: Certificates;
 };
 
 const signatureReport = Effect.fn(function* (
@@ -585,7 +617,7 @@ const signatureReport = Effect.fn(function* (
     ...(context.fetched?.certificates ?? []),
   ];
   const pathDers = evidence?.certificatePath ?? [];
-  const described = yield* describeCertificates(services.codecs, services.digest, [
+  const described = yield* describeCertificates(context.certificates, [
     ...(signerDer === undefined ? [] : [signerDer]),
     ...poolDers,
     ...pathDers,
@@ -680,7 +712,7 @@ const signatureReport = Effect.fn(function* (
         times,
         context.fetched === undefined ? [validatedAt] : [validatedAt, context.fetched.fetchedAt],
         services,
-      );
+      ).pipe(Effect.mapError(codecsUnavailable));
     if (signer === undefined || issuer === undefined) return unchecked;
     const leaf = yield* evaluate(signer, issuer);
     const caLinks = yield* Effect.forEach(
@@ -844,7 +876,7 @@ const signatureReport = Effect.fn(function* (
     (yield* Effect.forEach(tsaPaths, ({ path, genTime }) =>
       evaluateRevocation(evidence.revocation, path, genTime, services).pipe(
         Effect.map((report) => report.kind === "verified" && report.result.status === "good"),
-        Effect.orElseSucceed(() => false),
+        Effect.mapError(codecsUnavailable),
       ),
     )).every(Boolean);
   const ltv = signatureLtv(
@@ -864,13 +896,9 @@ const signatureReport = Effect.fn(function* (
       ? undefined
       : revisionEnd === context.byteLength
         ? context.sha256
-        : Hex.encode(
-            yield* services.digest
-              .digest(
-                Digest.sha256,
-                sliceParts(context.parts, 0, Math.min(revisionEnd, context.byteLength)),
-              )
-              .pipe(Effect.orDie),
+        : yield* services.digest.digestHex(
+            Digest.sha256,
+            sliceParts(context.parts, 0, Math.min(revisionEnd, context.byteLength)),
           );
 
   const unique = [...new Set(issues)].map(issue);
@@ -1061,7 +1089,7 @@ const validatePdf = Effect.fn(function* (
   services: VerificationServices,
   trustIndex: Effect.Effect<TrustIndex, LocalError | ValidationError>,
   store: TrustStore["Service"],
-  network: Omit<Network, "timeoutMillis" | "hosts"> | undefined,
+  network: Omit<Network, "timeout" | "hosts"> | undefined,
 ) {
   const options = yield* Schema.decodeUnknownEffect(ValidationOptionsSchema)(input).pipe(
     Effect.mapError(
@@ -1090,6 +1118,7 @@ const validatePdf = Effect.fn(function* (
     return unreadableReport(sha256, byteLength, validatedAt, options.mode, store, signing.failure);
   }
   const { roots, anchorDigests, anchorSubjects } = yield* trustIndex;
+  const certificates = yield* makeCertificates(services.codecs, services.digest);
   const verifyOptions = { trust: roots, tsaTrust: roots, at: validatedAt };
   const first = yield* readVerification(
     signing.success,
@@ -1104,22 +1133,21 @@ const validatePdf = Effect.fn(function* (
   }
   const readOnline = Effect.fnUntraced(function* () {
     if (options.mode !== "online" || network === undefined) {
-      return { pass: first.success, fetched: undefined };
+      return { pass: first.success, fetched: undefined, unusable: false };
     }
     const { timeout, hosts, maxFetches } = options.network;
-    const policy = {
-      ...network,
-      timeoutMillis: Duration.toMillis(timeout ?? DEFAULT_TIMEOUT),
-      hosts,
-    };
+    const policy = { ...network, timeout: timeout ?? DEFAULT_TIMEOUT, hosts };
     const initial = yield* fetchOnline(
       policy,
       services,
+      certificates,
       first.success.evidence,
       maxFetches ?? DEFAULT_MAX_FETCHES,
       validatedAt,
     );
-    if (initial.certificates.length === 0) return { pass: first.success, fetched: initial };
+    if (initial.certificates.length === 0) {
+      return { pass: first.success, fetched: initial, unusable: false };
+    }
     const second = yield* readVerification(
       signing.success,
       services,
@@ -1132,10 +1160,14 @@ const validatePdf = Effect.fn(function* (
         crls: [],
       },
     ).pipe(Effect.result);
-    if (Result.isFailure(second)) return { pass: first.success, fetched: initial };
+    if (Result.isFailure(second)) {
+      if (!isDocumentFault(second.failure)) return yield* second.failure;
+      return { pass: first.success, fetched: initial, unusable: true };
+    }
     const more = yield* fetchOnline(
       policy,
       services,
+      certificates,
       second.success.evidence,
       initial.remaining,
       validatedAt,
@@ -1148,9 +1180,9 @@ const validatePdf = Effect.fn(function* (
       fetchedAt: more.fetchedAt,
       remaining: more.remaining,
     };
-    return { pass: second.success, fetched: merged };
+    return { pass: second.success, fetched: merged, unusable: false };
   });
-  const { pass, fetched } = yield* readOnline();
+  const { pass, fetched, unusable } = yield* readOnline();
   const revisions = pass.revisions;
   const firstEnd = revisions[0];
   const allChanges =
@@ -1177,6 +1209,7 @@ const validatePdf = Effect.fn(function* (
         anchorSubjects,
         verifiedTimestamps: pass.verifiedTimestamps,
         fetched,
+        certificates,
       },
       services,
     ),
@@ -1184,6 +1217,7 @@ const validatePdf = Effect.fn(function* (
   const documentIssues: ValidationCode[] = [];
   const signed = signatures.filter(({ kind }) => kind === "signature");
   if (signed.length === 0) documentIssues.push("noSignatures");
+  if (unusable) documentIssues.push("fetchedEvidenceUnusable");
   const lastEnd = revisions.at(-1) ?? 0;
   if (signatures.length > 0 && hasNonWhitespaceFrom(parts, lastEnd)) {
     documentIssues.push("trailingBytes");
@@ -1285,8 +1319,8 @@ const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined)
         : {
             ...(yield* makeRevocationCaches(fetcher)),
             issuers: yield* Cache.makeWith(
-              ({ url, timeoutMillis }: { readonly url: string; readonly timeoutMillis: number }) =>
-                fetcher.certificate(url, timeoutMillis),
+              ({ url }: { readonly url: string }) =>
+                fetcher.certificate(url, LOOKUP_CEILING_MILLIS),
               {
                 capacity: 64,
                 timeToLive: (exit) => (exit._tag === "Success" ? Duration.hours(1) : Duration.zero),
@@ -1352,8 +1386,7 @@ export const signedRevision = Effect.fn(function* (
   report: ValidationReport,
   signatureIndex: number,
 ) {
-  const digest = yield* Digest.Digest;
-  const sha256 = Hex.encode(yield* digest.digest(Digest.sha256, pdf).pipe(Effect.orDie));
+  const sha256 = yield* (yield* Digest.Digest).digestHex(Digest.sha256, pdf);
   if (sha256 !== report.document.sha256) {
     return yield* new ValidationError({ code: "documentMismatch" });
   }

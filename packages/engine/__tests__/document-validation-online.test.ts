@@ -39,6 +39,8 @@ import {
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 import type { LocalResponse } from "../../../tooling/testing/local-http.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
+import { codecsLayer } from "../src/wasm/codecs.js";
+import { PdfCoreError, PdfCoreErrorCodeValue } from "../src/wasm/config.js";
 
 const run = promisify(execFile);
 
@@ -66,6 +68,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
     crlOnly: false,
     badOcsp: false,
     unknownOcsp: false,
+    ocspDays: 1,
   };
   const file = (name: string) => join(dir, name);
   const sequence = MutableRef.make(0);
@@ -114,7 +117,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
           reply,
           "-resp_no_certs",
           "-ndays",
-          "1",
+          String(state.ocspDays),
         ],
         { cwd: dir },
       );
@@ -660,7 +663,7 @@ it.live("keeps long-term evidence valid after the OCSP response expires", () =>
   ),
 );
 
-it.live("passes the caller's timeout to the transport and refetches a stale cached CRL", () =>
+it.live("keys evidence caches by URL, bounds each lookup and refetches a stale cached CRL", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const fixture = yield* pki();
@@ -694,9 +697,25 @@ it.live("passes the caller's timeout to the transport and refetches a stale cach
         expect(viaCrl.signatures[0]?.revocation).toMatchObject({ status: "good", source: "crl" });
         expect(crls()).toBe(1);
         expect(budgets.length).toBeGreaterThan(0);
-        expect(budgets.every((budget) => budget === 30_000)).toBe(true);
+        expect(new Set(budgets).size).toBe(1);
+        const hurried = yield* validateDocument(pdf, {
+          mode: "online",
+          network: { hosts: ["127.0.0.1"], timeout: Duration.seconds(7) },
+        });
+        expect(hurried.signatures[0]?.revocation).toMatchObject({ status: "good", source: "crl" });
+        expect(crls()).toBe(1);
+        expect(new Set(budgets).size).toBe(1);
         yield* validateDocument(pdf, { ...patient, at: new Date(Date.now() + 2 * 86_400_000) });
         expect(crls()).toBe(2);
+        fixture.state.crlDelayMillis = 2_000;
+        const late = yield* validateDocument(pdf, {
+          mode: "online",
+          at: new Date(Date.now() + 4 * 86_400_000),
+          network: { hosts: ["127.0.0.1"], timeout: Duration.millis(200) },
+        });
+        expect(late.signatures[0]?.issues.map(({ code }) => code)).toContain(
+          "revocationFetchFailed",
+        );
       }).pipe(
         Effect.provide(
           documentValidationLayer.pipe(Layer.provide([anchored(fixture.ca), budgeted])),
@@ -737,5 +756,85 @@ it.live("discards bad OCSP signatures, falls back to CRL and rechecks cached OCS
         expect(fixture.requests.filter(({ pathname }) => pathname === "/ocsp")).toHaveLength(4);
       }).pipe(Effect.provide(validation(fixture.ca)));
     }).pipe(Effect.provide(runtime)),
+  ),
+);
+
+it.live("shares one refetch between concurrent validations of a stale cached OCSP response", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fixture = yield* pki();
+      const pdf = yield* signed(fixture.p12);
+      const ocspRequests = () =>
+        fixture.requests.filter(({ pathname }) => pathname === "/ocsp").length;
+      yield* Effect.gen(function* () {
+        const first = yield* validateDocument(pdf, online);
+        expect(first.signatures[0]?.revocation).toMatchObject({ status: "good", source: "ocsp" });
+        expect(ocspRequests()).toBe(1);
+        fixture.state.ocspDays = 3;
+        fixture.state.ocspDelayMillis = 200;
+        const later = { ...online, at: new Date(Date.now() + 2 * 86_400_000) };
+        const reports = yield* Effect.all(
+          [validateDocument(pdf, later), validateDocument(pdf, later)],
+          { concurrency: 2 },
+        );
+        expect(ocspRequests()).toBe(2);
+        for (const report of reports) {
+          expect(report.signatures[0]?.revocation).toMatchObject({
+            status: "good",
+            source: "ocsp",
+          });
+        }
+        yield* validateDocument(pdf, later);
+        expect(ocspRequests()).toBe(2);
+      }).pipe(Effect.provide(validation(fixture.ca)));
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
+
+it.live("fails with the codecs error instead of fetching evidence when codecs cannot load", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fixture = yield* pki();
+      const pdf = yield* signed(fixture.p12).pipe(Effect.provide(runtime));
+      const missing = yield* localHttpServer(async () => ({ status: 404 }));
+      const unavailableCodecs = codecsLayer(
+        Effect.tryPromise({
+          try: async () => {
+            const response = await fetch(`${missing.baseUrl}/codecs.wasm`);
+            if (!response.ok) throw new Error(String(response.status));
+            return WebAssembly.compile(await response.arrayBuffer());
+          },
+          catch: () => new PdfCoreError({ code: PdfCoreErrorCodeValue.wasmLoadFailed }),
+        }),
+      );
+      const broken = documentValidationLayer.pipe(
+        Layer.provide(anchored(fixture.ca)),
+        Layer.provide(
+          pdfEngineLayer.pipe(
+            Layer.provideMerge(
+              localRuntimeLayer().pipe(
+                Layer.provideMerge(Layer.mergeAll(webCryptoLayer, unavailableCodecs)),
+              ),
+            ),
+            Layer.provideMerge(signingBackendTestLayer),
+          ),
+        ),
+        Layer.provide(
+          evidenceFetcherHttpLayer.pipe(
+            Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+          ),
+        ),
+      );
+      const failure = yield* Effect.flip(
+        validateDocument(pdf, online).pipe(Effect.provide(broken)),
+      );
+      expect(failure).toMatchObject({
+        _tag: "LocalError",
+        code: "operationUnavailable",
+        pdfCode: PdfCoreErrorCodeValue.wasmLoadFailed,
+      });
+      expect(missing.requests.length).toBeGreaterThan(0);
+      expect(fixture.requests).toHaveLength(0);
+    }),
   ),
 );
