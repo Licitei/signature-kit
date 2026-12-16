@@ -1,6 +1,7 @@
 import * as ts from "typescript";
 import type { Check, CheckContext } from "../model";
 import {
+  allowedContextReferences,
   allowedEffectProvideSites,
   exactEffectProvideSites,
   lazyChunkBoundaries,
@@ -243,8 +244,18 @@ const hasEscapedEffectBoundary = (context: CheckContext): boolean =>
       "encodeUnknownPromise",
     ]));
 
-const hasLegacyEffectServiceApi = (line: string): boolean =>
-  /\b(?:Context\.(?:Tag|GenericTag)|Effect\.(?:Tag|Service))\s*[<(]/.test(line);
+const hasAllowedContextReference = (context: CheckContext): boolean => {
+  const declaration =
+    /\b(?:class\s+([A-Za-z_$][\w$]*)\s+extends|const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=)\s*Context\.Reference\s*[<(]/.exec(
+      context.line,
+    );
+  const name = declaration?.[1] ?? declaration?.[2];
+  return name !== undefined && (allowedContextReferences[context.path] ?? []).includes(name);
+};
+
+const hasLegacyEffectServiceApi = (context: CheckContext): boolean =>
+  /\b(?:Context\.(?:Reference|Tag|GenericTag)|Effect\.(?:Tag|Service))\s*[<(]/.test(context.line) &&
+  !hasAllowedContextReference(context);
 
 const hasLocalEffectBoundary = (context: CheckContext): boolean =>
   hasDirectiveFor(context.sourceFile, context.path, "provide", context.lineNumber - 1);
@@ -491,8 +502,8 @@ export const effectBoundaryChecks: readonly Check[] = [
   },
   {
     message:
-      "Use Context.Service, Context.Reference and Layer v4; do not use Context.Tag/Effect.Tag.",
-    test: ({ line }) => hasLegacyEffectServiceApi(line),
+      "Use Context.Service/Layer v4; do not use Context.Tag/Effect.Tag, or Context.Reference outside allowedContextReferences.",
+    test: hasLegacyEffectServiceApi,
     ignoreImportLine: true,
   },
   {

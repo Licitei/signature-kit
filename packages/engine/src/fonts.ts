@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Exit, Layer } from "effect";
+import { Cache, Context, Duration, Effect, Exit, Layer } from "effect";
 import type {
   ComposeDocument,
   ComposeFont,
@@ -220,8 +220,9 @@ export const loadFontFamily = Effect.fn(function* ({ family, faces }: FontFamily
 }, Traced.withSpan("loadFontFamily"));
 
 export const createFontFamily = Effect.fn(function* (definition: FontFamilyDefinition) {
-  const load = yield* Effect.cachedWithTTL(loadFontFamily(definition), (exit) =>
-    Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
-  );
-  return { family: definition.family, load };
+  const cache = yield* Cache.makeWith(() => loadFontFamily(definition), {
+    capacity: 1,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+  });
+  return { family: definition.family, load: Cache.get(cache, definition.family) };
 }, Traced.withSpan("createFontFamily"));

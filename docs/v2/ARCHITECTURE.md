@@ -141,10 +141,11 @@ Delivery order is fixed:
   `Queue.bounded` for admission with a separate byte budget, and a `Stream` of
   `{ snapshot, seq }` events per observer.
 - Product events: `@signature-kit/engine/events` is a closed, zero-PII event
-  schema (size buckets and code catalogs). `SignatureKitEvents` is an optional
-  `Context.Service`. It is read with `Effect.serviceOption`, falling back to a
-  disabled service (`currentEvents`), so events stay an opt-in edge concern and
-  never appear in API requirements. `eventsLayer` owns a sliding `PubSub`, and
+  schema (size buckets and code catalogs). `SignatureKitEvents` is a
+  `Context.Reference` whose default is the disabled service, so events stay an
+  opt-in edge concern and never appear in API requirements (`currentEvents`
+  reads the same value). Code that must know whether `eventsLayer` was installed
+  uses `Context.getOrUndefined`, which ignores the default. `eventsLayer` owns a sliding `PubSub`, and
   its sampling, dedupe and rate state lives in a `Ref` on `Clock`. A1 sessions
   and the browser client capture the events service when their layer is built.
   The parsers and plain engine functions read it from the caller's context on

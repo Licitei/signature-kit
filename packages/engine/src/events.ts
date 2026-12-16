@@ -525,28 +525,24 @@ export const makeObserver = (
           : { browserVersion: annotations.browserVersion }),
       });
     });
-  const record = <A, E>(
+  const account = <A, E>(
     operation: Operation,
     exit: Exit.Exit<A, E>,
     duration: Duration.Duration,
-    success: ((value: A) => EventDetails) | undefined,
-    failure: (cause: unknown) => EventDetails,
-  ) =>
-    Effect.gen(function* () {
-      const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
-      const error =
-        Exit.isFailure(exit) && !interrupted
-          ? Option.some(Cause.squash(exit.cause))
-          : Option.none();
-      const status = Exit.isSuccess(exit) ? "success" : interrupted ? "interrupted" : "error";
-      const attributes = {
-        operation,
-        status,
-        ...Option.match(error, {
-          onNone: () => ({}),
-          onSome: (cause) => ({ code: toEventErrorCode(cause) }),
-        }),
-      };
+  ) => {
+    const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+    const error =
+      Exit.isFailure(exit) && !interrupted ? Option.some(Cause.squash(exit.cause)) : Option.none();
+    const status = Exit.isSuccess(exit) ? "success" : interrupted ? "interrupted" : "error";
+    const attributes = {
+      operation,
+      status,
+      ...Option.match(error, {
+        onNone: () => ({}),
+        onSome: (cause) => ({ code: toEventErrorCode(cause) }),
+      }),
+    };
+    return Effect.gen(function* () {
       yield* Metric.update(Metric.withAttributes(operationCount, attributes), 1);
       yield* Metric.update(Metric.withAttributes(operationDuration, attributes), duration);
       yield* Effect.annotateCurrentSpan({
@@ -556,38 +552,51 @@ export const makeObserver = (
       yield* Effect.logDebug("SignatureKit operation").pipe(
         Effect.annotateLogs({ ...attributes, durationMs: Duration.toMillis(duration) }),
       );
-      if (!events.enabled) return;
-      yield* Effect.suspend(() => {
-        const details = Exit.isSuccess(exit)
-          ? success?.(exit.value)
-          : Option.match(error, { onNone: () => undefined, onSome: failure });
-        return details === undefined ? Effect.void : publish(details, duration);
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logDebug("SignatureKit event dropped", cause).pipe(
-            Effect.annotateLogs({ operation }),
-          ),
-        ),
-      );
+      return error;
     });
+  };
+  const report = <A, E>(
+    operation: Operation,
+    exit: Exit.Exit<A, E>,
+    error: Option.Option<unknown>,
+    duration: Duration.Duration,
+    success: ((value: A) => EventDetails) | undefined,
+    failure: (cause: unknown) => EventDetails,
+  ) =>
+    Effect.suspend(() => {
+      const details = Exit.isSuccess(exit)
+        ? success?.(exit.value)
+        : Option.match(error, { onNone: () => undefined, onSome: failure });
+      return details === undefined ? Effect.void : publish(details, duration);
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause)
+          : Effect.logDebug("SignatureKit event dropped").pipe(Effect.annotateLogs({ operation })),
+      ),
+    );
   const observe = <A, E, R>(
     operation: Operation,
     effect: Effect.Effect<A, E, R>,
     success: ((value: A) => EventDetails) | undefined,
     failure: (cause: unknown) => EventDetails = defaultFailure,
   ): Effect.Effect<A, E, R> =>
-    Effect.clockWith((clock) => {
-      const start = clock.monotonicTimeNanosUnsafe();
-      return Effect.onExit(effect, (exit) =>
-        record(
-          operation,
-          exit,
-          Duration.nanos(clock.monotonicTimeNanosUnsafe() - start),
-          success,
-          failure,
-        ),
-      );
-    }).pipe(
+    Effect.uninterruptibleMask((restore) =>
+      Effect.clockWith((clock) => {
+        const start = clock.monotonicTimeNanosUnsafe();
+        return Effect.flatMap(Effect.exit(restore(effect)), (exit) => {
+          const duration = Duration.nanos(clock.monotonicTimeNanosUnsafe() - start);
+          return account(operation, exit, duration).pipe(
+            Effect.flatMap((error) =>
+              events.enabled
+                ? restore(report(operation, exit, error, duration, success, failure))
+                : Effect.void,
+            ),
+            Effect.andThen(exit),
+          );
+        });
+      }),
+    ).pipe(
       Traced.withSpan("signatureKit." + operation, {
         attributes: { "signatureKit.operation": operation },
       }),

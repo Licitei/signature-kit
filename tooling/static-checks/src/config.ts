@@ -71,6 +71,10 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   ],
 };
 
+export const allowedContextReferences: Record<string, readonly string[]> = {
+  "packages/engine/src/events.ts": ["SignatureKitEvents"],
+};
+
 export const pureEffectFnModules: readonly string[] = [
   "packages/engine/src/a1-raw.ts",
   "packages/engine/src/cms/timestamp.ts",
