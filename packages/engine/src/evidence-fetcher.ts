@@ -19,7 +19,6 @@ export {
   NetworkPolicy,
   NetworkPolicyError,
   networkPolicyLayer,
-  NetworkPolicyOptionsSchema,
 } from "./network-policy.js";
 export type { NetworkPolicyOptions } from "./network-policy.js";
 export { requestTimestampForImprint } from "./cms/timestamp.js";

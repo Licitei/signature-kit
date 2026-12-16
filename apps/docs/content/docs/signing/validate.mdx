@@ -140,7 +140,7 @@ const policy = Layer.succeed(NetworkPolicy, {
 });
 ```
 
-No navegador, o worker publicado em `@signature-kit/browser/worker` valida só no modo `offline`: `yield* client.onlineValidation` retorna `false` e `mode: "online"` falha com `networkUnavailable`. Para buscar evidências no worker ou usar uma lista de confiança própria, crie o seu módulo de worker com `localWorker` de `@signature-kit/browser/worker-server`. Ele recebe as mesmas opções de validação do Node: `trustStore` troca a lista da ICP-Brasil e `network` liga a validação online com as opções de `NetworkPolicy`. Uma opção desconhecida faz o worker falhar com um defeito antes do `Hello`.
+No navegador, o worker publicado em `@signature-kit/browser/worker` valida só no modo `offline`: `yield* client.onlineValidation` retorna `false` e `mode: "online"` falha com `networkUnavailable`. Para buscar evidências no worker ou usar uma lista de confiança própria, crie o seu módulo de worker com `localWorker` de `@signature-kit/browser/worker-server`. Ele recebe as mesmas opções de validação do Node, com o mesmo schema (`ValidationRuntimeOptionsSchema` de `@signature-kit/engine/document-validation`): `trustStore` troca a lista da ICP-Brasil e `network` liga a validação online com as opções de `NetworkPolicy`. Uma opção desconhecida faz o worker falhar com um defeito antes do `Hello`.
 
 ```ts
 import * as BrowserRuntime from "@effect/platform-browser/BrowserRuntime";

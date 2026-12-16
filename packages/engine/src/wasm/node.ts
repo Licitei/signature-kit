@@ -15,7 +15,9 @@ import {
   documentValidationLayer,
   icpBrasilTrustStoreLayer,
   offlineDocumentValidationLayer,
+  ValidationRuntimeOptionsSchema,
 } from "../document-validation.js";
+import type { ValidationRuntimeOptions } from "../document-validation.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
 import { evidenceFetcherHttpLayer } from "../evidence-fetcher.js";
 import {
@@ -24,10 +26,9 @@ import {
   isPrivateHost,
   NetworkPolicy,
   NetworkPolicyError,
-  NetworkPolicyOptionsSchema,
 } from "../network-policy.js";
 import type { NetworkPolicyOptions } from "../network-policy.js";
-import { decodedTrustStoreLayer, TrustStoreSource } from "../validation/trust-store.js";
+import { decodedTrustStoreLayer } from "../validation/trust-store.js";
 import { pdfTimestampSignaturesLayer } from "../pdf-signatures.js";
 import { stampResolverLayer } from "../pdf-stamps.js";
 import { withRegisteredFonts } from "../fonts.js";
@@ -200,11 +201,8 @@ export const nodePdfSigningLayer = ({
   );
 };
 
-export const NodeValidationOptionsSchema = Schema.Struct({
-  trustStore: Schema.optional(TrustStoreSource),
-  network: Schema.optional(NetworkPolicyOptionsSchema),
-});
-export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Type;
+export const NodeValidationOptionsSchema = ValidationRuntimeOptionsSchema;
+export type NodeValidationOptions = ValidationRuntimeOptions;
 
 const checkNodeValidationOptions = Schema.decodeUnknownEffect(
   Schema.toType(NodeValidationOptionsSchema),

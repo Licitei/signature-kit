@@ -8,12 +8,12 @@ import {
   documentValidationLayer,
   offlineDocumentValidationLayer,
   icpBrasilTrustStoreLayer,
-  TrustStoreSource,
+  ValidationRuntimeOptionsSchema,
 } from "@signature-kit/engine/document-validation";
+import type { ValidationRuntimeOptions } from "@signature-kit/engine/document-validation";
 import {
   evidenceFetcherHttpLayer,
   networkPolicyLayer,
-  NetworkPolicyOptionsSchema,
 } from "@signature-kit/engine/evidence-fetcher";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import {
@@ -36,15 +36,9 @@ import type { DisplayListImageCache } from "./canvas.js";
 import { localWorkerRuntime } from "./local-worker-runtime.js";
 import { scopedOffscreenCanvas } from "./offscreen-canvas.js";
 
-export const WorkerValidationOptionsSchema = Schema.Struct({
-  trustStore: Schema.optional(TrustStoreSource),
-  network: Schema.optional(NetworkPolicyOptionsSchema),
-});
-export type WorkerValidationOptions = (typeof WorkerValidationOptionsSchema)["Type"];
-
 export const LocalWorkerOptionsSchema = Schema.Struct({
   batchConfig: Schema.optional(BatchConfigSchema),
-  validation: Schema.optional(WorkerValidationOptionsSchema),
+  validation: Schema.optional(ValidationRuntimeOptionsSchema),
 });
 export type LocalWorkerOptions = (typeof LocalWorkerOptionsSchema)["Type"];
 
@@ -132,7 +126,7 @@ const anonymousFetchLayer = Layer.effect(
   ),
 ).pipe(Layer.provide(FetchHttpClient.layer));
 
-const documentValidation = ({ trustStore, network }: WorkerValidationOptions) =>
+const documentValidation = ({ trustStore, network }: ValidationRuntimeOptions) =>
   (network === undefined
     ? offlineDocumentValidationLayer
     : documentValidationLayer.pipe(

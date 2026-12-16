@@ -346,8 +346,9 @@ fetch OCSP and CRL evidence from the worker, or to validate against your own roo
 own worker module with `localWorker` from `@signature-kit/browser/worker-server`. It takes the
 same `validation` options as `nodeValidationLayer` in Node: `trustStore` replaces the
 ICP-Brasil store and `network` turns online validation on with the `NetworkPolicy` options.
-Options are already decoded (`certificate` is a `Uint8Array`, `notAfter` a `Date`); decode JSON
-with `TrustStoreSource` or `LocalWorkerOptionsSchema` first. A malformed trust store or an unknown option fails the worker
+Both runtimes use one schema, `ValidationRuntimeOptionsSchema` from
+`@signature-kit/engine/document-validation`. Options are already decoded (`certificate` is a
+`Uint8Array`, `notAfter` a `Date`); decode JSON with `TrustStoreSource` or that schema first. A malformed trust store or an unknown option fails the worker
 with a defect before it answers `Hello`.
 
 ```ts
