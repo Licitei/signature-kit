@@ -92,3 +92,79 @@ const report = await runtime.runPromise(
 ```
 
 Para ler um PDF do disco por partes, `pdfCoreFileSource(path)` abre o arquivo no escopo atual e fecha quando o escopo termina. `nodePdfCoreLayer` já fornece o sistema de arquivos do Node.
+
+## Carimbo do tempo e rede [#timestamps]
+
+Um pedido de carimbo do tempo RFC 3161 aparece no tipo: ele exige um `EvidenceFetcher` no ambiente. `pdfSignaturesLayer`, de `@signature-kit/engine/pdf-signatures`, é offline e não precisa dele; preparar uma assinatura AD-RT, AD-RV ou AD-RA com ela falha na hora com `operationUnavailable`. `pdfTimestampSignaturesLayer()` monta uma camada que exige um `EvidenceFetcher` e fornece o mesmo `PdfSignatures` junto com o serviço `PdfTimestamps`. `signIcpBrasilPdf` exige `PdfTimestamps` nas políticas AD-RT, AD-RV e AD-RA, então uma política com carimbo sobre a camada offline é erro de tipo. `signDetachedCms` sem `timestamp` não exige o `EvidenceFetcher`; com `timestamp`, exige.
+
+`nodePdfSigningLayer({ fonts, network })` sempre monta a camada com carimbo do tempo e um cliente HTTP próprio, que resolve cada nome no DNS e fixa a conexão no endereço conferido. `network` recebe as opções da política de rede. Por padrão, servidores TSA em loopback ou em rede privada ficam bloqueados; o pedido nem sai, e a assinatura falha com `LocalError` `signFailed`, `cmsCode` `cms.TIMESTAMP_ERROR` e `evidenceCode` `blockedHost`. Para um TSA local de testes, passe `network: { allowPrivateHosts: true }`. Cada chamada monta os próprios serviços de assinatura, então duas camadas com políticas diferentes no mesmo grafo não compartilham a política, e as duas continuam usando o mesmo `Documents`.
+
+```ts
+import { ManagedRuntime } from "effect"
+import { nodePdfSigningLayer } from "@signature-kit/engine/node"
+
+await using runtime = ManagedRuntime.make(
+  nodePdfSigningLayer({ network: { allowPrivateHosts: true } }),
+)
+```
+
+Quando um TSA responde com erro, `LocalError` e `CmsError` carregam `evidenceCode` (`blockedHost`, `transport`, `status`, `timeout`...) e, quando houve resposta, o `status` HTTP. A URL do TSA nunca entra na mensagem.
+
+## Servidor RPC no Node [#rpc-server]
+
+Os handlers do worker vivem no motor, então um servidor Node atende o mesmo contrato `LocalServerRpcs` que o worker do navegador:
+
+- `@signature-kit/engine/rpc-signing-handlers` exporta `signingHandlersLayer(capabilities, validationNetwork)`, o serviço `ServerPlatform` (suporte a `OffscreenCanvas` e instalação da observabilidade) e `registeredFontsLayer`.
+- `@signature-kit/engine/rpc-tools-handlers` exporta `toolsHandlersLayer`, o serviço `PageRenderer`, que renderiza o bitmap de uma página, e `registeredStampResolverLayer`, que resolve selos com as fontes registradas.
+
+Os dois caminhos são separados para que o worker de assinatura não carregue os handlers de ferramentas. A aplicação fornece `ServerPlatform` e `PageRenderer`. No Node, sem canvas, `PageRenderer` pode falhar com `operationUnavailable`, e `PdfRenderPage` fica fora das capacidades anunciadas no `Hello`:
+
+```ts
+import { Effect, Layer } from "effect"
+import * as RpcServer from "effect/rpc/RpcServer"
+import { batchRuntimeLayer } from "@signature-kit/engine/batches"
+import { nodeEngineLayer, nodePdfEngineLayer, nodeValidationLayer } from "@signature-kit/engine/node"
+import { Parsers } from "@signature-kit/engine/parsers"
+import { pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures"
+import { LocalError, LocalServerRpcs, ToolMethod } from "@signature-kit/engine/rpc"
+import {
+  registeredFontsLayer,
+  ServerPlatform,
+  signingHandlersLayer,
+} from "@signature-kit/engine/rpc-signing-handlers"
+import {
+  PageRenderer,
+  registeredStampResolverLayer,
+  toolsHandlersLayer,
+} from "@signature-kit/engine/rpc-tools-handlers"
+import { ParsersLoader } from "@signature-kit/engine/wasm/signing-browser"
+
+const capabilities = ToolMethod.literals.filter((method) => method !== "PdfRenderPage")
+
+const handlers = Layer.mergeAll(signingHandlersLayer(capabilities, false), toolsHandlersLayer).pipe(
+  Layer.provideMerge(batchRuntimeLayer()),
+  Layer.provide([
+    registeredStampResolverLayer,
+    Layer.succeed(ServerPlatform, { offscreenCanvas: false, installObservability: () => Effect.void }),
+    Layer.succeed(PageRenderer, () => Effect.fail(new LocalError({ code: "operationUnavailable" }))),
+    Layer.effect(ParsersLoader, Effect.map(Parsers, Effect.succeed)),
+    nodeValidationLayer(),
+  ]),
+  Layer.provideMerge(pdfSignaturesLayer),
+  Layer.provideMerge(Layer.mergeAll(nodePdfEngineLayer, nodeEngineLayer, registeredFontsLayer)),
+)
+
+const server = RpcServer.layer(LocalServerRpcs).pipe(Layer.provide(handlers))
+```
+
+Forneça a `server` um protocolo do `effect/rpc`, por exemplo um worker de `worker_threads` ou HTTP. `RegisterFonts` valida e junta as fontes num único passo atômico, com o mesmo limite de 60 fontes do estado repetido no `Hello`. Uma requisição interrompida depois que o servidor criou um documento, uma sessão A1 ou um lote libera o que criou; um lote interrompido é cancelado antes de ser liberado.
+
+## Mesmo contrato em todo runtime [#runtime-parity]
+
+Uma única suíte de contrato roda nos três arranjos: worker único do navegador, workers separados de ferramentas e de assinatura, e `worker_threads` no Node. Ela cobre ciclo de vida de documentos, composição e registro de fontes, sessões A1, preparação e confirmação, lotes (estado final, cancelamento e liberação), junção e divisão, parsers, e evidências OCSP, CRL e TSA de servidores locais. Nesses casos, o mesmo pedido dá o mesmo resultado e o mesmo código de erro, como `unknownHandle` depois de liberar ou `preparationUnknown` ao confirmar uma preparação liberada.
+
+As diferenças são de capacidade e aparecem no `Hello`:
+
+- Validação online: no navegador, `onlineValidation` é `false`. No Node, é `true` só quando a camada de validação recebe `network`.
+- Renderização de página e pintura em canvas dependem de `OffscreenCanvas`, que o worker do navegador tem e o Node não.
+- Listas de confiança próprias em tempo de execução existem no Node (`nodeValidationLayer({ trustStore })`). No worker do navegador, a validação usa a lista da ICP-Brasil.

@@ -29,7 +29,7 @@ Use [ManagedRuntime](#managed-runtime) to run operations from an async function.
 - `@signature-kit/engine/pdf-stamps` — stamp and rubric components, `SignaturePanel`, `RubricStrip`, `composeStamp` and `signatoryAppearance`.
 - `@signature-kit/engine/placement` — the pure signature placement model: viewer↔PDF conversion, drag, resize, snap, typed collision warnings, best-guess suggestions and rubric placements.
 - `@signature-kit/engine/signature-placement` — `signatureFieldsFor`, which validates named placements before `addPdfSignatureFields`.
-- `@signature-kit/engine/document-validation` — `validateDocument`, the versioned `ValidationReport` (ETSI EN 319 102-1 indications, Lei 14.063 level, ICP-Brasil policy, revocation, LTV and changes after signing), pt-BR/en-US messages, the ICP-Brasil trust store and `signedRevision`. `documentValidationLayer` requires an `EvidenceFetcher`; `evidenceFetcherHttpLayer` and `httpResourceLoaderLayer` require an explicit `NetworkPolicy` (`defaultNetworkPolicyLayer`, `networkPolicyLayer(options)` or `nodeNetworkPolicyLayer(options)`). Use `offlineDocumentValidationLayer` for offline-only validation. `defaultNetworkPolicyLayer` checks hostnames and literal IPs only; `nodeNetworkPolicyLayer` also checks resolved addresses. Online validation also requires an explicit `network.hosts` allowlist. Configure it from trusted application settings. The default Fetch transport rejects redirects. Custom transports must also disable automatic redirects.
+- `@signature-kit/engine/document-validation` — `validateDocument`, the versioned `ValidationReport` (ETSI EN 319 102-1 indications, Lei 14.063 level, ICP-Brasil policy, revocation, LTV and changes after signing), pt-BR/en-US messages, the ICP-Brasil trust store and `signedRevision`. `documentValidationLayer` requires an `EvidenceFetcher`; `evidenceFetcherHttpLayer` and `httpResourceLoaderLayer` require an explicit `NetworkPolicy` (`defaultNetworkPolicyLayer`, `networkPolicyLayer(options)` or `nodeNetworkPolicyLayer(options)`). Use `offlineDocumentValidationLayer` for offline-only validation. `defaultNetworkPolicyLayer` checks hostnames and literal IPs only; `nodeNetworkPolicyLayer` also checks resolved addresses. Online validation also requires an explicit `network.hosts` allowlist. Configure it from trusted application settings. The default Fetch transport rejects redirects. Custom transports must also disable automatic redirects. `NetworkPolicy.resolveHost` is an `Option`: `networkPolicyLayer` sets `Option.none()`, `nodeNetworkPolicyLayer` sets `Option.some(resolver)`, and a custom policy passes `Option.some(resolveHost)` to check every resolved address. `httpResourceLoaderLayer({ maxBytes, timeoutMillis })` bounds the policy check, the request and the body with one deadline (default 30000 ms); a stalled origin fails with `ComposeError` `assetLoadFailed`. OCSP, CRL and issuer evidence is cached by URL (OCSP by URL and request) in caches of 64 entries: OCSP and CRL responses for 10 minutes, issuer certificates for 1 hour, failures never. Validations with different `network.timeout` values share fetched evidence, each caller's timeout bounds only its own wait, and concurrent validations of a stale entry share one refetch. When fetched issuer certificates cannot be used in the second verification pass, the report keeps the first-pass result and carries the `fetchedEvidenceUnusable` warning. A codecs fault while checking revocation fails the validation with `LocalError` `operationUnavailable` and its `pdfCode` instead of reporting `notChecked`.
 - `@signature-kit/engine/validation-presentation` — pure summaries, revision timeline and field highlights built from a `ValidationReport`.
 - `@signature-kit/engine/pdf-validation-report` — `validationReportPdf`, an A4 validation report with a verification QR code.
 - `@signature-kit/engine/verification-link` — the verification link format used in QR codes, with parsing and matching against a report.
@@ -40,10 +40,12 @@ Use [ManagedRuntime](#managed-runtime) to run operations from an async function.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
 - `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates the tools engine `signature-kit.wasm` when the layer is built. `workerModuleLoaderLayer` compiles the tools engine in the background. `@signature-kit/engine/wasm/signing-browser` is the signing engine `signature-kit-signing.wasm`: `signingWorkerModuleLoaderLayer` compiles it in the background. None of these block the handshake, and instantiation stays on the first PDF operation. Every loader falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
-- `@signature-kit/engine/node` provides Node and Bun layers including `nodeEngineLayer`, `nodePdfSigningLayer` and `nodePdfCoreLayer`. `nodeParsersLayer` loads only `parsers.wasm`. `nodePdfEngineLayer` loads the PDF core and codecs and runs `fitPdf`. `nodeValidationLayer({ trustStore, network })` runs `validateDocument`. It is offline unless you pass `network`: then it fetches evidence through `nodeNetworkPolicyLayer(network)` and the pinned Node HTTP client. Without `network`, `mode: "online"` fails with `networkUnavailable`, as in a browser worker without `validationNetwork`. The options are decoded with `NodeValidationOptionsSchema`; `network: false` or an unknown option fails the layer build with a defect. `nodePdfEngineLayer`, every `nodePdfSigningLayer({ fonts })` and `nodeValidationLayer` share one runtime layer, so a merged layer has one `Documents` store, one `A1Sessions` registry and one `LocalRuntime`. `nodeFileSystemLayer` is the `FileSystem` and `Path` layer from `@effect/platform-node`, an optional peer dependency that `./node` requires. `nodePdfCoreLayer` also provides that layer, so `pdfCoreFileSource(path)` runs on it. The subpath re-exports `PdfCore`, `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreFileSource` and `isSignatureKitError`, so Node applications do not import `@signature-kit/engine/wasm/*`.
+- `@signature-kit/engine/node` provides Node and Bun layers including `nodeEngineLayer`, `nodePdfSigningLayer` and `nodePdfCoreLayer`. `nodeParsersLayer` loads only `parsers.wasm`. `nodePdfEngineLayer` loads the PDF core and codecs and runs `fitPdf`. `nodeValidationLayer({ trustStore, network })` runs `validateDocument`. It is offline unless you pass `network`: then it fetches evidence through `nodeNetworkPolicyLayer(network)` and the pinned Node HTTP client. Without `network`, `mode: "online"` fails with `networkUnavailable`, as in a browser worker without `validationNetwork`. It takes decoded options (`NodeValidationOptions`): a trust anchor's `certificate` is a `Uint8Array` and `notAfter` a `Date`. Decode JSON or other untrusted input with `NodeValidationOptionsSchema` first, so a bad base64 certificate or date fails there. The layer checks the decoded shape once and each anchor's SHA-256 pin without decoding again; `network: false` or an unknown option fails the layer build with a defect. Each `nodeValidationLayer` call builds its own validator, trust store, evidence fetcher, HTTP client and `NetworkPolicy`, so two configurations in one graph never share a network policy. `nodePdfSigningLayer({ fonts, network })` always provides `PdfSignatures` and `PdfTimestamps` with its own pinned evidence fetcher; `network` takes the `NetworkPolicy` options, and loopback and private TSA hosts are blocked by default. `nodePdfEngineLayer`, every `nodePdfSigningLayer({ fonts })` and `nodeValidationLayer` share one runtime layer, so a merged layer has one `Documents` store, one `A1Sessions` registry and one `LocalRuntime`. `nodeFileSystemLayer` is the `FileSystem` and `Path` layer from `@effect/platform-node`, an optional peer dependency that `./node` requires. `nodePdfCoreLayer` also provides that layer, so `pdfCoreFileSource(path)` runs on it. The subpath re-exports `PdfCore`, `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreFileSource` and `isSignatureKitError`, so Node applications do not import `@signature-kit/engine/wasm/*`.
+- `@signature-kit/engine/rpc-signing-handlers` — `signingHandlersLayer(capabilities, validationNetwork)`, the `ServerPlatform` service (offscreen-canvas support and observability install), `RegisteredFonts` and `registeredFontsLayer`. `@signature-kit/engine/rpc-tools-handlers` — `toolsHandlersLayer`, the `PageRenderer` service and `registeredStampResolverLayer`. Together they serve `LocalServerRpcs` from a Node server; see [Browser and Node runtimes](#browser-and-node-runtimes).
+- `@signature-kit/engine/vision` — `VisionDetector`, `OcrEngine`, the page and detection schemas and `VisionError`. `@signature-kit/engine/vision-cpu` — SKVM parsing, CPU inference and decoding (`parseSkvmModel`, `inferSkvmChwCpu`, `decodeSkvmDetections`, `decodeSkvmOrientation`), `VisionDetectorOptionsSchema` and `VisionBackendSelectionSchema`. `@signature-kit/engine/node-vision` — `nodeVisionLayer(skvmBytes, options?, wasmUrl?)` runs the JavaScript CPU path, or reads `vision.wasm` from a file URL. The WebGPU backend lives in `@signature-kit/browser/vision`.
 - `@signature-kit/engine/events` provides the optional `eventsLayer(config)`. Provide it to the runtime layer with `Layer.provideMerge`, so the services capture it when they are built. Consume the schema-validated events, which carry bucketed sizes, from the `SignatureKitEvents.events` Stream, or from the scoped `subscribe` Effect. Without the layer, services fall back to a disabled observer, which emits nothing, so the layer never appears in API requirements.
 - Observability: public operations run in `signatureKit.<operation>` spans and record the `signatureKit.operations` counter and `signatureKit.operation.duration` timer (`operation`, `status` and `code` attributes only), whether or not events are enabled. Operations log at Debug. Provide `OtlpTracer.layer`, `OtlpMetrics.layer` and a logger such as `Logger.consolePretty()` from `effect/observability` and `effect` at your application edge; without them nothing is exported or printed.
-- `@signature-kit/engine/errors` — `SignatureKitErrorSchema` classifies `CertificateError`, `CmsError`, `ComposeError`, `LocalError`, `PdfCoreError`, `ParsersError`, `ValidationError`, `VisionError` and `EvidenceFetchError` into six families. Use `isSignatureKitError` to narrow an unknown value and `formatSignatureKitError(error, locale)` for pt-BR (default) or en-US text from `signatureKitErrorMessages`.
+- `@signature-kit/engine/errors` — `SignatureKitErrorSchema` classifies `CertificateError`, `CmsError`, `ComposeError`, `LocalError`, `PdfCoreError`, `ParsersError`, `ValidationError`, `VisionError`, `EvidenceFetchError`, `CryptoError`, `RevocationError` and `NetworkPolicyError` into nine families. Use `isSignatureKitError` to narrow an unknown value and `formatSignatureKitError(error, locale)` for pt-BR (default) or en-US text from `signatureKitErrorMessages`.
 - `@signature-kit/engine` — the root entrypoint. It exports the errors, the RPC contracts, `compose`, the `effect/ui` PDF host, letterheads, stamps, document validation and events.
 - `@signature-kit/engine/wasm/display-list` — `displayListViewport`: the page size and device transform of a render display list. The Canvas 2D painter lives in `@signature-kit/browser/canvas`.
 - `@signature-kit/engine/signature-kit.wasm` — the tools engine for bundlers and custom loaders. `@signature-kit/engine/signature-kit-signing.wasm` is the signing engine.
@@ -122,11 +124,11 @@ const signFile = (content: Uint8Array, signer: ExternalSigner, root: Uint8Array)
 
 Pass the result of `openA1RawSigner` directly or supply `{ certificateDer, chainDer, sign }`. The callback `sign(signedAttributesDer, hash, contentDigest)` returns an Effect with the signature bytes. Sign the DER attributes using RSA PKCS#1 v1.5 or ECDSA. A provider that accepts a digest needs the hash of those DER attributes. The separate content digest identifies the file or PDF byte range. Use fixed-width ECDSA `r || s` by default or set `ecdsaFormat: "der"`. RSA defaults to SHA-256. P-256 uses SHA-256 and P-384 uses SHA-384. The callback runs in the engine runtime and never crosses worker RPC.
 
-`valid` reports integrity. Check `chainValid`, `revocationStatus` and `timestampEvidence` separately. Verification uses explicit roots or the provided `TrustStore`. TSA trust defaults to the signer roots unless you supply `tsaTrust`. Only a verified token changes `evaluatedAt`. To sign with CAdES AD-RT, pass `policy: "AD-RT"` and `timestamp: { tsaUrl, trustedRoots: [tsaRoot] }`. Provide `EvidenceFetcher` for timestamp requests.
+`valid` reports integrity. Check `chainValid`, `revocationStatus` and `timestampEvidence` separately. Verification uses explicit roots or the provided `TrustStore`. TSA trust defaults to the signer roots unless you supply `tsaTrust`. Only a verified token changes `evaluatedAt`. To sign with CAdES AD-RT, pass `policy: "AD-RT"` and `timestamp: { tsaUrl, trustedRoots: [tsaRoot] }`. Without `timestamp`, `signDetachedCms` needs no `EvidenceFetcher`; with one, its type requires it. The options are validated once when the Effect runs, so changing the object afterwards cannot turn an offline signature into an AD-RT one. A failed TSA exchange is a `CmsError` with `evidenceCode` and, when the server answered, `status`; the TSA URL is never written into `reason`. Rejected input carries `schemaName` and `issueMessage`.
 
 ## ICP-Brasil PDF signing
 
-`PdfSignatures.stampFacts(signer)` and `prepare(revision, { signer, field, appearance, policy })` accept the same external signer. The callback runs on `confirm(preparationId)`. A1 callers continue to pass `session`. Provide `evidenceFetcherHttpLayer` with an HTTP client to both `pdfSignaturesLayer` and the calling program for timestamped profiles.
+`PdfSignatures.stampFacts(signer)` and `prepare(revision, { signer, field, appearance, policy })` accept the same external signer. The callback runs on `confirm(preparationId)`. A1 callers continue to pass `session`. `pdfSignaturesLayer` is offline: preparing an AD-RT, AD-RV or AD-RA signature with it fails with `operationUnavailable`. `pdfTimestampSignaturesLayer()` requires an `EvidenceFetcher` (for example `evidenceFetcherHttpLayer` over an `HttpClient` and a `NetworkPolicy`) and provides the same `PdfSignatures` together with `PdfTimestamps`. `signIcpBrasilPdf` requires `PdfTimestamps` for AD-RT, AD-RV and AD-RA, so a timestamped policy over the offline layer is a type error; AD-RV and AD-RA also need the `EvidenceFetcher` for validation data. On Node, `nodePdfSigningLayer()` provides both.
 
 ```ts
 import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
@@ -144,7 +146,7 @@ const archive = (revision: RevisionRef, signer: ExternalSigner, root: Uint8Array
   });
 ```
 
-AD-RB signs a base revision. AD-RT adds a signature timestamp. AD-RV requests B-LT with signer and TSA validation data in DSS/VRI. Provide the PDF tools layer (or its lazy loader) to `pdfSignaturesLayer` for AD-RV and AD-RA. The incremental editor writes each evidence stream once and references it from both dictionaries. The [ITI PAdES policy list](https://www.gov.br/iti/pt-br/assuntos/repositorio/lista-de-politicas-de-assinatura) calls this complete-data policy **AD-RC**. The PDF and report use its actual OID. AD-RA adds a document timestamp covering the evidence. Configure exact allowed hosts for certificate URLs or supply trusted `ocspUrl` and `crlUrl` overrides. Release the returned revision through `Documents` when finished.
+AD-RB signs a base revision. AD-RT adds a signature timestamp. AD-RV requests B-LT with signer and TSA validation data in DSS/VRI. Provide the PDF tools layer (or its lazy loader) to `pdfSignaturesLayer` for AD-RV and AD-RA. The incremental editor writes each evidence stream once and references it from both dictionaries. The [ITI PAdES policy list](https://www.gov.br/iti/pt-br/assuntos/repositorio/lista-de-politicas-de-assinatura) calls this complete-data policy **AD-RC**. The PDF and report use its actual OID. AD-RA adds a document timestamp covering the evidence. Configure exact allowed hosts for certificate URLs or supply trusted `ocspUrl` and `crlUrl` overrides. Release the returned revision through `Documents` when finished. Every intermediate revision is released when signing fails or is interrupted, including while preparation, the OCSP lookup or the document timestamp request is in flight. Malformed options fail with `LocalError` `validationDataFailed` and `detail: "IcpBrasilPdfOptions"` before any revision is prepared. A failed TSA request reports `cmsCode`, `evidenceCode` and `status` on `LocalError`.
 
 `profileEvidence.observedLevel` describes the PDF structure. `verifiedLevel`, `policyHashValid`, `complete` and `missing` describe the evidence the engine verified. A valid B-T timestamp alone leaves revocation unresolved offline. The policy checks cover the signed identifier and digest plus the reported evidence requirements. They do not certify regulatory compliance or replace an independent validator.
 
@@ -576,7 +578,7 @@ const report = await runtime.runPromise(
 
 ### Browser and Node runtimes
 
-The browser workers in `@signature-kit/browser` and the Node layers in `@signature-kit/engine/node` assemble the same engine services. `tooling/testing/runtime-contract.ts` runs one contract against both: compose, open, sign with A1, verify, validate offline, extract text and release. Both runtimes return `Uint8Array<ArrayBuffer>` bytes.
+The browser workers in `@signature-kit/browser` and the Node layers in `@signature-kit/engine/node` assemble the same engine services. `tooling/testing/runtime-contract.ts` runs one contract against three assemblies: a single browser worker, separate tools and signing workers, and Node `worker_threads`. It covers the document lifecycle (`unknownHandle` after release, `pdfReadFailed` on malformed input), compose and `registerFonts`, A1 sessions, prepare and confirm (`preparationUnknown` after release), batches (terminal states, cancel, retry rejections, release), merge and split, parsers, and OCSP, CRL and TSA evidence from local servers. Both runtimes return `Uint8Array<ArrayBuffer>` bytes. The contract does not yet cover the PDF tools (redact, sanitize, decrypt, optimize, transform, compare), page reading and rendering, signature fields, the Office and XML parsers or a successful batch retry.
 
 | Capability                                               | Browser (`localClientLayer`)                                     | Node (`@signature-kit/engine/node`)                                                                               |
 | -------------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -592,7 +594,58 @@ The browser workers in `@signature-kit/browser` and the Node layers in `@signatu
 | Reading an A1 certificate                                | `readA1` returns `A1Details`                                     | `readA1Certificate` returns `{ profile, certificateDer, chainDer }`; `a1Details(profile)` gives the browser shape |
 | External signers, CAdES detached, AD-RT, AD-RV and AD-RA | not exposed                                                      | `@signature-kit/engine/cades`, `signIcpBrasilPdf`, `PdfSignatures.prepare` with `signer` or a timestamped policy  |
 
-Both runtimes report a PDF that text extraction cannot read as `LocalError` with code `pdfReadFailed` and the core code in `pdfCode`. External signers and the timestamped policies need a signing callback and network evidence, so they run on a server; the worker RPC contract does not carry them.
+Both runtimes report a PDF that text extraction cannot read as `LocalError` with code `pdfReadFailed` and the core code in `pdfCode`. External signers and the timestamped policies need a signing callback and network evidence, so they run on a server; the worker RPC contract does not carry them. The browser worker validates against the ICP-Brasil trust store; a runtime trust store is a Node option (`nodeValidationLayer({ trustStore })`).
+
+The worker handlers live in the engine, so a Node server serves the same `LocalServerRpcs` contract. Provide `ServerPlatform` and `PageRenderer`; without a canvas, leave `PdfRenderPage` out of the advertised capabilities:
+
+```ts
+import { Effect, Layer } from "effect";
+import * as RpcServer from "effect/rpc/RpcServer";
+import { batchRuntimeLayer } from "@signature-kit/engine/batches";
+import {
+  nodeEngineLayer,
+  nodePdfEngineLayer,
+  nodeValidationLayer,
+} from "@signature-kit/engine/node";
+import { Parsers } from "@signature-kit/engine/parsers";
+import { pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
+import { LocalError, LocalServerRpcs, ToolMethod } from "@signature-kit/engine/rpc";
+import {
+  registeredFontsLayer,
+  ServerPlatform,
+  signingHandlersLayer,
+} from "@signature-kit/engine/rpc-signing-handlers";
+import {
+  PageRenderer,
+  registeredStampResolverLayer,
+  toolsHandlersLayer,
+} from "@signature-kit/engine/rpc-tools-handlers";
+import { ParsersLoader } from "@signature-kit/engine/wasm/signing-browser";
+
+const capabilities = ToolMethod.literals.filter((method) => method !== "PdfRenderPage");
+
+const handlers = Layer.mergeAll(signingHandlersLayer(capabilities, false), toolsHandlersLayer).pipe(
+  Layer.provideMerge(batchRuntimeLayer()),
+  Layer.provide([
+    registeredStampResolverLayer,
+    Layer.succeed(ServerPlatform, {
+      offscreenCanvas: false,
+      installObservability: () => Effect.void,
+    }),
+    Layer.succeed(PageRenderer, () =>
+      Effect.fail(new LocalError({ code: "operationUnavailable" })),
+    ),
+    Layer.effect(ParsersLoader, Effect.map(Parsers, Effect.succeed)),
+    nodeValidationLayer(),
+  ]),
+  Layer.provideMerge(pdfSignaturesLayer),
+  Layer.provideMerge(Layer.mergeAll(nodePdfEngineLayer, nodeEngineLayer, registeredFontsLayer)),
+);
+
+const server = RpcServer.layer(LocalServerRpcs).pipe(Layer.provide(handlers));
+```
+
+Provide `server` with an `effect/rpc` protocol such as a `worker_threads` worker. `RegisterFonts` validates and merges in one atomic step with the same 60-font limit as the replayed `Hello` state. A request interrupted after the server created a document, A1 session or batch releases it; an interrupted batch is cancelled first. An interrupted `PdfPrepare` rolls back only its own preview and preparation, and an interrupted `PdfConfirm` releases the receipt only when no other confirm of that preparation delivered it.
 
 ### Vector signature badges
 
@@ -799,6 +852,8 @@ Approximations and gaps: JPX and JBIG2 images are drawn as a neutral grey placeh
 
 Failures use `PdfCoreError` with the codes `pdfCore.WASM_LOAD_FAILED`, `pdfCore.INVALID_PDF`, `pdfCore.ENCRYPTED_PDF`, `pdfCore.LIMIT_EXCEEDED`, `pdfCore.UNSUPPORTED_FEATURE`, `pdfCore.INVALID_OPTIONS`, and `pdfCore.PAINT_FAILED` (the browser could not create a canvas, decode an image, or encode the page image). Invalid edit operations (malformed PDF syntax, missing targets, impossible incremental updates) fail with `pdfCore.INVALID_OPTIONS`. `pdfCoreErrorMessages` carries `en-US` and `pt-BR` copy.
 
+WebAssembly module and bundled font loads fail with the owner's error (`PdfCoreError`, `ComposeError`, `ParsersError` or `VisionError`) carrying a typed `phase`: `fetch` for an HTTP error, a transport failure or a body dropped mid-stream, `read` for a missing file or a path that is not a file URL, and `compile` for an invalid module. A non-OK response also keeps its HTTP `status`. Browser loads run on the `effect/http` fetch client in one scope with the compile step: an interrupted load aborts the request, a failed response body is cancelled, and no trace propagation headers are sent, so cross-origin modules and fonts need no CORS preflight. Each loader is cached once by the service that owns it: successes are kept, failures are retried on the next call. Rejected input on `ParsersError`, `CmsError`, `VisionError` and `PdfCoreError` carries `schemaName` and `issueMessage` with the localized message unchanged. A trapped parsers or compose instance is discarded (`ParsersError` `invalidResult`, `ComposeError` `wasmFailed`) and the next call uses a fresh one; ordinary failures keep the healthy instance.
+
 ## Read selected pages from a byte-range source
 
 Use `openLazy` when the PDF lives on disk, in a Blob, or behind a byte-range API. The source provides the file size and a positional reader. Return exactly the requested bytes, keep the source immutable for the document's lifetime, and allow up to four ranges in flight per document.
@@ -900,6 +955,26 @@ const ocrHandoff = Effect.gen(function* () {
 
 Run `PDF_CORPUS=/path/to/pdfs bun run bench:pdf --quick` to measure PDF operations.
 After building the repository, run `PDF_CORPUS=/path/to/pdfs bun packages/engine/bench/lazy.bench.ts` to compare Markdown output and measure a fresh process per path and PDF. Append `--warm` for a long-lived Wasm instance with one warm-up and the median of three trials per PDF, `--rtt` for a real 40 ms timer per request with four concurrent range reads, or `--http` for real loopback HTTP Range requests on up to twelve evenly spaced files. Set `PDF_PROBE_BYTES`, `PDF_GAP_BYTES`, and `PDF_MAX_ROUND_BYTES` to compare tuning. The benchmark exits nonzero on mismatches or failed extractions.
+
+### Detect page regions on Node
+
+`nodeVisionLayer(skvmBytes, options?, wasmUrl?)` from `@signature-kit/engine/node-vision` provides `VisionDetector`. Without `wasmUrl` it runs the JavaScript CPU path; with a file URL it reads and compiles `vision.wasm`. A missing or invalid file fails with `vision.BACKEND_UNAVAILABLE` and `phase: "read"` or `"compile"`, and `backend: "webgpu"` fails with `vision.BACKEND_UNAVAILABLE` on Node. `maxDetections` is an integer between 1 and 2^32 − 1.
+
+```ts
+import { Effect } from "effect";
+import { VisionDetector } from "@signature-kit/engine/vision";
+import { nodeVisionLayer } from "@signature-kit/engine/node-vision";
+
+declare const model: Uint8Array;
+declare const rgba: Uint8Array;
+
+const detections = Effect.gen(function* () {
+  const detector = yield* VisionDetector;
+  return yield* detector.detectPage({ pageIndex: 0, width: 1240, height: 1754, rgba });
+}).pipe(Effect.provide(nodeVisionLayer(model, { maxDetections: 64 })));
+```
+
+`vision.wasm` pointers and lengths are read as unsigned 32-bit values, every upload is released on every exit, and a trapped instance is rebuilt on the next page. Results must hold exactly the declared records; unknown class ids or non-finite values fail with `vision.INFERENCE_FAILED`.
 
 ## Extraction benchmarks
 

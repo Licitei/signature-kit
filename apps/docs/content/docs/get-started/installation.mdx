@@ -122,7 +122,7 @@ const runtime = localClientLayer(() => new LocalWorker(), {
 
 ## Bundlers [#bundlers]
 
-No Vite, use `worker.format: "es"` no build de produção para manter as fontes embutidas da composição em um módulo carregado sob demanda. O Vite reescreve o `new URL("./signature-kit.wasm", import.meta.url)` do motor para o asset emitido, inclusive dentro do worker.
+No Vite, use `worker.format: "es"` no build de produção para manter as fontes embutidas da composição em um módulo carregado sob demanda. O Vite reescreve o `new URL("./signature-kit.wasm", import.meta.url)` do motor para o asset emitido, inclusive dentro do worker. O mesmo vale para os exportadores OTLP: com `worker.format: "es"` eles ficam em `assets/observability-otlp-*.js`, que o worker baixa só quando a [observabilidade](/docs/concepts/observability#worker) tem um endereço de exportação. Publique os arquivos de `assets/` junto do worker. Os módulos WebAssembly e as fontes vêm por `fetch` sem cabeçalhos de rastreamento, então servi-los de outra origem não exige preflight de CORS.
 
 Páginas que só assinam podem usar `@signature-kit/browser/signing-worker`, uma entrada menor que usa `signature-kit-signing.wasm` e `codecs.wasm`. Ela responde `operationUnavailable` para composição, renderização, otimização, transformação, divisão, verificação e comparação.
 

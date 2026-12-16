@@ -1,6 +1,6 @@
 ---
 title: Catálogo de erros
-description: "Famílias de erro públicas, mensagens localizadas e os códigos de LocalError e PdfCoreError."
+description: "Famílias de erro públicas, mensagens localizadas, campos estruturados e os códigos de LocalError, PdfCoreError, EvidenceFetchError e VisionError."
 ---
 
 Os erros das famílias abaixo, reconhecidos por `SignatureKitErrorSchema`, são `Schema.TaggedError` com `_tag` e um campo `code` estável. Trate cada código sem comparar mensagens. Erros de validação de Schema, como o `SchemaError` de `exportComparisonReport`, não têm `code` e ficam fora das famílias.
@@ -53,6 +53,36 @@ const core = pdfCoreErrorMessages["pt-BR"]["pdfCore.SIGNED_PDF"];
 ```
 
 Quando o worker não responde, `LocalError` também carrega `workerReason` (por exemplo `requestDeadline` ou `workerCreation`).
+
+## Campos estruturados [#fields]
+
+Além do `code`, os erros guardam a origem da falha em campos tipados. Use esses campos para decidir o que fazer; a mensagem serve só para exibir.
+
+| Campo | Onde aparece | Conteúdo |
+| --- | --- | --- |
+| `pdfCode`, `cmsCode`, `composeCode`, `zipCode`, `asn1Code` | `LocalError` | O código do erro de origem, por exemplo `pdfCore.MEMORY_EXHAUSTED` ou `cms.TIMESTAMP_ERROR`. |
+| `evidenceCode`, `status` | `LocalError`, `CmsError` | Por que o pedido ao TSA falhou (veja [Evidências online](#evidence)) e o status HTTP, quando houve resposta. |
+| `phase`, `status` | `PdfCoreError`, `ComposeError`, `ParsersError`, `VisionError` | Em que fase o carregamento de um módulo WebAssembly ou de uma fonte falhou: `fetch` (rede, status HTTP ou conexão interrompida), `read` (arquivo ausente ou caminho que não é uma URL `file:`) ou `compile` (módulo inválido). `status` traz o status HTTP de uma resposta com erro. |
+| `schemaName`, `issueMessage` | `PdfCoreError`, `ParsersError`, `CmsError`, `VisionError` | O nome do schema que rejeitou a entrada, por exemplo `CsvOptions` ou `OcrPageInput`, e o texto do problema. A mensagem localizada continua a do código. |
+| `detail` | `LocalError` | Contexto curto e estável, como a classe de prazo em `workerTimeout`. |
+
+```ts
+import { Effect } from "effect";
+import { Parsers } from "@signature-kit/engine/parsers";
+
+declare const csv: Uint8Array;
+
+const rows = Effect.gen(function* () {
+  const parsers = yield* Parsers;
+  return yield* parsers.parseCsv(csv);
+}).pipe(
+  Effect.catchTag("ParsersError", (error) =>
+    Effect.fail({ code: error.code, phase: error.phase, status: error.status, schema: error.schemaName }),
+  ),
+);
+```
+
+`issueMessage` pode repetir trechos da entrada rejeitada. Não o envie para a telemetria.
 
 ## Runtime e documentos [#local-runtime]
 
@@ -160,3 +190,30 @@ Quando o worker não responde, `LocalError` também carrega `workerReason` (por 
 | `pdfCore.INCOMPLETE_REVISION` | A posição em bytes não corresponde ao fim de uma revisão completa do PDF. |
 | `pdfCore.INVALID_RESULT` | O módulo WebAssembly devolveu um resultado inválido. |
 | `pdfCore.MEMORY_EXHAUSTED` | O núcleo PDF ficou sem memória WebAssembly ou sem vagas para documentos. |
+
+## Evidências online [#evidence]
+
+`EvidenceFetchError` (`@signature-kit/engine/evidence-fetcher`) descreve uma busca de OCSP, CRL, certificado de emissor ou carimbo do tempo. O mesmo código aparece em `evidenceCode` de `LocalError` e `CmsError` quando o pedido ao TSA falha. A mensagem do erro nunca traz a URL nem o status.
+
+| Código | Significado |
+| --- | --- |
+| `invalidUrl` | A URL da evidência é inválida. |
+| `blockedHost` | O servidor é privado, de loopback ou não está permitido pela política de rede. |
+| `invalidRequest` | O pedido de evidência é inválido. |
+| `transport` | Não foi possível falar com o servidor. |
+| `status` | O servidor respondeu com um status de erro. Veja `status`. |
+| `response` | A resposta veio vazia, grande demais ou ilegível. |
+| `timeout` | O pedido passou do prazo. |
+
+## Visão computacional [#vision]
+
+`VisionError` (`@signature-kit/engine/vision`) vem dos detectores de página da CPU, do `vision.wasm` e da WebGPU.
+
+| Código | Significado |
+| --- | --- |
+| `vision.MODEL_NOT_LOADED` | O modelo de visão ainda não foi carregado. |
+| `vision.MODEL_CORRUPT` | Os pesos do modelo falharam na verificação de integridade. |
+| `vision.BACKEND_UNAVAILABLE` | O backend pedido não está disponível, por exemplo WebGPU sem o serviço `WebGpu`, um dispositivo perdido ou um `vision.wasm` que não carrega (veja `phase`). |
+| `vision.INVALID_INPUT` | A imagem de página ou as opções são inválidas. Veja `schemaName`. |
+| `vision.INFERENCE_FAILED` | A inferência falhou ou devolveu um resultado fora do formato esperado. |
+| `vision.UNSUPPORTED_FORMAT` | O formato ou a versão do modelo não é suportado. |
