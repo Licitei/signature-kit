@@ -366,7 +366,7 @@ it("retries worker exporter installation after a failed build", async ({ onTestF
   onTestFinished(async () => {
     await commands.otlpReceiver("stop");
   });
-  const runtime = ManagedRuntime.make(workerObservabilityLayer);
+  await using runtime = ManagedRuntime.make(workerObservabilityLayer);
   const failed = await runtime.runPromiseExit(
     WorkerObservability.use(({ install }) => install(unreadableConfig())),
   );
@@ -381,7 +381,6 @@ it("retries worker exporter installation after a failed build", async ({ onTestF
   await expect
     .poll(async () => (await exportedSpans()).map(({ name }) => name), { timeout: 10_000 })
     .toContain("signatureKit.test.afterRetry");
-  await runtime.dispose();
 }, 30_000);
 
 it("serializes concurrent worker exporter installations and builds the winner once", async ({
@@ -391,33 +390,47 @@ it("serializes concurrent worker exporter installations and builds the winner on
   onTestFinished(async () => {
     await commands.otlpReceiver("stop");
   });
-  const runtime = ManagedRuntime.make(workerObservabilityLayer);
+  const endpoints = (name: string): ObservabilityConfig => ({
+    traces: `${baseUrl}/${name}/v1/traces`,
+    metrics: `${baseUrl}/${name}/v1/metrics`,
+    exportIntervalMs: 50,
+  });
+  await using runtime = ManagedRuntime.make(workerObservabilityLayer);
   const exits = await runtime.runPromise(
     WorkerObservability.use(({ install }) =>
       Effect.forEach(
-        [
-          unreadableConfig(),
-          { traces: baseUrl + "/first/v1/traces", exportIntervalMs: 50 },
-          { traces: baseUrl + "/second/v1/traces", exportIntervalMs: 50 },
-        ],
+        [unreadableConfig(), endpoints("first"), endpoints("second")],
         (config) => Effect.exit(install(config)),
         { concurrency: "unbounded" },
       ),
     ),
   );
   expect(exits.map(Exit.isSuccess)).toEqual([false, true, true]);
-  await runtime.runPromise(Effect.withSpan(Effect.void, "signatureKit.test.concurrent"));
-  await expect
-    .poll(
-      async () =>
-        (await commands.otlpReceiver("read")).requests.some(({ body }) =>
-          body.includes("signatureKit.test.concurrent"),
-        ),
-      { timeout: 10_000 },
-    )
-    .toBe(true);
+  await runtime.runPromise(
+    Effect.withSpan(
+      Metric.update(Metric.counter("signatureKit.test.concurrent"), 1),
+      "signatureKit.test.concurrent",
+    ),
+  );
+  const exported = async () => {
+    const { requests } = await commands.otlpReceiver("read");
+    return {
+      traced: requests.some(
+        ({ path, body }) =>
+          path.endsWith("/v1/traces") && body.includes("signatureKit.test.concurrent"),
+      ),
+      metered: requests.some(
+        ({ path, body }) =>
+          path.endsWith("/v1/metrics") && body.includes("signatureKit.test.concurrent"),
+      ),
+    };
+  };
+  await expect.poll(exported, { timeout: 10_000 }).toEqual({ traced: true, metered: true });
+  await new Promise((resolve) => setTimeout(resolve, 250));
   await runtime.dispose();
-  const paths = new Set((await commands.otlpReceiver("read")).requests.map(({ path }) => path));
-  expect(paths.size).toBe(1);
-  expect(["/first/v1/traces", "/second/v1/traces"]).toContain([...paths][0]);
+  const prefixes = new Set(
+    (await commands.otlpReceiver("read")).requests.map(({ path }) => path.split("/")[1]),
+  );
+  expect(prefixes.size).toBe(1);
+  expect(["first", "second"]).toContain([...prefixes][0]);
 }, 30_000);
