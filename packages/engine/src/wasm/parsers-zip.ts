@@ -1,6 +1,5 @@
 import { Context, Effect, Layer, Schema } from "effect";
 import { observeParser } from "../events.js";
-import { successTimeToLive } from "../engine-internals.js";
 import { ZipCreateOptionsSchema } from "./config.js";
 import type { ParsersError, ZipCreateOptions } from "./config.js";
 import { fetchWasmModule } from "./instance.js";
@@ -39,8 +38,7 @@ export const parsersZipLayer = (
   Layer.effect(
     ParsersZip,
     Effect.gen(function* () {
-      const module = yield* Effect.cachedWithTTL(load, successTimeToLive);
-      const run = yield* makeParsersRun(module);
+      const run = yield* makeParsersRun(load);
       return ParsersZip.of({ zipCreate: makeZipCreate(run) });
     }),
   );

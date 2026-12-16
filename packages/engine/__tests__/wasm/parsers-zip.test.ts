@@ -37,22 +37,53 @@ it.effect("creates archives that the full parsers service extracts", () =>
   ),
 );
 
-it.effect("loads the module on first use and retries a failed load", () =>
+const emptyModule = Effect.promise(() =>
+  WebAssembly.compile(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])),
+);
+const invalidBytes = Effect.tryPromise({
+  try: () => WebAssembly.compile(new Uint8Array([1, 2, 3])),
+  catch: () => new ParsersError({ code: "wasmLoadFailed", phase: "compile" }),
+});
+
+it.effect("loads the module on first use and retries failed and incompatible loads", () =>
   Effect.gen(function* () {
     const attempts = yield* Ref.make(0);
+    const sources = [Effect.fail(loadFailed), invalidBytes, emptyModule, parsersModule];
     const load = Effect.flatMap(
-      Ref.updateAndGet(attempts, (count) => count + 1),
-      (count) => (count === 1 ? Effect.fail(loadFailed) : parsersModule),
+      Ref.getAndUpdate(attempts, (count) => count + 1),
+      (count) => sources[Math.min(count, sources.length - 1)] ?? parsersModule,
     );
     const context = yield* Layer.build(parsersZipLayer(load));
     const zip = Context.get(context, ParsersZip);
     expect(yield* Ref.get(attempts)).toBe(0);
-    const failed = yield* Effect.flip(zip.zipCreate([{ name: "a", data: "a" }]));
-    expect(failed).toMatchObject({ _tag: "ParsersError", code: "wasmLoadFailed" });
+    for (const expected of [1, 2, 3]) {
+      const failed = yield* Effect.flip(zip.zipCreate([{ name: "a", data: "a" }]));
+      expect(failed).toMatchObject({ _tag: "ParsersError", code: "wasmLoadFailed" });
+      expect(yield* Ref.get(attempts)).toBe(expected);
+    }
     const archive = yield* zip.zipCreate([{ name: "a", data: "a" }]);
     expect(archive.byteLength).toBeGreaterThan(0);
     yield* zip.zipCreate([{ name: "b", data: "b" }]);
-    expect(yield* Ref.get(attempts)).toBe(2);
+    expect(yield* Ref.get(attempts)).toBe(4);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("loads the module once for concurrent first calls", () =>
+  Effect.gen(function* () {
+    const attempts = yield* Ref.make(0);
+    const load = Effect.andThen(
+      Ref.update(attempts, (count) => count + 1),
+      parsersModule,
+    );
+    const context = yield* Layer.build(parsersZipLayer(load));
+    const zip = Context.get(context, ParsersZip);
+    const archives = yield* Effect.forEach(
+      Array.from({ length: 12 }, (_, index) => index),
+      (index) => zip.zipCreate([{ name: `${index}.txt`, data: String(index) }]),
+      { concurrency: "unbounded" },
+    );
+    expect(archives).toHaveLength(12);
+    expect(yield* Ref.get(attempts)).toBe(1);
   }).pipe(Effect.scoped),
 );
 

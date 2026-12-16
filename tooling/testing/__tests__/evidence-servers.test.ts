@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { localEvidenceServers } from "../evidence-servers.js";
 
 const run = promisify(execFile);
-const requests = 32;
+const requests = 260;
 
 const workspace = Effect.acquireRelease(
   Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-tsa-isolation-"))),
@@ -41,7 +41,7 @@ const timestamp = (dir: string, tsaUrl: string, query: Uint8Array<ArrayBuffer>, 
   });
 
 it.live(
-  "grants concurrent timestamp requests with distinct serial numbers",
+  "grants concurrent timestamp requests with distinct serial numbers past serial 255",
   () =>
     Effect.gen(function* () {
       const dir = yield* workspace;
@@ -50,7 +50,7 @@ it.live(
       const replies = yield* Effect.forEach(
         Array.from({ length: requests }, (_, index) => index),
         (index) => timestamp(dir, tsaUrl, query, index),
-        { concurrency: "unbounded" },
+        { concurrency: 32 },
       );
       expect(replies.map(({ status }) => status)).toEqual(
         Array.from({ length: requests }, () => "Granted."),

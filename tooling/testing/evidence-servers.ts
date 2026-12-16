@@ -21,6 +21,11 @@ export const validationFixture = (name: string) =>
       new Uint8Array(await readFile(new URL(`./fixtures/validation/${name}`, import.meta.url))),
   );
 
+const evenHex = (value: number) => {
+  const hex = value.toString(16);
+  return hex.length % 2 === 0 ? hex : `0${hex}`;
+};
+
 const tsaConfig = (dir: string, serial: string) =>
   [
     "[tsa]",
@@ -113,7 +118,7 @@ export const localEvidenceServers = Effect.gen(function* () {
       const serialFile = join(dir, `tsa-${requestNumber}.serial`);
       const config = join(dir, `tsa-${requestNumber}.cnf`);
       await writeFile(query, request.bodyBytes);
-      await writeFile(serialFile, `${requestNumber.toString(16).padStart(2, "0")}\n`);
+      await writeFile(serialFile, `${evenHex(requestNumber)}\n`);
       await writeFile(config, tsaConfig(dir, serialFile));
       await run("openssl", ["ts", "-reply", "-config", config, "-queryfile", query, "-out", reply]);
       return {

@@ -1,4 +1,5 @@
 import { Clock, Effect, RcRef, Schema, Semaphore } from "effect";
+import { successTimeToLive } from "../engine-internals.js";
 import { ParsersError, ParsersErrorCode } from "./config.js";
 import type { ParsersSchemaName } from "./config.js";
 import { wasmFn } from "./abi.js";
@@ -157,9 +158,14 @@ const execute = <A>(
 };
 
 export const makeParsersRun = Effect.fnUntraced(function* (
-  module: Effect.Effect<WebAssembly.Module, ParsersError>,
+  load: Effect.Effect<WebAssembly.Module, ParsersError>,
 ) {
-  const instance = yield* wasmInstanceRef(Effect.flatMap(module, instantiate));
+  const [module, invalidate] = yield* Effect.cachedInvalidateWithTTL(load, successTimeToLive);
+  const instance = yield* wasmInstanceRef(
+    Effect.flatMap(module, (compiled) =>
+      instantiate(compiled).pipe(Effect.tapError(() => invalidate)),
+    ),
+  );
   const semaphore = yield* Semaphore.make(1);
   const run: ParsersRun = (operation, request, decode) =>
     request.totalLength > maxUint32
