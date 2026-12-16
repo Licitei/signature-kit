@@ -14,6 +14,12 @@ import {
   PdfErrorFamily,
   RuntimeErrorCode,
   RuntimeErrorFamily,
+  CryptoError,
+  CryptoErrorFamily,
+  NetworkPolicyError,
+  NetworkPolicyErrorFamily,
+  RevocationError,
+  RevocationErrorFamily,
   signatureKitErrorMessages,
   SignatureKitErrorLocale,
   SigningErrorCode,
@@ -41,7 +47,14 @@ import {
   EvidenceFetchCode,
   EvidenceFetchError,
   evidenceFetchErrorMessages,
+  RevocationReason,
+  revocationErrorMessages,
 } from "../dist/validation/config.js";
+import { CryptoErrorCodeSchema, cryptoErrorMessages } from "../dist/crypto/config.js";
+import {
+  NetworkPolicyErrorCode,
+  networkPolicyErrorMessages,
+} from "../dist/network-policy-error.js";
 import { VisionError, VisionErrorCodeSchema, visionErrorMessages } from "../dist/vision.js";
 
 const families = [
@@ -51,6 +64,9 @@ const families = [
   ComposeErrorFamily,
   ParserErrorFamily,
   RuntimeErrorFamily,
+  CryptoErrorFamily,
+  RevocationErrorFamily,
+  NetworkPolicyErrorFamily,
 ].map((family) => Schema.is(family));
 
 const familyCount = (error: unknown) => families.filter((is) => is(error)).length;
@@ -91,6 +107,18 @@ describe("SignatureKit error families", () => {
           error: new EvidenceFetchError({ code, operation: "ocsp" }),
           message: evidenceFetchErrorMessages[locale][code],
         })),
+        ...CryptoErrorCodeSchema.literals.map((code) => ({
+          error: new CryptoError({ code }),
+          message: cryptoErrorMessages[locale][code],
+        })),
+        ...RevocationReason.literals.map((code) => ({
+          error: new RevocationError({ code }),
+          message: revocationErrorMessages[locale][code],
+        })),
+        ...NetworkPolicyErrorCode.literals.map((code) => ({
+          error: new NetworkPolicyError({ code }),
+          message: networkPolicyErrorMessages[locale][code],
+        })),
       ];
       for (const { error, message } of instances) {
         expect(isSignatureKitError(error)).toBe(true);
@@ -108,33 +136,18 @@ describe("SignatureKit error families", () => {
       );
     });
 
-    it(`formats every unified family code (${locale})`, () => {
+    it(`formats every family catalog code with its own text (${locale})`, () => {
       const messages = signatureKitErrorMessages[locale];
-      const unified = [
-        ...PdfErrorCode.literals.map((code) => ({
-          error: { _tag: "PdfError", code },
-          message: messages.PdfError[code],
-        })),
-        ...SigningErrorCode.literals.map((code) => ({
-          error: { _tag: "SigningError", code },
-          message: messages.SigningError[code],
-        })),
-        ...ParserErrorCode.literals.map((code) => ({
-          error: { _tag: "ParserError", code },
-          message: messages.ParserError[code],
-        })),
-        ...RuntimeErrorCode.literals.map((code) => ({
-          error: { _tag: "RuntimeError", code },
-          message: messages.RuntimeError[code],
-        })),
-      ];
-      for (const { error, message } of unified) {
-        expect(message.length).toBeGreaterThan(0);
-        expect(familyCount(error), `${error._tag}:${error.code}`).toBe(1);
-        expect(formatSignatureKitError(error, locale)).toBe(message);
-      }
       for (const code of CertificateErrorFamilyCode.literals)
         expect(messages.CertificateError[code].length).toBeGreaterThan(0);
+      for (const code of PdfErrorCode.literals)
+        expect(messages.PdfError[code].length).toBeGreaterThan(0);
+      for (const code of SigningErrorCode.literals)
+        expect(messages.SigningError[code].length).toBeGreaterThan(0);
+      for (const code of ParserErrorCode.literals)
+        expect(messages.ParserError[code].length).toBeGreaterThan(0);
+      for (const code of RuntimeErrorCode.literals)
+        expect(messages.RuntimeError[code].length).toBeGreaterThan(0);
     });
   }
 
@@ -147,11 +160,28 @@ describe("SignatureKit error families", () => {
       "ComposeError",
       "ParserError",
       "RuntimeError",
+      "CryptoError",
+      "RevocationError",
+      "NetworkPolicyError",
     ] satisfies ReadonlyArray<keyof typeof enUS>;
     expect(Object.keys(enUS).sort()).toEqual([...names].sort());
     for (const name of names)
       expect(Object.keys(ptBR[name]).sort()).toEqual(Object.keys(enUS[name]).sort());
     expect(Object.keys(enUS.RuntimeError).sort()).toEqual([...RuntimeErrorCode.literals].sort());
+  });
+
+  it("rejects structural tags that no engine error class carries", () => {
+    for (const [_tag, code] of [
+      ["PdfError", "pdfReadFailed"],
+      ["SigningError", "digestFailed"],
+      ["ParserError", "invalidUtf8"],
+      ["RuntimeError", "staleHandle"],
+    ]) {
+      const error = { _tag, code };
+      expect(isSignatureKitError(error), _tag).toBe(false);
+      expect(familyCount(error), _tag).toBe(0);
+      expect(formatSignatureKitError(error, "en-US")).toBe("An unexpected error occurred.");
+    }
   });
 
   it("uses en-US defaults and preserves a supplied compose reason", () => {

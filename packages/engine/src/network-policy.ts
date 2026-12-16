@@ -1,12 +1,7 @@
 import { Context, Effect, Layer, Schema } from "effect";
+import { NetworkPolicyError } from "./network-policy-error.js";
 
-export const NetworkPolicyErrorCode = Schema.Literals(["blockedHost", "resolveFailed"]);
-export type NetworkPolicyErrorCode = typeof NetworkPolicyErrorCode.Type;
-
-export class NetworkPolicyError extends Schema.TaggedError<
-  NetworkPolicyError,
-  { readonly brand: unique symbol }
->()("NetworkPolicyError", { code: NetworkPolicyErrorCode }) {}
+export { NetworkPolicyError, NetworkPolicyErrorCode } from "./network-policy-error.js";
 
 export class NetworkPolicy extends Context.Service<
   NetworkPolicy,

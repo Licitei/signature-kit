@@ -15,6 +15,11 @@ import {
   toPageBucket,
 } from "../src/events.js";
 import type { SignatureKitEventInput, TelemetryConfig } from "../src/events.js";
+import { CryptoError } from "../src/crypto/config.js";
+import { NetworkPolicyError } from "../src/network-policy-error.js";
+import { EvidenceFetchError, RevocationError } from "../src/validation/config.js";
+import { VisionError } from "../src/vision-errors.js";
+import { recordSpans } from "../../../tooling/testing/tracing.ts";
 
 type Input<Type extends SignatureKitEventInput["type"]> = Extract<
   SignatureKitEventInput,
@@ -189,6 +194,21 @@ describe("privacy-preserving events", () => {
     expect(toEventErrorCode({ _tag: "ComposeError", code: "invalidDocument" })).toBe(
       "invalidDocument",
     );
+    expect(toEventErrorCode(new EvidenceFetchError({ code: "timeout", operation: "ocsp" }))).toBe(
+      "timeout",
+    );
+    expect(toEventErrorCode(new NetworkPolicyError({ code: "resolveFailed" }))).toBe(
+      "resolveFailed",
+    );
+    expect(toEventErrorCode(new RevocationError({ code: "unauthorizedResponder" }))).toBe(
+      "unauthorizedResponder",
+    );
+    expect(toEventErrorCode(new VisionError({ code: "vision.MODEL_CORRUPT" }))).toBe(
+      "vision.MODEL_CORRUPT",
+    );
+    expect(toEventErrorCode(new CryptoError({ code: "crypto.WRONG_PASSWORD" }))).toBe(
+      "crypto.WRONG_PASSWORD",
+    );
     expect(toEventErrorCode({ code: "a secret reason" })).toBe("unexpected");
     expect(toEventErrorCode(new Error("boom"))).toBe("unexpected");
   });
@@ -327,6 +347,24 @@ describe("privacy-preserving events", () => {
       const collected = yield* Fiber.join(fiber);
       expect(collected.map(({ operationId }) => operationId)).toEqual(["op-1", "op-2"]);
       yield* Scope.close(outer, Exit.void);
+    }),
+  );
+
+  it.effect("emits without opening a span of its own", () =>
+    Effect.gen(function* () {
+      const { exit, spans } = yield* recordSpans(
+        Effect.gen(function* () {
+          const events = yield* SignatureKitEvents;
+          return yield* events.emit({
+            type: "worker.error",
+            operationId: "op-span",
+            timestamp: 1_000,
+            code: "vision.MODEL_CORRUPT",
+          });
+        }).pipe(withEvents({ sampleRate: 1 })),
+      );
+      expect(exit).toStrictEqual(Exit.succeed(true));
+      expect(spans).toEqual([]);
     }),
   );
 });

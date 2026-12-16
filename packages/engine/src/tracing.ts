@@ -4,7 +4,10 @@ import { CmsErrorCodeSchema } from "./cms/config.js";
 import { ComposeErrorCode } from "./composition/config.js";
 import { CryptoErrorCodeSchema } from "./crypto/config.js";
 import { LocalErrorCode } from "./contracts/signing.js";
+import { NetworkPolicyErrorCode } from "./network-policy-error.js";
+import { EvidenceFetchCode, RevocationReason } from "./validation/config.js";
 import { ValidationErrorCode } from "./validation/report.js";
+import { VisionErrorCodeSchema } from "./vision-errors.js";
 import { ParsersErrorCode, PdfCoreErrorCodeSchema } from "./wasm/config.js";
 
 export const EventErrorCode = Schema.Union([
@@ -16,6 +19,10 @@ export const EventErrorCode = Schema.Union([
   CmsErrorCodeSchema,
   CryptoErrorCodeSchema,
   CertificateErrorCodeSchema,
+  EvidenceFetchCode,
+  NetworkPolicyErrorCode,
+  RevocationReason,
+  VisionErrorCodeSchema,
   Schema.Literal("unexpected"),
 ]);
 export type EventErrorCode = typeof EventErrorCode.Type;
@@ -25,14 +32,27 @@ const CodedCause = Schema.Struct({ code: EventErrorCode });
 export const toEventErrorCode = (cause: unknown): EventErrorCode =>
   Schema.is(CodedCause)(cause) ? cause.code : "unexpected";
 
-const Tagged = Schema.Struct({ _tag: Schema.String });
+const Tagged = Schema.Union([
+  Schema.Struct({ _tag: Schema.Literal("LocalError"), code: LocalErrorCode }),
+  Schema.Struct({ _tag: Schema.Literal("PdfCoreError"), code: PdfCoreErrorCodeSchema }),
+  Schema.Struct({ _tag: Schema.Literal("ComposeError"), code: ComposeErrorCode }),
+  Schema.Struct({ _tag: Schema.Literal("ParsersError"), code: ParsersErrorCode }),
+  Schema.Struct({ _tag: Schema.Literal("ValidationError"), code: ValidationErrorCode }),
+  Schema.Struct({ _tag: Schema.Literal("CmsError"), code: CmsErrorCodeSchema }),
+  Schema.Struct({ _tag: Schema.Literal("CryptoError"), code: CryptoErrorCodeSchema }),
+  Schema.Struct({ _tag: Schema.Literal("CertificateError"), code: CertificateErrorCodeSchema }),
+  Schema.Struct({ _tag: Schema.Literal("EvidenceFetchError"), code: EvidenceFetchCode }),
+  Schema.Struct({ _tag: Schema.Literal("NetworkPolicyError"), code: NetworkPolicyErrorCode }),
+  Schema.Struct({ _tag: Schema.Literal("RevocationError"), code: RevocationReason }),
+  Schema.Struct({ _tag: Schema.Literal("VisionError"), code: VisionErrorCodeSchema }),
+]);
 
 export const sanitizeExit = <A, E>(exit: Exit.Exit<A, E>): Exit.Exit<A, unknown> => {
   if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return exit;
   const cause = Cause.squash(exit.cause);
   const code = toEventErrorCode(cause);
   return Exit.fail({
-    name: code !== "unexpected" && Schema.is(Tagged)(cause) ? cause._tag : "UnexpectedError",
+    name: Schema.is(Tagged)(cause) ? cause._tag : "UnexpectedError",
     message: code,
   });
 };

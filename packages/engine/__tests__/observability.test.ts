@@ -11,6 +11,17 @@ import { composeDocument, Document, Page, Text } from "../dist/compose.js";
 import { composeView, staticPdf } from "../dist/pdf-ui.js";
 import { withA1 } from "../dist/pdf-signatures.js";
 import { nodePdfSigningLayer } from "../dist/wasm/node.js";
+import { withSpan } from "../dist/tracing.js";
+import { CryptoError, CryptoErrorCodeSchema } from "../dist/crypto/config.js";
+import { NetworkPolicyError, NetworkPolicyErrorCode } from "../dist/network-policy-error.js";
+import {
+  EvidenceFetchCode,
+  EvidenceFetchError,
+  RevocationError,
+  RevocationReason,
+} from "../dist/validation/config.js";
+import { VisionError, VisionErrorCodeSchema } from "../dist/vision.js";
+import { recordSpans } from "../../../tooling/testing/tracing.ts";
 
 const Attribute = Schema.Struct({
   key: Schema.String,
@@ -245,5 +256,60 @@ describe("Console logging", () => {
         for (const leak of ["signer.p12", "changeit", "CN="]) expect(debug).not.toContain(leak);
       }),
     30_000,
+  );
+});
+
+describe("Sanitized spans", () => {
+  const failures = [
+    ...EvidenceFetchCode.literals.map(
+      (code) => new EvidenceFetchError({ code, operation: "crl", status: 503 }),
+    ),
+    ...NetworkPolicyErrorCode.literals.map((code) => new NetworkPolicyError({ code })),
+    ...RevocationReason.literals.map((code) => new RevocationError({ code })),
+    ...VisionErrorCodeSchema.literals.map(
+      (code) => new VisionError({ code, reason: "secret https://user:pw@host/path" }),
+    ),
+    ...CryptoErrorCodeSchema.literals.map(
+      (code) => new CryptoError({ code, reason: "secret https://user:pw@host/path" }),
+    ),
+  ];
+
+  it.effect("records exactly one span whose exit carries the tag and code only", () =>
+    Effect.gen(function* () {
+      for (const failure of failures) {
+        const { spans } = yield* recordSpans(
+          Effect.fail(failure).pipe(withSpan("signatureKit.test")),
+        );
+        expect(spans, `${failure._tag}:${failure.code}`).toHaveLength(1);
+        expect(spans[0]?.status).toEqual({ code: "error", message: failure.code });
+        expect(spans[0]?.events).toContainEqual({
+          name: "exception",
+          attributes: { "exception.type": failure._tag, "exception.message": failure.code },
+        });
+        expect(JSON.stringify(spans)).not.toContain("secret");
+      }
+    }),
+  );
+
+  it.effect("drops tags whose code does not belong to the tag catalog", () =>
+    Effect.gen(function* () {
+      for (const cause of [
+        { _tag: "Leaky user@example.com", code: "timeout" },
+        { _tag: "VisionError", code: "timeout" },
+        { _tag: "CryptoError", code: "a secret reason" },
+      ]) {
+        const { spans } = yield* recordSpans(
+          Effect.fail(cause).pipe(withSpan("signatureKit.test")),
+        );
+        expect(spans).toHaveLength(1);
+        expect(spans[0]?.events).toContainEqual({
+          name: "exception",
+          attributes: {
+            "exception.type": "UnexpectedError",
+            "exception.message": cause.code === "timeout" ? "timeout" : "unexpected",
+          },
+        });
+      }
+    }),
   );
 });

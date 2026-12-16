@@ -7,7 +7,19 @@ import {
 import { CmsErrorCodeSchema, cmsErrorMessages } from "./cms/config.js";
 import { ComposeError, ComposeErrorCode, composeErrorMessages } from "./composition/config.js";
 import { LocalErrorCode, localErrorMessages } from "./contracts/signing.js";
-import { EvidenceFetchCode, evidenceFetchErrorMessages } from "./validation/config.js";
+import { CryptoError, CryptoErrorCodeSchema, cryptoErrorMessages } from "./crypto/config.js";
+import {
+  NetworkPolicyError,
+  NetworkPolicyErrorCode,
+  networkPolicyErrorMessages,
+} from "./network-policy-error.js";
+import {
+  EvidenceFetchCode,
+  evidenceFetchErrorMessages,
+  RevocationError,
+  RevocationReason,
+  revocationErrorMessages,
+} from "./validation/config.js";
 import { VisionErrorCodeSchema, visionErrorMessages } from "./vision-errors.js";
 import {
   ValidationErrorCode,
@@ -23,7 +35,15 @@ import {
   pdfCoreErrorMessages,
 } from "./wasm/config.js";
 
-export { CertificateError, ComposeError, PdfCoreError, PdfCoreErrorCodeValue };
+export {
+  CertificateError,
+  ComposeError,
+  CryptoError,
+  NetworkPolicyError,
+  PdfCoreError,
+  PdfCoreErrorCodeValue,
+  RevocationError,
+};
 
 export const SignatureKitErrorLocale = ValidationLocale;
 export type SignatureKitErrorLocale = typeof SignatureKitErrorLocale.Type;
@@ -139,6 +159,9 @@ type FamilyMessages = {
   readonly ComposeError: Record<ComposeErrorCode, string>;
   readonly ParserError: Record<ParserErrorCode, string>;
   readonly RuntimeError: Record<RuntimeErrorCode, string>;
+  readonly CryptoError: Record<typeof CryptoErrorCodeSchema.Type, string>;
+  readonly RevocationError: Record<typeof RevocationReason.Type, string>;
+  readonly NetworkPolicyError: Record<NetworkPolicyErrorCode, string>;
 };
 
 const familyMessages = (locale: SignatureKitErrorLocale): FamilyMessages => ({
@@ -159,6 +182,9 @@ const familyMessages = (locale: SignatureKitErrorLocale): FamilyMessages => ({
     ...visionErrorMessages[locale],
     ...evidenceFetchErrorMessages[locale],
   },
+  CryptoError: cryptoErrorMessages[locale],
+  RevocationError: revocationErrorMessages[locale],
+  NetworkPolicyError: networkPolicyErrorMessages[locale],
 });
 
 export const signatureKitErrorMessages: Record<SignatureKitErrorLocale, FamilyMessages> = {
@@ -178,12 +204,10 @@ export const CertificateErrorFamily = Schema.Union([
   localMember(CertificateLocalCode),
 ]);
 export const PdfErrorFamily = Schema.Union([
-  Schema.Struct({ _tag: Schema.Literal("PdfError"), code: PdfErrorCode }),
   Schema.Struct({ _tag: Schema.Literal("PdfCoreError"), code: PdfCoreErrorCodeSchema }),
   localMember(PdfLocalCode),
 ]);
 export const SigningErrorFamily = Schema.Union([
-  Schema.Struct({ _tag: Schema.Literal("SigningError"), code: SigningErrorCode }),
   Schema.Struct({ _tag: Schema.Literal("CmsError"), code: CmsErrorCodeSchema }),
   Schema.Struct({ _tag: Schema.Literal("ValidationError"), code: ValidationErrorCode }),
   localMember(SigningLocalCode),
@@ -192,15 +216,25 @@ export const ComposeErrorFamily = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("ComposeError"), code: ComposeErrorCode }),
 ]);
 export const ParserErrorFamily = Schema.Union([
-  Schema.Struct({ _tag: Schema.Literal("ParserError"), code: ParserErrorCode }),
   Schema.Struct({ _tag: Schema.Literal("ParsersError"), code: ParsersErrorCode }),
 ]);
 export const RuntimeErrorFamily = Schema.Union([
-  Schema.Struct({ _tag: Schema.Literal("RuntimeError"), code: RuntimeErrorCode }),
   Schema.Struct({ _tag: Schema.Literal("VisionError"), code: VisionErrorCodeSchema }),
   Schema.Struct({ _tag: Schema.Literal("EvidenceFetchError"), code: EvidenceFetchCode }),
   localMember(RuntimeLocalCode),
 ]);
+export const CryptoErrorFamily = Schema.Struct({
+  _tag: Schema.Literal("CryptoError"),
+  code: CryptoErrorCodeSchema,
+});
+export const RevocationErrorFamily = Schema.Struct({
+  _tag: Schema.Literal("RevocationError"),
+  code: RevocationReason,
+});
+export const NetworkPolicyErrorFamily = Schema.Struct({
+  _tag: Schema.Literal("NetworkPolicyError"),
+  code: NetworkPolicyErrorCode,
+});
 
 export const SignatureKitErrorSchema = Schema.Union([
   CertificateErrorFamily,
@@ -209,6 +243,9 @@ export const SignatureKitErrorSchema = Schema.Union([
   ComposeErrorFamily,
   ParserErrorFamily,
   RuntimeErrorFamily,
+  CryptoErrorFamily,
+  RevocationErrorFamily,
+  NetworkPolicyErrorFamily,
 ]);
 export type SignatureKitError = typeof SignatureKitErrorSchema.Type;
 
@@ -221,6 +258,9 @@ const isSigningError = Schema.is(SigningErrorFamily);
 const isComposeError = Schema.is(ComposeErrorFamily);
 const isParserError = Schema.is(ParserErrorFamily);
 const isRuntimeError = Schema.is(RuntimeErrorFamily);
+const isCryptoError = Schema.is(CryptoErrorFamily);
+const isRevocationError = Schema.is(RevocationErrorFamily);
+const isNetworkPolicyError = Schema.is(NetworkPolicyErrorFamily);
 
 const unexpected = {
   "pt-BR": "Ocorreu um erro inesperado.",
@@ -245,5 +285,8 @@ export const formatSignatureKitError = (
   if (isComposeError(error)) return messages.ComposeError[error.code];
   if (isParserError(error)) return messages.ParserError[error.code];
   if (isRuntimeError(error)) return messages.RuntimeError[error.code];
+  if (isCryptoError(error)) return messages.CryptoError[error.code];
+  if (isRevocationError(error)) return messages.RevocationError[error.code];
+  if (isNetworkPolicyError(error)) return messages.NetworkPolicyError[error.code];
   return unexpected[locale];
 };

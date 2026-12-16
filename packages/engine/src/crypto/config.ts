@@ -63,6 +63,23 @@ const cryptoErrorMessagesEnUs = {
   "crypto.UNKNOWN": "Unknown crypto failure.",
 } satisfies Record<CryptoErrorCode, string>;
 
+export const cryptoErrorMessages = {
+  "en-US": cryptoErrorMessagesEnUs,
+  "pt-BR": {
+    "crypto.DECODE_ERROR": "Não foi possível decodificar o ASN.1 do PKCS#12.",
+    "crypto.INVALID_FORMAT": "Formato de PKCS#12 não suportado.",
+    "crypto.UNSUPPORTED_ALGORITHM": "Algoritmo de criptografia do PKCS#12 não suportado.",
+    "crypto.WRONG_PASSWORD": "Senha do PKCS#12 incorreta.",
+    "crypto.NO_CERTIFICATE": "Nenhum certificado encontrado no arquivo PKCS#12.",
+    "crypto.NO_PRIVATE_KEY": "Nenhuma chave privada encontrada no arquivo PKCS#12.",
+    "crypto.CORRUPTED_FILE": "Arquivo PKCS#12 corrompido.",
+    "crypto.CIPHER_ERROR": "A operação de cifra falhou.",
+    "crypto.UNAVAILABLE_CONTEXT":
+      "Chaves privadas PKCS#12 só podem ser abertas em um worker dedicado ou em um runtime de servidor.",
+    "crypto.UNKNOWN": "Falha de criptografia desconhecida.",
+  },
+} satisfies Record<"en-US" | "pt-BR", Record<CryptoErrorCode, string>>;
+
 const cryptoErrorReasonOverridableByCode = {
   "crypto.DECODE_ERROR": true,
   "crypto.INVALID_FORMAT": true,
