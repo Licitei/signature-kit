@@ -9,7 +9,6 @@ import {
   ManagedRuntime,
   Metric,
   Redacted,
-  Option,
   References,
   Scope,
   Stream,
@@ -330,7 +329,7 @@ it("closes the ImageBitmap of a render its caller abandoned when the owner close
     runtime,
     Effect.scoped(
       claim(
-        Option.some(owner),
+        owner,
         client.renderPage({ handle: revision.handle, pageIndex: 0, scale: 1 }),
         ({ bitmap }) =>
           Effect.sync(() => {

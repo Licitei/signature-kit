@@ -2,6 +2,7 @@ import { LocalError, type RevisionRef } from "@signature-kit/engine/rpc";
 import { Data, Duration, Effect, Equal, Exit, Option, RcMap, Ref, Schema, Scope } from "effect";
 import { LocalClient } from "./client.js";
 import { paintWith, releaseQuietly } from "./page-paint.js";
+import { clientScope } from "./worker-session.js";
 
 export type Thumbnail = {
   readonly url: string;
@@ -37,7 +38,7 @@ const encode = (canvas: HTMLCanvasElement, type: string) =>
 const renderWith = Effect.fnUntraced(
   function* (
     client: LocalClient["Service"],
-    owner: Option.Option<Scope.Scope>,
+    owner: Scope.Scope,
     canvas: HTMLCanvasElement,
     revision: RevisionRef,
     pageIndex: number,
@@ -70,7 +71,7 @@ export const renderThumbnail = (
   scale: number,
 ) =>
   LocalClient.use((client) =>
-    renderWith(client, Option.none(), canvas, revision, pageIndex, scale),
+    renderWith(client, client[clientScope], canvas, revision, pageIndex, scale),
   );
 
 const ThumbnailSettingsSchema = Schema.Struct({
@@ -155,7 +156,7 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
       Effect.flatMap(document(id), (revision) =>
         renderWith(
           client,
-          Option.some(store),
+          store,
           globalThis.document.createElement("canvas"),
           revision,
           pageIndex,
