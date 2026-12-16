@@ -14,6 +14,8 @@ import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { Otlp } from "effect/observability";
 
+declare const signDocument: Effect.Effect<void>;
+
 const telemetry = Otlp.layerJson({
   baseUrl: "http://localhost:4318",
   resource: { serviceName: "assinador" },
@@ -28,6 +30,8 @@ Para desenvolvimento, `Logger.consolePretty` mostra os logs e `Metric.snapshot` 
 
 ```ts
 import { Effect, Logger, Metric } from "effect";
+
+declare const signDocument: Effect.Effect<void>;
 
 const program = Effect.gen(function* () {
   yield* signDocument;

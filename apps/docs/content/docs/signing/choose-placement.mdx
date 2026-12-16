@@ -11,7 +11,7 @@ Uma posição é uma `SignaturePlacement`: o índice da página e um retângulo 
 
 `pdfPlacementContext` devolve, em uma chamada, a geometria de cada página (MediaBox, CropBox, `/Rotate`), as caixas de texto do pdf-core, os campos de assinatura existentes e as zonas conhecidas:
 
-```ts
+```ts fragment
 const context = yield* client.pdfPlacementContext(revision);
 ```
 
@@ -49,7 +49,7 @@ Para desenhar em um `<canvas>`, `viewerToDevice` multiplica pelo `devicePixelRat
 
 ## Arrastar, redimensionar e encaixar [#edit]
 
-```ts
+```ts fragment
 import {
   movePlacement,
   resizePlacement,
@@ -78,7 +78,7 @@ const snapped = snapPlacement(context, moved);
 
 `createPlacementController` desenha o carimbo sobre a página renderizada e cuida do arrastar, do redimensionar e do teclado, sem React nem outro framework:
 
-```ts
+```ts fragment
 import { Effect, Stream } from "effect";
 import { createPlacementController, PdfRect } from "@signature-kit/browser";
 
@@ -125,7 +125,7 @@ O controlador e o `attach` vivem no `Scope` de quem os cria: quando o escopo fec
 
 `suggestPlacement` escolhe uma posição só com a geometria, nesta ordem: campo vazio ou zona de assinatura, linha de assinatura, rótulo, espaço livre depois do último texto da última página. Se nada couber, a resposta é vazia e o app decide (por exemplo, pedir ao usuário que arraste o carimbo). `suggestSignerPlacements` faz o mesmo para vários signatários, sem que um cubra o outro:
 
-```ts
+```ts fragment
 const suggestions = suggestSignerPlacements(context, { size: stampSize(), signers: 2 });
 ```
 
@@ -137,7 +137,7 @@ const suggestions = suggestSignerPlacements(context, { size: stampSize(), signer
 
 `signatureFieldsFor` confere nomes repetidos, páginas inexistentes e retângulos fora da página antes de chamar o worker:
 
-```ts
+```ts fragment
 import { signatureFieldsFor } from "@signature-kit/engine/signature-placement";
 
 const fields = yield* signatureFieldsFor(context.pages, [

@@ -43,7 +43,7 @@ Toda limpeza é opcional. Um JPEG só é substituído quando o novo fluxo fica m
 
 O mesmo worker aplica operações de página. `transformPdf(revision, steps)` executa os passos em ordem: `select`, `delete`, `reorder`, `rotate`, `crop`, `flatten` e `insertBlank`. `splitPdf(revision, plan)` divide em documentos independentes a cada N páginas (`everyPages`), por intervalos (`ranges`) ou por tamanho máximo (`maxBytes`):
 
-```ts
+```ts fragment
 const pieces = yield* client.splitPdf(revision, { kind: "everyPages", pages: 10 });
 const turned = yield* client.transformPdf(revision, [
   { op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] },

@@ -5,7 +5,7 @@ description: "Posicione o campo de assinatura junto a um texto do documento, com
 
 Quando o PDF vem de fora, você raramente sabe as coordenadas exatas do campo de assinatura. Com `field: { kind: "text" }`, o worker procura um texto no documento e cria o campo ao lado dele antes da preparação:
 
-```ts
+```ts fragment
 const preparation = yield* client.preparePdf(revision, {
   session,
   policy: "cades",

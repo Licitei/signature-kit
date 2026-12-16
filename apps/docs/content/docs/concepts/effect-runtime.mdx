@@ -18,7 +18,10 @@ Falhas técnicas que você pode tratar ficam no canal de erro tipado. Use `Effec
 
 ```ts
 import { LocalClient } from "@signature-kit/browser/client";
-import { Effect } from "effect";
+import { Effect, Redacted } from "effect";
+
+declare const pfx: Redacted.Redacted<Uint8Array<ArrayBuffer>>;
+declare const password: Redacted.Redacted<string>;
 
 const opened = Effect.gen(function* () {
   const client = yield* LocalClient;
@@ -45,6 +48,8 @@ Crie um runtime por aplicação e reutilize as camadas entre chamadas. O bloco a
 import { Effect, ManagedRuntime } from "effect"
 import { nodePdfCoreLayer, PdfCore } from "@signature-kit/engine/node"
 
+declare const pdf: Uint8Array<ArrayBuffer>
+
 await using runtime = ManagedRuntime.make(nodePdfCoreLayer)
 const core = await runtime.runPromise(Effect.service(PdfCore))
 const { pages } = await runtime.runPromise(core.document(pdf))
@@ -61,6 +66,10 @@ import { DocumentValidation } from "@signature-kit/engine/document-validation"
 import { Documents } from "@signature-kit/engine/engine"
 import { nodePdfSigningLayer, nodeValidationLayer } from "@signature-kit/engine/node"
 import { withA1 } from "@signature-kit/engine/pdf-signatures"
+
+declare const pfx: Uint8Array<ArrayBuffer>
+declare const password: string
+declare const pdf: Uint8Array<ArrayBuffer>
 
 await using runtime = ManagedRuntime.make(
   Layer.merge(nodePdfSigningLayer(), nodeValidationLayer()),

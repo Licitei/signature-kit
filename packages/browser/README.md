@@ -54,7 +54,7 @@ A viewer exposes `state` (an `Effect` of the current `ViewerState`) and `changes
 
 Access the service with `yield* SignatureKit`. Every method returns an `Effect`, and byte outputs are `Uint8Array<ArrayBuffer>`:
 
-```ts
+```ts fragment
 import { Effect } from "effect";
 import { SignatureKit } from "@signature-kit/browser";
 
@@ -116,7 +116,7 @@ const app = SignatureKit.layer({
 
 Workers run in their own runtime. The `observability` option configures it and nothing else:
 
-```ts
+```ts fragment
 const app = SignatureKit.layer({
   observability: {
     traces: "https://telemetry.example.com/v1/traces",
@@ -341,7 +341,7 @@ module from the engine package. Pass `nodePdfSigningLayer({ fonts })` to registe
 faces before the stamp resolver is built, so `StampConfig.fontFamily` can use them.
 The browser worker supplies its own layers.
 
-```ts
+```ts fragment
 import { withA1 } from "@signature-kit/engine/pdf-signatures";
 import { nodePdfSigningLayer } from "@signature-kit/engine/node";
 import { Effect } from "effect";

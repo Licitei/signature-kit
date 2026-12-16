@@ -387,6 +387,8 @@ Art stamps put dither, halftone, glyph art, vector drawings or a duotone photo b
 import { Effect, ManagedRuntime } from "effect";
 import { nodePdfCoreLayer, PdfCore } from "@signature-kit/engine/node";
 
+declare const pdf: Uint8Array<ArrayBuffer>;
+
 await using runtime = ManagedRuntime.make(nodePdfCoreLayer);
 const core = await runtime.runPromise(Effect.service(PdfCore));
 const { pages } = await runtime.runPromise(core.document(pdf));
@@ -411,7 +413,7 @@ Use `PdfEngine.fitPdf(revision, { maxBytes, split: true })` inside a scope to op
 
 Before lines become blocks, the page is split into column regions. A column gutter is a vertical strip that stays empty for at least four consecutive lines with text on both sides. Gutter widths are measured in the line's body text size (the size of its longest run), so a large margin icon does not bridge a gutter, and a lone bullet glyph stays attached to the text after it. A gutter is kept only when both sides read as columns: prose (about three or more words of three or more letters per line, at least a quarter of the line breaks continue a sentence, and at least a quarter of the lines leave less than 4 em between the two sides) or, for gutters narrower than 4.5 em, an index-style list of at least twelve lines with about one word of three or more letters per line (so columns of form numbers such as `1120S:` count) whose lines start on at most four indent levels within 5 em. Gutters where at least 60% of the paragraph breaks of the side with more breaks line up with the other side are table columns and stay together. Text above a gutter is read first, then the left side, the right side and the text below it, recursively, so a title spanning two columns comes before both and 3–4 narrow columns are read one after the other even when the gutter is only about 1 em wide. Each region gets its own lines, borderless tables and blocks, so prose columns never become table cells. Small text (under 91% of the page's dominant size) at the bottom of a column that is not the last one, such as a footnote or copyright notice, moves to the end of the page. Superscript and subscript runs (45–80% of the neighbouring size, at most six characters, touching it horizontally and inside its line band) join that line, so footnote markers stay with their text:
 
-```ts
+```ts fragment
 const pages = yield * core.text(pdf, { pageIndexes: [0, 1] });
 ```
 
@@ -426,7 +428,7 @@ Ruled tables (cell borders drawn as strokes or thin filled rectangles, with the 
 
 `tables` returns the structure of every table:
 
-```ts
+```ts fragment
 const tables = yield * core.tables(pdf, { pageIndexes: [0] });
 // [{ pageIndex, bbox, rows, cols, cells: [{ row, col, rowSpan, colSpan, bbox, text }] }]
 ```
@@ -445,7 +447,7 @@ With `graphics: true` the result also carries one `graphics` page per selected p
 
 By default an item is a run of text that continues on one baseline, so `17/06/2026 15:39:26    MENSAGEM` (two columns drawn by separate text operators) is one item. With `runs: true` an item also ends where its bold/italic style changes, or where the text is repositioned (`Td`, `Tm`, `T*`, a new `BT`) to a point more than 0.2 em past the end of the last visible glyph, which keeps table columns and bold labels apart. Trailing spaces do not count, so a producer that positions every word on its own gives one item per word. A piece positioned within that distance (a `™` drawn by another font) stays in the item, and `TJ` kerning never splits it. `runs` has no effect without `text`:
 
-```ts
+```ts fragment
 const inspection = yield * core.inspect(pdf, { text: true, links: false, runs: true });
 ```
 
@@ -469,7 +471,7 @@ Work is bounded: 128 revisions, 1,024 signature dictionaries, 200,000 indirect n
 
 `prepareSignature(pdf, request)` appends one incremental update and preserves every input byte. Select an unsigned field by its fully qualified name or create a top-level field on a zero-based page. Rectangles use `[left, bottom, right, top]` in PDF points. A visible appearance uses widget-relative coordinates, standard Helvetica fonts with WinAnsi text, gray or RGB components in `[0, 1]`, and an optional border or PNG. A new invisible signature can use `[0, 0, 0, 0]` with `{ kind: "none" }`.
 
-```ts
+```ts fragment
 const prepared =
   yield *
   core.prepareSignature(pdf, {
@@ -495,6 +497,10 @@ import { ManagedRuntime, Redacted } from "effect";
 import { nodePdfSigningLayer } from "@signature-kit/engine/node";
 import { withA1 } from "@signature-kit/engine/pdf-signatures";
 
+declare const pfx: Uint8Array<ArrayBuffer>;
+declare const password: string;
+declare const pdf: Uint8Array<ArrayBuffer>;
+
 await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
 const signed = await runtime.runPromise(
   withA1({ pfx: Redacted.make(pfx), password: Redacted.make(password) }, (signer) =>
@@ -513,6 +519,10 @@ import { DocumentValidation } from "@signature-kit/engine/document-validation";
 import { Documents } from "@signature-kit/engine/engine";
 import { nodePdfSigningLayer, nodeValidationLayer } from "@signature-kit/engine/node";
 import { withA1 } from "@signature-kit/engine/pdf-signatures";
+
+declare const pfx: Uint8Array<ArrayBuffer>;
+declare const password: string;
+declare const pdf: Uint8Array<ArrayBuffer>;
 
 await using runtime = ManagedRuntime.make(
   Layer.merge(nodePdfSigningLayer(), nodeValidationLayer()),
@@ -562,7 +572,7 @@ widget appearance before hashing the ByteRange. Engine consumers provide
 `ComposeRuntime` alongside the signing layer. Browser workers load bundled
 compose assets on first use.
 
-```ts
+```ts fragment
 const preparation =
   yield *
   signatures.prepare(revision, {
@@ -599,7 +609,7 @@ document whose certification permissions allow adding annotations.
 
 The high-level `PdfPrepare` RPC accepts exactly three field placements: the existing `existing`/`create` forms and `{ kind: "text" }`, which is resolved before preparation:
 
-```ts
+```ts fragment
 const preparation =
   yield *
   signatures.prepare(revision, {
@@ -685,7 +695,7 @@ Page transforms retain the catalog's `/AF` and `/Names` entries, including embed
 
 `optimize(pdf, options)` performs a full rewrite for size reduction. It is lossless unless `jpegQuality` or `maxImageDpi` is set. It decodes Flate and uncompressed streams once, recompresses them with the in-house zlib encoder only when the result is smaller, deduplicates byte-identical streams and objects by content hash, rewrites references, drops unreachable objects, and writes object streams plus a cross-reference stream. JPX, JBIG2, and CCITT image data is always copied without re-encoding. DCT (JPEG) data is copied as well unless `jpegQuality` or `maxImageDpi` selects it for transcoding or downsampling, as described below.
 
-```ts
+```ts fragment
 const optimized =
   yield *
   core.optimize(pdf, {
@@ -787,7 +797,7 @@ Stats include cumulative `bytesRead`, request `rounds`, and retained source `cac
 
 The service exposes diagnostics on both full PDFs and lazy documents. On a lazy document, the same `pageLimit` and `pageIndexes` rules apply. Render only the candidate pages for your OCR pipeline:
 
-```ts
+```ts fragment
 const doc = yield * core.openLazy(source, { pageLimit: 8 });
 const diagnostics = yield * doc.pageDiagnostics();
 const pageIndexes = diagnostics
@@ -800,7 +810,7 @@ const pagesForOcr = yield * doc.renderPages({ pageIndexes });
 
 If your OCR service accepts a PDF and you have the original bytes, pass the diagnosed page indices to the existing page copier. It preserves page order and copies the page content and resources without rendering images. Keep `sourcePageIndexes` alongside the new PDF to map each OCR page back to its source. This policy includes blank pages and pages whose text is drawn as vectors. If you only want image-only and weak pages, use the filter from the previous example. For a range source without the original bytes in memory, use the per-page rendering flow above.
 
-```ts
+```ts fragment
 const diagnostics = yield * core.pageDiagnostics(pdf);
 const sourcePageIndexes = diagnostics
   .filter((page) => page.textLayer !== "usable")

@@ -7,7 +7,7 @@ description: "Valide um PDF assinado com um relatório estável e versionado: ve
 
 ## Validar um PDF [#validate]
 
-```ts
+```ts fragment
 import { Effect } from "effect";
 import { validateDocument } from "@signature-kit/engine/document-validation";
 
@@ -19,7 +19,7 @@ report.verdict.reason; // código estável, por exemplo "revocationNotChecked"
 
 No navegador, a validação roda no worker do visualizador:
 
-```ts
+```ts fragment
 const revision = yield* client.openDocument(pdfBytes);
 const report = yield* client.validatePdf(revision, { mode: "offline" });
 ```
@@ -73,6 +73,9 @@ import {
   summarizeReport,
   summarizeSignature,
 } from "@signature-kit/engine/validation-presentation";
+import type { ValidationReport } from "@signature-kit/engine/document-validation";
+
+declare const report: ValidationReport;
 
 const summary = summarizeReport(report, { locale: "pt-BR" });
 const cards = report.signatures.map((signature) =>
@@ -91,7 +94,7 @@ Cada resumo traz um `tone` (`success`, `warning`, `danger`, `neutral`) para a co
 - `offline` usa só o que está no PDF: certificados, respostas OCSP e CRLs da assinatura e do DSS.
 - `online` também busca certificados de emissor (AIA), OCSP e CRL. `documentValidationLayer` exige um `EvidenceFetcher` no ambiente (`evidenceFetcherHttpLayer`), e `evidenceFetcherHttpLayer` exige um `HttpClient` e uma `NetworkPolicy` explícita (`defaultNetworkPolicyLayer`, `networkPolicyLayer(options)` ou `nodeNetworkPolicyLayer(options)` no Node). Para validar só offline, use `offlineDocumentValidationLayer`: com ela, `mode: "online"` falha com `networkUnavailable`. Defina em `network.hosts` uma lista não vazia de destinos confiáveis, como `ocsp.exemplo.br` ou `*.exemplo.br`. O transporte padrão com `FetchHttpClient` rejeita redirecionamentos. Se fornecer outro cliente HTTP, desative o seguimento automático de redirecionamentos. Endereços de loopback, privados, link-local e `localhost` falham com `blockedHost`. `defaultNetworkPolicyLayer` e `networkPolicyLayer` conferem só o nome do servidor e IPs literais, sem resolver DNS; no Node, `nodeNetworkPolicyLayer` também confere cada endereço resolvido e fixa a conexão nele. Para um servidor local de testes, forneça `networkPolicyLayer({ allowPrivateHosts: true })`.
 
-```ts
+```ts fragment
 import { Duration } from "effect";
 
 const report = yield* validateDocument(pdfBytes, {
@@ -110,6 +113,8 @@ No Node, `nodeValidationLayer({ trustStore, network })` de `@signature-kit/engin
 import { ManagedRuntime } from "effect";
 import { validateDocument } from "@signature-kit/engine/document-validation";
 import { nodeValidationLayer } from "@signature-kit/engine/node";
+
+declare const pdfBytes: Uint8Array<ArrayBuffer>;
 
 await using runtime = ManagedRuntime.make(nodeValidationLayer({ network: {} }));
 const report = await runtime.runPromise(
@@ -134,6 +139,9 @@ Para usar outra lista, passe a sua com `trustStoreLayer`. Raízes de `kind: "cus
 
 ```ts
 import { trustStoreLayer } from "@signature-kit/engine/document-validation";
+
+declare const certificateBase64: string;
+declare const certificateSha256Hex: string;
 
 const store = trustStoreLayer({
   id: "minha-empresa",
@@ -163,7 +171,7 @@ Um `sha256` que não confere com o certificado interrompe o carregamento.
 
 `@signature-kit/engine/pdf-validation-report` monta um relatório A4 com o veredito, um QR code, o SHA-256 do documento, um cartão por assinatura e a linha do tempo das revisões:
 
-```ts
+```ts fragment
 import { validationReportPdf } from "@signature-kit/engine/pdf-validation-report";
 
 const bytes = yield* validationReportPdf(report, {

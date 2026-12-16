@@ -19,7 +19,7 @@ Os documentos usam componentes de `effect/ui`, que já vem com o pacote `effect`
 
 Os modelos que aceitam foto recebem `artwork`, uma imagem PNG ou JPEG do usuário, convertida para tons e pontilhada com as cores da marca. `chapada` aceita também `highlights`, uma máscara pintada na cor secundária. Sem foto, cada um gera a própria arte.
 
-```ts
+```ts fragment
 Letterhead(h, { design: "bitmap", brand, artwork: photoBytes });
 ```
 
@@ -29,7 +29,7 @@ Cada modelo tem duas zonas de arte: o topo da primeira página e o rodapé de to
 
 Impressoras de escritório não imprimem até a borda. Para elas, passe `printSafe` com `edge`: a arte encolhe para dentro dessa borda e a engine verifica que nada passa dela.
 
-```ts
+```ts fragment
 Letterhead(h, { design: "chapada", brand, printSafe: { edge: 15.5, coverage: 0.08 } });
 ```
 
