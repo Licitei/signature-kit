@@ -5,6 +5,7 @@ import type { ZipCreateInputEntry } from "./zip.js";
 import { Duration, Effect, Exit, Layer, Match, Redacted, Ref, Schema, Semaphore } from "effect";
 import type { Scope } from "effect";
 import {
+  PDF_CORE_MAX_PAGES,
   PdfCoreError,
   PdfCoreErrorCodeValue,
   PdfCoreOperationValue,
@@ -770,7 +771,13 @@ export const makePdfCore = (
       const offsetsAt = base + TEXT_HEADER_BYTES;
       const pageCount = reader.count(reader.u32(base + 8), 4, offsetsAt + 4);
       const blobAt = align8(offsetsAt + (pageCount + 1) * Uint32Array.BYTES_PER_ELEMENT);
-      const pages = Array.from({ length: pageCount }, (_, index) => {
+      const textBytes = reader.u32(base + 12);
+      reader.require(
+        reader.u32(offsetsAt) === 0 &&
+          reader.u32(offsetsAt + pageCount * 4) === textBytes &&
+          reader.fits(blobAt, textBytes),
+      );
+      const pages = Array.from({ length: reader.valid ? pageCount : 0 }, (_, index) => {
         const start = reader.u32(offsetsAt + index * 4);
         const end = reader.u32(offsetsAt + (index + 1) * 4);
         return reader.require(end >= start) ? reader.text(blobAt + start, end - start) : "";
@@ -937,25 +944,29 @@ export const makePdfCore = (
       const blobAt = recordsAt + tableCount * TABLE_RECORD_BYTES + cellCount * CELL_RECORD_BYTES;
       const blobLength = reader.require(blobAt <= reader.length) ? reader.length - blobAt : 0;
       const cursor = new Cursor(recordsAt);
+      const spanned = new Cursor(0);
       const tables = Array.from({ length: reader.valid ? tableCount : 0 }, () => {
         const at = cursor.position;
         const cellsAt = at + TABLE_RECORD_BYTES;
         const cellsInTable = reader.count(reader.u32(at + 12), CELL_RECORD_BYTES, cellsAt);
         const pageIndex = reader.u32(at);
         const lastPageIndex = reader.u32(at + 48);
+        const span = lastPageIndex > pageIndex ? lastPageIndex - pageIndex + 1 : 0;
+        spanned.advance(span);
         const pages =
-          lastPageIndex > pageIndex
-            ? Array.from(
-                { length: lastPageIndex - pageIndex + 1 },
-                (_, offset) => pageIndex + offset,
-              )
+          span > 0 && reader.require(spanned.position <= PDF_CORE_MAX_PAGES)
+            ? Array.from({ length: span }, (_, offset) => pageIndex + offset)
             : undefined;
         const cells = Array.from({ length: cellsInTable }, (_, cell) => {
           const cellAt = cellsAt + cell * CELL_RECORD_BYTES;
           const textAt = reader.u32(cellAt + 48);
+          const cellPage = reader.u32(cellAt + 56);
+          reader.require(
+            pages === undefined || (cellPage >= pageIndex && cellPage <= lastPageIndex),
+          );
           const textLength = reader.u32(cellAt + 52);
           return {
-            ...(pages === undefined ? {} : { pageIndex: reader.u32(cellAt + 56) }),
+            ...(pages === undefined ? {} : { pageIndex: cellPage }),
             row: reader.u32(cellAt),
             col: reader.u32(cellAt + 4),
             rowSpan: reader.u32(cellAt + 8),
@@ -1911,10 +1922,13 @@ export const makePdfCore = (
           const blobCount = reader.fitsWithin(cursor, pageBytes, reader.length)
             ? reader.count(reader.u32(cursor + 12), 8, tableAt)
             : 0;
+          const blobEnd = new Cursor(blobsAt);
           const blobs = Array.from({ length: blobCount }, (_, blob) => {
             const at = blobsAt + reader.u32(tableAt + blob * 8);
             const length = reader.u32(tableAt + blob * 8 + 4);
-            return reader.fitsWithin(at, length, pageEnd)
+            const ordered = reader.require(at >= blobEnd.position);
+            blobEnd.moveTo(at + length);
+            return ordered && reader.fitsWithin(at, length, pageEnd)
               ? reader.copy(at, length)
               : new Uint8Array(0);
           });
@@ -1922,6 +1936,7 @@ export const makePdfCore = (
             ? reader.copy(opsAt, opsLength)
             : new Uint8Array(0);
           const unsupported = reader.u32(cursor + 60);
+          reader.require(unsupported < 8 && reader.u32(cursor + 52) < 2);
           pageCursor.moveTo(
             reader.require(pageBytes >= RENDER_PAGE_HEADER_BYTES) ? pageEnd : cursor,
           );
@@ -2142,6 +2157,21 @@ export const makePdfCore = (
         const precise = closed();
         return precise === undefined ? Effect.void : Effect.fail(precise);
       });
+      const openCall = <A>(callOperation: PdfCoreOperation, call: () => A) =>
+        wasmCall(callOperation, () =>
+          Ref.getUnsafe(state).closed ? undefined : { value: call() },
+        ).pipe(
+          Effect.flatMap((entered) =>
+            entered === undefined
+              ? Effect.fail(
+                  new PdfCoreError({
+                    code: PdfCoreErrorCodeValue.documentClosed,
+                    operation: callOperation,
+                  }),
+                )
+              : Effect.succeed(entered.value),
+          ),
+        );
 
       const fetchRange = Effect.fn(function* (offset: number, length: number) {
         yield* ensureOpen;
@@ -2186,7 +2216,6 @@ export const makePdfCore = (
               Effect.scoped(
                 Effect.gen(function* () {
                   const input = yield* copyIn(PdfCoreOperationValue.readRange, bytes);
-                  yield* ensureOpen;
                   if (input.length !== length) {
                     return yield* new PdfCoreError({
                       code: PdfCoreErrorCodeValue.rangeReadFailed,
@@ -2194,7 +2223,7 @@ export const makePdfCore = (
                       reason: "The byte range changed before it could be loaded.",
                     });
                   }
-                  const fed = yield* wasmCall(PdfCoreOperationValue.readRange, () =>
+                  const fed = yield* openCall(PdfCoreOperationValue.readRange, () =>
                     lazyFeed(handle, offset, input.pointer, input.length),
                   );
                   if (fed !== 1) return yield* invalidResult(PdfCoreOperationValue.readRange);
@@ -2257,17 +2286,12 @@ export const makePdfCore = (
         );
       }, Traced.withSpan("pdfCore.lazy.plan"));
 
-      const trim = Effect.suspend(() =>
-        Ref.getUnsafe(state).closed
-          ? Effect.void
-          : wasmCall(operation, () => lazyTrim(handle, maxCachedBytes) >>> 0).pipe(
-              Effect.flatMap((cachedBytes) =>
-                Ref.update(state, (current) =>
-                  current.closed ? current : { ...current, cachedBytes },
-                ),
-              ),
-            ),
-      ).pipe(Effect.ignore);
+      const trim = openCall(operation, () => lazyTrim(handle, maxCachedBytes) >>> 0).pipe(
+        Effect.flatMap((cachedBytes) =>
+          Ref.update(state, (current) => (current.closed ? current : { ...current, cachedBytes })),
+        ),
+        Effect.ignore,
+      );
 
       const read: BlockReader = (operation, entry, flags, indexes, decode, scale, runLazy) =>
         lock.withPermits(1)(
@@ -2336,18 +2360,19 @@ export const makePdfCore = (
                     }
                     const decoded = yield* Effect.scoped(
                       Effect.gen(function* () {
-                        yield* ensureOpen;
-                        const pointer = fallback
-                          ? yield* wasmCall(operation, () => lazyFullBytes(handle) >>> 0)
-                          : 0;
-                        if (fallback && pointer === 0) return yield* invalidResult(operation);
                         const result = yield* resultBlock(
                           operation,
-                          () =>
-                            fallback
-                              ? entry(pointer, size, readFlags, pages.pointer, pages.count)
-                              : (runLazy?.(handle) ??
-                                lazyRun(handle, profile, readFlags, scale ?? 1)),
+                          () => {
+                            if (!fallback) {
+                              return (
+                                runLazy?.(handle) ?? lazyRun(handle, profile, readFlags, scale ?? 1)
+                              );
+                            }
+                            const pointer = lazyFullBytes(handle) >>> 0;
+                            return pointer === 0
+                              ? invalidResult(operation)
+                              : entry(pointer, size, readFlags, pages.pointer, pages.count);
+                          },
                           closed,
                         );
                         const recovery = fallback

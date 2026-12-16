@@ -18,6 +18,7 @@ pub enum FailureCode {
     InvalidPdf,
     InvalidRequest,
     LimitExceeded,
+    MemoryExhausted,
     PageOutOfRange,
     PrintCoverageExceeded,
     PrintEdgeExceeded,
@@ -44,6 +45,7 @@ impl From<FailureCode> for u32 {
             FailureCode::IncompleteRevision => 13,
             FailureCode::PrintEdgeExceeded => 14,
             FailureCode::PrintCoverageExceeded => 15,
+            FailureCode::MemoryExhausted => 16,
         }
     }
 }
@@ -67,6 +69,13 @@ impl Failure {
         R: Into<String>,
     {
         Self::new(FailureCode::LimitExceeded, reason)
+    }
+
+    pub fn memory<R>(reason: R) -> Self
+    where
+        R: Into<String>,
+    {
+        Self::new(FailureCode::MemoryExhausted, reason)
     }
 
     pub(crate) fn new<R>(code: FailureCode, reason: R) -> Self

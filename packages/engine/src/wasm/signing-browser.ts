@@ -105,13 +105,18 @@ const zipCreateFailure = (error: ParsersError): PdfCoreError =>
         operation: PdfCoreOperationValue.zipCreate,
         schemaName: PdfCoreSchemaNameValue.zipCreateOptions,
       })
-    : error.code === "limitExceeded"
+    : error.code === "memoryExhausted"
       ? new PdfCoreError({
-          code: PdfCoreErrorCodeValue.limitExceeded,
+          code: PdfCoreErrorCodeValue.memoryExhausted,
           operation: PdfCoreOperationValue.zipCreate,
-          reason: "The ZIP creation request exceeds the 32-bit size limit.",
         })
-      : zipFailure(PdfCoreOperationValue.zipCreate)(error);
+      : error.code === "limitExceeded"
+        ? new PdfCoreError({
+            code: PdfCoreErrorCodeValue.limitExceeded,
+            operation: PdfCoreOperationValue.zipCreate,
+            reason: "The ZIP creation request exceeds the 32-bit size limit.",
+          })
+        : zipFailure(PdfCoreOperationValue.zipCreate)(error);
 
 const signingUnavailable = Effect.fail(
   new PdfCoreError({

@@ -141,13 +141,12 @@ export const checkWasmBoundary = () => {
       ...pdfCoreTs.matchAll(/const (STATUS_\w+) = (\d+);/gu),
     ].map((match) => [match[1] ?? "", Number(match[2])]),
   );
-  const failStatus = signingCoreTs.slice(signingCoreTs.indexOf("const failStatus"));
+  const failStatus = signingCoreTs.slice(
+    signingCoreTs.indexOf("const failureStatusCodes"),
+    signingCoreTs.indexOf("]);", signingCoreTs.indexOf("const failureStatusCodes")),
+  );
   const decoded = new Map(
-    [
-      ...failStatus.matchAll(
-        /Match\.when\(\s*(\w+),\s*\(\)\s*=>\s*new PdfCoreError\(\{\s*code: PdfCoreErrorCodeValue\.(\w+)/gu,
-      ),
-    ].map((match) => {
+    [...failStatus.matchAll(/\[\s*(\w+),\s*PdfCoreErrorCodeValue\.(\w+)\s*\]/gu)].map((match) => {
       const key = match[1] ?? "";
       const value = Object.entries(PdfCoreErrorCodeValue).find(([name]) => name === match[2])?.[1];
       return [/^\d+$/u.test(key) ? Number(key) : (constants.get(key) ?? Number.NaN), value];
@@ -160,6 +159,7 @@ export const checkWasmBoundary = () => {
     InvalidPdf: "pdfCore.INVALID_PDF",
     EncryptedPdf: "pdfCore.ENCRYPTED_PDF",
     LimitExceeded: "pdfCore.LIMIT_EXCEEDED",
+    MemoryExhausted: "pdfCore.MEMORY_EXHAUSTED",
     UnsupportedFeature: "pdfCore.UNSUPPORTED_FEATURE",
     InvalidRequest: "pdfCore.INVALID_OPTIONS",
     DamagedXref: "pdfCore.DAMAGED_XREF",

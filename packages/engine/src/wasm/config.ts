@@ -373,6 +373,7 @@ export const ParsersErrorCode = Schema.Literals([
   "invalidOptions",
   "invalidResult",
   "limitExceeded",
+  "memoryExhausted",
   "csv.DOCUMENT_TOO_LARGE",
   "csv.INVALID_UTF8",
   "csv.TOO_MANY_COLUMNS",
@@ -414,6 +415,7 @@ const parsersErrorMessagesEnUs = {
   invalidOptions: "Invalid parser options.",
   invalidResult: "The parser returned an invalid result.",
   limitExceeded: "The file exceeds a parser limit.",
+  memoryExhausted: "The parser ran out of WebAssembly memory.",
   "csv.DOCUMENT_TOO_LARGE": "The CSV file is too large.",
   "csv.INVALID_UTF8": "The CSV file is not valid UTF-8.",
   "csv.TOO_MANY_COLUMNS": "The CSV file has too many columns.",
@@ -468,6 +470,7 @@ export const parsersErrorMessages = {
     invalidOptions: "Opções de leitura inválidas.",
     invalidResult: "O leitor devolveu um resultado inválido.",
     limitExceeded: "O arquivo excede um limite de leitura.",
+    memoryExhausted: "O leitor ficou sem memória WebAssembly.",
     "csv.DOCUMENT_TOO_LARGE": "O arquivo CSV é grande demais.",
     "csv.INVALID_UTF8": "O arquivo CSV não está em UTF-8 válido.",
     "csv.TOO_MANY_COLUMNS": "O arquivo CSV tem colunas demais.",
@@ -713,6 +716,7 @@ export type PdfCoreObjectRef = (typeof PdfCoreObjectRefSchema)["Type"];
 
 export const MAX_PDF_CORE_SIGNATURE_CONTENTS = 16 * 1024 * 1024;
 export const PDF_CORE_MAX_PDF_BYTES = 512 * 1024 * 1024;
+export const PDF_CORE_MAX_PAGES = 1_000_000;
 
 const pdfSignatureNameSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const pdfSignaturePermissionSchema = Schema.Literals([1, 2, 3]);

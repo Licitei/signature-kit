@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
-import { Cause, Effect, Exit, MutableRef } from "effect";
+import { Cause, Effect, Exit, MutableRef, References, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { describe } from "vitest";
 import { PdfCoreErrorCodeValue, pdfCoreErrorMessages } from "../../dist/wasm/config.js";
@@ -93,9 +93,25 @@ type ModuleOptions = {
   readonly sha2?: string;
   readonly signingOpen?: number;
   readonly signingClose?: string;
+  readonly lazyFallback?: boolean;
 };
 
-const resultModule = ({ results = {}, sha2, signingOpen = 1, signingClose }: ModuleOptions) => {
+const LAZY_PLAN_POINTER = 3072;
+const LAZY_INSPECT_POINTER = 3088;
+
+const lazyFallbackData = [
+  `(data (i32.const ${LAZY_PLAN_POINTER}) "\\0c\\00\\00\\00\\00\\00\\00\\00\\02\\00\\00\\00")`,
+  `(data (i32.const ${LAZY_INSPECT_POINTER}) "\\08\\00\\00\\00\\01\\00\\00\\00")`,
+].join("\n");
+
+const resultModule = ({
+  results = {},
+  sha2,
+  signingOpen = 1,
+  signingClose,
+  lazyFallback = false,
+}: ModuleOptions) => {
+  const live = lazyFallback ? "(call $live)" : "";
   const entries = resultExports.flatMap((name) => {
     const bytes = results[name];
     return bytes === undefined ? [] : [[name, bytes] as const];
@@ -122,25 +138,31 @@ const resultModule = ({ results = {}, sha2, signingOpen = 1, signingClose }: Mod
   const module = binaryen.parseText(`
     (module
       (memory (export "memory") 1)
+      (global $closed (mut i32) (i32.const 0))
+      (func $live (if (global.get $closed) (then (unreachable))))
       ${data}
+      ${lazyFallback ? lazyFallbackData : ""}
       (func (export "sk_alloc") (param i32) (result i32) (i32.const ${INPUT_POINTER}))
       (func (export "sk_free") (param i32 i32))
       (func (export "pdf_core_sha2") (param i32 i32 i32 i32) (result i32)
         ${sha2 ?? ""} (i32.const 1))
-      ${results.pdf_core_inspect === undefined ? `(func (export "pdf_core_inspect") (param i32 i32 i32 i32 i32) (result i32) (i32.const 0))` : ""}
+      ${results.pdf_core_inspect === undefined ? `(func (export "pdf_core_inspect") (param i32 i32 i32 i32 i32) (result i32) ${live} (i32.const ${lazyFallback ? LAZY_INSPECT_POINTER : 0}))` : ""}
       ${results.pdf_core_signatures === undefined ? `(func (export "pdf_core_signatures") (param i32 i32 i32) (result i32) (i32.const 0))` : ""}
       (func (export "pdf_core_signing_open") (param i32 i32) (result i32) (i32.const ${signingOpen}))
       (func (export "pdf_core_signing_extend") (param i32 i32) (result i32) (i32.const 0))
       (func (export "pdf_core_signing_buffer") (param i32) (result i32) (i32.const ${INPUT_POINTER}))
       (func (export "pdf_core_signing_close") (param i32) ${signingClose ?? ""})
       (func (export "pdf_core_revision_complete") (param i32 i32 i32) (result i32) (i32.const 1))
-      (func (export "pdf_core_lazy_open") (param i32 i32 i32 i32) (result i32) (i32.const 1))
-      (func (export "pdf_core_lazy_close") (param i32))
-      (func (export "pdf_core_lazy_full_bytes") (param i32) (result i32) (i32.const 0))
-      (func (export "pdf_core_lazy_feed") (param i32 i32 i32 i32) (result i32) (i32.const 1))
-      (func (export "pdf_core_lazy_plan") (param i32 i32 i32 i32 i32) (result i32) (i32.const 0))
-      (func (export "pdf_core_lazy_run") (param i32 i32 i32 i32) (result i32) (i32.const 0))
-      (func (export "pdf_core_lazy_trim") (param i32 i32) (result i32) (i32.const 0))
+      (func (export "pdf_core_lazy_open") (param i32 i32 i32 i32) (result i32)
+        (global.set $closed (i32.const 0)) (i32.const 1))
+      (func (export "pdf_core_lazy_close") (param i32) (global.set $closed (i32.const 1)))
+      (func (export "pdf_core_lazy_full_bytes") (param i32) (result i32)
+        ${live} (i32.const ${lazyFallback ? INPUT_POINTER : 0}))
+      (func (export "pdf_core_lazy_feed") (param i32 i32 i32 i32) (result i32) ${live} (i32.const 1))
+      (func (export "pdf_core_lazy_plan") (param i32 i32 i32 i32 i32) (result i32)
+        ${live} (i32.const ${lazyFallback ? LAZY_PLAN_POINTER : 0}))
+      (func (export "pdf_core_lazy_run") (param i32 i32 i32 i32) (result i32) ${live} (i32.const 0))
+      (func (export "pdf_core_lazy_trim") (param i32 i32) (result i32) ${live} (i32.const 0))
       ${functions})
   `);
   const binary = module.emitBinary();
@@ -206,7 +228,7 @@ describe("align8", () => {
 describe("PDF core result blocks", () => {
   it.effect("decodes a well-formed text block", () =>
     Effect.gen(function* () {
-      const payload = new Bytes().u32(TEXT_MAGIC).u32(1).u32(1).u32(0).u32(0).u32(2).text("hi");
+      const payload = new Bytes().u32(TEXT_MAGIC).u32(1).u32(1).u32(2).u32(0).u32(2).text("hi");
       const { core } = yield* coreWith({
         results: { pdf_core_text: withPayload(0, payload) },
       });
@@ -375,6 +397,104 @@ describe("PDF core result blocks", () => {
     }),
   );
 
+  it.effect("rejects a table page range that does not fit the page limit", () =>
+    Effect.gen(function* () {
+      const payload = new Bytes()
+        .u32(TABLES_MAGIC)
+        .u32(2)
+        .u32(1)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .zeros(32)
+        .u32(0xffff_ffff)
+        .u32(0);
+      const { core } = yield* coreWith({ results: { pdf_core_tables: withPayload(0, payload) } });
+      yield* expectInvalidResult(core.tables(pdf));
+    }),
+  );
+
+  it.effect("rejects unknown signature failures and subfilters inside the header", () =>
+    Effect.gen(function* () {
+      const failure = new Bytes().u32(SIGNATURES_MAGIC).u32(2).u32(99).u32(0).u32(0).u32(0);
+      const unknown = yield* coreWith({
+        results: { pdf_core_signatures: withPayload(0, failure) },
+      });
+      yield* expectInvalidResult(unknown.core.signatures(pdf, "dictionaries"));
+      const header = new Bytes()
+        .u32(SIGNATURES_MAGIC)
+        .u32(2)
+        .u32(0)
+        .u32(0)
+        .u32(1)
+        .u32(0)
+        .u32(7)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .zeros(56)
+        .u32(4)
+        .u32(4);
+      const inside = yield* coreWith({ results: { pdf_core_signatures: withPayload(0, header) } });
+      yield* expectInvalidResult(inside.core.signatures(pdf, "dictionaries"));
+    }),
+  );
+
+  it.effect("rejects a text block without its offset table", () =>
+    Effect.gen(function* () {
+      const payload = new Bytes().u32(TEXT_MAGIC).u32(1).u32(0).u32(0);
+      const { core } = yield* coreWith({ results: { pdf_core_text: withPayload(0, payload) } });
+      yield* expectInvalidResult(core.text(pdf));
+    }),
+  );
+
+  it.effect("rejects inspect sections that start outside the block", () =>
+    Effect.gen(function* () {
+      const payload = new Bytes()
+        .u32(INSPECT_MAGIC)
+        .u32(4)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .u32(32)
+        .u32(32)
+        .u32(4096);
+      const { core } = yield* coreWith({ results: { pdf_core_inspect: withPayload(0, payload) } });
+      yield* expectInvalidResult(core.inspect(pdf, { text: false, links: false }));
+    }),
+  );
+
+  it.effect("rejects overlapping render blobs", () =>
+    Effect.gen(function* () {
+      const payload = new Bytes()
+        .u32(RENDER_MAGIC)
+        .u32(2)
+        .u32(1)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .u32(2)
+        .f64(0)
+        .f64(0)
+        .f64(10)
+        .f64(10)
+        .u32(88)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .u32(4)
+        .u32(0)
+        .u32(4)
+        .zeros(8);
+      const { core } = yield* coreWith({ results: { pdf_core_render: withPayload(0, payload) } });
+      yield* expectInvalidResult(core.renderPages(pdf));
+    }),
+  );
+
   it.effect("maps unknown statuses and format versions to INVALID_RESULT", () =>
     Effect.gen(function* () {
       const unknown = yield* coreWith({
@@ -476,6 +596,36 @@ describe("PDF core borrows", () => {
       const { core } = yield* coreWith({ signingOpen: 0, signingClose: "(unreachable)" });
       const error = yield* Effect.flip(Effect.scoped(core.openSigningDocument([], 16)));
       expect(error.code).toBe(PdfCoreErrorCodeValue.invalidPdf);
+    }),
+  );
+
+  it.effect("never enters the guest after a lazy document closes during a fallback read", () =>
+    Effect.gen(function* () {
+      const { core } = yield* coreWith({ lazyFallback: true });
+      const exits = yield* Effect.forEach(
+        Array.from({ length: 160 }, (_, delay) => delay),
+        (delay) =>
+          Effect.gen(function* () {
+            const scope = yield* Scope.make();
+            const document = yield* core
+              .openLazy(pdfCoreBytesSource(pdf))
+              .pipe(Scope.provide(scope));
+            const [exit] = yield* Effect.all(
+              [
+                Effect.exit(document.inspect({ text: false, links: false })),
+                Effect.andThen(
+                  Effect.replicateEffect(Effect.yieldNow, delay, { discard: true }),
+                  Scope.close(scope, Exit.void),
+                ),
+              ],
+              { concurrency: "unbounded" },
+            ).pipe(Effect.provideService(References.MaxOpsBeforeYield, 1));
+            return exit;
+          }),
+      );
+      expect(exits.some(Exit.isSuccess) || exits.some(Exit.isFailure)).toBe(true);
+      expect(exits.filter((exit) => Exit.isFailure(exit) && Cause.hasDies(exit.cause))).toEqual([]);
+      expect(yield* core.revisionComplete(pdf, pdf.byteLength)).toBe(true);
     }),
   );
 

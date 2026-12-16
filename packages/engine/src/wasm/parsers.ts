@@ -521,7 +521,7 @@ const execute = <A>(
         }),
     ),
     (block) => {
-      if (block === undefined) return Effect.fail(new ParsersError({ code: "limitExceeded" }));
+      if (block === undefined) return Effect.fail(new ParsersError({ code: "memoryExhausted" }));
       if (block.status === STATUS_OK) return decode(block.bytes);
       if (block.status !== STATUS_FAILED) return Effect.fail(invalidResult());
       const reader = new PayloadReader(block.bytes);

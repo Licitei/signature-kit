@@ -53,6 +53,7 @@ import type {
   PdfCoreFindTextOptions,
   PdfCoreInspection,
   PdfCoreInspectOptions,
+  PdfCoreErrorCode,
   PdfCoreOperation,
   PdfCoreSignatureFields,
   PdfCoreNewSignatureFields,
@@ -201,9 +202,22 @@ const FIND_TEXT_MATCH_HEADER_BYTES = 16;
 
 export const STATUS_OK = 0;
 
-const STATUS_LIMIT_EXCEEDED = 3;
-
-const STATUS_PAGE_OUT_OF_RANGE = 12;
+const failureStatusCodes = new Map<number, PdfCoreErrorCode>([
+  [1, PdfCoreErrorCodeValue.invalidPdf],
+  [2, PdfCoreErrorCodeValue.encryptedPdf],
+  [3, PdfCoreErrorCodeValue.limitExceeded],
+  [4, PdfCoreErrorCodeValue.unsupportedFeature],
+  [5, PdfCoreErrorCodeValue.invalidOptions],
+  [6, PdfCoreErrorCodeValue.damagedXref],
+  [7, PdfCoreErrorCodeValue.signedPdf],
+  [8, PdfCoreErrorCodeValue.documentLocked],
+  [9, PdfCoreErrorCodeValue.fieldAmbiguous],
+  [10, PdfCoreErrorCodeValue.fieldNotFound],
+  [11, PdfCoreErrorCodeValue.fieldSigned],
+  [12, PdfCoreErrorCodeValue.pageOutOfRange],
+  [13, PdfCoreErrorCodeValue.incompleteRevision],
+  [16, PdfCoreErrorCodeValue.memoryExhausted],
+]);
 
 const MAGIC = 0x4346_4450;
 
@@ -457,7 +471,6 @@ export const makeSigningBindings = <
               new PdfCoreError({
                 code: PdfCoreErrorCodeValue.limitExceeded,
                 operation,
-                reason: "The PDF core input exceeds the 32-bit size limit.",
               }),
             )
           : wasmCall(operation, () => core.sk_alloc(length) >>> 0)
@@ -566,17 +579,16 @@ export const makeSigningBindings = <
 
     const resultBlock = (
       operation: PdfCoreOperation,
-      call: () => number,
+      call: () => number | PdfCoreError,
       guard?: () => PdfCoreError | undefined,
     ): Effect.Effect<ResultBlock, PdfCoreError, Scope.Scope> =>
       Effect.acquireRelease(
-        Effect.suspend(() => {
-          const blocked = guard?.();
-          return blocked === undefined
-            ? wasmCall(operation, () => call() >>> 0)
-            : Effect.fail(blocked);
+        wasmCall(operation, () => {
+          const value = guard?.() ?? call();
+          return typeof value === "number" ? value >>> 0 : value;
         }).pipe(
           Effect.flatMap((pointer) => {
+            if (typeof pointer !== "number") return Effect.fail(pointer);
             if (pointer === 0) {
               return Effect.fail(
                 new PdfCoreError({
@@ -682,147 +694,15 @@ export const makeSigningBindings = <
 
     const failStatus = (operation: PdfCoreOperation, reader: ResultReader): PdfCoreError => {
       const status = reader.u32(4);
-      const reason = reader.text(RESULT_HEADER_BYTES, reader.length - RESULT_HEADER_BYTES);
-      return Match.value(status).pipe(
-        Match.when(
-          1,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.invalidPdf,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          2,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.encryptedPdf,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          STATUS_LIMIT_EXCEEDED,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.limitExceeded,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          4,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.unsupportedFeature,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          5,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.invalidOptions,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          6,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.damagedXref,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          7,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.signedPdf,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          8,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.documentLocked,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          9,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.fieldAmbiguous,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          10,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.fieldNotFound,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          11,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.fieldSigned,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          STATUS_PAGE_OUT_OF_RANGE,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.pageOutOfRange,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.when(
-          13,
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.incompleteRevision,
-              operation,
-              status,
-              reason,
-            }),
-        ),
-        Match.orElse(
-          () =>
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.invalidResult,
-              operation,
-              status,
-            }),
-        ),
-      );
+      const code = failureStatusCodes.get(status);
+      return code === undefined
+        ? new PdfCoreError({ code: PdfCoreErrorCodeValue.invalidResult, operation, status })
+        : new PdfCoreError({
+            code,
+            operation,
+            status,
+            reason: reader.text(RESULT_HEADER_BYTES, reader.length - RESULT_HEADER_BYTES),
+          });
     };
 
     const decodeInspection: ResultDecoder<PdfCoreInspection> = (reader) => {
@@ -835,6 +715,12 @@ export const makeSigningBindings = <
       const pagesStart = base + reader.u32(base + 20);
       const linksStart = base + reader.u32(base + 24);
       const textStart = base + reader.u32(base + 28);
+      reader.require(
+        pagesStart === base + 32 &&
+          linksStart === pagesStart + pageCount * PAGE_RECORD_BYTES &&
+          linksStart <= textStart &&
+          textStart <= reader.length,
+      );
 
       const pages = Array.from(
         { length: reader.count(pageCount, PAGE_RECORD_BYTES, pagesStart) },
@@ -857,7 +743,9 @@ export const makeSigningBindings = <
           return {
             rect: reader.box(at),
             pageIndex: reader.u32(at + 32),
-            uri: reader.text(uriStart + reader.u32(at + 36), reader.u32(at + 40)),
+            uri: reader.fitsWithin(uriStart + reader.u32(at + 36), reader.u32(at + 40), textStart)
+              ? reader.text(uriStart + reader.u32(at + 36), reader.u32(at + 40))
+              : "",
           };
         },
       );
@@ -1086,16 +974,19 @@ export const makeSigningBindings = <
       }
       const failureCode = reader.u32(base + 8);
       const flags = reader.u32(base + 12);
+      reader.require(failureCode <= PdfCoreSignatureFailureSchema.literals.length && flags < 16);
       const recordsAt = base + SIGNATURES_HEADER_BYTES;
       const count = reader.count(reader.u32(base + 16), SIGNATURE_RECORD_BYTES, recordsAt);
+      const recordsEnd = recordsAt + count * SIGNATURE_RECORD_BYTES;
       const dictionaries = Array.from({ length: count }, (_, index) => {
         const at = recordsAt + index * SIGNATURE_RECORD_BYTES;
         const recordFlags = reader.u32(at + 12);
+        reader.require(recordFlags < 32);
         const byteRange = span(reader, at + 16, (recordFlags & 2) !== 0);
         const contents = span(reader, at + 28, (recordFlags & 4) !== 0);
         const subFilterOffset = reader.u32(at + 72);
         const subFilter =
-          subFilterOffset === 0
+          subFilterOffset === 0 || !reader.require(base + subFilterOffset >= recordsEnd)
             ? undefined
             : reader.text(base + subFilterOffset, reader.u32(at + 76));
         return {
@@ -1414,7 +1305,6 @@ export const makeSigningBindings = <
                 new PdfCoreError({
                   code: PdfCoreErrorCodeValue.invalidPdf,
                   operation,
-                  reason: "The PDF is empty.",
                 }),
               )
             : length + spare > PDF_CORE_MAX_PDF_BYTES
@@ -1422,7 +1312,6 @@ export const makeSigningBindings = <
                   new PdfCoreError({
                     code: PdfCoreErrorCodeValue.limitExceeded,
                     operation,
-                    reason: "The PDF exceeds the 512 MiB signing buffer limit.",
                   }),
                 )
               : wasmCall(operation, () => core.pdf_core_signing_open(length, spare) >>> 0)
@@ -1433,7 +1322,6 @@ export const makeSigningBindings = <
                 new PdfCoreError({
                   code: PdfCoreErrorCodeValue.memoryExhausted,
                   operation,
-                  reason: "The PDF core could not open a signing buffer.",
                 }),
             ),
           ),
@@ -1542,8 +1430,15 @@ export const makeSigningBindings = <
                     PdfCoreOperationValue.signatures,
                     () => core.pdf_core_signing_extend(allocation.handle, totalLength) >>> 0,
                   ),
-                  (handle) => {
-                    if (handle === 0) return Effect.succeedNone;
+                  (handle): Effect.Effect<Option.Option<A>, PdfCoreError | E> => {
+                    if (handle === 0) {
+                      return Effect.fail(
+                        new PdfCoreError({
+                          code: PdfCoreErrorCodeValue.memoryExhausted,
+                          operation: PdfCoreOperationValue.signatures,
+                        }),
+                      );
+                    }
                     const extended: SigningInput = () =>
                       Effect.succeed({ pointer: 0, length: handle });
                     return use({
