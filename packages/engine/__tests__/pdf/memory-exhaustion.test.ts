@@ -6,12 +6,12 @@ import { PdfCoreErrorCodeValue } from "../../src/wasm/config.js";
 
 const Context = Schema.Union([
   Schema.Struct({ failure: Schema.String }),
-  Schema.Struct({ textLimited: Schema.Boolean, textPages: Schema.Number }),
+  Schema.Struct({ textLimited: Schema.Boolean, textPages: Schema.Finite }),
 ]);
 const Report = Schema.Array(
   Schema.Struct({
-    reserveBytes: Schema.Number,
-    pages: Schema.Number,
+    reserveBytes: Schema.Finite,
+    pages: Schema.Finite,
     reserved: Schema.String,
     pressured: Context,
     released: Context,
