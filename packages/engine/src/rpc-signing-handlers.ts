@@ -105,7 +105,7 @@ export const signingHandlersLayer = (
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
         A1Open: (request) =>
-          releaseOnInterrupt(a1.open(request), ({ generation }) => a1.close(generation)).pipe(
+          rollbackOnInterrupt((rollback) => a1.open(request, rollback)).pipe(
             Effect.ensuring(wipePfx(request.pfx)),
           ),
         A1Read: ({ pfx, password, validateValidity }) =>

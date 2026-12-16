@@ -85,6 +85,7 @@ export type Binding<A> = {
   readonly orphan?:
     | ((rpc: Rpc, value: A) => Effect.Effect<unknown, LocalError | RpcClientError>)
     | undefined;
+  readonly rollback?: Scope.Scope | undefined;
 };
 
 const releaseRetained =
@@ -338,11 +339,24 @@ export const supervise = Effect.fn(function* (
       binding.orphan ??
       (binding.retain === undefined ? undefined : releaseRetained(binding.retain));
     if (orphan === undefined) return Effect.flatMap(attempt, deliver);
+    const cleanup = (session: Session, value: A) =>
+      orphan(session.rpc, value).pipe(
+        Effect.timeoutOrElse({
+          duration: duration("control"),
+          orElse: () => kill(session),
+        }),
+        Effect.ignore,
+      );
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const fiber = yield* Effect.forkIn(Effect.interruptible(attempt), scope);
         const exit = yield* Effect.exit(restore(Fiber.join(fiber)));
-        if (Exit.isSuccess(exit)) return yield* deliver(exit.value);
+        if (Exit.isSuccess(exit)) {
+          const { session, value } = exit.value;
+          if (binding.rollback !== undefined)
+            yield* Scope.addFinalizer(binding.rollback, cleanup(session, value));
+          return yield* deliver(exit.value);
+        }
         const pending = fiber.pollUnsafe() === undefined;
         const orphaned = (delta: number) =>
           pending
@@ -353,15 +367,7 @@ export const supervise = Effect.fn(function* (
         yield* Fiber.await(fiber).pipe(
           Effect.tap(() => orphaned(-1)),
           Effect.flatMap((late) =>
-            Exit.isSuccess(late)
-              ? orphan(late.value.session.rpc, late.value.value).pipe(
-                  Effect.timeoutOrElse({
-                    duration: duration("control"),
-                    orElse: () => kill(late.value.session),
-                  }),
-                  Effect.ignore,
-                )
-              : Effect.void,
+            Exit.isSuccess(late) ? cleanup(late.value.session, late.value.value) : Effect.void,
           ),
           Effect.forkIn(scope),
         );

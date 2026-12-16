@@ -700,7 +700,16 @@ export const batchRuntimeLayer = (
         prepare: Effect.fn(function* (input) {
           const parsed = yield* Schema.decodeUnknownEffect(WorkerBatchPrepareInputSchema)(
             input,
-          ).pipe(Effect.mapError(() => new LocalError({ code: "batchSelection" })));
+          ).pipe(
+            Effect.mapError(
+              (error) =>
+                new LocalError({
+                  code: "batchSelection",
+                  schemaName: "WorkerBatchPrepareInput",
+                  issueMessage: error.message,
+                }),
+            ),
+          );
           if (parsed.template.appearance !== undefined)
             yield* checkAppearanceClaims(input.template.appearance ?? parsed.template.appearance);
           if (

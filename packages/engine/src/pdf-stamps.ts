@@ -1159,7 +1159,7 @@ export const stampResolverLayerWith = <R>(
         StampResolver,
         Effect.fn(function* (revision, options, facts) {
           const core = yield* tools.load.pipe(
-            Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+            Effect.mapError(LocalError.fromPdfCore("pdfReadFailed")),
           );
           return yield* resolveStampOptions(signatures, revision, options, facts).pipe(
             Effect.provideService(PdfCore, core),

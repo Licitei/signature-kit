@@ -572,7 +572,27 @@ export const localClientLayer = (
           { handles: [local.handle] },
         );
       });
-      const prepare = Effect.fn(function* (revision: RevisionRef, options: WorkerPrepareOptions) {
+      const openA1 = (input: A1OpenInput, rollback?: Scope.Scope) =>
+        observe(
+          "a1.open",
+          call(signer, "sign", (rpc) => rpc.A1Open(transferA1(input)), {
+            orphan: (rpc, { generation }) => rpc.A1Close({ generation }),
+            rollback,
+          }),
+          (info) => ({ type: "a1.opened", holderKind: info.profile.holderKind }),
+          a1Failed,
+        );
+      const abandonPrepared = (preparationId: PreparationId) =>
+        Ref.update(holds, (held) => {
+          const prepared = new Set(held.prepared);
+          prepared.delete(preparationId);
+          return { ...held, prepared };
+        }).pipe(Effect.andThen(abandon(preparationId)));
+      const prepare = Effect.fn(function* (
+        revision: RevisionRef,
+        options: WorkerPrepareOptions,
+        rollback?: Scope.Scope,
+      ) {
         yield* checkAppearanceClaims(options.appearance);
         const resolved =
           signer !== tools && needsStampRenderer(options)
@@ -588,7 +608,8 @@ export const localClientLayer = (
               orphan: (rpc, { preparationId, previewRevision }) =>
                 rpc
                   .DocumentsRelease({ handle: previewRevision.handle })
-                  .pipe(Effect.ensuring(abandon(preparationId))),
+                  .pipe(Effect.ensuring(abandonPrepared(preparationId))),
+              rollback,
             }).pipe(
               Effect.tap(({ preparationId }) =>
                 Ref.update(holds, (held) => {
@@ -812,7 +833,14 @@ export const localClientLayer = (
                 options === undefined
                   ? undefined
                   : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
-                      Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
+                      Effect.mapError(
+                        (error) =>
+                          new LocalError({
+                            code: "pdfReadFailed",
+                            schemaName: "DocumentOpenOptions",
+                            issueMessage: error.message,
+                          }),
+                      ),
                     );
               const transfer = parsed?.transfer !== false && isDedicatedBuffer(bytes);
               return yield* rpc.DocumentsOpen({
@@ -982,15 +1010,7 @@ export const localClientLayer = (
             }),
             undefined,
           ),
-        openA1: (input) =>
-          observe(
-            "a1.open",
-            call(signer, "sign", (rpc) => rpc.A1Open(transferA1(input)), {
-              orphan: (rpc, { generation }) => rpc.A1Close({ generation }),
-            }),
-            (info) => ({ type: "a1.opened", holderKind: info.profile.holderKind }),
-            a1Failed,
-          ),
+        openA1: (input) => openA1(input),
         readA1: (input) =>
           observe(
             "a1.read",
@@ -1180,12 +1200,13 @@ export const localClientLayer = (
           generation,
           {
             ...documents,
-            open: (bytes) =>
+            open: (bytes, rollback) =>
               call(signer, "heavy", (rpc) => rpc.DocumentsOpen({ bytes: new Uint8Array(bytes) }), {
                 retain: retainRevision,
+                rollback,
               }),
           },
-          { open: client.openA1, close: client.closeA1, details: client.a1Details },
+          { open: openA1, close: client.closeA1, details: client.a1Details },
           { prepare, confirm, release: client.releasePdf },
         ),
       });

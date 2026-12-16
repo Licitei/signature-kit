@@ -208,11 +208,7 @@ const writeVri = Effect.fn(function* (
   const bytes = yield* source.read;
   const { nextObjectNumber } = yield* core
     .document(bytes)
-    .pipe(
-      Effect.mapError(
-        ({ code }) => new LocalError({ code: "validationDataFailed", pdfCode: code }),
-      ),
-    );
+    .pipe(Effect.mapError(LocalError.fromPdfCore("validationDataFailed")));
   const target = { base: { kind: "catalog" }, path: ["DSS"] } as const;
   const groups = (
     [
@@ -252,11 +248,7 @@ const writeVri = Effect.fn(function* (
   });
   const edited = yield* core
     .edit(bytes, operations, { mode: "incremental" })
-    .pipe(
-      Effect.mapError(
-        ({ code }) => new LocalError({ code: "validationDataFailed", pdfCode: code }),
-      ),
-    );
+    .pipe(Effect.mapError(LocalError.fromPdfCore("validationDataFailed")));
   return yield* source.append(edited.subarray(bytes.length));
 }, Traced.withSpan("local.pdf.writeVri"));
 
@@ -280,7 +272,14 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
     const signature = yield* Signature.Signature;
     const bind = (signer: ExternalSigner) =>
       Schema.decodeUnknownEffect(ExternalSignerSchema)(signer).pipe(
-        Effect.mapError(() => new LocalError({ code: "keyImportFailed" })),
+        Effect.mapError(
+          (error) =>
+            new LocalError({
+              code: "keyImportFailed",
+              schemaName: "ExternalSigner",
+              issueMessage: error.message,
+            }),
+        ),
         Effect.andThen(bindExternalSigner(signer, digester, signature, codecs)),
         Effect.mapError(signingFailure),
       );
@@ -314,9 +313,7 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
     const prepareTimestamp = Effect.fn(function* (source: PdfRevision) {
       const signing = yield* source.signing;
       const prepared = yield* signing.prepareDocumentTimestamp.pipe(
-        Effect.mapError(
-          ({ code }) => new LocalError({ code: "documentTimestampFailed", pdfCode: code }),
-        ),
+        Effect.mapError(LocalError.fromPdfCore("documentTimestampFailed")),
       );
       if (!validUpdateRange(prepared, source.byteLength)) {
         return yield* new LocalError({ code: "documentTimestampFailed" });
@@ -389,20 +386,14 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
               if (tools._tag === "Unavailable")
                 return yield* new LocalError({ code: "operationUnavailable" });
               const core = yield* tools.load.pipe(
-                Effect.mapError(
-                  ({ code }) => new LocalError({ code: "validationDataFailed", pdfCode: code }),
-                ),
+                Effect.mapError(LocalError.fromPdfCore("validationDataFailed")),
               );
               return yield* writeVri(core, source, evidence, evidence.vriKey);
             }
             const signing = yield* source.signing;
             const appendix = yield* signing
               .addValidationData(evidence)
-              .pipe(
-                Effect.mapError(
-                  ({ code }) => new LocalError({ code: "validationDataFailed", pdfCode: code }),
-                ),
-              );
+              .pipe(Effect.mapError(LocalError.fromPdfCore("validationDataFailed")));
             return appendix.length === 0 ? revision : yield* source.append(appendix);
           }),
         ),
@@ -422,11 +413,7 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
             const signing = yield* source.signing;
             const appendix = yield* signing
               .addDocumentTimestamp(der)
-              .pipe(
-                Effect.mapError(
-                  ({ code }) => new LocalError({ code: "documentTimestampFailed", pdfCode: code }),
-                ),
-              );
+              .pipe(Effect.mapError(LocalError.fromPdfCore("documentTimestampFailed")));
             return yield* source.append(appendix);
           }),
         ),
@@ -812,12 +799,30 @@ export const withA1 = <A, E, R>(
     const keys = yield* A1Keys;
     const signatures = yield* PdfSignatures;
     const resolveStamp = yield* StampResolver;
-    return yield* makeWithA1({ withPermit: keys.exclusive }, yield* Documents, sessions, {
-      confirm: signatures.confirm,
-      release: signatures.release,
-      prepare: (revision, options) =>
-        resolveStamp(revision, options).pipe(
-          Effect.flatMap((settings) => signatures.prepare(revision, settings)),
-        ),
-    })(input, use);
+    const documents = yield* Documents;
+    return yield* makeWithA1(
+      { withPermit: keys.exclusive },
+      {
+        release: documents.release,
+        export: documents.export,
+        open: (bytes, rollback) =>
+          documents.open(bytes).pipe(
+            Effect.tap(({ handle }) =>
+              Scope.addFinalizer(rollback, documents.release(handle).pipe(Effect.ignore)),
+            ),
+            Effect.uninterruptible,
+          ),
+      },
+      sessions,
+      {
+        confirm: signatures.confirm,
+        release: signatures.release,
+        prepare: (revision, options, rollback) =>
+          resolveStamp(revision, options).pipe(
+            Effect.flatMap((settings) =>
+              signatures.prepare(revision, settings, undefined, rollback),
+            ),
+          ),
+      },
+    )(input, use);
   });

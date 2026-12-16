@@ -1,6 +1,6 @@
 import { signingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { expect, it } from "@effect/vitest";
-import { Duration, Effect, Layer, MutableRef, Redacted, Schema } from "effect";
+import { Duration, Effect, Fiber, Layer, MutableRef, Redacted, Schedule, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -24,6 +24,7 @@ import {
 } from "../src/evidence-fetcher.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import {
+  DocumentValidation,
   documentValidationLayer,
   encodeValidationReport,
   trustStoreLayer,
@@ -73,6 +74,7 @@ const pki = Effect.fn(function* (
     badOcsp: false,
     unknownOcsp: false,
     ocspDays: 1,
+    ocspGate: Promise.resolve(),
   };
   const file = (name: string) => join(dir, name);
   const sequence = MutableRef.make(0);
@@ -99,6 +101,7 @@ const pki = Effect.fn(function* (
     }
     if (request.method === "POST" && request.pathname === "/ocsp" && !state.crlOnly) {
       await new Promise((resolve) => setTimeout(resolve, state.ocspDelayMillis));
+      await state.ocspGate;
       const requestNumber = MutableRef.incrementAndGet(sequence);
       const query = file(`ocsp-${requestNumber}.der`);
       const reply = file(`ocsp-${requestNumber}-reply.der`);
@@ -876,6 +879,34 @@ it.live("refetches an undecodable issuer certificate and snapshots the validatio
         expect(fixed.issues.map(({ code }) => code)).not.toContain("fetchedEvidenceUnusable");
         expect(fixed.signatures[0]?.trust.status).toBe("trusted");
       }).pipe(Effect.provide(validation(root.ca)));
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
+
+it.live("completes online validation on the leased revision after the document is released", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fixture = yield* pki();
+      const documents = yield* Documents;
+      const revision = yield* signedRevision(fixture.p12);
+      const gate = Promise.withResolvers<void>();
+      fixture.state.ocspGate = gate.promise;
+      yield* Effect.gen(function* () {
+        const validation = yield* DocumentValidation;
+        const fiber = yield* validation.validate(revision, online).pipe(Effect.forkChild);
+        yield* Effect.suspend(() =>
+          fixture.requests.some(({ pathname }) => pathname === "/ocsp")
+            ? Effect.void
+            : Effect.fail("pending" as const),
+        ).pipe(Effect.retry(Schedule.spaced("10 millis")));
+        yield* documents.release(revision.handle);
+        gate.resolve();
+        const report = yield* Fiber.join(fiber);
+        expect(report.signatures[0]?.revocation).toMatchObject({ status: "good", source: "ocsp" });
+        expect(yield* Effect.flip(documents.export(revision.handle))).toMatchObject({
+          code: "unknownHandle",
+        });
+      }).pipe(Effect.provide(validation(fixture.ca)));
     }).pipe(Effect.provide(runtime)),
   ),
 );

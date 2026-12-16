@@ -497,6 +497,15 @@ export const LocalErrorCode = Schema.Literals([
 ]);
 export type LocalErrorCode = (typeof LocalErrorCode)["Type"];
 
+export const LocalErrorSchemaName = Schema.Literals([
+  "IcpBrasilPdfOptions",
+  "PdfVerifyOptions",
+  "WorkerBatchPrepareInput",
+  "ExternalSigner",
+  "DocumentOpenOptions",
+]);
+export type LocalErrorSchemaName = (typeof LocalErrorSchemaName)["Type"];
+
 export const LocalErrorMessagesSchema = Schema.Record(
   Locale,
   Schema.Record(LocalErrorCode, Schema.String),
@@ -673,6 +682,8 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
     detail: Schema.optional(Schema.String),
     check: Schema.optional(SelfVerificationCheck),
     workerReason: Schema.optional(WorkerUnavailableReason),
+    schemaName: Schema.optional(LocalErrorSchemaName),
+    issueMessage: Schema.optional(Schema.String),
   },
 ) {
   static fromPdfCore =

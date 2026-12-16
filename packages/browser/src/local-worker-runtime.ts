@@ -99,25 +99,28 @@ export const localWorkerRuntime = <E, Services, Caches>(
   Effect.suspend(() => {
     if (!isDedicatedWorker(globalThis))
       return Effect.die(new Error("SignatureKit requires a dedicated worker"));
+    const handlers = signingHandlersLayer(capabilities, options.validationNetwork);
+    const batches = batchRuntimeLayer(options.batchConfig);
+    const services = Layer.mergeAll(workerServices, browserPlatformLayer);
+    const engine = Layer.mergeAll(composeLayer, pdfEngineLayer);
+    const platform = Layer.mergeAll(
+      parsersLoaderBrowserLayer,
+      codecsPrefetchBrowserLayer,
+      webCryptoLayer,
+      RpcServer.layerProtocolWorkerRunner.pipe(Layer.provide(BrowserWorkerRunner.layer)),
+      workerObservabilityLayer,
+      registeredFontsLayer,
+    );
     return Layer.launch(
       server.pipe(
-        Layer.provide(signingHandlersLayer(capabilities, options.validationNetwork)),
-        Layer.provide(batchRuntimeLayer(options.batchConfig)),
-        Layer.provide(workerServices),
-        Layer.provide(browserPlatformLayer),
+        Layer.provide(handlers),
+        Layer.provide(batches),
+        Layer.provide(services),
         Layer.provide(pdfSignaturesLayer),
-        Layer.provide(composeLayer),
-        Layer.provide(pdfEngineLayer),
+        Layer.provide(engine),
         Layer.provide(localRuntimeLayer()),
         Layer.provide(moduleLoader),
-        Layer.provide(parsersLoaderBrowserLayer),
-        Layer.provide(codecsPrefetchBrowserLayer),
-        Layer.provide(webCryptoLayer),
-        Layer.provide(
-          RpcServer.layerProtocolWorkerRunner.pipe(Layer.provide(BrowserWorkerRunner.layer)),
-        ),
-        Layer.provide(workerObservabilityLayer),
-        Layer.provide(registeredFontsLayer),
+        Layer.provide(platform),
       ),
     );
   });

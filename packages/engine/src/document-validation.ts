@@ -1148,15 +1148,17 @@ const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined)
             ),
           };
     const validate = Effect.fn(function* (revision: RevisionRef, options: ValidationOptions) {
-      const bytes = yield* documentStore.loadRevision(revision.handle);
-      const inspect = (source: Parameters<typeof validatePdf>[1]) =>
+      const inspect = (bytes: RevisionBytes, source: Parameters<typeof validatePdf>[1]) =>
         validatePdf(bytes, source, options, services, trustIndex, store, network);
       return yield* engine
-        .withRevision(revision, (source) => inspect(source.signing))
+        .withRevision(revision, (source) => inspect(source, source.signing))
         .pipe(
           Effect.catchIf(
             (error): error is LocalError => error._tag === "LocalError" && isDocumentFault(error),
-            (error) => inspect(Effect.fail(error)),
+            (error) =>
+              documentStore
+                .loadRevision(revision.handle)
+                .pipe(Effect.flatMap((bytes) => inspect(bytes, Effect.fail(error)))),
           ),
         );
     }, Traced.withSpan("validation.document"));

@@ -400,7 +400,14 @@ export const readVerification = Effect.fn(function* (
   const parts: ReadonlyArray<Uint8Array> = isSingleBytes(pdf) ? [pdf] : pdf;
   const byteLength = partsByteLength(parts);
   const options = yield* Schema.decodeUnknownEffect(PdfVerifyOptionsSchema)(input).pipe(
-    Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
+    Effect.mapError(
+      (error) =>
+        new LocalError({
+          code: "pdfReadFailed",
+          schemaName: "PdfVerifyOptions",
+          issueMessage: error.message,
+        }),
+    ),
   );
   const { codecs, digest } = services;
   const at = options.at ?? new Date(yield* Clock.currentTimeMillis);

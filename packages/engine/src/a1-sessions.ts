@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Redacted, Ref, Semaphore } from "effect";
+import { Context, Effect, Layer, Redacted, Ref, Scope, Semaphore } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import {
   a1Details,
@@ -25,7 +25,10 @@ import { Codecs } from "./wasm/codecs.js";
 export class A1Sessions extends Context.Service<
   A1Sessions,
   {
-    readonly open: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
+    readonly open: (
+      input: A1OpenInput,
+      rollback?: Scope.Scope,
+    ) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly close: (generation?: number) => Effect.Effect<void, LocalError>;
     readonly validate: (session: A1SessionBinding) => Effect.Effect<void, LocalError>;
     readonly details: (session: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
@@ -136,7 +139,7 @@ export const a1SessionsLayer = (hash: A1Hash) =>
       const exclusive = yield* Semaphore.make(1);
       const sessions = A1Sessions.of({
         open: Effect.fn(
-          function* ({ pfx, password, validateValidity }) {
+          function* ({ pfx, password, validateValidity }: A1OpenInput, rollback?: Scope.Scope) {
             if (isBrowserMainThread())
               return yield* new LocalError({ code: "operationUnavailable" });
             const generation = yield* advance();
@@ -182,11 +185,18 @@ export const a1SessionsLayer = (hash: A1Hash) =>
               signatureBytes,
             });
 
-            yield* install(generation, active);
+            yield* install(generation, active).pipe(
+              Effect.andThen(
+                rollback === undefined
+                  ? Effect.void
+                  : Scope.addFinalizer(rollback, advance(generation).pipe(Effect.ignore)),
+              ),
+              Effect.uninterruptible,
+            );
             yield* Effect.annotateCurrentSpan("holderKind", profile.holderKind);
             return { sessionId, generation, profile: a1PublicProfile(profile) };
           },
-          (effect, _input) =>
+          (effect) =>
             observe(
               "a1.open",
               effect,

@@ -127,7 +127,8 @@ it.live("rejects malformed ICP-Brasil options before preparing a revision", () =
       expect(failure).toMatchObject({
         _tag: "LocalError",
         code: "validationDataFailed",
-        detail: "IcpBrasilPdfOptions",
+        schemaName: "IcpBrasilPdfOptions",
+        issueMessage: expect.stringContaining("tsaUrl"),
       });
       expect(failure.message).toBe("The PDF validation data could not be appended.");
       expect(released).toHaveLength(0);
