@@ -138,6 +138,10 @@ const app = SignatureKit.layer({
 
 Every field is optional. The client sends this `ObservabilityConfig` to each worker inside `WorkerInit` on the `Hello` handshake, so a client and a worker with different protocol versions fail with a typed `protocolMismatch` instead of waiting. Without `traces`, `metrics` or `logs`, the worker exports nothing. Without `console`, it prints nothing. `console.level` is `Debug`, `Info`, `Warning` or `Error` and filters only the console; `logs` receives every operation log, including Debug. `format` is `pretty` (`Logger.consolePrettyBrowser()`) or `json` (`Logger.consoleJson`). Resource attributes gain `signatureKit.runtime: "worker"`. Exporter requests use `fetch` with `credentials: "omit"`, `referrerPolicy: "no-referrer"` and `redirect: "error"`, never `sendBeacon`. Exporter internals log to an empty logger, so they never print, even when console logging is on. The configuration crosses `postMessage` as plain data, so do not put secrets in `headers`.
 
+The worker loads its OTLP exporters (`effect/observability` exporters and the `effect/http` fetch client) as a separate chunk, `assets/observability-otlp-*.js`, only when `traces`, `metrics` or `logs` is set. Console-only and silent configurations never download it. The split needs ES module workers: use the `@signature-kit/browser/vite` plugin (or set `worker.format: "es"`) and serve the generated chunk next to the worker. With an `iife` worker format, Vite inlines the exporters into the worker entry again.
+
+Telemetry never blocks signing. The console logger installs at once, and the worker waits at most one second for the exporters before answering `Hello`; a chunk that arrives later switches the exporters on then. If the chunk cannot load or the exporters fail to start, the worker keeps signing without them and logs a Debug line with only a code (`exporterUnavailable`, `exporterBuildFailed` or `exporterTimeout`), never endpoint URLs or headers. After `exporterTimeout` the install stays pending, and any other configuration is ignored until that attempt finishes. Only a failed attempt lets a later configuration retry; an attempt that times out and then fails logs two lines, `exporterTimeout` and the failure code.
+
 ## Managed runtime
 
 ```ts
@@ -403,7 +407,7 @@ that fails to render marks only that item as needing attention, with the
 Pass the reviewed `itemId` and `preparationId` pairs to `confirmBatch`. Read the
 initial snapshot and ordered deltas with `batchEvents`. If a sequence number is
 missing, fetch `batchSnapshot` and discard deltas at or below its sequence number.
-The events stream ends at the current terminal state. Use a new stream for retries.
+The events stream ends at the current terminal state (`completed`, `cancelled` or `failed`). Use a new stream for retries. `cancelBatch` during review cancels the ready items. During confirmation the batch moves to `draining`: no new item starts, an item waiting for byte permits stops waiting, and signatures already in flight may still finish as `signed`; items that never started become `cancelled` and the batch ends `cancelled`. `retryBatch` accepts only a `completed` batch and `failed` items that still retain their source. Before the terminal state, or on a `failed` or `cancelled` batch, it fails with `batchTransition`; for a signed item or one without a source, with `batchSelection`. A defect while the batch runs ends it `failed` with `batchExecutionFailed`, and a pure interruption (for example runtime shutdown) with `runtimeClosed`, so `batchEvents` completes and `releaseBatch` is accepted. Release, explicit or at runtime shutdown, runs once and releases every item's source, preview and preparation even when one release fails; a consumer still reading `batchEvents` receives the terminal state. After release the batch fails with `batchUnknown`.
 Export previews and signed revisions through `exportDocument`. `releaseBatch`
 invalidates the batch-owned handles and returns its final byte counters.
 
@@ -416,3 +420,30 @@ own lifetimes.
 Batches live in the runtime worker's memory and sign with the session's
 non-extractable `CryptoKey`, so the PFX is parsed once. Reloading the page or
 closing the worker discards the batch; prepare it again from the source documents.
+
+## Vision
+
+`@signature-kit/browser/vision` holds the WebGPU backend and the browser layers for `VisionDetector`. The CPU and `vision.wasm` backends, `VisionDetectorOptionsSchema` and the SKVM helpers come from `@signature-kit/engine/vision-cpu`; Node uses `nodeVisionLayer` from `@signature-kit/engine/node-vision`.
+
+WebGPU is the `WebGpu` service. `WebGpu.layerNavigator` reads `navigator.gpu` and reports no adapter when WebGPU is missing; `WebGpu.layer(provider)` takes your own provider. `visionDetectorWebGpuLayer(model, options)` requires `WebGpu`. `visionDetectorBrowserLayer(model, options, wasmModule?)` uses WebGPU when the service is provided and runs on the CPU otherwise, or on `vision.wasm` when you pass the compiled module. `visionDetectorCpuLayer(model, options, wasmModule?)` never uses the GPU.
+
+```ts
+import { Digest } from "effect/crypto";
+import { Effect, Layer } from "effect";
+import { VisionDetector } from "@signature-kit/engine/vision";
+import { visionDetectorBrowserLayer, WebGpu } from "@signature-kit/browser/vision";
+
+declare const model: Uint8Array;
+declare const rgba: Uint8Array;
+
+const detector = visionDetectorBrowserLayer(model, { backend: "auto" }).pipe(
+  Layer.provide([WebGpu.layerNavigator, Digest.layerWebCrypto]),
+);
+
+const detections = Effect.gen(function* () {
+  const vision = yield* VisionDetector;
+  return yield* vision.detectPage({ pageIndex: 0, width: 1240, height: 1754, rgba });
+}).pipe(Effect.provide(detector));
+```
+
+The layer watches the GPU device: after `device.lost`, auto mode runs on the CPU and forced `backend: "webgpu"` fails with `vision.BACKEND_UNAVAILABLE`, as it does when no `WebGpu` service is provided. Schema failures on options, page input and results carry `schemaName` and `issueMessage` on `VisionError`.

@@ -63,6 +63,12 @@ const confirm = (batch: BatchSnapshot, selection: BatchSelection) =>
 
 Exporte as prévias e as revisões assinadas com `exportDocument`. `releaseBatch` invalida os handles do lote e devolve os contadores finais de bytes.
 
+## Estados finais e liberação [#terminal]
+
+Um lote termina em `completed`, `cancelled` ou `failed`. No estado final, o fluxo de `batchEvents` termina; para acompanhar uma nova tentativa, abra outro fluxo. `cancelBatch` durante a revisão cancela os itens prontos. Durante a confirmação, o lote passa a `draining`: nenhum item novo começa, um item que espera orçamento de bytes para de esperar, e as assinaturas já em andamento podem terminar como `signed`; os itens que não começaram ficam `cancelled`, e o lote termina em `cancelled`. `retryBatch` só aceita um lote `completed` e itens `failed` que ainda guardam a origem. Antes do estado final, ou num lote `failed` ou `cancelled`, ele falha com `batchTransition`; para um item já assinado ou sem origem, com `batchSelection`.
+
+Um defeito durante a execução leva o lote a `failed` com o motivo `batchExecutionFailed`, e uma interrupção pura (por exemplo o runtime fechando) com `runtimeClosed`. Assim `batchEvents` sempre termina e `releaseBatch` sempre é aceito. A liberação, explícita ou no fechamento do runtime, roda uma única vez e solta a origem, a prévia e a preparação de cada item, mesmo quando uma dessas liberações falha. Quem ainda lê `batchEvents` na liberação recebe o estado final. Depois dela, o lote some e as chamadas falham com `batchUnknown`.
+
 ## Desempenho e memória [#workers]
 
 O worker assina os itens com a `CryptoKey` não extraível da sessão, então o `.pfx` é lido uma única vez. O lote fica só na memória do worker: recarregar a página ou encerrar o worker descarta o lote. O worker reserva bytes por lote para os documentos, as prévias e as saídas assinadas, e recusa itens que não cabem no orçamento com `itemExceedsBudget` ou `batchBudgetFull`.

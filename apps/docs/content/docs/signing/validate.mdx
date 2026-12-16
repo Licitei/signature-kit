@@ -120,11 +120,29 @@ const validation = Effect.gen(function* () {
 });
 ```
 
-Cada busca respeita o `timeout`. CRLs e certificados de emissor ficam em cache dentro do serviço. Uma busca que falha vira a constatação `revocationFetchFailed`, e a assinatura fica `indeterminate`.
+O `timeout` vale para cada busca, da resolução de DNS ao fim do corpo da resposta, incluindo as novas tentativas. Uma busca que falha gera o aviso `revocationFetchFailed`, que sozinho não decide o veredito. Se o OCSP falha, a validação ainda tenta a CRL; o veredito depende do conjunto das constatações. Quando nenhuma fonte dá uma resposta conclusiva, entra também `revocationNotChecked`, de gravidade `indeterminate`, e a assinatura fica `indeterminate`.
+
+As evidências buscadas ficam em cache dentro do serviço, com até 64 entradas por tipo. A chave é a URL (no OCSP, a URL e o pedido), então validações com `network.timeout` diferentes reaproveitam a mesma resposta. Respostas OCSP e CRLs valem por 10 minutos, certificados de emissor por 1 hora, e falhas não ficam no cache. O `timeout` de cada chamada limita só a espera dela. Quando várias validações encontram a mesma resposta vencida no cache, uma única busca nova atende todas.
+
+Se os certificados de emissor buscados online não servem para a segunda verificação da cadeia, o relatório mantém o resultado obtido só com as evidências do documento e traz o aviso `fetchedEvidenceUnusable`. Um certificado ilegível sai do cache e é buscado de novo na próxima validação. Uma falha técnica nessa segunda verificação, ou no módulo `codecs.wasm` durante a checagem de revogação, não vira `notChecked`: a validação falha com `LocalError` `operationUnavailable` e o `pdfCode` de origem.
+
+Para uma política de rede própria, forneça o serviço `NetworkPolicy`, de `@signature-kit/engine/evidence-fetcher`. `resolveHost` é um `Option`: com `Option.none()` a política confere só o nome do servidor e IPs literais; com `Option.some(resolver)` ela também confere cada endereço que o resolvedor devolve.
+
+```ts
+import { Effect, Layer, Option } from "effect";
+import { NetworkPolicy } from "@signature-kit/engine/evidence-fetcher";
+
+declare const lookup: (hostname: string) => Effect.Effect<ReadonlyArray<string>>;
+
+const policy = Layer.succeed(NetworkPolicy, {
+  allowPrivateHosts: false,
+  resolveHost: Option.some(lookup),
+});
+```
 
 No navegador, o worker de `@signature-kit/browser` valida só no modo `offline`: `yield* client.onlineValidation` retorna `false` e `mode: "online"` falha com `networkUnavailable`. Os servidores OCSP e CRL da ICP-Brasil em geral não enviam cabeçalhos CORS, então a validação online roda no seu servidor.
 
-No Node, `nodeValidationLayer({ trustStore, network })` de `@signature-kit/engine/node` monta a validação completa. Por padrão ela é só offline, como o worker do navegador: `mode: "online"` falha com `networkUnavailable`, mesmo que exista um `EvidenceFetcher` no ambiente. As opções passam por `NodeValidationOptionsSchema`: `network: false` ou uma opção desconhecida fazem a montagem da camada falhar com um defeito. Para buscar evidências, passe `network`: a camada usa `nodeNetworkPolicyLayer`, que resolve o nome do servidor no DNS e falha com `blockedHost` quando qualquer endereço resolvido é de loopback, privado, link-local ou não especificado. Com `network: { allowPrivateHosts: true }` ela aceita esses endereços, por exemplo para um servidor local de testes. Para assinar e validar no mesmo runtime, junte `nodePdfSigningLayer` e `nodeValidationLayer` com `Layer.merge`: as duas camadas usam o mesmo `Documents`, como mostra [compor camadas no Node](/docs/concepts/effect-runtime#node-layers).
+No Node, `nodeValidationLayer({ trustStore, network })` de `@signature-kit/engine/node` monta a validação completa. Por padrão ela é só offline, como o worker do navegador: `mode: "online"` falha com `networkUnavailable`, mesmo que exista um `EvidenceFetcher` no ambiente. A camada recebe opções já decodificadas (`NodeValidationOptions`): na âncora da lista de confiança, `certificate` é um `Uint8Array` e `notAfter` um `Date`. Decodifique JSON ou outra entrada não confiável com `NodeValidationOptionsSchema` antes, para que um certificado em base64 ou uma data inválida falhem ali, com erro tipado. A camada confere o formato uma vez e o pino SHA-256 de cada âncora sem decodificar de novo; `network: false` ou uma opção desconhecida fazem a montagem falhar com um defeito. Duas configurações de `nodeValidationLayer` no mesmo grafo de camadas não compartilham validador, lista de confiança, cliente HTTP nem política de rede, mas usam o mesmo `Documents`. Para buscar evidências, passe `network`: a camada usa `nodeNetworkPolicyLayer`, que resolve o nome do servidor no DNS e falha com `blockedHost` quando qualquer endereço resolvido é de loopback, privado, link-local ou não especificado. Com `network: { allowPrivateHosts: true }` ela aceita esses endereços, por exemplo para um servidor local de testes. Para assinar e validar no mesmo runtime, junte `nodePdfSigningLayer` e `nodeValidationLayer` com `Layer.merge`: as duas camadas usam o mesmo `Documents`, como mostra [compor camadas no Node](/docs/concepts/effect-runtime#node-layers).
 
 ```ts
 import { ManagedRuntime } from "effect";
@@ -136,6 +154,20 @@ declare const pdfBytes: Uint8Array<ArrayBuffer>;
 await using runtime = ManagedRuntime.make(nodeValidationLayer({ network: {} }));
 const report = await runtime.runPromise(
   validateDocument(pdfBytes, { mode: "online", network: { hosts: ["*.iti.gov.br"] } }),
+);
+```
+
+Com uma lista de confiança própria vinda de um arquivo de configuração:
+
+```ts
+import { Effect, Schema } from "effect";
+import { nodeValidationLayer, NodeValidationOptionsSchema } from "@signature-kit/engine/node";
+
+declare const settingsJson: unknown;
+
+const layer = Effect.map(
+  Schema.decodeUnknownEffect(NodeValidationOptionsSchema)(settingsJson),
+  nodeValidationLayer,
 );
 ```
 
