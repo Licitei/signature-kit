@@ -8,10 +8,10 @@ import {
   localRuntimeLayer,
   pdfEngineLayer,
 } from "@signature-kit/engine/engine";
-import { pdfSignaturesLayer, withA1 } from "@signature-kit/engine/pdf-signatures";
+import { PdfSignatures, pdfSignaturesLayer, withA1 } from "@signature-kit/engine/pdf-signatures";
 import { stampResolverLayer } from "@signature-kit/engine/pdf-stamps";
 import { Handle } from "@signature-kit/engine/rpc-signing";
-import type { A1Signer } from "@signature-kit/engine/rpc-signing";
+import type { A1Signer, LocalError, PreparationId } from "@signature-kit/engine/rpc-signing";
 import { stampConfig } from "@signature-kit/engine/stamp";
 import { PdfCoreError, PdfCoreErrorCodeValue } from "@signature-kit/engine/wasm/config";
 import { codecsFileLayer } from "@signature-kit/engine/wasm/file";
@@ -19,6 +19,8 @@ import { makeLazyPdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { PdfTools } from "@signature-kit/engine/wasm/pdf-signing-core";
 import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Schedule, Tracer } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
+import { TestClock } from "effect/testing";
+import { trustAt } from "../../../tooling/testing/cosign.js";
 import { readFile } from "node:fs/promises";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 import type { LocalResponse } from "../../../tooling/testing/local-http.js";
@@ -98,6 +100,14 @@ const liveHandles = (issued: ReadonlyArray<string>) =>
     return alive.filter(Boolean).length;
   });
 
+const preparationGone = (preparationId: PreparationId) =>
+  PdfSignatures.use((signatures) =>
+    Effect.match(signatures.confirm(preparationId), {
+      onFailure: ({ code }) => code === "preparationUnknown",
+      onSuccess: () => false,
+    }),
+  );
+
 const liveSessions = (issued: ReadonlyArray<string>, generations: number) =>
   Effect.gen(function* () {
     const sessions = yield* A1Sessions;
@@ -125,10 +135,8 @@ class EndHookSpan extends Tracer.NativeSpan {
   }
 }
 
-const signOnce = (interruptAt: number) =>
+const interruptAtSpanEnd = <A, E, R>(effect: Effect.Effect<A, E, R>, interruptAt: number) =>
   Effect.gen(function* () {
-    const input = yield* credentials;
-    const document = yield* request;
     const ready = yield* Deferred.make<void>();
     const holder: { fiber: Fiber.Fiber<unknown, unknown> | undefined; ended: number } = {
       fiber: undefined,
@@ -142,7 +150,7 @@ const signOnce = (interruptAt: number) =>
         }),
     });
     const fiber = yield* Deferred.await(ready).pipe(
-      Effect.andThen(withA1(input, (signer) => signer.signPdf(document))),
+      Effect.andThen(effect),
       Effect.withTracer(tracer),
       Effect.withTracerEnabled(true),
       Effect.forkChild,
@@ -152,29 +160,132 @@ const signOnce = (interruptAt: number) =>
     return { exit: yield* Fiber.await(fiber), ended: holder.ended };
   });
 
-it.live(
-  "leaves no revision or A1 session behind wherever withA1 signing is interrupted",
+const signOnce = (interruptAt: number) =>
+  Effect.gen(function* () {
+    const input = yield* credentials;
+    const document = yield* request;
+    return yield* interruptAtSpanEnd(
+      withA1(input, (signer) => signer.signPdf(document)),
+      interruptAt,
+    );
+  });
+
+it.effect(
+  "leaves no revision, preparation or A1 session behind wherever withA1 signing is interrupted",
   () =>
     Effect.gen(function* () {
+      yield* TestClock.setTime(trustAt.getTime());
       const { random, issued, state } = deterministicRandom();
-      yield* Effect.gen(function* () {
-        const complete = yield* signOnce(0);
-        expect(Exit.isSuccess(complete.exit)).toBe(true);
-        expect(complete.ended).toBeGreaterThan(4);
-        const outcomes: Array<"interrupted" | "completed"> = [];
-        for (const point of Array.from({ length: complete.ended }, (_, index) => index + 1)) {
-          const from = state.next;
+      const fresh = (interruptAt: number) =>
+        Effect.gen(function* () {
+          state.next = 0;
+          const attempt = yield* signOnce(interruptAt);
+          const ids = yield* issued(0);
+          const receipt = Exit.isSuccess(attempt.exit) ? attempt.exit.value.receipt : undefined;
+          return { ...attempt, receipt, ids };
+        }).pipe(Effect.provide(runtime(random)));
+      const complete = yield* fresh(0);
+      const repeat = yield* fresh(0);
+      expect(complete.receipt).toBeDefined();
+      expect(repeat.receipt?.preparationId).toBe(complete.receipt?.preparationId);
+      expect(complete.ended).toBeGreaterThan(4);
+      const preparationId = complete.receipt?.preparationId;
+      if (preparationId === undefined) return;
+      const outcomes: Array<"interrupted" | "completed"> = [];
+      for (const point of Array.from({ length: complete.ended }, (_, index) => index + 1)) {
+        const attempt = yield* Effect.gen(function* () {
+          state.next = 0;
           const { exit } = yield* signOnce(point);
-          outcomes.push(Exit.hasInterrupts(exit) ? "interrupted" : "completed");
-          if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) expect(exit).toBeUndefined();
-          const ids = yield* issued(from);
-          expect(yield* liveHandles(ids)).toBe(0);
-          expect(yield* liveSessions(ids, 3 * (point + 2))).toBe(0);
-        }
-        expect(outcomes).toContain("interrupted");
-      }).pipe(Effect.provide(runtime(random)));
+          const ids = yield* issued(0);
+          return {
+            exit,
+            handles: yield* liveHandles(ids),
+            sessions: yield* liveSessions(ids, 4),
+            preparation: yield* preparationGone(preparationId),
+          };
+        }).pipe(Effect.provide(runtime(random)));
+        outcomes.push(Exit.hasInterrupts(attempt.exit) ? "interrupted" : "completed");
+        if (Exit.isFailure(attempt.exit) && !Exit.hasInterrupts(attempt.exit))
+          expect(attempt.exit).toBeUndefined();
+        expect({ point, ...attempt, exit: undefined }).toEqual({
+          point,
+          exit: undefined,
+          handles: 0,
+          sessions: 0,
+          preparation: true,
+        });
+      }
+      expect(outcomes).toContain("interrupted");
     }),
   180_000,
+);
+
+it.effect(
+  "rolls back standalone A1 opens and PDF preparations wherever they are interrupted",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(trustAt.getTime());
+      const { random, issued, state } = deterministicRandom();
+      yield* Effect.gen(function* () {
+        const input = yield* credentials;
+        const { pdf } = yield* request;
+        const a1 = yield* A1Sessions;
+        const documents = yield* Documents;
+        const signatures = yield* PdfSignatures;
+        const sweep = Effect.fn(function* <A, R>(
+          effect: Effect.Effect<A, LocalError, R>,
+          release: (value: A) => Effect.Effect<unknown, LocalError, R>,
+          check: (
+            value: A,
+            ids: ReadonlyArray<string>,
+            point: number,
+          ) => Effect.Effect<void, never, R>,
+        ) {
+          const from = state.next;
+          const complete = yield* interruptAtSpanEnd(effect, 0);
+          if (!Exit.isSuccess(complete.exit)) return yield* Effect.die(complete.exit);
+          const value = complete.exit.value;
+          yield* release(value);
+          expect(complete.ended).toBeGreaterThan(0);
+          const ids = yield* issued(from);
+          for (const point of Array.from({ length: complete.ended }, (_, index) => index + 1)) {
+            state.next = from;
+            const { exit } = yield* interruptAtSpanEnd(effect, point);
+            if (Exit.isSuccess(exit)) yield* release(exit.value);
+            else expect(Exit.hasInterrupts(exit)).toBe(true);
+            yield* check(value, ids, point);
+          }
+        });
+
+        yield* sweep(
+          a1.open(input),
+          ({ generation }) => a1.close(generation),
+          (_, ids, point) =>
+            Effect.map(liveSessions(ids, point + 2), (alive) => expect(alive).toBe(0)),
+        );
+
+        const session = yield* a1.open(input);
+        const source = yield* documents.open(pdf);
+        yield* sweep(
+          signatures.prepare(source, {
+            session,
+            field: { kind: "create", name: "Interrupted", page: 0, rect: [48, 48, 288, 128] },
+            appearance: { kind: "visible" },
+            policy: "cades",
+          }),
+          ({ preparationId, previewRevision }) =>
+            signatures
+              .release(preparationId)
+              .pipe(Effect.andThen(documents.release(previewRevision.handle))),
+          ({ preparationId }, ids) =>
+            Effect.gen(function* () {
+              expect(yield* liveHandles(ids)).toBe(0);
+              expect(yield* preparationGone(preparationId)).toBe(true);
+            }),
+        );
+      }).pipe(Effect.provide(runtime(random)));
+    }),
+  120_000,
 );
 
 it.live(

@@ -15,7 +15,7 @@ export const releaseOnInterrupt = <A, E, R, R2>(
     ),
   );
 
-export const rollbackOnInterrupt = <A, E, R>(
+const rollbackOnInterrupt = <A, E, R>(
   create: (rollback: Scope.Scope) => Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
   Effect.uninterruptibleMask((restore) =>
@@ -26,6 +26,12 @@ export const rollbackOnInterrupt = <A, E, R>(
       ),
     ),
   );
+
+export const withRollback = <A, E, R>(
+  rollback: Scope.Scope | undefined,
+  create: (rollback: Scope.Scope) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  rollback === undefined ? rollbackOnInterrupt(create) : create(rollback);
 
 export const releaseCreated =
   (documents: Documents["Service"], input: Handle | undefined) =>

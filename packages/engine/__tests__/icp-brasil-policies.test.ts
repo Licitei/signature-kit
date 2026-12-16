@@ -3,7 +3,7 @@ import { A1Sessions, Documents } from "@signature-kit/engine/engine";
 import { signDetachedCms } from "@signature-kit/engine/cades";
 import type { ExternalSigner, SignatureTimestamp } from "@signature-kit/engine/cades";
 import type { EvidenceFetcher } from "@signature-kit/engine/evidence-fetcher";
-import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
+import { collectValidationData, signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
 import type { nodePdfSigningLayer } from "@signature-kit/engine/node";
 import type {
   PdfTimestamps,
@@ -14,7 +14,7 @@ import type { IcpBrasilPdfOptions } from "@signature-kit/engine/icp-brasil";
 import type { RevisionRef } from "@signature-kit/engine/rpc-signing";
 import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
 import { PdfVerification } from "@signature-kit/engine/pdf-verification";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Fiber, Layer, Redacted, Schedule } from "effect";
 import { createHash } from "node:crypto";
 import { expectTypeOf } from "vitest";
 import {
@@ -281,6 +281,60 @@ it.live(
           }),
         );
         expect(revoked).toMatchObject({ code: "validationDataFailed" });
+      }).pipe(Effect.provide(signingLayer)),
+    ),
+);
+
+it.live(
+  "collects ICP-Brasil validation data from the leased revision when the caller releases it mid-fetch",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const servers = yield* localEvidenceServers;
+        const ca = yield* validationFixture("ca.der");
+        const gate = Promise.withResolvers<void>();
+        const proxy = yield* localHttpServer(async (request) => {
+          await gate.promise;
+          const response = await fetch(servers.ocspUrl, {
+            method: "POST",
+            headers: { "content-type": "application/ocsp-request" },
+            body: new Uint8Array(request.bodyBytes),
+          });
+          return {
+            status: response.status,
+            headers: { "content-type": "application/ocsp-response" },
+            body: new Uint8Array(await response.arrayBuffer()),
+          };
+        });
+        const documents = yield* Documents;
+        const session = yield* (yield* A1Sessions).open({
+          pfx: Redacted.make(yield* validationFixture("signer.p12")),
+          password: Redacted.make("changeit"),
+        });
+        const source = yield* documents.open(yield* sourcePdf);
+        const revision = yield* signIcpBrasilPdf(source, {
+          session,
+          ...options,
+          policy: "AD-RT",
+          timestamp: { tsaUrl: servers.tsaUrl, trustedRoots: [ca] },
+        });
+        const fiber = yield* collectValidationData(
+          revision,
+          options.field.name,
+          { trustedRoots: [ca], ocspUrl: `${proxy.baseUrl}/ocsp` },
+          [ca],
+        ).pipe(Effect.forkChild);
+        yield* Effect.suspend(() =>
+          proxy.requests.length > 0 ? Effect.void : Effect.fail("pending" as const),
+        ).pipe(Effect.retry(Schedule.spaced("10 millis")));
+        yield* documents.release(revision.handle);
+        gate.resolve();
+        const collected = yield* Fiber.join(fiber);
+        expect(collected.ocsp).toHaveLength(2);
+        expect(collected.vriKey).toMatch(/^[0-9A-F]{40}$/);
+        expect(yield* Effect.flip(documents.export(revision.handle))).toMatchObject({
+          code: "unknownHandle",
+        });
       }).pipe(Effect.provide(signingLayer)),
     ),
 );

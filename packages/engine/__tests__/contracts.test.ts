@@ -206,3 +206,51 @@ describe("shared schema owners", () => {
     }
   });
 });
+
+describe("LocalError.fromSchemaIssue", () => {
+  type Tree = { readonly value: number; readonly children: Readonly<Record<string, Tree>> };
+  const Tree: Schema.Codec<Tree> = Schema.Struct({
+    value: Schema.Finite,
+    children: Schema.Record(
+      Schema.String,
+      Schema.suspend(() => Tree),
+    ),
+  });
+  class Owner extends Schema.Class<Owner, { readonly brand: unique symbol }>("Owner")({
+    labels: Schema.Record(Schema.String, Schema.String),
+  }) {}
+  const Input = Schema.Struct({
+    choice: Schema.Union([
+      Schema.Struct({ scores: Schema.Record(Schema.String, Schema.Finite) }),
+      Schema.Struct({ name: Schema.String }),
+    ]),
+    tree: Schema.optional(Tree),
+    owner: Schema.optional(Owner),
+  });
+  const marker = "review-marker@example.invalid";
+  const message = (input: unknown) =>
+    Effect.runSync(
+      Schema.decodeUnknownEffect(Input)(input, { errors: "all", onExcessProperty: "error" }).pipe(
+        Effect.flip,
+        Effect.map(
+          (error) =>
+            LocalError.fromSchemaIssue("pdfReadFailed", "DocumentOpenOptions", Input)(error)
+              .issueMessage ?? "",
+        ),
+      ),
+    );
+
+  it("keeps declared property names and replaces caller-controlled keys", () => {
+    const text = message({
+      choice: { scores: { [marker]: "high" } },
+      tree: { value: 1, children: { [marker]: { value: "deep", children: {} } } },
+      owner: { labels: { [marker]: 7 } },
+      [marker]: true,
+    });
+    expect(text).not.toContain(marker);
+    expect(text).toContain('["choice"]["scores"][<key>]');
+    expect(text).toContain('["tree"]["children"][<key>]["value"]');
+    expect(text).toContain('["owner"]["labels"][<key>]');
+    expect(text).toContain("at [<key>]");
+  });
+});

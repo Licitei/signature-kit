@@ -147,12 +147,11 @@ const signWith = <E, R>(
     Effect.gen(function* () {
       yield* Schema.decodeUnknownEffect(IcpBrasilPdfOptionsSchema)(options).pipe(
         Effect.mapError(
-          (error) =>
-            new LocalError({
-              code: "validationDataFailed",
-              schemaName: "IcpBrasilPdfOptions",
-              issueMessage: error.message,
-            }),
+          LocalError.fromSchemaIssue(
+            "validationDataFailed",
+            "IcpBrasilPdfOptions",
+            IcpBrasilPdfOptionsSchema,
+          ),
         ),
       );
       const pdf = yield* PdfSignatures;

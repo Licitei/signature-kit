@@ -18,7 +18,7 @@ import { Documents } from "./documents.js";
 import { LocalRuntime } from "./engine.js";
 import { PdfEngine } from "./pdf-engine.js";
 import { PdfSignatures, StampResolver } from "./pdf-signatures.js";
-import { releaseCreated, releaseOnInterrupt, rollbackOnInterrupt } from "./rpc-ownership.js";
+import { releaseCreated, releaseOnInterrupt } from "./rpc-ownership.js";
 import * as Traced from "./tracing.js";
 
 export class RegisteredFonts extends Context.Service<
@@ -104,10 +104,7 @@ export const signingHandlersLayer = (
         DocumentsDigest: ({ revision }) => documents.digest(revision),
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
-        A1Open: (request) =>
-          rollbackOnInterrupt((rollback) => a1.open(request, rollback)).pipe(
-            Effect.ensuring(wipePfx(request.pfx)),
-          ),
+        A1Open: (request) => a1.open(request).pipe(Effect.ensuring(wipePfx(request.pfx))),
         A1Read: ({ pfx, password, validateValidity }) =>
           Effect.map(
             readA1Certificate({ pfx: Redacted.value(pfx), password, validateValidity }),
@@ -131,9 +128,7 @@ export const signingHandlersLayer = (
         PdfStampFacts: ({ session }) => signatures.stampFacts(session),
         PdfPrepare: Effect.fn(function* ({ revision, options }) {
           const stamp = yield* resolve(revision, options);
-          return yield* rollbackOnInterrupt((rollback) =>
-            signatures.prepare(revision, stamp, undefined, rollback),
-          );
+          return yield* signatures.prepare(revision, stamp);
         }),
         PdfConfirm: ({ preparationId }) =>
           Effect.uninterruptibleMask((restore) =>

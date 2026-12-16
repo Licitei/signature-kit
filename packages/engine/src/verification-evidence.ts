@@ -401,12 +401,7 @@ export const readVerification = Effect.fn(function* (
   const byteLength = partsByteLength(parts);
   const options = yield* Schema.decodeUnknownEffect(PdfVerifyOptionsSchema)(input).pipe(
     Effect.mapError(
-      (error) =>
-        new LocalError({
-          code: "pdfReadFailed",
-          schemaName: "PdfVerifyOptions",
-          issueMessage: error.message,
-        }),
+      LocalError.fromSchemaIssue("pdfReadFailed", "PdfVerifyOptions", PdfVerifyOptionsSchema),
     ),
   );
   const { codecs, digest } = services;

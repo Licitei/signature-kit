@@ -49,7 +49,7 @@ import { PlacementContext, PlacementCorner } from "./placement.js";
 import { DeclaredSignatorySchema, StampFactsSchema, StampTimeZone } from "../stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "../stamp-facts.js";
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Predicate, Schema, SchemaAST, SchemaIssue } from "effect";
 import { Locale } from "../locale.js";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -668,6 +668,54 @@ export const SelfVerificationCheck = Schema.Literals([
 ]);
 export type SelfVerificationCheck = (typeof SelfVerificationCheck)["Type"];
 
+const expandAst = (nodes: ReadonlyArray<SchemaAST.AST>): ReadonlyArray<SchemaAST.AST> => {
+  const queue = [...nodes];
+  const seen = new Set<SchemaAST.AST>();
+  for (const node of queue) {
+    if (seen.has(node)) continue;
+    seen.add(node);
+    queue.push(SchemaAST.toEncoded(node));
+    if (SchemaAST.isUnion(node)) queue.push(...node.types);
+    if (SchemaAST.isSuspend(node)) queue.push(node.thunk());
+    if (SchemaAST.isDeclaration(node)) queue.push(...node.typeParameters);
+  }
+  return [...seen];
+};
+
+const issueLocation = (
+  root: SchemaAST.AST,
+  path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>,
+): string =>
+  path
+    .map((segment) => (typeof segment === "object" ? segment.key : segment))
+    .reduce<{ readonly nodes: ReadonlyArray<SchemaAST.AST>; readonly text: string }>(
+      ({ nodes, text }, key) => {
+        const candidates = expandAst(nodes);
+        if (typeof key === "number")
+          return {
+            nodes: candidates.flatMap((node) =>
+              SchemaAST.isArrays(node) ? [...node.elements.slice(key, key + 1), ...node.rest] : [],
+            ),
+            text: `${text}[${key}]`,
+          };
+        const objects = candidates.filter(SchemaAST.isObjects);
+        const declared = objects.flatMap((node) =>
+          node.propertySignatures.filter(({ name }) => name === key).map(({ type }) => type),
+        );
+        return {
+          nodes: [
+            ...declared,
+            ...objects.flatMap((node) => node.indexSignatures.map(({ type }) => type)),
+          ],
+          text:
+            declared.length > 0 && typeof key === "string"
+              ? `${text}[${JSON.stringify(key)}]`
+              : `${text}[<key>]`,
+        };
+      },
+      { nodes: [root], text: "" },
+    ).text;
+
 export class LocalError extends Schema.TaggedError<LocalError, { readonly brand: unique symbol }>()(
   "LocalError",
   {
@@ -690,6 +738,21 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
     (code: LocalErrorCode) =>
     (error: Pick<PdfCoreError, "code">): LocalError =>
       new LocalError({ code, pdfCode: error.code });
+
+  static fromSchemaIssue =
+    (code: LocalErrorCode, schemaName: LocalErrorSchemaName, schema: Schema.Top) =>
+    (error: Schema.SchemaError): LocalError =>
+      new LocalError({
+        code,
+        schemaName,
+        issueMessage: SchemaIssue.makeFormatterStandardSchemaV1()(error.issue)
+          .issues.map(({ message, path }) =>
+            path === undefined || path.length === 0
+              ? message
+              : `${message}\n  at ${issueLocation(schema.ast, path)}`,
+          )
+          .join("\n"),
+      });
 
   static fromCompose = (error: Pick<ComposeError, "code" | "reason">): LocalError =>
     new LocalError({ code: "pdfComposeFailed", composeCode: error.code, detail: error.reason });
