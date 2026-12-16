@@ -1,6 +1,12 @@
 import { toolPages } from "./tool-pages";
-import { Effect, Schema } from "effect";
-import { readRequestText, requestBodyErrorResponse } from "./request-body";
+import { Duration, Effect, Schema } from "effect";
+import {
+  discardRequestBody,
+  readRequestText,
+  requestBodyDeadline,
+  requestBodyErrorResponse,
+  requestMediaType,
+} from "./request-body";
 import { pagePath } from "./routes";
 import { contentPaths, contentSourcePath, docsNavigation, resolveContent } from "./content";
 import { searchDocs } from "./search";
@@ -88,8 +94,11 @@ export const pageMarkdown = (slug: string) => {
   ].join("\n\n");
 };
 
-export const agentInstructions =
-  "Documentação do SignatureKit em pt-BR. Para buscar, chame o endpoint com q=<termos>; a resposta vem em Markdown com o conteúdo das páginas. Cada página também existe em Markdown com .md ou Accept: text/markdown. Índice completo em /llms.txt.";
+export const maxSearchQueryBytes = 4096;
+
+const searchQueryContract = `use GET com ?q=<termos> ou QUERY com o corpo {"q": "<termos>"} em application/json (ou os termos em texto puro), até ${maxSearchQueryBytes} bytes. O QUERY responde 400 para corpo inválido, 408 se o corpo não chegar em ${Duration.toSeconds(requestBodyDeadline)} s e 413 acima do limite.`;
+
+export const agentInstructions = `Documentação do SignatureKit em pt-BR. Para buscar no endpoint, ${searchQueryContract} A resposta vem em Markdown com o conteúdo das páginas. Cada página também existe em Markdown com .md ou Accept: text/markdown. Índice completo em /llms.txt.`;
 export const agentMeta = {
   instructions: agentInstructions,
   endpoint: `${siteOrigin}/.well-known/search?q={query}`,
@@ -138,6 +147,7 @@ export const llmsTxt = () =>
     "# SignatureKit",
     "> Assinatura digital com certificado A1 em TypeScript (PDF/PAdES, XML-DSig) e integração com Clicksign, Assinafy, ZapSign, DocuSeal e Documenso. Biblioteca open source baseada em Effect, mantida pela Licitei.",
     "Cada página da documentação existe em Markdown: acrescente `.md` à URL ou envie `Accept: text/markdown`. A documentação inteira está em /llms-full.txt e a busca em /api/search.json?q=.",
+    `A busca em Markdown fica em /.well-known/search: ${searchQueryContract}`,
     ...docsNavigation().map((group) =>
       [
         `## ${group.title}`,
@@ -202,25 +212,27 @@ const text = (body: string, type: string, method: string) =>
     },
   });
 
-export const maxSearchQueryBytes = 4096;
-
 const SearchQueryBody = Schema.fromJsonString(Schema.Struct({ q: Schema.String }));
 
 const queryFromBody = (body: string, type: string) =>
-  type.includes("application/json")
+  type === "application/json"
     ? Schema.decodeUnknownEffect(SearchQueryBody)(body).pipe(Effect.map(({ q }) => q))
     : Effect.succeed(body.trim());
 
 export const agentResponse = (request: Request): Effect.Effect<Response | undefined> =>
   new URL(request.url).pathname === "/.well-known/search" && request.method === "QUERY"
     ? readRequestText(request, maxSearchQueryBytes).pipe(
-        Effect.flatMap((body) => queryFromBody(body, request.headers.get("content-type") ?? "")),
+        Effect.flatMap((body) => queryFromBody(body, requestMediaType(request))),
         Effect.match({
           onFailure: requestBodyErrorResponse,
           onSuccess: (query) => text(searchMarkdown(query.slice(0, 200)), "text/markdown", "GET"),
         }),
       )
-    : agentGet(request);
+    : agentGet(request).pipe(
+        Effect.tap((response) =>
+          response?.status === 405 ? discardRequestBody(request) : Effect.void,
+        ),
+      );
 
 const agentGet = (request: Request): Effect.Effect<Response | undefined> =>
   Effect.sync(() => {

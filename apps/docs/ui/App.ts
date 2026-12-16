@@ -37,6 +37,7 @@ import type { IconName } from "./icons";
 import { mobileMenuView, navMenuView } from "./navbar";
 import { pdfCorePath, pdfCoreTitle, pdfCoreView } from "./pdf-core-page";
 import { AppRoute, homePath, pagePath } from "./routes";
+import { fetchBody } from "./site-fetch";
 import { siteOrigin } from "./site-origin";
 import { cx } from "./styles";
 import { ApplyTheme, LoadTheme, Theme } from "./theme";
@@ -136,17 +137,7 @@ const CopyPageMarkdown = Command.make(
   "CopyPageMarkdown",
   { args: { path: Schema.String, mode: PageCopyMode } },
   ({ path, mode }) =>
-    Effect.tryPromise({
-      try: async (signal) => {
-        const response = await fetch(`${path}.md`, { signal });
-        return response.ok ? response.text() : Promise.reject(new Error(String(response.status)));
-      },
-      catch: () => "unavailable" as const,
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: pageMarkdownDeadline,
-        orElse: () => Effect.fail("unavailable" as const),
-      }),
+    fetchBody(`${path}.md`, {}, pageMarkdownDeadline, (response) => response.text()).pipe(
       Effect.flatMap((markdown) =>
         Effect.tryPromise({
           try: () =>

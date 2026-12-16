@@ -1,6 +1,11 @@
 import { Effect, Result, Schema } from "effect";
 import { resolveContent } from "./content";
-import { readRequestText, requestBodyErrorResponse } from "./request-body";
+import {
+  earlyResponse,
+  readRequestText,
+  requestBodyErrorResponse,
+  requestMediaType,
+} from "./request-body";
 import {
   AnalyticsDeliveryError,
   defaultServerAnalyticsLayer,
@@ -34,15 +39,15 @@ const feedbackResponseWithAnalytics = (
     const path = new URL(request.url).pathname;
     if (!isFeedbackPath(path)) return undefined;
     if (request.method !== "POST")
-      return new Response(null, { status: 405, headers: { allow: "POST" } });
-    if (
-      request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
-      "application/json"
-    )
-      return new Response(null, { status: 415 });
+      return yield* earlyResponse(
+        request,
+        new Response(null, { status: 405, headers: { allow: "POST" } }),
+      );
+    if (requestMediaType(request) !== "application/json")
+      return yield* earlyResponse(request, new Response(null, { status: 415 }));
     const length = Number(request.headers.get("content-length") ?? "0");
     if (!Number.isFinite(length) || length > maxFeedbackBytes)
-      return new Response(null, { status: 413 });
+      return yield* earlyResponse(request, new Response(null, { status: 413 }));
     const decoded = yield* readRequestText(request, maxFeedbackBytes).pipe(
       Effect.flatMap(
         Schema.decodeUnknownEffect(

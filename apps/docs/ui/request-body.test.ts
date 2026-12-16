@@ -16,6 +16,8 @@ interface Served {
   readonly origin: string;
   readonly settled: Deferred.Deferred<Exit.Exit<Response | undefined>>;
   readonly bodyClosed: Deferred.Deferred<void>;
+  readonly request: Deferred.Deferred<Request>;
+  readonly aborted: Deferred.Deferred<boolean>;
 }
 
 const serve = (handler: Handler) =>
@@ -23,24 +25,22 @@ const serve = (handler: Handler) =>
     const context = yield* Effect.context<never>();
     const settled = yield* Deferred.make<Exit.Exit<Response | undefined>>();
     const bodyClosed = yield* Deferred.make<void>();
+    const captured = yield* Deferred.make<Request>();
+    const aborted = yield* Deferred.make<boolean>();
     const run = Effect.runPromiseWith(context);
+    const runExit = Effect.runPromiseExitWith(context);
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
         createServer((incoming: IncomingMessage, response) => {
           incoming.once("close", () => void run(Deferred.succeed(bodyClosed, undefined)));
           const request = nodeRequest(incoming, response);
-          void run(
-            handler(request).pipe(
-              Effect.exit,
-              Effect.tap((exit) => Deferred.succeed(settled, exit)),
-            ),
-            { signal: request.signal },
-          ).then(
-            (exit) => {
-              if (Exit.isSuccess(exit)) response.writeHead(exit.value?.status ?? 404).end();
-            },
-            () => run(Deferred.succeed(settled, Exit.interrupt())),
-          );
+          response.once("close", () => void run(Deferred.succeed(aborted, request.signal.aborted)));
+          void run(Deferred.succeed(captured, request));
+          void runExit(handler(request), { signal: request.signal }).then((exit) => {
+            void run(Deferred.succeed(settled, exit));
+            if (Exit.isSuccess(exit) && !response.destroyed)
+              response.writeHead(exit.value?.status ?? 404).end();
+          });
         }).listen(0, "127.0.0.1"),
       ),
       (server) =>
@@ -56,15 +56,26 @@ const serve = (handler: Handler) =>
     const address = server.address();
     if (address === null || typeof address === "string")
       return yield* Effect.die("Missing server address");
-    return { origin: `http://127.0.0.1:${address.port}`, settled, bodyClosed } satisfies Served;
+    return {
+      origin: `http://127.0.0.1:${address.port}`,
+      settled,
+      bodyClosed,
+      request: captured,
+      aborted,
+    } satisfies Served;
   });
 
-const openRequest = (url: string, method: string, contentType: string) =>
+const openRequest = (
+  url: string,
+  method: string,
+  contentType: string,
+  framing: Record<string, string> = { "transfer-encoding": "chunked" },
+) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const outgoing = httpRequest(url, {
         method,
-        headers: { "content-type": contentType, "transfer-encoding": "chunked" },
+        headers: { "content-type": contentType, ...framing },
       });
       outgoing.on("error", () => undefined);
       const status = new Promise<number | undefined>((resolve) =>
@@ -223,6 +234,71 @@ describe("streamed request bodies over local HTTP", () => {
         );
         outgoing.end("q".repeat(maxSearchQueryBytes));
         expect(yield* responseStatus(outgoing)).toBe(200);
+      }),
+    ));
+
+  it("cancels an unread body when feedback answers early", () =>
+    runTest(
+      Effect.gen(function* () {
+        const cases = [
+          ["application/json", 413],
+          ["text/plain", 415],
+        ] as const;
+        for (const [contentType, status] of cases) {
+          const served = yield* serve(feedback);
+          const body = "x".repeat(8400);
+          const outgoing = yield* openRequest(
+            `${served.origin}/api/feedback/page`,
+            "POST",
+            contentType,
+            { "content-length": String(body.length) },
+          );
+          outgoing.end(body);
+          expect(yield* responseStatus(outgoing)).toBe(status);
+          const request = yield* Deferred.await(served.request);
+          const read = yield* Effect.promise(() => {
+            const reader = request.body?.getReader();
+            return reader === undefined ? Promise.resolve({ done: true }) : reader.read();
+          });
+          expect(read.done).toBe(true);
+        }
+      }),
+    ));
+
+  it("aborts the request signal as soon as the client disconnects", () =>
+    runTest(
+      Effect.gen(function* () {
+        const served = yield* serve(() => Effect.never);
+        const outgoing = yield* openRequest(
+          `${served.origin}/api/feedback/page`,
+          "POST",
+          "application/json",
+        );
+        outgoing.write("{");
+        yield* Deferred.await(served.request);
+        outgoing.destroy();
+        expect(yield* Deferred.await(served.aborted)).toBe(true);
+        expect(Exit.hasInterrupts(yield* Deferred.await(served.settled))).toBe(true);
+      }),
+    ));
+
+  it("normalizes the QUERY media type", () =>
+    runTest(
+      Effect.gen(function* () {
+        const cases = [
+          ["Application/JSON; charset=utf-8", 400],
+          ["application/jsonp", 200],
+        ] as const;
+        for (const [contentType, status] of cases) {
+          const served = yield* serve(agentResponse);
+          const outgoing = yield* openRequest(
+            `${served.origin}/.well-known/search`,
+            "QUERY",
+            contentType,
+          );
+          outgoing.end('{"q":1}');
+          expect(yield* responseStatus(outgoing)).toBe(status);
+        }
       }),
     ));
 });

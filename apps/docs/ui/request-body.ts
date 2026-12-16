@@ -10,6 +10,21 @@ export class RequestBodyError extends Schema.TaggedError<
 
 export const requestBodyDeadline = Duration.seconds(10);
 
+export const requestMediaType = (request: Request): string =>
+  request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+
+export const discardRequestBody = (request: Request): Effect.Effect<void> => {
+  const body = request.body;
+  if (body === null || body.locked) return Effect.void;
+  return Effect.tryPromise({
+    try: () => body.cancel(),
+    catch: () => new RequestBodyError({ code: "unreadable" }),
+  }).pipe(Effect.ignore);
+};
+
+export const earlyResponse = (request: Request, response: Response): Effect.Effect<Response> =>
+  Effect.as(discardRequestBody(request), response);
+
 export const readRequestText = (
   request: Request,
   maxBytes: number,
