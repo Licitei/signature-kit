@@ -37,8 +37,9 @@ const releaseCanvas = (canvas: OffscreenCanvas): Effect.Effect<void> =>
 const context2d = <E>(
   canvas: OffscreenCanvas,
   failure: (step: OffscreenCanvasStep) => E,
+  settings?: CanvasRenderingContext2DSettings,
 ): Effect.Effect<Offscreen, E> => {
-  const context = canvas.getContext("2d");
+  const context = canvas.getContext("2d", settings);
   return context === null ? Effect.fail(failure("context")) : Effect.succeed({ canvas, context });
 };
 
@@ -46,9 +47,10 @@ export const scopedOffscreenCanvas = <E>(
   width: number,
   height: number,
   failure: (step: OffscreenCanvasStep) => E,
+  settings?: CanvasRenderingContext2DSettings,
 ): Effect.Effect<Offscreen, E, Scope.Scope> =>
   Effect.acquireRelease(createCanvas(width, height, failure), releaseCanvas).pipe(
-    Effect.flatMap((canvas) => context2d(canvas, failure)),
+    Effect.flatMap((canvas) => context2d(canvas, failure, settings)),
   );
 
 export const buildOffscreenCanvas = <E, R>(

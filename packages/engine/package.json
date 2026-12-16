@@ -55,6 +55,14 @@
       "types": "./dist/extract-text.d.ts",
       "import": "./dist/extract-text.js"
     },
+    "./rpc-signing-handlers": {
+      "types": "./dist/rpc-signing-handlers.d.ts",
+      "import": "./dist/rpc-signing-handlers.js"
+    },
+    "./rpc-tools-handlers": {
+      "types": "./dist/rpc-tools-handlers.d.ts",
+      "import": "./dist/rpc-tools-handlers.js"
+    },
     "./pdf-signatures": {
       "types": "./dist/pdf-signatures.d.ts",
       "import": "./dist/pdf-signatures.js"

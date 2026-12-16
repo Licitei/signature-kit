@@ -3,6 +3,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   FiberHandle,
   Option,
   Ref,
@@ -17,13 +18,12 @@ import { RpcClientError } from "effect/rpc/RpcClientError";
 import type { WorkerError } from "effect/workers/WorkerError";
 import {
   LocalError,
-  LocalRpcs,
+  LocalServerRpcs,
   ObservabilityConfigSchema,
   PROTOCOL_VERSION,
   Traced,
 } from "@signature-kit/engine/rpc";
 import type { Handle, WorkerInit } from "@signature-kit/engine/rpc";
-import { RegisterFonts } from "./font-rpc.js";
 import { currentPublisher, type LifecycleEvent } from "./lifecycle.js";
 
 const deadlines = {
@@ -57,7 +57,7 @@ export const rpcUnavailable = <E>(error: E | RpcClientError) =>
     ? new LocalError({ code: "workerUnavailable", workerReason: error.reason._tag })
     : error;
 
-export const rpcClient = RpcClient.make(LocalRpcs.add(RegisterFonts), {
+export const rpcClient = RpcClient.make(LocalServerRpcs, {
   spanPrefix: "signatureKit.rpc",
 });
 export type Rpc = Effect.Success<typeof rpcClient>;
@@ -71,6 +71,7 @@ type Hello = Effect.Success<ReturnType<Rpc["Hello"]>>;
 type Receipt = { readonly generation: number; readonly group: string; readonly handle: Handle };
 type Usage = {
   readonly calls: number;
+  readonly orphans: number;
   readonly handles: ReadonlyMap<Handle, number>;
   readonly receipts: ReadonlyArray<Receipt>;
 };
@@ -81,7 +82,17 @@ export type Binding<A> = {
   readonly receipt?:
     | ((value: A) => { readonly group: string; readonly handle: Handle })
     | undefined;
+  readonly orphan?:
+    | ((rpc: Rpc, value: A) => Effect.Effect<unknown, LocalError | RpcClientError>)
+    | undefined;
 };
+
+const releaseRetained =
+  <A>(retained: (value: A) => ReadonlyArray<Handle>) =>
+  (rpc: Rpc, value: A) =>
+    Effect.forEach(retained(value), (handle) => rpc.DocumentsRelease({ handle }), {
+      discard: true,
+    });
 
 const owned = (session: Session, handle: Handle) =>
   handle.startsWith(session.hello.instanceId + "/");
@@ -110,7 +121,7 @@ export const supervise = Effect.fn(function* (
   const generations = yield* Ref.make(0);
   const current = yield* Ref.make<Option.Option<Session>>(Option.none());
   const recovering = yield* Ref.make(false);
-  const usage = yield* Ref.make<Usage>({ calls: 0, handles: new Map(), receipts: [] });
+  const usage = yield* Ref.make<Usage>({ calls: 0, orphans: 0, handles: new Map(), receipts: [] });
   const idler = yield* FiberHandle.make<void, never>();
   const expire = (generation: number) =>
     ScopedCache.invalidateWhen(sessions, lane, (session) => session.generation === generation);
@@ -120,8 +131,9 @@ export const supervise = Effect.fn(function* (
         current,
         Option.filter((session) => session.generation !== generation),
       );
-      yield* Ref.update(usage, ({ calls, handles, receipts }): Usage => ({
+      yield* Ref.update(usage, ({ calls, orphans, handles, receipts }): Usage => ({
         calls,
+        orphans,
         handles: new Map([...handles].filter(([, owner]) => owner !== generation)),
         receipts: receipts.filter((receipt) => receipt.generation !== generation),
       }));
@@ -206,7 +218,9 @@ export const supervise = Effect.fn(function* (
             Effect.timeout(duration("control")),
             Effect.catch(() =>
               Ref.get(usage).pipe(
-                Effect.flatMap(({ calls }) => (calls === 0 ? kill(session) : Effect.void)),
+                Effect.flatMap(({ calls, orphans }) =>
+                  calls === orphans ? kill(session) : Effect.void,
+                ),
               ),
             ),
             Effect.ignore,
@@ -278,7 +292,7 @@ export const supervise = Effect.fn(function* (
             ...(receipt === undefined ? [] : [receipt.handle]),
           ];
           return {
-            calls: state.calls,
+            ...state,
             handles: new Map([
               ...state.handles,
               ...kept.map((handle) => [handle, session.generation] as const),
@@ -295,12 +309,12 @@ export const supervise = Effect.fn(function* (
     kind: OperationClass,
     request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
     binding: Binding<A> = {},
-  ) =>
-    use((session) =>
+  ) => {
+    const attempt = use((session) =>
       (stale(session, binding.handles)
         ? Effect.fail(new LocalError({ code: "staleHandle" }))
         : request(session.rpc).pipe(
-            Effect.tap((value) => retain(session, binding, value)),
+            Effect.map((value) => ({ session, value })),
             Effect.mapError(rpcUnavailable),
             Effect.catchCauseIf(Cause.hasInterruptsOnly, () =>
               Effect.fail(unavailable("WorkerReceiveError")),
@@ -318,6 +332,37 @@ export const supervise = Effect.fn(function* (
         ),
       ),
     );
+    const deliver = ({ session, value }: { readonly session: Session; readonly value: A }) =>
+      Effect.as(retain(session, binding, value), value);
+    const orphan =
+      binding.orphan ??
+      (binding.retain === undefined ? undefined : releaseRetained(binding.retain));
+    if (orphan === undefined) return Effect.flatMap(attempt, deliver);
+    return Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkIn(Effect.interruptible(attempt), scope);
+        const exit = yield* Effect.exit(restore(Fiber.join(fiber)));
+        if (Exit.isSuccess(exit)) return yield* deliver(exit.value);
+        const pending = fiber.pollUnsafe() === undefined;
+        const orphaned = (delta: number) =>
+          pending
+            ? Ref.update(usage, (state) => ({ ...state, orphans: state.orphans + delta }))
+            : Effect.void;
+        yield* orphaned(1);
+        if (pending && lane === "tools") yield* probe;
+        yield* Fiber.await(fiber).pipe(
+          Effect.tap(() => orphaned(-1)),
+          Effect.flatMap((late) =>
+            Exit.isSuccess(late)
+              ? Effect.ignore(orphan(late.value.session.rpc, late.value.value))
+              : Effect.void,
+          ),
+          Effect.forkIn(scope),
+        );
+        return yield* Effect.failCause(exit.cause);
+      }),
+    );
+  };
   const stream = <A>(
     request: (rpc: Rpc) => Stream.Stream<A, LocalError | RpcClientError>,
     handles?: ReadonlyArray<Handle>,

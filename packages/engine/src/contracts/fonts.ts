@@ -15,3 +15,6 @@ export const FontFace = Schema.Struct({
   style: Schema.Literals(["normal", "italic"]),
 });
 export type FontFace = typeof FontFace.Type;
+
+export const fontKey = ({ family, weight, style }: FontFace) =>
+  JSON.stringify([family, weight, style]);

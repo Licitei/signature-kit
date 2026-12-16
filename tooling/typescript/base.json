@@ -52,6 +52,12 @@
       "@signature-kit/engine/contracts/signing": ["../../packages/engine/src/contracts/signing.ts"],
       "@signature-kit/engine/engine": ["../../packages/engine/src/engine.ts"],
       "@signature-kit/engine/pdf-signatures": ["../../packages/engine/src/pdf-signatures.ts"],
+      "@signature-kit/engine/rpc-signing-handlers": [
+        "../../packages/engine/src/rpc-signing-handlers.ts"
+      ],
+      "@signature-kit/engine/rpc-tools-handlers": [
+        "../../packages/engine/src/rpc-tools-handlers.ts"
+      ],
       "@signature-kit/engine/pdf-verification": ["../../packages/engine/src/pdf-verification.ts"],
       "@signature-kit/engine/document-validation": [
         "../../packages/engine/src/document-validation.ts"

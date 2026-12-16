@@ -1,0 +1,44 @@
+import { Effect, Layer } from "effect";
+import * as RpcServer from "effect/rpc/RpcServer";
+import { batchRuntimeLayer } from "../dist/batches.js";
+import { LocalServerRpcs } from "../dist/contracts/font-registration.js";
+import { pdfSignaturesLayer } from "../dist/pdf-signatures.js";
+import { LocalError, ToolMethod } from "../dist/rpc.js";
+import {
+  registeredFontsLayer,
+  ServerPlatform,
+  signingHandlersLayer,
+} from "../dist/rpc-signing-handlers.js";
+import { registeredStampResolverLayer, toolsHandlersLayer } from "../dist/rpc-tools-handlers.js";
+import { Parsers } from "../dist/wasm/parsers.js";
+import { ParsersLoader } from "../dist/wasm/signing-browser.js";
+import { nodeEngineLayer, nodePdfEngineLayer, nodeValidationLayer } from "../dist/wasm/node.js";
+
+export const nodeCapabilities = ToolMethod.literals.filter((method) => method !== "PdfRenderPage");
+
+const nodePlatformLayer = Layer.succeed(ServerPlatform, {
+  offscreenCanvas: false,
+  installObservability: () => Effect.void,
+  renderPage: () => Effect.fail(new LocalError({ code: "operationUnavailable" })),
+});
+
+const nodeParsersLoaderLayer = Layer.effect(ParsersLoader, Effect.map(Parsers, Effect.succeed));
+
+export const nodeHandlersLayer = Layer.mergeAll(
+  signingHandlersLayer({ capabilities: nodeCapabilities }),
+  toolsHandlersLayer,
+).pipe(
+  Layer.provideMerge(batchRuntimeLayer()),
+  Layer.provide([
+    registeredStampResolverLayer,
+    nodePlatformLayer,
+    nodeParsersLoaderLayer,
+    nodeValidationLayer(),
+  ]),
+  Layer.provideMerge(pdfSignaturesLayer),
+  Layer.provideMerge(Layer.mergeAll(nodePdfEngineLayer, nodeEngineLayer, registeredFontsLayer)),
+);
+
+export const nodeRpcServerLayer = RpcServer.layer(LocalServerRpcs).pipe(
+  Layer.provide(nodeHandlersLayer),
+);
