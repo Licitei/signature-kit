@@ -1,10 +1,13 @@
-import { Clock, Context, Duration, Effect, Exit, Layer, Schema, Semaphore } from "effect";
+import { Clock, Context, Duration, Effect, Exit, Layer, RcRef, Schema, Semaphore } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { ComposeError, composeLimits } from "./config.js";
 import type { ComposeErrorCode } from "./config.js";
 import { inputDataView, inputLength, inputView } from "../byte-input.js";
-import { wasmInstanceRef, withWasmInstance } from "../wasm/instance.js";
+import { wasmFn } from "../wasm/abi.js";
+import { makeWasmHost, withinMemory } from "../wasm/host.js";
+import type { WasmHost } from "../wasm/host.js";
+import { fetchAssetBytes, wasmInstanceRef, withWasmInstance } from "../wasm/instance.js";
 import { makeWasmTrace, wasmTraceImports } from "../wasm/trace.js";
 import type { WasmTrace } from "../wasm/trace.js";
 import { encodeComposition } from "./encode.js";
@@ -40,45 +43,31 @@ export const composeSignatureBadge = (
   options: Pick<ComposeOptions, "theme">,
 ) => renderComposition(runtime, document, options, runtime.badgeFonts ?? runtime.fonts);
 
-const Allocate = Schema.declare(
-  (value): value is (length: number) => number => typeof value === "function",
-);
-const Run = Schema.declare(
-  (value): value is (address: number, length: number) => number => typeof value === "function",
-);
-const Free = Schema.declare(
-  (value): value is (address: number, length: number) => void => typeof value === "function",
-);
+type Run = (address: number, length: number) => number;
 const ComposeExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
-  sk_alloc: Allocate,
-  sk_free: Free,
-  pdf_compose_run: Run,
-  pdf_compose_register_asset: Run,
-  pdf_compose_unregister_asset: Schema.declare(
-    (value): value is (id: number) => void => typeof value === "function",
-  ),
-  sk_trace_enable: Schema.optional(
-    Schema.declare((value): value is (level: number) => void => typeof value === "function"),
-  ),
-  sk_trace_drain: Schema.optional(
-    Schema.declare((value): value is () => number => typeof value === "function"),
-  ),
+  sk_alloc: wasmFn<(length: number) => number>(1, "sk_alloc"),
+  sk_free: wasmFn<(address: number, length: number) => void>(2, "sk_free"),
+  pdf_compose_run: wasmFn<Run>(2, "pdf_compose_run"),
+  pdf_compose_register_asset: wasmFn<Run>(2, "pdf_compose_register_asset"),
+  pdf_compose_unregister_asset: wasmFn<(id: number) => void>(1, "pdf_compose_unregister_asset"),
+  sk_trace_enable: Schema.optional(wasmFn<(level: number) => void>(1, "sk_trace_enable")),
+  sk_trace_drain: Schema.optional(wasmFn<() => number>(0, "sk_trace_drain")),
 });
 
 export type BundledFontSpec = Omit<ComposeFont, "family" | "bytes"> & { readonly url: URL };
 
 export const fetchComposeFont = (url: URL) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch(url, { signal });
-      return response.ok
-        ? new Uint8Array(await response.arrayBuffer())
-        : Promise.reject(response.status);
-    },
-    catch: () =>
-      new ComposeError({ code: "assetLoadFailed", reason: "Could not load a bundled font" }),
-  });
+  fetchAssetBytes(
+    url,
+    (phase, status) =>
+      new ComposeError({
+        code: "assetLoadFailed",
+        reason: "Could not load a bundled font",
+        status,
+        phase,
+      }),
+  );
 
 export const compileCompose = (bytes: ArrayBuffer | Uint8Array<ArrayBuffer>) =>
   Effect.tryPromise({
@@ -106,6 +95,8 @@ const decodeExports = (instance: WebAssembly.Instance) =>
     ),
   );
 
+const textDecoder = new TextDecoder();
+const trapped = () => new ComposeError({ code: "wasmFailed", reason: "Compose engine trapped" });
 const { assetBytes: assetLimit, requestBytes: requestLimit, registryCapacity } = composeLimits;
 const assetIdOffset = 16;
 const printSafeCodes = new Map<number, ComposeErrorCode>([
@@ -115,6 +106,7 @@ const printSafeCodes = new Map<number, ComposeErrorCode>([
 
 type Engine = {
   readonly exports: typeof ComposeExportsSchema.Type;
+  readonly host: WasmHost;
   readonly trace: WasmTrace;
   readonly registry: Map<Uint8Array | string, { id: number; size: number }>;
   resident: number;
@@ -130,12 +122,16 @@ const engineOf = Effect.fnUntraced(function* (
     module.pipe(
       Effect.flatMap(instantiate),
       Effect.flatMap(decodeExports),
-      Effect.map((exports): Engine => ({
-        exports,
-        trace: makeWasmTrace(exports),
-        registry: new Map(),
-        resident: 0,
-      })),
+      Effect.map((exports): Engine => {
+        const host = makeWasmHost();
+        return {
+          exports,
+          host,
+          trace: makeWasmTrace(exports, host),
+          registry: new Map(),
+          resident: 0,
+        };
+      }),
     ),
     { idleTimeToLive: "5 minutes" },
   );
@@ -181,108 +177,126 @@ class AssetFingerprint {
 const assetFingerprint = (bytes: Uint8Array): readonly [number, number] =>
   new AssetFingerprint(inputLength(bytes)).update(bytes).digest();
 
-const run = Effect.fnUntraced(function* (
-  engine: Engine,
-  request: Uint8Array,
-  assets: readonly Uint8Array[],
-  defaultBytes: WeakSet<Uint8Array>,
-  assetHashes: WeakMap<Uint8Array, AssetHashEntry>,
-  digest: Digest.Digest["Service"],
-) {
-  const requestLength = inputLength(request);
-  const inputs = assets.map((bytes) => ({ bytes, size: inputLength(bytes) }));
-  if (inputs.some(({ size }) => size === 0 || size > assetLimit)) {
-    return yield* new ComposeError({
-      code: "composeFailed",
-      reason: "Compose asset must contain between 1 byte and 64 MiB",
-    });
-  }
-  const requestSize = inputs.reduce((total, asset) => total + asset.size, requestLength);
-  if (requestSize > requestLimit) {
-    return yield* new ComposeError({
-      code: "invalidDocument",
-      reason: "Compose request and its assets exceed 128 MiB",
-    });
-  }
-  const entries = yield* Effect.forEach(
-    inputs,
-    ({
-      bytes,
-      size,
-    }): Effect.Effect<
-      { key: Uint8Array | string; bytes: Uint8Array; size: number },
-      ComposeError
-    > => {
-      if (inputLength(bytes) !== size)
-        return Effect.fail(
-          new ComposeError({ code: "invalidDocument", reason: "Compose asset size changed" }),
-        );
-      if (defaultBytes.has(bytes)) return Effect.succeed({ key: bytes, bytes, size });
-      const view = inputView(bytes);
-      const [lo, hi] = assetFingerprint(view);
-      const cached = assetHashes.get(bytes);
-      if (cached !== undefined && cached.length === size && cached.lo === lo && cached.hi === hi) {
-        return Effect.succeed({ key: cached.key, bytes, size });
-      }
-      return digest.digest(Digest.sha256, view).pipe(
-        Effect.map((hash) => {
-          const key = Base64.encode(hash);
-          assetHashes.set(bytes, { key, length: size, lo, hi });
-          return { key, bytes, size };
-        }),
-        Effect.mapError(
-          () => new ComposeError({ code: "wasmFailed", reason: "Compose asset hashing failed" }),
-        ),
-      );
-    },
-  );
-  const required = new Map(entries.map(({ key, size }) => [key, size]));
-  const {
-    memory,
-    sk_alloc,
-    sk_free,
-    pdf_compose_run,
-    pdf_compose_register_asset,
-    pdf_compose_unregister_asset,
-  } = engine.exports;
-  const allocate = (length: number, reason: string) =>
-    Effect.try({
-      try: () => sk_alloc(length) >>> 0,
-      catch: () => new ComposeError({ code: "wasmFailed", reason }),
-    }).pipe(
-      Effect.filterOrFail(
-        (pointer) => pointer !== 0,
-        () => new ComposeError({ code: "wasmFailed", reason }),
-      ),
-    );
-  const added = [...required].filter(([key]) => !engine.registry.has(key));
-  const addedBytes = added.reduce((total, [, size]) => total + size, 0);
-  const addedCount = added.length;
-  for (const [key, asset] of engine.registry) {
-    if (
-      engine.resident + addedBytes <= requestLimit &&
-      engine.registry.size + addedCount <= registryCapacity
-    )
-      break;
-    if (required.has(key)) continue;
-    pdf_compose_unregister_asset(asset.id);
-    engine.registry.delete(key);
-    engine.resident -= asset.size;
-  }
-  const ids = [];
-  for (const { key, bytes, size } of entries) {
-    const prior = engine.registry.get(key);
-    if (prior !== undefined) {
-      engine.registry.delete(key);
-      engine.registry.set(key, prior);
-      ids.push(prior.id);
-      continue;
+const run = Effect.fnUntraced(
+  function* (
+    engine: Engine,
+    request: Uint8Array,
+    assets: readonly Uint8Array[],
+    defaultBytes: WeakSet<Uint8Array>,
+    assetHashes: WeakMap<Uint8Array, AssetHashEntry>,
+    digest: Digest.Digest["Service"],
+  ) {
+    const requestLength = inputLength(request);
+    const inputs = assets.map((bytes) => ({ bytes, size: inputLength(bytes) }));
+    if (inputs.some(({ size }) => size === 0 || size > assetLimit)) {
+      return yield* new ComposeError({
+        code: "composeFailed",
+        reason: "Compose asset must contain between 1 byte and 64 MiB",
+      });
     }
-    const id = yield* Effect.acquireUseRelease(
-      allocate(size, "Compose asset allocation failed"),
-      (pointer) =>
-        engine.trace.run(
-          () => {
+    const requestSize = inputs.reduce((total, asset) => total + asset.size, requestLength);
+    if (requestSize > requestLimit) {
+      return yield* new ComposeError({
+        code: "invalidDocument",
+        reason: "Compose request and its assets exceed 128 MiB",
+      });
+    }
+    const entries = yield* Effect.forEach(
+      inputs,
+      ({
+        bytes,
+        size,
+      }): Effect.Effect<
+        { key: Uint8Array | string; bytes: Uint8Array; size: number },
+        ComposeError
+      > => {
+        if (inputLength(bytes) !== size)
+          return Effect.fail(
+            new ComposeError({ code: "invalidDocument", reason: "Compose asset size changed" }),
+          );
+        if (defaultBytes.has(bytes)) return Effect.succeed({ key: bytes, bytes, size });
+        const view = inputView(bytes);
+        const [lo, hi] = assetFingerprint(view);
+        const cached = assetHashes.get(bytes);
+        if (
+          cached !== undefined &&
+          cached.length === size &&
+          cached.lo === lo &&
+          cached.hi === hi
+        ) {
+          return Effect.succeed({ key: cached.key, bytes, size });
+        }
+        return digest.digest(Digest.sha256, view).pipe(
+          Effect.map((hash) => {
+            const key = Base64.encode(hash);
+            assetHashes.set(bytes, { key, length: size, lo, hi });
+            return { key, bytes, size };
+          }),
+        );
+      },
+    );
+    const required = new Map(entries.map(({ key, size }) => [key, size]));
+    const {
+      memory,
+      sk_alloc,
+      sk_free,
+      pdf_compose_run,
+      pdf_compose_register_asset,
+      pdf_compose_unregister_asset,
+    } = engine.exports;
+    const { host } = engine;
+    const release = (pointer: number, length: number) =>
+      Effect.ignore(
+        Effect.try({ try: () => host.release(() => sk_free(pointer, length)), catch: trapped }),
+      );
+    const allocate = (length: number) =>
+      Effect.acquireRelease(
+        engine.trace
+          .run(() => sk_alloc(length) >>> 0, trapped)
+          .pipe(
+            Effect.flatMap((pointer) => {
+              if (pointer === 0)
+                return Effect.fail(
+                  new ComposeError({ code: "wasmFailed", reason: "Compose allocation failed" }),
+                );
+              if (withinMemory(pointer, length, memory.buffer.byteLength))
+                return Effect.succeed(pointer);
+              host.poison();
+              return Effect.fail(
+                new ComposeError({ code: "wasmFailed", reason: "Compose memory is invalid" }),
+              );
+            }),
+          ),
+        (pointer) => release(pointer, length),
+      );
+    const added = [...required].filter(([key]) => !engine.registry.has(key));
+    const addedBytes = added.reduce((total, [, size]) => total + size, 0);
+    const addedCount = added.length;
+    const fits = () =>
+      engine.resident + addedBytes <= requestLimit &&
+      engine.registry.size + addedCount <= registryCapacity;
+    if (!fits())
+      yield* engine.trace.run(() => {
+        for (const [key, asset] of engine.registry) {
+          if (fits()) break;
+          if (required.has(key)) continue;
+          pdf_compose_unregister_asset(asset.id);
+          engine.registry.delete(key);
+          engine.resident -= asset.size;
+        }
+      }, trapped);
+    const ids = [];
+    for (const { key, bytes, size } of entries) {
+      const prior = engine.registry.get(key);
+      if (prior !== undefined) {
+        engine.registry.delete(key);
+        engine.registry.set(key, prior);
+        ids.push(prior.id);
+        continue;
+      }
+      const id = yield* Effect.scoped(
+        Effect.flatMap(allocate(size), (pointer) =>
+          engine.trace.run(() => {
             if (inputLength(bytes) !== size) return 0;
             new Uint8Array(memory.buffer, pointer, size).set(inputView(bytes));
             const registered = pdf_compose_register_asset(pointer, size) >>> 0;
@@ -291,68 +305,63 @@ const run = Effect.fnUntraced(function* (
               engine.resident += size;
             }
             return registered;
-          },
-          () =>
-            new ComposeError({
-              code: "wasmFailed",
-              reason: "Compose asset registration trapped",
-            }),
+          }, trapped),
         ),
-      (pointer) => Effect.sync(() => sk_free(pointer, size)),
+      );
+      if (id === 0) {
+        return yield* new ComposeError({
+          code: "wasmFailed",
+          reason: "Compose asset registration failed",
+        });
+      }
+      ids.push(id);
+    }
+    const input = yield* allocate(requestLength);
+    if (inputLength(request) !== requestLength)
+      return yield* new ComposeError({
+        code: "invalidDocument",
+        reason: "Compose request size changed",
+      });
+    new Uint8Array(memory.buffer, input, requestLength).set(inputView(request));
+    const view = new DataView(memory.buffer, input, requestLength);
+    for (const [index, id] of ids.entries()) view.setUint32(assetIdOffset + index * 4, id, true);
+    const output = yield* Effect.acquireRelease(
+      engine.trace
+        .run(() => pdf_compose_run(input, requestLength) >>> 0, trapped)
+        .pipe(
+          Effect.map((result) => {
+            const view = new DataView(memory.buffer);
+            const total =
+              result !== 0 && withinMemory(result, 8, view.byteLength)
+                ? view.getUint32(result + 4, true) + 8
+                : Number.NaN;
+            if (withinMemory(result, total, view.byteLength))
+              return { result, total, status: view.getUint32(result, true) };
+            if (result !== 0) host.poison();
+            return undefined;
+          }),
+        ),
+      (output) => (output === undefined ? Effect.void : release(output.result, output.total)),
     );
-    if (id === 0) {
+    if (output === undefined)
       return yield* new ComposeError({
         code: "wasmFailed",
-        reason: "Compose asset registration failed",
+        reason: host.poisoned() ? "Compose output is invalid" : "Compose returned no output",
+      });
+    const { result, total, status } = output;
+    const body = new Uint8Array(memory.buffer, result + 8, total - 8).slice();
+    if (status !== 0) {
+      return yield* new ComposeError({
+        code: printSafeCodes.get(status) ?? "composeFailed",
+        status,
+        reason: textDecoder.decode(body),
       });
     }
-    ids.push(id);
-  }
-  const input = yield* Effect.acquireRelease(
-    allocate(requestLength, "Compose allocation failed"),
-    (pointer) => Effect.sync(() => sk_free(pointer, requestLength)),
-  );
-  if (inputLength(request) !== requestLength)
-    return yield* new ComposeError({
-      code: "invalidDocument",
-      reason: "Compose request size changed",
-    });
-  new Uint8Array(memory.buffer, input, requestLength).set(inputView(request));
-  const view = new DataView(memory.buffer, input, requestLength);
-  for (const [index, id] of ids.entries()) view.setUint32(assetIdOffset + index * 4, id, true);
-  const output = (result: number) => {
-    const header = new DataView(memory.buffer, result, 8);
-    return { status: header.getUint32(0, true), length: header.getUint32(4, true) };
-  };
-  const { status, body } = yield* Effect.acquireUseRelease(
-    engine.trace.run(
-      () => pdf_compose_run(input, requestLength) >>> 0,
-      () => new ComposeError({ code: "wasmFailed", reason: "Compose execution trapped" }),
-    ),
-    (result) => {
-      if (result === 0)
-        return Effect.fail(
-          new ComposeError({ code: "wasmFailed", reason: "Compose returned no output" }),
-        );
-      return Effect.sync(() => {
-        const { status, length } = output(result);
-        return { status, body: new Uint8Array(memory.buffer, result + 8, length).slice() };
-      });
-    },
-    (result) =>
-      Effect.sync(() => {
-        if (result !== 0) sk_free(result, output(result).length + 8);
-      }),
-  );
-  if (status !== 0) {
-    return yield* new ComposeError({
-      code: printSafeCodes.get(status) ?? "composeFailed",
-      status,
-      reason: new TextDecoder().decode(body),
-    });
-  }
-  return body;
-}, Effect.scoped);
+    return body;
+  },
+  Effect.scoped,
+  (effect, engine) => Effect.filterOrFail(effect, () => !engine.host.poisoned(), trapped),
+);
 
 const noFonts: ComposeRuntimeService["fonts"] = Effect.succeed([]);
 
@@ -422,10 +431,14 @@ export const makeComposeRuntime = (
         }),
         render: ({ request, assets, art: needsArt }) =>
           permit.withPermit(
-            withWasmInstance(
-              needsArt ? art : base,
-              (engine) => run(engine, request, assets, defaultBytes, assetHashes, digest),
-              ({ code }) => code === "wasmFailed",
+            withWasmInstance(needsArt ? art : base, (engine) =>
+              run(engine, request, assets, defaultBytes, assetHashes, digest).pipe(
+                Effect.ensuring(
+                  Effect.suspend(() =>
+                    engine.host.poisoned() ? RcRef.invalidate(needsArt ? art : base) : Effect.void,
+                  ),
+                ),
+              ),
             ),
           ),
       });

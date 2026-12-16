@@ -40,7 +40,7 @@ export {
   RtfLimits,
   RtfDocument,
 } from "../parser-schemas.js";
-import { Clock, Context, Effect, FileSystem, Layer, Path, Schema, Semaphore } from "effect";
+import { Clock, Context, Effect, FileSystem, Layer, Path, RcRef, Schema, Semaphore } from "effect";
 import {
   ParsersError,
   ParsersErrorCode,
@@ -50,8 +50,17 @@ import {
   ZipCompressionMethodSchema,
   ZipLimitsSchema,
 } from "./config.js";
-import type { ParsersErrorMessages, ZipCreateOptions, ZipLimits } from "./config.js";
+import type {
+  ParsersErrorMessages,
+  ParsersSchemaName,
+  ZipCreateOptions,
+  ZipLimits,
+} from "./config.js";
+import { wasmFn } from "./abi.js";
+import { makeWasmHost, withinMemory } from "./host.js";
+import type { WasmHost } from "./host.js";
 import { fetchWasmModule, readWasmModule, wasmInstanceRef, withWasmInstance } from "./instance.js";
+import type { WasmLoadFailure } from "./instance.js";
 import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { maxUint32 } from "./integers.js";
 import { makeWasmTrace, wasmTraceImports } from "./trace.js";
@@ -215,6 +224,11 @@ const HEADING = 1;
 const LIST_ITEM = 2;
 const TABLE = 3;
 
+type TagReader = (reader: PayloadReader) => unknown;
+type TagReaders = Readonly<Partial<Record<number, TagReader>>>;
+const readTagged = (reader: PayloadReader, cases: TagReaders): unknown =>
+  cases[reader.u32()]?.(reader);
+
 const optionalText = (reader: PayloadReader) => (reader.u32() === 0 ? undefined : reader.text());
 const readStrings = (reader: PayloadReader) => reader.list(4, () => reader.text());
 const readCsv = (reader: PayloadReader) => ({
@@ -228,23 +242,24 @@ const readCsv = (reader: PayloadReader) => ({
     column: reader.u32(),
   })),
 });
-const readCellValue = (reader: PayloadReader) => {
-  switch (reader.u32()) {
-    case CELL_BLANK:
-      return { kind: "blank" };
-    case CELL_BOOL:
-      return { kind: "bool", value: reader.u32() !== 0 };
-    case CELL_DATE:
-      return { kind: "date", value: reader.text() };
-    case CELL_ERROR:
-      return { kind: "error", value: reader.text() };
-    case CELL_NUMBER:
-      return { kind: "number", value: reader.text() };
-    case CELL_TEXT:
-      return { kind: "text", value: reader.text() };
-    default:
-      return undefined;
-  }
+const cellTags = {
+  blank: CELL_BLANK,
+  bool: CELL_BOOL,
+  date: CELL_DATE,
+  error: CELL_ERROR,
+  number: CELL_NUMBER,
+  text: CELL_TEXT,
+} satisfies Record<typeof XlsxCellValue.Type.kind, number>;
+const readCellText =
+  (kind: "date" | "error" | "number" | "text"): TagReader =>
+  (reader) => ({ kind, value: reader.text() });
+const cellCases: TagReaders = {
+  [CELL_BLANK]: () => ({ kind: "blank" }),
+  [CELL_BOOL]: (reader) => ({ kind: "bool", value: reader.u32() !== 0 }),
+  [CELL_DATE]: readCellText("date"),
+  [CELL_ERROR]: readCellText("error"),
+  [CELL_NUMBER]: readCellText("number"),
+  [CELL_TEXT]: readCellText("text"),
 };
 const readXlsx = (reader: PayloadReader) => ({
   truncated: reader.u32() !== 0,
@@ -257,7 +272,7 @@ const readXlsx = (reader: PayloadReader) => ({
         column: reader.u32(),
         reference: reader.text(),
         formula: optionalText(reader),
-        value: readCellValue(reader),
+        value: readTagged(reader, cellCases),
       })),
     })),
     mergedRanges: reader.list(20, () => ({
@@ -281,40 +296,37 @@ const readRichText = (reader: PayloadReader) => ({
   text: reader.text(),
   hyperlinks: readLinks(reader),
 });
+const docxCases: TagReaders = {
+  [PARAGRAPH]: (reader) => ({
+    kind: "paragraph",
+    ...readRichText(reader),
+    style: optionalText(reader),
+  }),
+  [HEADING]: (reader) => ({ kind: "heading", ...readRichText(reader), level: reader.u32() }),
+  [LIST_ITEM]: (reader) => ({
+    kind: "listItem",
+    ...readRichText(reader),
+    level: reader.u32(),
+    ordered: reader.u32() !== 0,
+  }),
+  [TABLE]: (reader) => ({
+    kind: "table",
+    rows: reader.list(4, () => ({
+      cells: reader.list(20, () => ({
+        ...readRichText(reader),
+        colIndex: reader.u32(),
+        colSpan: reader.u32(),
+        rowSpan: reader.u32(),
+      })),
+    })),
+  }),
+};
 const readDocx = (reader: PayloadReader) => {
   const truncated = reader.u32() !== 0;
   return {
     truncated,
     hyperlinks: readLinks(reader),
-    blocks: reader.list(8, () => {
-      switch (reader.u32()) {
-        case PARAGRAPH:
-          return { kind: "paragraph", ...readRichText(reader), style: optionalText(reader) };
-        case HEADING:
-          return { kind: "heading", ...readRichText(reader), level: reader.u32() };
-        case LIST_ITEM:
-          return {
-            kind: "listItem",
-            ...readRichText(reader),
-            level: reader.u32(),
-            ordered: reader.u32() !== 0,
-          };
-        case TABLE:
-          return {
-            kind: "table",
-            rows: reader.list(4, () => ({
-              cells: reader.list(20, () => ({
-                ...readRichText(reader),
-                colIndex: reader.u32(),
-                colSpan: reader.u32(),
-                rowSpan: reader.u32(),
-              })),
-            })),
-          };
-        default:
-          return undefined;
-      }
-    }),
+    blocks: reader.list(8, () => readTagged(reader, docxCases)),
     diagnostics: truncated ? [{ code: "truncatedPart" }] : [],
   };
 };
@@ -328,27 +340,25 @@ const readRtf = (reader: PayloadReader) => {
   };
 };
 
+const xmlElement =
+  (kind: "start" | "empty"): TagReader =>
+  (reader) => ({
+    kind,
+    name: reader.text(),
+    attributes: reader.list(8, () => ({ name: reader.text(), value: reader.text() })),
+  });
+const xmlText =
+  (kind: "text" | "cdata"): TagReader =>
+  (reader) => ({ kind, text: reader.text() });
+const xmlCases: TagReaders = {
+  [XML_START]: xmlElement("start"),
+  [XML_EMPTY]: xmlElement("empty"),
+  [XML_END]: (reader) => ({ kind: "end", name: reader.text() }),
+  [XML_TEXT]: xmlText("text"),
+  [XML_CDATA]: xmlText("cdata"),
+};
 const readXml = (reader: PayloadReader) => ({
-  events: reader.list(8, () => {
-    const tag = reader.u32();
-    switch (tag) {
-      case XML_START:
-      case XML_EMPTY:
-        return {
-          kind: tag === XML_START ? "start" : "empty",
-          name: reader.text(),
-          attributes: reader.list(8, () => ({ name: reader.text(), value: reader.text() })),
-        };
-      case XML_END:
-        return { kind: "end", name: reader.text() };
-      case XML_TEXT:
-        return { kind: "text", text: reader.text() };
-      case XML_CDATA:
-        return { kind: "cdata", text: reader.text() };
-      default:
-        return undefined;
-    }
-  }),
+  events: reader.list(8, () => readTagged(reader, xmlCases)),
   truncated: reader.u32() !== 0,
 });
 const readZipList = (reader: PayloadReader) =>
@@ -360,14 +370,6 @@ const readZipList = (reader: PayloadReader) =>
     uncompressedSize: reader.u64(),
     isDirectory: reader.u32() !== 0,
   }));
-const cellTags = {
-  blank: CELL_BLANK,
-  bool: CELL_BOOL,
-  date: CELL_DATE,
-  error: CELL_ERROR,
-  number: CELL_NUMBER,
-  text: CELL_TEXT,
-} satisfies Record<typeof XlsxCellValue.Type.kind, number>;
 const encodeWorkbook = (input: typeof XlsxWriteWorkbook.Type) => {
   const writer = payloadWriter();
   writer.u32(input.sheets.length);
@@ -403,30 +405,32 @@ const copyOutput = (payload: Uint8Array<ArrayBuffer>) => Effect.succeed(payload.
 
 const ParsersExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
-  sk_alloc: Schema.declare(
-    (fn): fn is (length: number) => number => typeof fn === "function" && fn.length === 1,
+  sk_alloc: wasmFn<(length: number) => number>(1, "sk_alloc"),
+  sk_free: wasmFn<(pointer: number, length: number) => void>(2, "sk_free"),
+  parsers_run: wasmFn<(operation: number, pointer: number, length: number) => number>(
+    3,
+    "parsers_run",
   ),
-  sk_free: Schema.declare(
-    (fn): fn is (pointer: number, length: number) => void =>
-      typeof fn === "function" && fn.length === 2,
-  ),
-  parsers_run: Schema.declare(
-    (fn): fn is (operation: number, pointer: number, length: number) => number =>
-      typeof fn === "function" && fn.length === 3,
-  ),
-  sk_trace_enable: Schema.optional(
-    Schema.declare(
-      (fn): fn is (level: number) => void => typeof fn === "function" && fn.length === 1,
-    ),
-  ),
-  sk_trace_drain: Schema.optional(
-    Schema.declare((fn): fn is () => number => typeof fn === "function" && fn.length === 0),
-  ),
+  sk_trace_enable: Schema.optional(wasmFn<(level: number) => void>(1, "sk_trace_enable")),
+  sk_trace_drain: Schema.optional(wasmFn<() => number>(0, "sk_trace_drain")),
 });
-type ParsersCore = typeof ParsersExportsSchema.Type & { readonly trace: WasmTrace };
+type ParsersCore = typeof ParsersExportsSchema.Type & {
+  readonly host: WasmHost;
+  readonly trace: WasmTrace;
+};
 const loadFailed = () => new ParsersError({ code: "wasmLoadFailed" });
+const moduleFailed: WasmLoadFailure<ParsersError> = (phase, status) =>
+  new ParsersError({ code: "wasmLoadFailed", phase, status });
 const invalidResult = () => new ParsersError({ code: "invalidResult" });
-const invalidOptions = () => new ParsersError({ code: "invalidOptions" });
+const limitExceeded = () => new ParsersError({ code: "limitExceeded" });
+const memoryExhausted = () => new ParsersError({ code: "memoryExhausted" });
+const changedInput = () => new ParsersError({ code: "invalidOptions" });
+const invalidOptions = (schemaName: ParsersSchemaName) => (issue: unknown) =>
+  new ParsersError({ code: "invalidOptions", schemaName, issueMessage: String(issue) });
+const decodeBytes = (bytes: Uint8Array) =>
+  Schema.decodeUnknownEffect(Schema.Uint8Array)(bytes).pipe(
+    Effect.mapError(invalidOptions("ParserBytes")),
+  );
 
 const documentRequest = (
   bytes: Uint8Array,
@@ -470,67 +474,89 @@ const instantiate = (module: WebAssembly.Module) =>
         Effect.mapError(loadFailed),
       ),
     ),
-    Effect.map((core): ParsersCore => ({ ...core, trace: makeWasmTrace(core) })),
+    Effect.map((core): ParsersCore => {
+      const host = makeWasmHost();
+      return { ...core, host, trace: makeWasmTrace(core, host) };
+    }),
   );
+
+const isParsersErrorCode = Schema.is(ParsersErrorCode);
+
+const allocate = (core: ParsersCore, length: number) =>
+  core.trace
+    .run(() => core.sk_alloc(length) >>> 0, invalidResult)
+    .pipe(
+      Effect.flatMap((pointer) => {
+        if (pointer === 0) return Effect.fail(memoryExhausted());
+        if (withinMemory(pointer, length, core.memory.buffer.byteLength))
+          return Effect.succeed(pointer);
+        core.host.poison();
+        return Effect.fail(invalidResult());
+      }),
+    );
+
+const invoke = (core: ParsersCore, operation: number, pointer: number, length: number) =>
+  core.trace
+    .run(() => core.parsers_run(operation, pointer, length) >>> 0, invalidResult)
+    .pipe(
+      Effect.flatMap((result) => {
+        if (result === 0) return Effect.fail(memoryExhausted());
+        const view = new DataView(core.memory.buffer);
+        const total = withinMemory(result, HEADER_LEN, view.byteLength)
+          ? view.getUint32(result, true)
+          : Number.NaN;
+        if (total >= HEADER_LEN && withinMemory(result, total, view.byteLength))
+          return Effect.succeed({ result, total, status: view.getUint32(result + 4, true) });
+        core.host.poison();
+        return Effect.fail(invalidResult());
+      }),
+    );
+
+const release = (core: ParsersCore, pointer: number, length: number) =>
+  Effect.try({
+    try: () => core.host.release(() => core.sk_free(pointer, length)),
+    catch: invalidResult,
+  });
 
 const execute = <A>(
   core: ParsersCore,
   operation: number,
   request: ReturnType<typeof documentRequest>,
   decode: (bytes: Uint8Array<ArrayBuffer>) => Effect.Effect<A, ParsersError>,
-) => {
+): Effect.Effect<A, ParsersError> => {
   const length = request.totalLength;
   return Effect.acquireUseRelease(
-    Effect.acquireUseRelease(
-      Effect.try({ try: () => core.sk_alloc(length) >>> 0, catch: invalidResult }),
-      (pointer) =>
-        Effect.gen(function* () {
-          if (pointer === 0) return undefined;
-          const complete = yield* Effect.try({
-            try: () => request.write(new Uint8Array(core.memory.buffer, pointer, length)),
-            catch: invalidOptions,
-          });
-          if (!complete) return yield* invalidOptions();
-          const result = yield* core.trace.run(
-            () => core.parsers_run(operation, pointer, length) >>> 0,
-            invalidResult,
-          );
-          return yield* Effect.try({
-            try: () => {
-              if (result === 0) return undefined;
-              const header = new DataView(core.memory.buffer, result, HEADER_LEN);
-              const total = header.getUint32(0, true);
-              return {
-                result,
-                total,
-                status: header.getUint32(4, true),
-                bytes: new Uint8Array(core.memory.buffer, result + HEADER_LEN, total - HEADER_LEN),
-              };
+    allocate(core, length),
+    (pointer) =>
+      Effect.try({
+        try: () => request.write(new Uint8Array(core.memory.buffer, pointer, length)),
+        catch: changedInput,
+      }).pipe(
+        Effect.filterOrFail((complete) => complete, changedInput),
+        Effect.andThen(
+          Effect.acquireUseRelease(
+            invoke(core, operation, pointer, length),
+            ({ result, total, status }) => {
+              const bytes = new Uint8Array(
+                core.memory.buffer,
+                result + HEADER_LEN,
+                total - HEADER_LEN,
+              );
+              if (status === STATUS_OK) return decode(bytes);
+              if (status !== STATUS_FAILED) return Effect.fail(invalidResult());
+              const reader = new PayloadReader(bytes);
+              const code = reader.text();
+              return Effect.fail(
+                reader.done() && isParsersErrorCode(code)
+                  ? new ParsersError({ code })
+                  : invalidResult(),
+              );
             },
-            catch: invalidResult,
-          });
-        }),
-      (pointer) =>
-        Effect.sync(() => {
-          if (pointer !== 0) core.sk_free(pointer, length);
-        }),
-    ),
-    (block) => {
-      if (block === undefined) return Effect.fail(new ParsersError({ code: "memoryExhausted" }));
-      if (block.status === STATUS_OK) return decode(block.bytes);
-      if (block.status !== STATUS_FAILED) return Effect.fail(invalidResult());
-      const reader = new PayloadReader(block.bytes);
-      const code = reader.text();
-      return Effect.fail(
-        reader.done() && Schema.is(ParsersErrorCode)(code)
-          ? new ParsersError({ code })
-          : invalidResult(),
-      );
-    },
-    (block) =>
-      Effect.sync(() => {
-        if (block !== undefined) core.sk_free(block.result, block.total);
-      }),
+            ({ result, total }) => release(core, result, total),
+          ),
+        ),
+      ),
+    (pointer) => release(core, pointer, length),
   );
 };
 
@@ -543,29 +569,34 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
     decode: (bytes: Uint8Array<ArrayBuffer>) => Effect.Effect<A, ParsersError>,
   ) =>
     request.totalLength > maxUint32
-      ? Effect.fail(new ParsersError({ code: "limitExceeded" }))
+      ? Effect.fail(limitExceeded())
       : semaphore.withPermit(
-          withWasmInstance(
-            instance,
-            (core) => execute(core, operation, request, decode),
-            ({ code }) => code === "invalidResult",
+          withWasmInstance(instance, (core) =>
+            execute(core, operation, request, decode).pipe(
+              Effect.ensuring(
+                Effect.suspend(() =>
+                  core.host.poisoned() ? RcRef.invalidate(instance) : Effect.void,
+                ),
+              ),
+            ),
           ),
         );
   const parse = <O, A>(
     format: ParserFormat,
     operation: number,
     options: Schema.Decoder<O>,
+    schemaName: ParsersSchemaName,
     request: (bytes: Uint8Array, options: O) => ReturnType<typeof documentRequest>,
     schema: Schema.Decoder<A>,
     read: (reader: PayloadReader) => unknown,
   ) =>
     Effect.fn(
       function* (bytes: Uint8Array, raw?: O) {
-        if (!Schema.is(Schema.Uint8Array)(bytes)) return yield* invalidOptions();
+        const input = yield* decodeBytes(bytes);
         const values = yield* Schema.decodeUnknownEffect(options)(
           raw === undefined ? {} : raw,
-        ).pipe(Effect.mapError(invalidOptions));
-        return yield* run(operation, request(bytes, values), (payload) => {
+        ).pipe(Effect.mapError(invalidOptions(schemaName)));
+        return yield* run(operation, request(input, values), (payload) => {
           const reader = new PayloadReader(payload);
           const result = read(reader);
           return reader.done()
@@ -583,9 +614,9 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       ) {
         const input = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Array(Schema.String)))(
           rows,
-        ).pipe(Effect.mapError(invalidOptions));
+        ).pipe(Effect.mapError(invalidOptions("CsvWriteRows")));
         const { format } = yield* Schema.decodeUnknownEffect(CsvWriteOptions)(options).pipe(
-          Effect.mapError(invalidOptions),
+          Effect.mapError(invalidOptions("CsvWriteOptions")),
         );
         const writer = payloadWriter();
         writer.u32(format === "excelBr" ? 1 : 0);
@@ -601,7 +632,7 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
     writeXlsx: Effect.fn(
       function* (workbook: typeof XlsxWriteWorkbook.Type) {
         const input = yield* Schema.decodeUnknownEffect(XlsxWriteWorkbook)(workbook).pipe(
-          Effect.mapError(invalidOptions),
+          Effect.mapError(invalidOptions("XlsxWriteWorkbook")),
         );
         return yield* run(WRITE_XLSX, binaryRequest(encodeWorkbook(input)), copyOutput);
       },
@@ -611,6 +642,7 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       "xml",
       SCAN_XML,
       XmlLimits,
+      "XmlLimits",
       (bytes, limits) => documentRequest(bytes, xmlOptions(limits)),
       ScannedXml,
       readXml,
@@ -619,22 +651,25 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       "zip",
       ZIP_LIST,
       ZipLimitsSchema,
+      "ZipLimits",
       (bytes, limits) => documentRequest(bytes, [], limits),
       Schema.Array(ZipEntryMetadata),
       readZipList,
     ),
     zipReadEntry: Effect.fn(
       function* (bytes: Uint8Array, name: string, limits: ZipLimits = {}) {
-        if (!Schema.is(Schema.Uint8Array)(bytes) || typeof name !== "string")
-          return yield* invalidOptions();
+        const input = yield* decodeBytes(bytes);
+        const entryName = yield* Schema.decodeUnknownEffect(Schema.String)(name).pipe(
+          Effect.mapError(invalidOptions("ZipEntryName")),
+        );
         const validated = yield* Schema.decodeUnknownEffect(ZipLimitsSchema)(limits).pipe(
-          Effect.mapError(invalidOptions),
+          Effect.mapError(invalidOptions("ZipLimits")),
         );
         const writer = payloadWriter();
-        writer.text(name);
+        writer.text(entryName);
         const prefix = writer.finish();
         const prefixLength = inputLength(prefix);
-        const archive = documentRequest(bytes, [], validated);
+        const archive = documentRequest(input, [], validated);
         return yield* run(
           ZIP_READ_ENTRY,
           {
@@ -653,6 +688,7 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       "csv",
       CSV,
       CsvOptions,
+      "CsvOptions",
       (bytes, options) =>
         documentRequest(bytes, [
           options.delimiter?.charCodeAt(0) ?? 0,
@@ -664,12 +700,29 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       CsvDocument,
       readCsv,
     ),
-    parseDocx: parse("docx", DOCX, OfficeLimits, officeRequest, DocxDocument, readDocx),
-    parseXlsx: parse("xlsx", XLSX, OfficeLimits, officeRequest, XlsxWorkbook, readXlsx),
+    parseDocx: parse(
+      "docx",
+      DOCX,
+      OfficeLimits,
+      "OfficeLimits",
+      officeRequest,
+      DocxDocument,
+      readDocx,
+    ),
+    parseXlsx: parse(
+      "xlsx",
+      XLSX,
+      OfficeLimits,
+      "OfficeLimits",
+      officeRequest,
+      XlsxWorkbook,
+      readXlsx,
+    ),
     parseRtf: parse(
       "rtf",
       RTF,
       RtfLimits,
+      "RtfLimits",
       (bytes, limits) => documentRequest(bytes, [limits.maxBytes, limits.maxDepth]),
       RtfDocument,
       readRtf,
@@ -677,10 +730,10 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
     zipCreate: Effect.fn(
       function* (entries: ReadonlyArray<ZipCreateEntry>, options: ZipCreateOptions = {}) {
         const input = yield* Schema.decodeUnknownEffect(Schema.Array(ZipCreateEntry))(entries).pipe(
-          Effect.mapError(invalidOptions),
+          Effect.mapError(invalidOptions("ZipCreateEntries")),
         );
         const validated = yield* Schema.decodeUnknownEffect(ZipCreateOptionsSchema)(options).pipe(
-          Effect.mapError(invalidOptions),
+          Effect.mapError(invalidOptions("ZipCreateOptions")),
         );
         return yield* run(
           ZIP_CREATE,
@@ -692,11 +745,11 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
     ),
     zipExtract: Effect.fn(
       function* (bytes: Uint8Array, limits: ZipLimits = {}) {
-        if (!Schema.is(Schema.Uint8Array)(bytes)) return yield* invalidOptions();
+        const input = yield* decodeBytes(bytes);
         const validated = yield* Schema.decodeUnknownEffect(ZipLimitsSchema)(limits).pipe(
-          Effect.mapError(invalidOptions),
+          Effect.mapError(invalidOptions("ZipLimits")),
         );
-        return yield* run(ZIP_EXTRACT, zipExtractRequest(bytes, validated), decodeZipExtract);
+        return yield* run(ZIP_EXTRACT, zipExtractRequest(input, validated), decodeZipExtract);
       },
       (effect, bytes, _limits?) => observeParser(effect, "zip", bytes),
     ),
@@ -712,7 +765,10 @@ export const parsersLayer = <R>(
 ): Layer.Layer<Parsers, ParsersError, R> =>
   Layer.effect(Parsers, Effect.flatMap(load, makeParsers));
 const compile = (bytes: Uint8Array) =>
-  Effect.tryPromise({ try: () => WebAssembly.compile(new Uint8Array(bytes)), catch: loadFailed });
+  Effect.tryPromise({
+    try: () => WebAssembly.compile(new Uint8Array(bytes)),
+    catch: () => moduleFailed("compile"),
+  });
 export const parsersModuleLayer = (module: WebAssembly.Module) =>
   parsersLayer(Effect.succeed(module));
 
@@ -722,7 +778,7 @@ export const parsersFileLayer = parsersLayer(
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    return yield* readWasmModule(fileSystem, path, wasm, loadFailed);
+    return yield* readWasmModule(fileSystem, path, wasm, moduleFailed);
   }),
 );
-export const parsersBrowserLayer = parsersLayer(fetchWasmModule(wasm, loadFailed));
+export const parsersBrowserLayer = parsersLayer(fetchWasmModule(wasm, moduleFailed));
