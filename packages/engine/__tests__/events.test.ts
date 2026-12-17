@@ -28,6 +28,7 @@ import {
   observeParser,
   operationCount,
   operationDuration,
+  signFailed,
   SignatureKitEvents,
   SignatureKitEventSchema,
   toByteBucket,
@@ -598,4 +599,30 @@ describe("operation accounting", () => {
         ]);
       }).pipe(isolatedMetrics),
     );
+
+  const revokedProxy = () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+
+  it.effect("counts a typed failure whose error code is a revoked proxy", () =>
+    Effect.gen(function* () {
+      const error = { code: revokedProxy() };
+      const exit = yield* Effect.exit(observe("pdf.sign", Effect.fail(error), undefined));
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause) === error).toBe(true);
+      expect(yield* operationCounts).toEqual([
+        { operation: "pdf.sign", status: "error", code: "unexpected", count: 1, durations: 1 },
+      ]);
+    }).pipe(isolatedMetrics),
+  );
+
+  it("omits pdf and cms codes that are revoked proxies", () => {
+    const cause = { code: "wrongPassword", pdfCode: revokedProxy(), cmsCode: revokedProxy() };
+    expect(signFailed("pades")(cause)).toEqual({
+      type: "pdf.signFailed",
+      format: "pades",
+      code: "wrongPassword",
+    });
+  });
 });

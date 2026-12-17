@@ -283,6 +283,9 @@ const result = await Effect.runPromise(program);
       "shadowed binding",
       `${contextImport}const build = (Context: Local) => Context.Reference("k");`,
     ],
+    ["type-only export", `${contextImport}export type { Context };`],
+    ["type-only export specifier", `${contextImport}export { type Context };`],
+    ["destructured other member", `${contextImport}const { Service } = Context;`],
     [
       "unrelated module",
       'import { Context } from "./local.js";\nconst value = Context.Reference("k");',
@@ -356,6 +359,40 @@ const result = await Effect.runPromise(program);
     ],
   ])("rejects Context.Reference: %s", (_name, source) => {
     expect(anyCheckMatchesSource(effectBoundaryChecks, eventsPath, source)).toBe(true);
+  });
+
+  it.each([
+    [
+      "destructured",
+      'const { Context } = await import("effect");\nconst a = Context.Reference("k");',
+    ],
+    ["renamed", 'const { Context: C } = await import("effect");\nconst a = C.Reference("k");'],
+    ["namespace", 'const E = await import("effect");\nconst a = E.Context.Reference("k");'],
+    [
+      "submodule",
+      'const { Reference } = await import("effect/Context");\nconst a = Reference("k");',
+    ],
+  ])("rejects Context.Reference from a dynamic import: %s", (_name, source) => {
+    expect(anyCheckMatchesSource(effectBoundaryChecks, "apps/docs/ui/probe.ts", source)).toBe(true);
+  });
+
+  it("accepts other members of a dynamically imported Context", () => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "apps/docs/ui/probe.ts",
+        'const { Context } = await import("effect");\nconst value = Context.make(Tag, 1);',
+      ),
+    ).toBe(false);
+  });
+
+  it.each([
+    ["rest", "const { Service, ...rest } = Context;"],
+    ["computed", "const { [key]: member } = Context;"],
+  ])("rejects destructuring Context with a %s member", (_name, source) => {
+    expect(
+      anyCheckMatchesSource(effectBoundaryChecks, eventsPath, `${contextImport}${source}`),
+    ).toBe(true);
   });
 
   it("rejects a listed Context.Reference name outside its owner module", () => {

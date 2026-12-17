@@ -27,10 +27,12 @@ export const EventErrorCode = Schema.Union([
 ]);
 export type EventErrorCode = typeof EventErrorCode.Type;
 
-export const readCauseProperty = (cause: unknown, key: string): unknown =>
-  Result.getOrUndefined(
+export const readCauseProperty = (cause: unknown, key: string): string | undefined => {
+  const value = Result.getOrUndefined(
     Result.try(() => (Predicate.hasProperty(cause, key) ? cause[key] : undefined)),
   );
+  return typeof value === "string" ? value : undefined;
+};
 
 export const toEventErrorCode = (cause: unknown): EventErrorCode => {
   const code = readCauseProperty(cause, "code");

@@ -250,18 +250,51 @@ const hasLegacyEffectServiceApi = (line: string): boolean =>
 
 type EffectBinding = "effect" | "context" | "reference";
 
+const moduleBinding = (module: string): EffectBinding | undefined => {
+  if (module === "effect") return "effect";
+  return module === "effect/Context" ? "context" : undefined;
+};
+
+const memberBinding = (
+  binding: EffectBinding | undefined,
+  member: string | undefined,
+): EffectBinding | undefined => {
+  if (binding === "effect" && member === "Context") return "context";
+  return binding === "context" && member === "Reference" ? "reference" : undefined;
+};
+
+const patternMember = (element: ts.BindingElement): string | undefined => {
+  const name = element.propertyName ?? element.name;
+  return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined;
+};
+
+const dynamicImportBinding = (node: ts.Node): EffectBinding | undefined => {
+  if (ts.isBindingElement(node)) {
+    const source = dynamicImportBinding(node.parent.parent);
+    return node.dotDotDotToken === undefined ? memberBinding(source, patternMember(node)) : source;
+  }
+  if (!ts.isVariableDeclaration(node) || node.initializer === undefined) return undefined;
+  const initializer = ts.skipOuterExpressions(node.initializer);
+  if (!ts.isAwaitExpression(initializer)) return undefined;
+  const call = ts.skipOuterExpressions(initializer.expression);
+  const module = ts.isCallExpression(call) ? call.arguments[0] : undefined;
+  return ts.isCallExpression(call) &&
+    call.expression.kind === ts.SyntaxKind.ImportKeyword &&
+    module !== undefined &&
+    ts.isStringLiteralLike(module)
+    ? moduleBinding(module.text)
+    : undefined;
+};
+
 const importedEffectBinding = (declaration: ts.Declaration): EffectBinding | undefined => {
   const statement = ts.findAncestor(declaration, ts.isImportDeclaration);
-  if (statement === undefined || !ts.isStringLiteral(statement.moduleSpecifier)) return undefined;
-  const module = statement.moduleSpecifier.text;
-  if (ts.isNamespaceImport(declaration)) {
-    if (module === "effect") return "effect";
-    return module === "effect/Context" ? "context" : undefined;
-  }
-  if (!ts.isImportSpecifier(declaration)) return undefined;
-  const imported = (declaration.propertyName ?? declaration.name).text;
-  if (module === "effect" && imported === "Context") return "context";
-  return module === "effect/Context" && imported === "Reference" ? "reference" : undefined;
+  if (statement === undefined) return dynamicImportBinding(declaration);
+  if (!ts.isStringLiteral(statement.moduleSpecifier)) return undefined;
+  const module = moduleBinding(statement.moduleSpecifier.text);
+  if (ts.isNamespaceImport(declaration)) return module;
+  return ts.isImportSpecifier(declaration)
+    ? memberBinding(module, (declaration.propertyName ?? declaration.name).text)
+    : undefined;
 };
 
 const singleFileChecker = (sourceFile: ts.SourceFile): ts.TypeChecker =>
@@ -313,6 +346,23 @@ const accessedMember = (node: ts.Node): string | undefined => {
 const escapedContextReference = (node: ts.Node, binding: EffectBinding): ts.Node | undefined => {
   const expression = outermostExpression(node);
   if (binding === "reference") return expression;
+  const declaration = expression.parent;
+  if (
+    ts.isVariableDeclaration(declaration) &&
+    declaration.initializer === expression &&
+    ts.isObjectBindingPattern(declaration.name)
+  ) {
+    return declaration.name.elements.some((element) => {
+      const member = patternMember(element);
+      return (
+        element.dotDotDotToken !== undefined ||
+        member === undefined ||
+        memberBinding(binding, member) !== undefined
+      );
+    })
+      ? expression
+      : undefined;
+  }
   const member = accessedMember(expression);
   if (member === undefined) return expression;
   if (binding === "effect") {
@@ -345,8 +395,13 @@ const constructionOwner = (callee: ts.Node): string | undefined => {
 const isTypeOnly = (node: ts.Node): boolean =>
   ts.isImportDeclaration(node) ||
   ts.isInterfaceDeclaration(node) ||
+  ((ts.isExportDeclaration(node) || ts.isExportSpecifier(node)) && node.isTypeOnly) ||
   (ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword) ||
   (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node));
+
+const isDeclaredName = (node: ts.Identifier): boolean =>
+  (ts.isVariableDeclaration(node.parent) && node.parent.name === node) ||
+  (ts.isBindingElement(node.parent) && node.parent.initializer !== node);
 
 const getContextReferenceLines = (sourceFile: ts.SourceFile, path: string): ReadonlySet<number> => {
   const cached = contextReferenceLines.get(sourceFile);
@@ -363,12 +418,12 @@ const getContextReferenceLines = (sourceFile: ts.SourceFile, path: string): Read
             (element) => importedEffectBinding(element) !== undefined,
           )),
   );
-  if (!importsEffect) return lines;
+  if (!importsEffect && !/\bimport\s*\(/.test(sourceFile.text)) return lines;
   const checker = singleFileChecker(sourceFile);
   const allowed = allowedContextReferences[path] ?? [];
   const visit = (node: ts.Node): void => {
     if (isTypeOnly(node)) return;
-    if (ts.isIdentifier(node)) {
+    if (ts.isIdentifier(node) && !isDeclaredName(node)) {
       const declaration = valueSymbol(checker, node)?.declarations?.[0];
       const binding = declaration === undefined ? undefined : importedEffectBinding(declaration);
       const reference = binding === undefined ? undefined : escapedContextReference(node, binding);
