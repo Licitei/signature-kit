@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Schema, Tracer } from "effect";
+import { Cause, Effect, Exit, Predicate, Result, Schema, Tracer } from "effect";
 import { CertificateErrorCodeSchema } from "./certificates/config.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
 import { ComposeErrorCode } from "./composition/config.js";
@@ -27,10 +27,17 @@ export const EventErrorCode = Schema.Union([
 ]);
 export type EventErrorCode = typeof EventErrorCode.Type;
 
-const CodedCause = Schema.Struct({ code: EventErrorCode });
+export const readCauseProperty = (cause: unknown, key: string): string | undefined => {
+  const value = Result.getOrUndefined(
+    Result.try(() => (Predicate.hasProperty(cause, key) ? cause[key] : undefined)),
+  );
+  return typeof value === "string" ? value : undefined;
+};
 
-export const toEventErrorCode = (cause: unknown): EventErrorCode =>
-  Schema.is(CodedCause)(cause) ? cause.code : "unexpected";
+export const toEventErrorCode = (cause: unknown): EventErrorCode => {
+  const code = readCauseProperty(cause, "code");
+  return Schema.is(EventErrorCode)(code) ? code : "unexpected";
+};
 
 const Tagged = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("LocalError"), code: LocalErrorCode }),
@@ -51,8 +58,9 @@ export const sanitizeExit = <A, E>(exit: Exit.Exit<A, E>): Exit.Exit<A, unknown>
   if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return exit;
   const cause = Cause.squash(exit.cause);
   const code = toEventErrorCode(cause);
+  const tagged = { _tag: readCauseProperty(cause, "_tag"), code };
   return Exit.fail({
-    name: Schema.is(Tagged)(cause) ? cause._tag : "UnexpectedError",
+    name: Schema.is(Tagged)(tagged) ? tagged._tag : "UnexpectedError",
     message: code,
   });
 };

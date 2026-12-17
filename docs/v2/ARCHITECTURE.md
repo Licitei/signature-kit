@@ -141,10 +141,11 @@ Delivery order is fixed:
   `Queue.bounded` for admission with a separate byte budget, and a `Stream` of
   `{ snapshot, seq }` events per observer.
 - Product events: `@signature-kit/engine/events` is a closed, zero-PII event
-  schema (size buckets and code catalogs). `SignatureKitEvents` is an optional
-  `Context.Service`. It is read with `Effect.serviceOption`, falling back to a
-  disabled service (`currentEvents`), so events stay an opt-in edge concern and
-  never appear in API requirements. `eventsLayer` owns a sliding `PubSub`, and
+  schema (size buckets and code catalogs). `SignatureKitEvents` is a
+  `Context.Reference` whose default is the disabled service, so events stay an
+  opt-in edge concern and never appear in API requirements (`currentEvents`
+  reads the same value). Code that must know whether `eventsLayer` was installed
+  uses `Context.getOrUndefined`, which ignores the default. `eventsLayer` owns a sliding `PubSub`, and
   its sampling, dedupe and rate state lives in a `Ref` on `Clock`. A1 sessions
   and the browser client capture the events service when their layer is built.
   The parsers and plain engine functions read it from the caller's context on
@@ -159,6 +160,11 @@ Delivery order is fixed:
   library spans are created only through `tracing.ts` (`Traced.fn`,
   `Traced.withSpan`), which swap in a sanitizing tracer, and a static check
   rejects raw `Effect.fn("…")` and `Effect.withSpan` in package sources.
+  The library adds no PII of its own to spans, metrics or logs. Log annotations
+  and log spans that the consumer sets around a call (`Effect.annotateLogs`,
+  `Effect.withLogSpan`) propagate with the library's log entries to the
+  consumer's own loggers, so it can correlate them with its requests; their
+  content is the consumer's responsibility.
   Applications choose exporters and loggers at their edge; the library installs
   none in their runtime. The browser RPC propagates the caller span into the
   worker. Each worker receives `WorkerInit` on the `Hello` handshake. It carries

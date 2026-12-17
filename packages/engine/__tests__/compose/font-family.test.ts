@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { ManagedRuntime, Effect, Layer, MutableRef } from "effect";
+import { Deferred, Effect, Fiber, Layer, ManagedRuntime, MutableRef } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { readFile } from "node:fs/promises";
 import { afterAll, describe } from "vitest";
@@ -133,8 +133,35 @@ describe("createFontFamily", () => {
       const family = yield* createFontFamily(definition).pipe(
         Effect.provide(nodeResourceLoaderLayer),
       );
-      const [face] = yield* family.load.pipe(Effect.provide(nodeResourceLoaderLayer));
+      const [face] = yield* family.load;
       expect(face?.bytes).toEqual(regular);
+    }),
+  );
+
+  it.effect("retries after the only caller interrupts a load", () =>
+    Effect.gen(function* () {
+      const regular = yield* Effect.promise(() => font("Geist-Regular.ttf"));
+      const started = yield* Deferred.make<void>();
+      const calls = MutableRef.make(0);
+      const family = yield* createFontFamily({
+        family: "Interrompida",
+        faces: [
+          {
+            weight: 400,
+            src: Effect.suspend(() =>
+              MutableRef.incrementAndGet(calls) === 1
+                ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+                : Effect.succeed(regular),
+            ),
+          },
+        ],
+      });
+      const first = yield* Effect.forkChild(family.load);
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(first);
+      const [face] = yield* family.load;
+      expect(face?.bytes).toEqual(regular);
+      expect(MutableRef.get(calls)).toBe(2);
     }),
   );
 });

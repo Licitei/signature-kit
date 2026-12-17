@@ -118,7 +118,7 @@ export const DiagnosticCode = Schema.Literals([
 ]);
 export type DiagnosticCode = typeof DiagnosticCode.Type;
 
-import { EventErrorCode, toEventErrorCode } from "./tracing.js";
+import { EventErrorCode, readCauseProperty, toEventErrorCode } from "./tracing.js";
 export { EventErrorCode, toEventErrorCode };
 
 export const ParserFormat = Schema.Literals([
@@ -387,15 +387,12 @@ export const disabledEvents: SignatureKitEventsService = {
   subscribe: Effect.succeed(Stream.empty),
 };
 
-export class SignatureKitEvents extends Context.Service<
-  SignatureKitEvents,
-  SignatureKitEventsService
->()("@signature-kit/engine/SignatureKitEvents") {}
+export class SignatureKitEvents extends Context.Reference<SignatureKitEventsService>(
+  "@signature-kit/engine/SignatureKitEvents",
+  { defaultValue: () => disabledEvents },
+) {}
 
-export const currentEvents: Effect.Effect<SignatureKitEventsService> = Effect.map(
-  Effect.serviceOption(SignatureKitEvents),
-  Option.getOrElse(() => disabledEvents),
-);
+export const currentEvents: Effect.Effect<SignatureKitEventsService> = SignatureKitEvents;
 
 export const eventsLayer = (config: TelemetryConfig = {}) =>
   Layer.effect(
@@ -463,10 +460,14 @@ const CauseCodes = Schema.Struct({
 });
 
 const causeCodes = (cause: unknown) => {
-  if (!Schema.is(CauseCodes)(cause)) return {};
+  const codes = {
+    pdfCode: readCauseProperty(cause, "pdfCode"),
+    cmsCode: readCauseProperty(cause, "cmsCode"),
+  };
+  if (!Schema.is(CauseCodes)(codes)) return {};
   return {
-    ...(cause.pdfCode === undefined ? {} : { pdfCode: cause.pdfCode }),
-    ...(cause.cmsCode === undefined ? {} : { cmsCode: cause.cmsCode }),
+    ...(codes.pdfCode === undefined ? {} : { pdfCode: codes.pdfCode }),
+    ...(codes.cmsCode === undefined ? {} : { cmsCode: codes.cmsCode }),
   };
 };
 
@@ -514,28 +515,38 @@ export const makeObserver = (
   events: SignatureKitEventsService,
   annotations: EventAnnotations = {},
 ) => {
-  const observe = <A, E, R>(
-    operation: Operation,
-    effect: Effect.Effect<A, E, R>,
-    success: ((value: A) => EventDetails) | undefined,
-    failure: (cause: unknown) => EventDetails = defaultFailure,
-  ): Effect.Effect<A, E, R> =>
+  const publish = (details: EventDetails, duration: Duration.Duration) =>
     Effect.gen(function* () {
-      const [duration, exit] = yield* Effect.timed(Effect.exit(effect));
-      const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
-      const error =
-        Exit.isFailure(exit) && !interrupted
-          ? Option.some(Cause.squash(exit.cause))
-          : Option.none();
-      const status = Exit.isSuccess(exit) ? "success" : interrupted ? "interrupted" : "error";
-      const attributes = {
-        operation,
-        status,
-        ...Option.match(error, {
-          onNone: () => ({}),
-          onSome: (cause) => ({ code: toEventErrorCode(cause) }),
-        }),
-      };
+      const timestamp = yield* Clock.currentTimeMillis;
+      const nonce = yield* Random.nextIntBetween(0, 2 ** 31);
+      yield* events.emit({
+        ...details,
+        timestamp,
+        operationId: timestamp.toString(36) + "-" + nonce.toString(36),
+        durationMs: Duration.toMillis(duration),
+        ...(annotations.browserVersion === undefined
+          ? {}
+          : { browserVersion: annotations.browserVersion }),
+      });
+    });
+  const account = <A, E>(
+    operation: Operation,
+    exit: Exit.Exit<A, E>,
+    duration: Duration.Duration,
+  ) => {
+    const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+    const error =
+      Exit.isFailure(exit) && !interrupted ? Option.some(Cause.squash(exit.cause)) : Option.none();
+    const status = Exit.isSuccess(exit) ? "success" : interrupted ? "interrupted" : "error";
+    const attributes = {
+      operation,
+      status,
+      ...Option.match(error, {
+        onNone: () => ({}),
+        onSome: (cause) => ({ code: toEventErrorCode(cause) }),
+      }),
+    };
+    return Effect.gen(function* () {
       yield* Metric.update(Metric.withAttributes(operationCount, attributes), 1);
       yield* Metric.update(Metric.withAttributes(operationDuration, attributes), duration);
       yield* Effect.annotateCurrentSpan({
@@ -545,26 +556,51 @@ export const makeObserver = (
       yield* Effect.logDebug("SignatureKit operation").pipe(
         Effect.annotateLogs({ ...attributes, durationMs: Duration.toMillis(duration) }),
       );
-      const details = !events.enabled
-        ? undefined
-        : Exit.isSuccess(exit)
-          ? success?.(exit.value)
-          : Option.match(error, { onNone: () => undefined, onSome: failure });
-      if (details !== undefined) {
-        const timestamp = yield* Clock.currentTimeMillis;
-        const nonce = yield* Random.nextIntBetween(0, 2 ** 31);
-        yield* events.emit({
-          ...details,
-          timestamp,
-          operationId: timestamp.toString(36) + "-" + nonce.toString(36),
-          durationMs: Duration.toMillis(duration),
-          ...(annotations.browserVersion === undefined
-            ? {}
-            : { browserVersion: annotations.browserVersion }),
-        });
-      }
-      return yield* exit;
+      return error;
+    });
+  };
+  const report = <A, E>(
+    operation: Operation,
+    exit: Exit.Exit<A, E>,
+    error: Option.Option<unknown>,
+    duration: Duration.Duration,
+    success: ((value: A) => EventDetails) | undefined,
+    failure: (cause: unknown) => EventDetails,
+  ) =>
+    Effect.suspend(() => {
+      const details = Exit.isSuccess(exit)
+        ? success?.(exit.value)
+        : Option.match(error, { onNone: () => undefined, onSome: failure });
+      return details === undefined ? Effect.void : publish(details, duration);
     }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logDebug("SignatureKit event dropped").pipe(Effect.annotateLogs({ operation })),
+      ),
+    );
+  const observe = <A, E, R>(
+    operation: Operation,
+    effect: Effect.Effect<A, E, R>,
+    success: ((value: A) => EventDetails) | undefined,
+    failure: (cause: unknown) => EventDetails = defaultFailure,
+  ): Effect.Effect<A, E, R> =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.clockWith((clock) => {
+        const start = clock.monotonicTimeNanosUnsafe();
+        return Effect.flatMap(Effect.exit(restore(effect)), (exit) => {
+          const duration = Duration.nanos(clock.monotonicTimeNanosUnsafe() - start);
+          return account(operation, exit, duration).pipe(
+            Effect.flatMap((error) =>
+              events.enabled
+                ? restore(report(operation, exit, error, duration, success, failure))
+                : Effect.void,
+            ),
+            Effect.andThen(exit),
+          );
+        });
+      }),
+    ).pipe(
       Traced.withSpan("signatureKit." + operation, {
         attributes: { "signatureKit.operation": operation },
       }),
