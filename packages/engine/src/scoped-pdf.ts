@@ -1,7 +1,7 @@
 import { Effect, Exit, Scope, Semaphore } from "effect";
 import {
   makeObserver,
-  currentEvents,
+  SignatureKitEvents,
   signFailed,
   toByteBucket,
   toEventErrorCode,
@@ -146,7 +146,7 @@ export const makeWithA1 =
             ({ generation }) => finalizeRelease(sessions.close(generation)),
           );
           const lock = yield* Semaphore.make(1);
-          const { observe } = observer ?? makeObserver(yield* currentEvents);
+          const { observe } = observer ?? makeObserver(yield* SignatureKitEvents);
           const release = ({ handle }: RevisionRef) => finalizeRelease(documents.release(handle));
           const signPdf = Effect.fn(
             function* (request: A1SignDocument) {

@@ -276,15 +276,31 @@ const innerExpression = (node: ts.Expression): ts.Expression =>
     ? innerExpression(node.expression)
     : node;
 
-const dynamicImportBinding = (node: ts.Node): EffectBinding | undefined => {
-  if (ts.isBindingElement(node)) {
-    const source = dynamicImportBinding(node.parent.parent);
-    return node.dotDotDotToken === undefined ? memberBinding(source, patternMember(node)) : source;
+const memberName = (node: ts.Node): string | undefined => {
+  if (ts.isPropertyAccessExpression(node)) {
+    return node.name.text;
   }
-  if (!ts.isVariableDeclaration(node) || node.initializer === undefined) return undefined;
-  const initializer = innerExpression(node.initializer);
-  if (!ts.isAwaitExpression(initializer)) return undefined;
-  const call = innerExpression(initializer.expression);
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+    return node.argumentExpression.text;
+  }
+  return undefined;
+};
+
+const memberObject = (node: ts.Node): ts.Expression | undefined =>
+  ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)
+    ? node.expression
+    : undefined;
+
+const outermostExpression = (node: ts.Node): ts.Node =>
+  ts.isParenthesizedExpression(node.parent) ||
+  ts.isAsExpression(node.parent) ||
+  ts.isSatisfiesExpression(node.parent) ||
+  ts.isNonNullExpression(node.parent)
+    ? outermostExpression(node.parent)
+    : node;
+
+const dynamicImportModule = (node: ts.Expression): EffectBinding | undefined => {
+  const call = innerExpression(node);
   const module = ts.isCallExpression(call) ? call.arguments[0] : undefined;
   return ts.isCallExpression(call) &&
     call.expression.kind === ts.SyntaxKind.ImportKeyword &&
@@ -293,6 +309,43 @@ const dynamicImportBinding = (node: ts.Node): EffectBinding | undefined => {
     ? moduleBinding(module.text)
     : undefined;
 };
+
+const thenCallbackBinding = (parameter: ts.ParameterDeclaration): EffectBinding | undefined => {
+  const callback = parameter.parent;
+  if (
+    !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) ||
+    callback.parameters[0] !== parameter
+  ) {
+    return undefined;
+  }
+  const argument = outermostExpression(callback);
+  const call = argument.parent;
+  if (!ts.isCallExpression(call) || call.arguments[0] !== argument) return undefined;
+  const target = innerExpression(call.expression);
+  const promise = memberObject(target);
+  return memberName(target) === "then" && promise !== undefined
+    ? dynamicImportModule(promise)
+    : undefined;
+};
+
+const dynamicImportBinding = (node: ts.Node): EffectBinding | undefined => {
+  if (ts.isBindingElement(node)) {
+    const source = dynamicImportBinding(node.parent.parent);
+    return node.dotDotDotToken === undefined ? memberBinding(source, patternMember(node)) : source;
+  }
+  if (ts.isParameter(node)) return thenCallbackBinding(node);
+  if (!ts.isVariableDeclaration(node) || node.initializer === undefined) return undefined;
+  const initializer = innerExpression(node.initializer);
+  return ts.isAwaitExpression(initializer)
+    ? dynamicImportModule(initializer.expression)
+    : undefined;
+};
+
+const hasComputedMember = (name: ts.BindingName): boolean =>
+  ts.isObjectBindingPattern(name) &&
+  name.elements.some(
+    (element) => element.dotDotDotToken === undefined && patternMember(element) === undefined,
+  );
 
 const importedEffectBinding = (declaration: ts.Declaration): EffectBinding | undefined => {
   const statement = ts.findAncestor(declaration, ts.isImportDeclaration);
@@ -332,14 +385,6 @@ const valueSymbol = (checker: ts.TypeChecker, node: ts.Identifier): ts.Symbol | 
     ? checker.getExportSpecifierLocalTargetSymbol(node.parent)
     : checker.getSymbolAtLocation(node);
 };
-
-const outermostExpression = (node: ts.Node): ts.Node =>
-  ts.isParenthesizedExpression(node.parent) ||
-  ts.isAsExpression(node.parent) ||
-  ts.isSatisfiesExpression(node.parent) ||
-  ts.isNonNullExpression(node.parent)
-    ? outermostExpression(node.parent)
-    : node;
 
 const accessedMember = (node: ts.Node): string | undefined => {
   const parent = node.parent;
@@ -409,7 +454,32 @@ const isTypeOnly = (node: ts.Node): boolean =>
 
 const isDeclaredName = (node: ts.Identifier): boolean =>
   (ts.isVariableDeclaration(node.parent) && node.parent.name === node) ||
+  (ts.isParameter(node.parent) && node.parent.name === node) ||
   (ts.isBindingElement(node.parent) && node.parent.initializer !== node);
+
+const awaitedImportReference = (node: ts.AwaitExpression): ts.Node | undefined => {
+  const binding = dynamicImportModule(node.expression);
+  if (binding === undefined) return undefined;
+  const expression = outermostExpression(node);
+  const declaration = expression.parent;
+  if (ts.isVariableDeclaration(declaration) && declaration.initializer === expression) {
+    return hasComputedMember(declaration.name) ? expression : undefined;
+  }
+  return escapedContextReference(node, binding);
+};
+
+const contextReferenceAt = (checker: ts.TypeChecker, node: ts.Node): ts.Node | undefined => {
+  if (ts.isAwaitExpression(node)) return awaitedImportReference(node);
+  if (ts.isParameter(node)) {
+    return hasComputedMember(node.name) && thenCallbackBinding(node) !== undefined
+      ? node
+      : undefined;
+  }
+  if (!ts.isIdentifier(node) || isDeclaredName(node)) return undefined;
+  const declaration = valueSymbol(checker, node)?.declarations?.[0];
+  const binding = declaration === undefined ? undefined : importedEffectBinding(declaration);
+  return binding === undefined ? undefined : escapedContextReference(node, binding);
+};
 
 const getContextReferenceLines = (sourceFile: ts.SourceFile, path: string): ReadonlySet<number> => {
   const cached = contextReferenceLines.get(sourceFile);
@@ -431,14 +501,10 @@ const getContextReferenceLines = (sourceFile: ts.SourceFile, path: string): Read
   const allowed = allowedContextReferences[path] ?? [];
   const visit = (node: ts.Node): void => {
     if (isTypeOnly(node)) return;
-    if (ts.isIdentifier(node) && !isDeclaredName(node)) {
-      const declaration = valueSymbol(checker, node)?.declarations?.[0];
-      const binding = declaration === undefined ? undefined : importedEffectBinding(declaration);
-      const reference = binding === undefined ? undefined : escapedContextReference(node, binding);
-      const owner = reference === undefined ? undefined : constructionOwner(reference);
-      if (reference !== undefined && (owner === undefined || !allowed.includes(owner))) {
-        lines.add(lineOf(sourceFile, node));
-      }
+    const reference = contextReferenceAt(checker, node);
+    const owner = reference === undefined ? undefined : constructionOwner(reference);
+    if (reference !== undefined && (owner === undefined || !allowed.includes(owner))) {
+      lines.add(lineOf(sourceFile, node));
     }
     ts.forEachChild(node, visit);
   };
@@ -512,21 +578,6 @@ const importedProvideBindings = (sourceFile: ts.SourceFile) => {
   }
   return { modules, roots, functions };
 };
-
-const memberName = (node: ts.Node): string | undefined => {
-  if (ts.isPropertyAccessExpression(node)) {
-    return node.name.text;
-  }
-  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
-    return node.argumentExpression.text;
-  }
-  return undefined;
-};
-
-const memberObject = (node: ts.Node): ts.Expression | undefined =>
-  ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)
-    ? node.expression
-    : undefined;
 
 const enclosingDeclarationName = (node: ts.Node | undefined): string => {
   if (node === undefined || ts.isSourceFile(node)) {

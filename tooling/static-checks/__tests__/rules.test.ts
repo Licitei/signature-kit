@@ -376,6 +376,52 @@ const result = await Effect.runPromise(program);
     expect(anyCheckMatchesSource(effectBoundaryChecks, "apps/docs/ui/probe.ts", source)).toBe(true);
   });
 
+  it.each([
+    ["then callback", 'import("effect").then((m) => m.Context.Reference("k"));'],
+    [
+      "then destructured callback",
+      'import("effect").then(({ Context }) => Context.Reference("k"));',
+    ],
+    [
+      "then function expression",
+      'import("effect").then(function (m) {\n  return m.Context.Reference("k");\n});',
+    ],
+    ["then submodule", 'import("effect/Context").then(({ Reference }) => Reference("k"));'],
+    ["then submodule namespace", 'import("effect/Context").then((C) => C.Reference("k"));'],
+    ["then escaped Context", 'const load = import("effect").then((m) => m.Context);'],
+    ["then computed member", 'import("effect").then(({ [key]: C }) => C);'],
+    ["awaited member", 'const a = (await import("effect")).Context.Reference("k");'],
+    ["awaited submodule", 'const a = (await import("effect/Context")).Reference("k");'],
+    ["awaited element access", 'const a = (await import("effect"))["Context"].Reference("k");'],
+    ["awaited escaped Context", 'const C = (await import("effect")).Context;'],
+    ["awaited computed member", 'const { [key]: C } = await import("effect");'],
+  ])("rejects Context.Reference from an unbound dynamic import: %s", (_name, source) => {
+    expect(anyCheckMatchesSource(effectBoundaryChecks, "apps/docs/ui/probe.ts", source)).toBe(true);
+  });
+
+  it.each([
+    ["relative module", 'import("./local.js").then((m) => m.Context.Reference("k"));'],
+    ["other promise", 'promise.then((m) => m.Context.Reference("k"));'],
+    ["other object", 'const value = registry.Reference("k");'],
+    ["awaited other member", 'const value = (await import("effect")).Context.make(Tag, 1);'],
+    ["then other member", 'import("effect").then(({ Context }) => Context.make(Tag, 1));'],
+    ["then other module member", 'import("effect").then((m) => m.Effect.succeed(1));'],
+  ])("accepts dynamic imports without Context.Reference: %s", (_name, source) => {
+    expect(anyCheckMatchesSource(effectBoundaryChecks, "apps/docs/ui/probe.ts", source)).toBe(
+      false,
+    );
+  });
+
+  it("accepts an awaited Context.Reference in its owner module", () => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks.filter((check) => check.message.startsWith("Context.Reference")),
+        eventsPath,
+        `export const SignatureKitEvents = (await import("effect")).Context.Reference<Shape>(${listed});`,
+      ),
+    ).toBe(false);
+  });
+
   it("accepts other members of a dynamically imported Context", () => {
     expect(
       anyCheckMatchesSource(
