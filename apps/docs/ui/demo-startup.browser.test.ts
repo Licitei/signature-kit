@@ -1,4 +1,4 @@
-import { localClientLayer } from "@signature-kit/browser/client";
+import { lifecycleLayer, localClientLayer } from "@signature-kit/browser/client";
 import { BrowserHost } from "effect/ui/html";
 import { Effect, Layer, Ref } from "effect";
 import { expect, it } from "vitest";
@@ -88,7 +88,7 @@ it("shows a retry instead of signer controls when the signing workers fail to st
           localClientLayer({
             createSignerWorker: unavailableWorker,
             createToolsWorker: unavailableWorker,
-          }),
+          }).pipe(Layer.provideMerge(lifecycleLayer)),
           signerClientLayer,
         );
         const [pdf, pfx] = yield* Effect.promise(() => Promise.all([load(pdfUrl), load(ecpfUrl)]));

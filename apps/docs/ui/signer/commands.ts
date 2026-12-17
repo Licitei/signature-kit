@@ -314,6 +314,7 @@ export class OpenCertificate extends Command.Service<OpenCertificate>()("signer/
           captureDocsEvent("pdf_signer_certificate_profile_loaded");
           return SignerMessage.LoadedCertificate({
             session: { sessionId: opened.sessionId, generation: opened.generation },
+            fingerprint: opened.profile.fingerprintSha256,
             signerName: opened.profile.subjectName,
           });
         }).pipe(

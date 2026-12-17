@@ -1,4 +1,9 @@
-import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import {
+  Lifecycle,
+  LocalClient,
+  lifecycleLayer,
+  localClientLayer,
+} from "@signature-kit/browser/client";
 import { paintPage } from "@signature-kit/browser/viewer";
 import { LocalError } from "@signature-kit/engine/rpc";
 import type { PageView } from "./state.js";
@@ -22,7 +27,16 @@ export const signerClientLayer = localClientLayer({
     new Worker(new URL("../signing-worker.ts", import.meta.url), { type: "module" }),
   createToolsWorker: () =>
     new Worker(new URL("../compose-worker.ts", import.meta.url), { type: "module" }),
-});
+  // [allow-provide: the signer publishes its worker events to its own component]
+}).pipe(Layer.provideMerge(lifecycleLayer));
+
+export const signerCrashes = Stream.unwrap(
+  Effect.map(Lifecycle, ({ changes }) =>
+    changes.pipe(
+      Stream.filter(({ worker, type }) => worker === "signer" && type === "worker.crashed"),
+    ),
+  ),
+);
 
 const renderScale = 1.5;
 
@@ -204,14 +218,13 @@ export class SignerEngine extends Context.Service<
           ),
         );
       const closeSession = (session: A1SessionBinding) =>
-        Ref.modify(owned, (current): readonly [boolean, Owned] =>
-          current.session?.sessionId === session.sessionId
-            ? [true, { ...current, session: null }]
-            : [false, current],
-        ).pipe(
-          Effect.flatMap((held) => (held ? closeKey(session) : Effect.void)),
-          Effect.uninterruptible,
-        );
+        Ref.update(owned, (current) => ({
+          ...current,
+          session: current.session?.sessionId === session.sessionId ? null : current.session,
+          attempts: new Map(
+            [...current.attempts].map(([id, attempt]) => [id, without(attempt, session)]),
+          ),
+        })).pipe(Effect.andThen(closeKey(session)), Effect.uninterruptible);
       const openSession = (input: A1OpenInput) =>
         opening.withPermit(
           Effect.uninterruptibleMask((restore) =>

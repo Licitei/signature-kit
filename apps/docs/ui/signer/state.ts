@@ -161,7 +161,7 @@ export const SignerResult = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   state: ResultState,
-  url: Schema.NullOr(Schema.String),
+  file: Schema.NullOr(Schema.Struct({ url: Schema.String, attempt: Schema.Int })),
   error: Schema.NullOr(Schema.String),
   retryable: Schema.Boolean,
 });
@@ -173,6 +173,7 @@ export const retrySelection = (
 
 export const SigningAttempt = Schema.Struct({
   id: Schema.Int,
+  fingerprint: Schema.NullOr(Schema.String),
   session: Schema.NullOr(A1SessionBinding),
   batchId: Schema.NullOr(BatchId),
 });
@@ -190,6 +191,7 @@ export const SignerModel = Schema.Struct({
   certificateName: Schema.NullOr(Schema.String),
   certificateLoading: Schema.Boolean,
   session: Schema.NullOr(A1SessionBinding),
+  fingerprint: Schema.NullOr(Schema.String),
   signerName: Schema.NullOr(Schema.String),
   passwordVisible: Schema.Boolean,
   passwordField: Schema.Int,
@@ -214,6 +216,35 @@ export const SignerModel = Schema.Struct({
 });
 export type SignerModel = typeof SignerModel.Type;
 
+const isCurrentAttempt = (
+  { attempt, fingerprint }: Pick<SignerModel, "attempt" | "fingerprint">,
+  id: number | undefined,
+) => attempt !== null && attempt.id === id && attempt.fingerprint === fingerprint;
+
+export const describeResult = (
+  model: Pick<SignerModel, "attempt" | "fingerprint">,
+  { name, file }: SignerResult,
+) => {
+  const current = file !== null && isCurrentAttempt(model, file.attempt);
+  return {
+    current: isCurrentAttempt(model, model.attempt?.id),
+    file:
+      file === null
+        ? null
+        : {
+            url: file.url,
+            current,
+            name: current ? `assinado-${name}` : `assinatura-anterior-${name}`,
+          },
+  };
+};
+
+export const currentFiles = (model: Pick<SignerModel, "attempt" | "fingerprint" | "results">) =>
+  model.results.flatMap((result) => {
+    const { file } = describeResult(model, result);
+    return file?.current === true ? [{ id: result.id, url: file.url, name: file.name }] : [];
+  });
+
 const Files = Schema.Array(Schema.instanceOf(File));
 
 export const BatchItemUpdate = Schema.Struct({
@@ -237,7 +268,11 @@ export const SignerMessage = UiSchema.TaggedEnum({
   ChoseCertificate: { files: Files },
   SubmittedCertificate: { password: Schema.Redacted(Schema.String) },
   ToggledPassword: {},
-  LoadedCertificate: { session: A1SessionBinding, signerName: Schema.String },
+  LoadedCertificate: {
+    session: A1SessionBinding,
+    fingerprint: Schema.String,
+    signerName: Schema.String,
+  },
   FailedCertificate: { reason: Schema.String },
   ChoseDocuments: { files: Files },
   LoadedDocuments: { group: Schema.String, documents: Schema.Array(SignerDocument) },
@@ -282,6 +317,7 @@ export const SignerMessage = UiSchema.TaggedEnum({
   AdoptedBatch: { attempt: Schema.Int, batchId: BatchId, items: Schema.Array(BatchItemUpdate) },
   FailedBatch: { attempt: Schema.Int, reason: Schema.String },
   FailedConfirmation: { attempt: Schema.Int, reason: Schema.String },
+  LostSigner: {},
   FailedStartSigner: {},
   RetriedStartSigner: {},
   FinishedBatch: { attempt: Schema.Int, outcomes: Schema.Array(BatchOutcome) },
