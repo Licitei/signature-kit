@@ -118,7 +118,7 @@ export const DiagnosticCode = Schema.Literals([
 ]);
 export type DiagnosticCode = typeof DiagnosticCode.Type;
 
-import { EventErrorCode, toEventErrorCode } from "./tracing.js";
+import { EventErrorCode, readCauseProperty, toEventErrorCode } from "./tracing.js";
 export { EventErrorCode, toEventErrorCode };
 
 export const ParserFormat = Schema.Literals([
@@ -460,10 +460,14 @@ const CauseCodes = Schema.Struct({
 });
 
 const causeCodes = (cause: unknown) => {
-  if (!Schema.is(CauseCodes)(cause)) return {};
+  const codes = {
+    pdfCode: readCauseProperty(cause, "pdfCode"),
+    cmsCode: readCauseProperty(cause, "cmsCode"),
+  };
+  if (!Schema.is(CauseCodes)(codes)) return {};
   return {
-    ...(cause.pdfCode === undefined ? {} : { pdfCode: cause.pdfCode }),
-    ...(cause.cmsCode === undefined ? {} : { cmsCode: cause.cmsCode }),
+    ...(codes.pdfCode === undefined ? {} : { pdfCode: codes.pdfCode }),
+    ...(codes.cmsCode === undefined ? {} : { cmsCode: codes.cmsCode }),
   };
 };
 
@@ -569,10 +573,10 @@ export const makeObserver = (
         : Option.match(error, { onNone: () => undefined, onSome: failure });
       return details === undefined ? Effect.void : publish(details, duration);
     }).pipe(
-      Effect.catchCauseIf(
-        (cause) => !Cause.hasInterruptsOnly(cause),
-        () =>
-          Effect.logDebug("SignatureKit event dropped").pipe(Effect.annotateLogs({ operation })),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logDebug("SignatureKit event dropped").pipe(Effect.annotateLogs({ operation })),
       ),
     );
   const observe = <A, E, R>(

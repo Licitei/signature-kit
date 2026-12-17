@@ -160,6 +160,11 @@ Delivery order is fixed:
   library spans are created only through `tracing.ts` (`Traced.fn`,
   `Traced.withSpan`), which swap in a sanitizing tracer, and a static check
   rejects raw `Effect.fn("…")` and `Effect.withSpan` in package sources.
+  The library adds no PII of its own to spans, metrics or logs. Log annotations
+  and log spans that the consumer sets around a call (`Effect.annotateLogs`,
+  `Effect.withLogSpan`) propagate with the library's log entries to the
+  consumer's own loggers, so it can correlate them with its requests; their
+  content is the consumer's responsibility.
   Applications choose exporters and loggers at their edge; the library installs
   none in their runtime. The browser RPC propagates the caller span into the
   worker. Each worker receives `WorkerInit` on the `Hello` handshake. It carries

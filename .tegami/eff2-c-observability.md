@@ -7,7 +7,7 @@ packages:
 
 ## Operation accounting survives interruption
 
-Each observed operation now records exactly one `signatureKit.operations` count and one `signatureKit.operation.duration` sample, whether it succeeds, fails, dies, interrupts itself or is interrupted by another fiber. External interruption used to skip the count. The duration uses the monotonic clock, and the operation returns its original exit unchanged. Only this accounting runs uninterruptibly. The optional event publish keeps the caller's interruptibility, so interrupting an operation does not wait for a slow events subscriber. If an event-details callback throws, the event is dropped and a fixed Debug message with the operation name is logged. The thrown value is never logged, and the operation result stays the same.
+Each observed operation now records exactly one `signatureKit.operations` count and one `signatureKit.operation.duration` sample, whether it succeeds, fails, dies, interrupts itself or is interrupted by another fiber. External interruption used to skip the count. The duration uses the monotonic clock, and the operation returns its original exit unchanged. Only this accounting runs uninterruptibly. The optional event publish keeps the caller's interruptibility, so interrupting an operation does not wait for a slow events subscriber. If an event-details callback throws, the event is dropped and a fixed Debug message with the operation name is logged. The thrown value is never logged, and the operation result stays the same, also when the event publisher interrupts itself. Error codes are read once and validated before they reach metrics, spans, logs or events; a property that cannot be read counts as `unexpected`.
 
 ## `SignatureKitEvents` has a disabled default
 

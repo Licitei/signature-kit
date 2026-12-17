@@ -231,38 +231,143 @@ const result = await Effect.runPromise(program);
     ).toBe(true);
   });
 
+  const eventsPath = "packages/engine/src/events.ts";
+  const contextImport = 'import { Context } from "effect";\n';
+  const listed = '"k", { defaultValue }';
   it.each([
     [
-      "packages/engine/src/events.ts",
-      'export class SignatureKitEvents extends Context.Reference<Shape>("k", { defaultValue }) {}',
-      false,
+      "listed class",
+      `${contextImport}export class SignatureKitEvents extends Context.Reference<Shape>(${listed}) {}`,
     ],
     [
-      "packages/engine/src/events.ts",
-      'export class OtherEvents extends Context.Reference<Shape>("k", { defaultValue }) {}',
-      true,
+      "listed const",
+      `${contextImport}export const SignatureKitEvents = Context.Reference<Shape>(${listed});`,
     ],
     [
-      "packages/engine/src/fonts.ts",
-      'export class SignatureKitEvents extends Context.Reference<Shape>("k", { defaultValue }) {}',
-      true,
+      "aliased Context",
+      `import { Context as C } from "effect";\nexport const SignatureKitEvents = C.Reference<Shape>(${listed});`,
     ],
     [
-      "packages/engine/src/events.ts",
-      'const current = Context.Reference<Shape>("k", { defaultValue });',
-      true,
+      "aliased Reference",
+      `import { Reference as Ref } from "effect/Context";\nexport const SignatureKitEvents = Ref<Shape>(${listed});`,
     ],
     [
-      "packages/engine/src/events.ts",
-      'export class SignatureKitEvents extends Context.Tag("k")<SignatureKitEvents, Shape>() {}',
-      true,
+      "Context namespace",
+      `import * as C from "effect/Context";\nexport const SignatureKitEvents = C.Reference<Shape>(${listed});`,
     ],
-  ])(
-    "allows Context.Reference only for allowlisted declarations (%s: %s)",
-    (path, source, flagged) => {
-      expect(anyCheckMatchesSource(effectBoundaryChecks, path, source)).toBe(flagged);
-    },
-  );
+    [
+      "effect namespace",
+      `import * as E from "effect";\nexport const SignatureKitEvents = E.Context.Reference<Shape>(${listed});`,
+    ],
+    [
+      "split after extends",
+      `${contextImport}export class SignatureKitEvents extends\n  Context.Reference<Shape>(${listed}) {}`,
+    ],
+    [
+      "split after equals",
+      `${contextImport}export const SignatureKitEvents =\n  Context\n    .Reference<Shape>(${listed});`,
+    ],
+    [
+      "function-valued annotation",
+      `${contextImport}export const SignatureKitEvents: Context.Reference<() => void> = Context.Reference<() => void>(${listed});`,
+    ],
+    [
+      "type-only reference",
+      `${contextImport}type Counter = Context.Reference<number>;\nconst read = (value: Context.Reference<number>): typeof Context.Reference => value;\ninterface Wide extends Context.Reference<number> {}`,
+    ],
+    [
+      "type-only import",
+      'import type { Reference } from "effect/Context";\ntype Counter = Reference<number>;',
+    ],
+    [
+      "shadowed binding",
+      `${contextImport}const build = (Context: Local) => Context.Reference("k");`,
+    ],
+    [
+      "unrelated module",
+      'import { Context } from "./local.js";\nconst value = Context.Reference("k");',
+    ],
+    [
+      "unrelated member",
+      `${contextImport}class Probe extends Context.Service<Probe, Shape>()("k") {}`,
+    ],
+  ])("accepts Context.Reference: %s", (_name, source) => {
+    expect(anyCheckMatchesSource(effectBoundaryChecks, eventsPath, source)).toBe(false);
+  });
+
+  it.each([
+    [
+      "unlisted class",
+      `${contextImport}export class Other extends Context.Reference<Shape>(${listed}) {}`,
+    ],
+    ["unlisted const", `${contextImport}const current = Context.Reference<Shape>(${listed});`],
+    [
+      "aliased Context",
+      `import { Context as C } from "effect";\nconst other = C.Reference<Shape>(${listed});`,
+    ],
+    [
+      "aliased Reference",
+      `import { Reference as Ref } from "effect/Context";\nconst other = Ref<Shape>(${listed});`,
+    ],
+    [
+      "Context namespace",
+      `import * as C from "effect/Context";\nconst other = C.Reference<Shape>(${listed});`,
+    ],
+    [
+      "effect namespace",
+      `import * as E from "effect";\nconst other = E.Context.Reference<Shape>(${listed});`,
+    ],
+    [
+      "member on the next line",
+      `${contextImport}const other = Context\n  .Reference<Shape>(${listed});`,
+    ],
+    [
+      "second declaration on a listed line",
+      `${contextImport}export const SignatureKitEvents = Context.Reference<Shape>(${listed}), other = Context.Reference<Shape>(${listed});`,
+    ],
+    [
+      "second statement on a listed line",
+      `${contextImport}export const SignatureKitEvents = Context.Reference<Shape>(${listed}); const other = Context.Reference<Shape>(${listed});`,
+    ],
+    [
+      "nested in a listed default",
+      `${contextImport}export const SignatureKitEvents = Context.Reference("k", { defaultValue: () => Context.Reference("n", options) });`,
+    ],
+    [
+      "construction on the import line",
+      `import { Context } from "effect"; const other = Context.Reference<Shape>(${listed});`,
+    ],
+    [
+      "listed name in a nested scope",
+      `${contextImport}const make = () => {\n  const SignatureKitEvents = Context.Reference<Shape>(${listed});\n  return SignatureKitEvents;\n};`,
+    ],
+    ["element access", `${contextImport}const other = Context["Reference"]<Shape>(${listed});`],
+    [
+      "constructor alias",
+      `${contextImport}const make = Context.Reference;\nexport const SignatureKitEvents = make<Shape>(${listed});`,
+    ],
+    [
+      "destructured constructor",
+      `${contextImport}const { Reference } = Context;\nexport const SignatureKitEvents = Reference<Shape>(${listed});`,
+    ],
+    [
+      "Context.Tag",
+      `${contextImport}export class SignatureKitEvents extends Context.Tag("k")<SignatureKitEvents, Shape>() {}`,
+    ],
+  ])("rejects Context.Reference: %s", (_name, source) => {
+    expect(anyCheckMatchesSource(effectBoundaryChecks, eventsPath, source)).toBe(true);
+  });
+
+  it("rejects a listed Context.Reference name outside its owner module", () => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        "packages/engine/src/fonts.ts",
+        `${contextImport}export class SignatureKitEvents extends Context.Reference<Shape>(${listed}) {}`,
+      ),
+    ).toBe(true);
+  });
+
   it.each([
     ["packages/engine/src/wasm/promise.ts", true],
     ["packages/engine/src/wasm/node.ts", true],
@@ -408,7 +513,7 @@ Effect.provide(Layer.empty);
   it("accepts Context.Reference only for an allowlisted default in its owner module", () => {
     const wasmConfig = "packages/engine/src/wasm/config.ts";
     const loadTimeout =
-      'export const WasmLoadTimeout = Context.Reference<Duration.Duration>(\n  "@signature-kit/engine/WasmLoadTimeout",\n  { defaultValue: () => defaultWasmLoadTimeout },\n);\n';
+      'import { Context } from "effect";\nexport const WasmLoadTimeout = Context.Reference<Duration.Duration>(\n  "@signature-kit/engine/WasmLoadTimeout",\n  { defaultValue: () => defaultWasmLoadTimeout },\n);\n';
     expect(anyCheckMatchesSource(effectBoundaryChecks, wasmConfig, loadTimeout)).toBe(false);
     expect(
       anyCheckMatchesSource(effectBoundaryChecks, "packages/engine/src/wasm/fonts.ts", loadTimeout),
@@ -417,14 +522,14 @@ Effect.provide(Layer.empty);
       anyCheckMatchesSource(
         effectBoundaryChecks,
         wasmConfig,
-        'export const Database = Context.Reference<Database>("Database", {\n  defaultValue: () => Effect.die("missing database"),\n});\n',
+        'import { Context } from "effect";\nexport const Database = Context.Reference<Database>("Database", {\n  defaultValue: () => Effect.die("missing database"),\n});\n',
       ),
     ).toBe(true);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
         wasmConfig,
-        "const timeout = Effect.provideService(program, Context.Reference(key, options), value);\n",
+        'import { Context, Effect } from "effect";\nconst timeout = Effect.provideService(program, Context.Reference(key, options), value);\n',
       ),
     ).toBe(true);
     for (const line of [

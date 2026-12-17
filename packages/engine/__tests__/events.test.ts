@@ -9,6 +9,7 @@ import {
   Layer,
   Logger,
   Metric,
+  MutableRef,
   Option,
   References,
   Schema,
@@ -538,4 +539,63 @@ describe("operation accounting", () => {
       ]);
     }).pipe(isolatedMetrics),
   );
+
+  for (const [name, effect, expected] of cases.slice(0, 3))
+    it.effect(`keeps a ${name} when the publisher interrupts itself`, () =>
+      Effect.gen(function* () {
+        const { observe } = makeObserver(
+          SignatureKitEvents.of({ ...disabledEvents, enabled: true, emit: () => Effect.interrupt }),
+        );
+        const plain = yield* Effect.exit(effect);
+        const observed = yield* Effect.exit(observe("pdf.sign", effect, () => parsedDetails));
+        expect(outcome(observed)).toEqual(outcome(plain));
+        expect(yield* operationCounts).toEqual([
+          { operation: "pdf.sign", ...expected, count: 1, durations: 1 },
+        ]);
+      }).pipe(isolatedMetrics),
+    );
+
+  const hostileCodes = [
+    [
+      "alternating",
+      (marker: string) => {
+        const reads = MutableRef.make(0);
+        return () => (MutableRef.incrementAndGet(reads) % 2 === 1 ? "wrongPassword" : marker);
+      },
+      "wrongPassword",
+    ],
+    [
+      "throwing",
+      (marker: string) => () => {
+        throw new Error(marker);
+      },
+      "unexpected",
+    ],
+  ] as const;
+  for (const [name, makeGetter, code] of hostileCodes)
+    it.effect(`reads an error code with an ${name} getter once and keeps the typed failure`, () =>
+      Effect.gen(function* () {
+        const marker = "private-marker-71be02";
+        const error = Object.defineProperty({}, "code", { get: makeGetter(marker) });
+        const lines: Array<string> = [];
+        const collector = Logger.map(Logger.formatJson, (line) => {
+          lines.push(line);
+        });
+        const { exit, spans } = yield* recordSpans(
+          observe("pdf.sign", Effect.fail(error), undefined).pipe(
+            Effect.provide(Logger.layer([collector])),
+            Effect.provideService(References.MinimumLogLevel, "All"),
+          ),
+        );
+        expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(error);
+        expect(yield* operationCounts).toEqual([
+          { operation: "pdf.sign", status: "error", code, count: 1, durations: 1 },
+        ]);
+        expect(lines.some((line) => line.includes(code))).toBe(true);
+        expect(lines.filter((line) => line.includes(marker))).toEqual([]);
+        expect(spans.map(({ attributes }) => attributes)).toMatchObject([
+          { "signatureKit.status": "error", "signatureKit.code": code },
+        ]);
+      }).pipe(isolatedMetrics),
+    );
 });
