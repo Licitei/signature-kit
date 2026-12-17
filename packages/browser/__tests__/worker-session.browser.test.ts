@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
-import { Deferred, Duration, Effect, Fiber, Layer } from "effect";
+import { Deferred, Duration, Effect, Exit, Fiber, Layer } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { rpcClient, supervise } from "../src/worker-session.js";
@@ -66,4 +66,69 @@ it("keeps handles retained by a newer generation when an interrupted generation 
   );
   expect(exported.byteLength).toBeGreaterThan(0);
   expect(created).toHaveLength(2);
+}, 20000);
+
+it("rejects a retained delivery whose generation ended before it arrived and keeps evicting replacements", async () => {
+  const outcome = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const generations: Array<{
+          readonly end: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>;
+          readonly closed: Deferred.Deferred<void>;
+        }> = [];
+        const session = yield* supervise(
+          "tools",
+          tools,
+          { idleTimeoutMs: 100 },
+          Effect.succeed({}),
+          (worker, ended) =>
+            Effect.gen(function* () {
+              const closed = yield* Deferred.make<void>();
+              generations.push({ end: ended, closed });
+              yield* Effect.addFinalizer((exit) =>
+                ended(exit).pipe(Effect.andThen(Deferred.succeed(closed, undefined))),
+              );
+              const context = yield* Layer.build(
+                RpcClient.layerProtocolWorker({
+                  minSize: 0,
+                  maxSize: 1,
+                  concurrency: 16,
+                  timeToLive: Duration.infinity,
+                }).pipe(Layer.provide(BrowserWorker.layer(() => worker))),
+              );
+              return yield* rpcClient.pipe(Effect.provideContext(context));
+            }),
+        );
+        const delivered = yield* Effect.exit(
+          session.call(
+            "control",
+            (rpc) =>
+              rpc
+                .DocumentsOpen({ bytes: new Uint8Array(createPages(1)) })
+                .pipe(
+                  Effect.tap(() =>
+                    Effect.suspend(
+                      () => generations[0]?.end(Exit.fail("ended")) ?? Effect.die("no generation"),
+                    ),
+                  ),
+                ),
+            { retain: ({ handle }) => [handle] },
+          ),
+        );
+        yield* session.connect;
+        const replacement = generations[1] ?? (yield* Effect.die("no replacement"));
+        const evicted = yield* Deferred.await(replacement.closed).pipe(
+          Effect.timeout("3 seconds"),
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        return { delivered, evicted };
+      }),
+    ),
+  );
+  expect(outcome.delivered).toMatchObject({
+    _tag: "Failure",
+    cause: { reasons: [{ error: { code: "workerUnavailable" } }] },
+  });
+  expect(outcome.evicted).toBe(true);
 }, 20000);

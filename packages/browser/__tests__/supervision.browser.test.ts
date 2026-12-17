@@ -5,7 +5,9 @@ import {
   Duration,
   Effect,
   Exit,
+  Layer,
   ManagedRuntime,
+  Predicate,
   Redacted,
   Schema,
   Stream,
@@ -20,7 +22,8 @@ import {
   SignatureKit,
   toVisibleRect,
 } from "@signature-kit/browser";
-import { localClientLayer } from "@signature-kit/browser/client";
+import { Lifecycle, lifecycleLayer, localClientLayer } from "@signature-kit/browser/client";
+import { SignatureKitEvents, type SignatureKitEventInput } from "@signature-kit/engine/events";
 import { observed, recordStream } from "./record.js";
 import { createViewerController, paintPage } from "@signature-kit/browser/viewer";
 import { lease, runIn, scoped } from "./scoped.js";
@@ -499,6 +502,110 @@ it("keeps signing previews and receipts open past the idle timeout until they ar
   await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
   expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
 }, 20000);
+
+const batchTemplate = {
+  field: { kind: "create", name: "Batch", page: 0, rect: [20, 20, 180, 60] },
+  appearance: { kind: "badge" },
+  policy: "cades",
+} as const;
+
+it("rolls back a prepared batch whose caller is interrupted before the snapshot is delivered", async () => {
+  const lifecycle: string[] = [];
+  const reached = Deferred.makeUnsafe<void>();
+  const blockingEvents = Layer.succeed(SignatureKitEvents, {
+    enabled: true,
+    emit: (input: SignatureKitEventInput) =>
+      input.type === "batch.progress"
+        ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+        : Effect.succeed(true),
+    events: Stream.empty,
+    subscribe: Effect.succeed(Stream.empty),
+  });
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(tools, { idleTimeoutMs: 100 }).pipe(
+      Layer.provide(
+        Layer.effectDiscard(
+          recordStream(
+            Lifecycle.use(({ subscribe }) => subscribe),
+            ({ type }) => lifecycle.push(type),
+          ),
+        ),
+      ),
+      Layer.provideMerge(Layer.merge(blockingEvents, lifecycleLayer)),
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const session = await runtime.runPromise(client.openA1(await credentials()));
+  const source = await runtime.runPromise(client.openDocument(createPages(1)));
+  const controller = new AbortController();
+  const preparing = runtime.runPromiseExit(
+    client.prepareBatch({
+      session,
+      documents: [{ itemId: "one", revision: source }],
+      template: batchTemplate,
+    }),
+    { signal: controller.signal },
+  );
+  await Effect.runPromise(Deferred.await(reached));
+  controller.abort();
+  const exit = await preparing;
+  expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  await runtime.runPromise(client.releaseDocument(source.handle));
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+}, 30000);
+
+it("drops the batch hold when releaseBatch is interrupted as its response arrives", async () => {
+  const lifecycle: string[] = [];
+  const responseListeners = new Set<(data: unknown) => void>();
+  await using runtime = ManagedRuntime.make(
+    observed(
+      localClientLayer(
+        () => {
+          const worker = tools();
+          worker.addEventListener("message", ({ data }: MessageEvent<unknown>) =>
+            responseListeners.forEach((listener) => listener(data)),
+          );
+          return worker;
+        },
+        { idleTimeoutMs: 100 },
+      ),
+      { lifecycle: ({ type }) => lifecycle.push(type) },
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const session = await runtime.runPromise(client.openA1(await credentials()));
+  const source = await runtime.runPromise(client.openDocument(createPages(1)));
+  const batch = await runtime.runPromise(
+    client.prepareBatch({
+      session,
+      documents: [{ itemId: "one", revision: source }],
+      template: batchTemplate,
+    }),
+  );
+  await runtime.runPromise(client.releaseDocument(source.handle));
+  await runtime.runPromise(client.cancelBatch(batch.batchId));
+  const controller = new AbortController();
+  const seen = Deferred.makeUnsafe<void>();
+  const isReleased = (value: unknown): value is { readonly batchId: string } =>
+    Predicate.hasProperty(value, "batchId") && value.batchId === batch.batchId;
+  const onResponse = (data: unknown) => {
+    if (findIn(data, isReleased) === undefined) return;
+    responseListeners.delete(onResponse);
+    Deferred.doneUnsafe(seen, Effect.void);
+    controller.abort();
+  };
+  responseListeners.add(onResponse);
+  const exit = await runtime.runPromiseExit(client.releaseBatch(batch.batchId), {
+    signal: controller.signal,
+  });
+  responseListeners.delete(onResponse);
+  expect(Deferred.isDoneUnsafe(seen)).toBe(true);
+  expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  await expect(runtime.runPromise(client.releaseBatch(batch.batchId))).rejects.toMatchObject({
+    code: "batchUnknown",
+  });
+}, 30000);
 
 it("keeps a single worker with a live batch past the idle timeout until the batch is released", async () => {
   const lifecycle: string[] = [];

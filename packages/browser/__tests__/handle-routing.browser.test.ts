@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
-import { Deferred, Duration, Effect, Fiber, Layer, Ref } from "effect";
+import { Deferred, Duration, Effect, Exit, Fiber, Layer, Ref } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import type { Handle } from "@signature-kit/engine/rpc";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
@@ -10,7 +10,12 @@ import { rpcClient, supervise, type Lane, type WorkerSession } from "../src/work
 const worker = (entry: string) => () =>
   new Worker(new URL(entry, import.meta.url), { type: "module" });
 
-const session = (lane: Lane, create: () => Worker, idleTimeoutMs?: number) =>
+const session = (
+  lane: Lane,
+  create: () => Worker,
+  idleTimeoutMs?: number,
+  ends: Array<(exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>> = [],
+) =>
   supervise(
     lane,
     create,
@@ -18,6 +23,7 @@ const session = (lane: Lane, create: () => Worker, idleTimeoutMs?: number) =>
     Effect.succeed({}),
     (spawned, ended) =>
       Effect.gen(function* () {
+        ends.push(ended);
         yield* Effect.addFinalizer(ended);
         const context = yield* Layer.build(
           RpcClient.layerProtocolWorker({
@@ -85,3 +91,56 @@ it("keeps the fresh copy a concurrent reader created when a slower reader sees t
   expect(result.late).toBe(result.fast);
   expect(result.exported).toBeGreaterThan(0);
 }, 20000);
+
+it("gives up with workerUnavailable when every recreated copy loses its worker, and recovers after interruption", async () => {
+  const result = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const ends: Array<(exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>> = [];
+        const tools = yield* session("tools", worker("../src/worker.ts"), undefined, ends);
+        const signer = yield* session("signer", worker("../src/signing-worker.ts"));
+        const losing = yield* Ref.make(false);
+        const lost = yield* Ref.make(0);
+        const source = yield* signer.call(
+          "control",
+          (rpc) => rpc.DocumentsOpen({ bytes: new Uint8Array(createPages(1)) }),
+          { retain: ({ handle }) => [handle] },
+        );
+        const lossyTools: WorkerSession = {
+          ...tools,
+          owns: (handle) =>
+            Effect.gen(function* () {
+              if (handle !== source.handle && (yield* Ref.get(losing))) {
+                const end = ends.at(-1) ?? (yield* Effect.die("no tools generation"));
+                yield* end(Exit.fail("lost"));
+                yield* Ref.update(lost, (count) => count + 1);
+              }
+              return yield* tools.owns(handle);
+            }),
+        };
+        const routing = yield* makeHandleRouting(lossyTools, signer);
+        yield* Ref.set(losing, true);
+        const exhausted = yield* routing
+          .localHandle(lossyTools, source.handle)
+          .pipe(Effect.timeout("5 seconds"), Effect.flip);
+        const losses = yield* Ref.get(lost);
+        const recovering = yield* Effect.forkChild(routing.localHandle(lossyTools, source.handle), {
+          startImmediately: true,
+        });
+        while ((yield* Ref.get(lost)) < losses + 1) yield* Effect.sleep("5 millis");
+        yield* Fiber.interrupt(recovering).pipe(Effect.timeout("2 seconds"));
+        yield* Ref.set(losing, false);
+        const recovered = yield* routing.localHandle(lossyTools, source.handle);
+        const exported = yield* tools.call(
+          "control",
+          (rpc) => rpc.DocumentsExport({ handle: recovered }),
+          { handles: [recovered] },
+        );
+        return { exhausted, losses, exported: exported.byteLength };
+      }),
+    ),
+  );
+  expect(result.exhausted).toMatchObject({ code: "workerUnavailable" });
+  expect(result.losses).toBe(3);
+  expect(result.exported).toBeGreaterThan(0);
+}, 30000);

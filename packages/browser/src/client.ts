@@ -691,6 +691,19 @@ export const localClientLayer = (
           }
           return new Map(tracked).set(batchId, handles);
         });
+      const untrackBatch = (batchId: string) =>
+        Ref.modify(batchRevisions, (tracked) => {
+          const next = new Map(tracked);
+          next.delete(batchId);
+          return [tracked.get(batchId) ?? new Set<Handle>(), next];
+        }).pipe(
+          Effect.flatMap((handles) => Effect.forEach(handles, forgetCopy, { discard: true })),
+        );
+      const batchGone = (exit: Exit.Exit<unknown, unknown>) =>
+        Exit.isSuccess(exit) ||
+        Exit.findErrorOption(exit).pipe(
+          Option.exists((error) => Schema.is(LocalError)(error) && error.code === "batchUnknown"),
+        );
       const trackEvent = (batchId: string, event: BatchEvent) =>
         event._tag === "snapshot"
           ? trackBatch(batchId, event.snapshot.items)
@@ -1105,31 +1118,37 @@ export const localClientLayer = (
             ),
           ),
         prepareBatch: (input) =>
-          progress(
-            Effect.gen(function* () {
-              if (input.template.appearance !== undefined)
-                yield* checkAppearanceClaims(input.template.appearance);
-              const documents =
-                signer === tools
-                  ? input.documents
-                  : yield* Effect.forEach(
-                      input.documents,
-                      (item) => prepareBatchItem(input, item),
-                      { concurrency: 4 },
-                    );
-              return yield* call(
-                signer,
-                "sign",
-                (rpc) => rpc.BatchPrepare({ ...input, documents }),
-                {
-                  batch: ({ batchId }) => batchId,
-                  orphan: (rpc, { batchId }) =>
-                    rpc
-                      .BatchCancel({ batchId })
-                      .pipe(Effect.andThen(rpc.BatchRelease({ batchId }))),
-                },
-              );
-            }),
+          withRollback(undefined, (rollback) =>
+            progress(
+              Effect.gen(function* () {
+                if (input.template.appearance !== undefined)
+                  yield* checkAppearanceClaims(input.template.appearance);
+                const documents =
+                  signer === tools
+                    ? input.documents
+                    : yield* Effect.forEach(
+                        input.documents,
+                        (item) => prepareBatchItem(input, item),
+                        { concurrency: 4 },
+                      );
+                return yield* call(
+                  signer,
+                  "sign",
+                  (rpc) => rpc.BatchPrepare({ ...input, documents }),
+                  {
+                    batch: ({ batchId }) => batchId,
+                    orphan: (rpc, { batchId }) =>
+                      rpc
+                        .BatchCancel({ batchId })
+                        .pipe(
+                          Effect.andThen(rpc.BatchRelease({ batchId })),
+                          Effect.ensuring(untrackBatch(batchId)),
+                        ),
+                    rollback,
+                  },
+                );
+              }),
+            ),
           ),
         confirmBatch: (batchId, selection) =>
           progress(call(signer, "sign", (rpc) => rpc.BatchConfirm({ batchId, selection }))),
@@ -1144,25 +1163,21 @@ export const localClientLayer = (
             Stream.tap((event) => trackEvent(batchId, event)),
           ),
         releaseBatch: (batchId) =>
-          progress(call(signer, "control", (rpc) => rpc.BatchRelease({ batchId }))).pipe(
-            Effect.onExit((exit) =>
-              Exit.isSuccess(exit) ||
-              Exit.findErrorOption(exit).pipe(Option.exists(({ code }) => code === "batchUnknown"))
-                ? Ref.modify(batchRevisions, (tracked) => {
-                    const next = new Map(tracked);
-                    next.delete(batchId);
-                    return [tracked.get(batchId) ?? new Set<Handle>(), next];
-                  }).pipe(
-                    Effect.flatMap((handles) =>
-                      Effect.forEach(handles, forgetCopy, {
-                        discard: true,
-                      }),
+          progress(
+            call(
+              signer,
+              "control",
+              (rpc) =>
+                rpc
+                  .BatchRelease({ batchId })
+                  .pipe(
+                    Effect.onExit((exit) =>
+                      batchGone(exit) ? signer.forgetBatch(batchId) : Effect.void,
                     ),
-                    Effect.ensuring(signer.forgetBatch(batchId)),
-                  )
-                : Effect.void,
+                  ),
+              { orphan: () => untrackBatch(batchId) },
             ),
-          ),
+          ).pipe(Effect.onExit((exit) => (batchGone(exit) ? untrackBatch(batchId) : Effect.void))),
         verifyPdf: (revision, options = {}) =>
           onTools(revision, (local) =>
             tool("PdfVerify", (rpc) => rpc.PdfVerify({ revision: local, options }), {

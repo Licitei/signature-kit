@@ -3,6 +3,8 @@ import { LocalError } from "@signature-kit/engine/rpc";
 import type { Handle, RevisionRef } from "@signature-kit/engine/rpc";
 import type { WorkerSession } from "./worker-session.js";
 
+const recreations = [0, 1, 2];
+
 export const makeHandleRouting = Effect.fnUntraced(function* (
   tools: WorkerSession,
   signer: WorkerSession,
@@ -38,11 +40,12 @@ export const makeHandleRouting = Effect.fnUntraced(function* (
       yield* ScopedCache.invalidate(copies, handle);
       return yield* new LocalError({ code: "staleHandle" });
     }
-    for (;;) {
+    for (const _ of recreations) {
       const copy = yield* ScopedCache.get(copies, handle);
       if (yield* target.owns(copy.handle)) return copy.handle;
       yield* ScopedCache.invalidateWhen(copies, handle, (current) => current === copy);
     }
+    return yield* new LocalError({ code: "workerUnavailable", workerReason: "WorkerReceiveError" });
   });
   const localRevision = (target: WorkerSession, revision: RevisionRef) =>
     localHandle(target, revision.handle).pipe(
