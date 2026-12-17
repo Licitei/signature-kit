@@ -26,7 +26,7 @@ packages:
 - `confirmPdf` no longer waits forever when the worker times out or crashes while an interrupted confirmation is being discarded. The wait ends with the discard or the worker, and counts toward the `sign` deadline.
 - An interrupt that lands just as a call returns no longer leaves its result behind. This covers every client method that creates a document revision, an A1 session, a preparation or a batch, and `Documents.open`, `openBlob`, `retain`, `A1Sessions.open` and `PdfSignatures.prepare` on the server.
 - The README documents when `confirmPdf` fails with `preparationUnknown` because another caller's interrupted confirmation was discarded.
-- `@signature-kit/engine/rpc` exports `SignatureKitEvents` in place of `currentEvents`.
+- **Breaking:** `currentEvents` is removed from `@signature-kit/engine/events` and `@signature-kit/engine/rpc`. Read the events service with `yield* SignatureKitEvents`, which both subpaths export.
 - Interrupting `PdfEngine.optimizeToTarget`, `merge`, `decrypt`, `redact` or `sanitize` no longer deadlocks the Node engine. The rollback now runs after the engine lock is released.
 - `PdfEngine` and `PdfSignatures` methods, and `Batches.prepare`, release the revisions they created if they are interrupted at any point before the result is returned.
 - If every caller of `PdfSignatures.confirm` is interrupted after the document is signed, the engine releases the signed revision and the preparation. `confirm` accepts an optional rollback scope, like `prepare`.

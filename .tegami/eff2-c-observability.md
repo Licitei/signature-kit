@@ -13,7 +13,5 @@ Each observed operation now records exactly one `signatureKit.operations` count 
 
 `SignatureKitEvents` is now a `Context.Reference` whose default is the disabled events service. `yield* SignatureKitEvents` works without `eventsLayer` and adds no requirement.
 
-- **Breaking:** `currentEvents` is removed from `@signature-kit/engine/events` and `@signature-kit/engine/rpc`. Read the service with `yield* SignatureKitEvents`.
-
 - `eventsLayer(config)` is typed `Layer<never>` (it was `Layer<SignatureKitEvents>`). It still replaces the default when provided.
 - `Effect.serviceOption(SignatureKitEvents)` now returns `Some(disabledEvents)` instead of `None` when no events layer is installed. To detect an explicit install, use `Context.getOrUndefined(context, SignatureKitEvents)`, which ignores the default.
