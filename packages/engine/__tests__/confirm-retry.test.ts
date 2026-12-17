@@ -6,10 +6,8 @@ import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
 import type { PdfSigningOptions } from "@signature-kit/engine/pdf-signatures";
 import type { PdfCoreError } from "@signature-kit/engine/wasm/config";
 import { Deferred, Effect, Exit, Fiber, Option, Redacted } from "effect";
-import {
-  localEvidenceServers,
-  validationFixture,
-} from "../../../tooling/testing/evidence-servers.js";
+import { validationFixture } from "../../../tooling/testing/evidence-servers.js";
+import { inProcessEvidenceServers } from "./fixtures/evidence.js";
 import { interruptAtYield } from "../../../tooling/testing/interrupt-at-yield.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 import type { LocalResponse } from "../../../tooling/testing/local-http.js";
@@ -49,7 +47,7 @@ const sweep = (policy: Policy, kind: SignerKind) =>
       const source = yield* documents.open(
         yield* repositoryFile("tooling/testing/fixtures/cosign/sent.pdf"),
       );
-      const { tsaUrl } = yield* localEvidenceServers;
+      const { tsaUrl } = yield* inProcessEvidenceServers;
       const pfx = yield* signers[kind];
       const called = { count: 0 };
       const key =
@@ -213,7 +211,7 @@ it.live("keeps the signature when the timestamp request fails and the caller ret
   Effect.gen(function* () {
     const pdf = yield* PdfSignatures;
     const { source, raw } = yield* approvalDocument;
-    const { tsaUrl } = yield* localEvidenceServers;
+    const { tsaUrl } = yield* inProcessEvidenceServers;
     const online = { value: false };
     const tsa = yield* localHttpServer(async (request): Promise<LocalResponse> => {
       if (!online.value) return { status: 503, body: new Uint8Array() };

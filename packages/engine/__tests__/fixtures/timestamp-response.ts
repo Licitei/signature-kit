@@ -18,6 +18,7 @@ type TimestampResponseOptions = {
   readonly signingCertificateDers?: readonly Uint8Array[];
   readonly tamperSignature?: boolean;
   readonly genTime?: Date;
+  readonly primitiveContent?: boolean;
 };
 
 const timestampSignedAttributes = async (
@@ -92,12 +93,14 @@ export const timestampResponse = async (
         );
   const eContent = pkijs.EncapsulatedContentInfo.defaultValues("eContent");
   eContent.valueBlock.valueHexView = new Uint8Array(tstInfoDer);
+  const encapContentInfo = new pkijs.EncapsulatedContentInfo({
+    eContentType: TSA_TST_INFO_CONTENT_TYPE,
+    eContent,
+  });
+  if (options.primitiveContent === true) encapContentInfo.eContent = eContent;
   const signed = new pkijs.SignedData({
     version: 3,
-    encapContentInfo: new pkijs.EncapsulatedContentInfo({
-      eContentType: TSA_TST_INFO_CONTENT_TYPE,
-      eContent,
-    }),
+    encapContentInfo,
     signerInfos:
       signer === undefined
         ? []

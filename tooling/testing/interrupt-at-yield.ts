@@ -8,7 +8,8 @@ export const interruptAtYield = <A, E, R>(effect: Effect.Effect<A, E, R>, interr
       yielding: boolean;
       yields: number;
       pending: boolean;
-    } = { fiber: undefined, yielding: false, yields: 0, pending: false };
+      masked: boolean;
+    } = { fiber: undefined, yielding: false, yields: 0, pending: false, masked: false };
     const queue: Array<() => void> = [];
     const drain = () => {
       for (const task of queue.splice(0)) task();
@@ -16,8 +17,13 @@ export const interruptAtYield = <A, E, R>(effect: Effect.Effect<A, E, R>, interr
     const scheduler: Scheduler.Scheduler = {
       executionMode: "async",
       shouldYield: (fiber) => {
-        state.yielding = state.fiber === undefined || fiber === state.fiber;
-        return state.yielding;
+        const target = state.fiber === undefined || fiber === state.fiber;
+        if (target) {
+          const masked = "interruptible" in fiber && fiber.interruptible === false;
+          state.yielding = !(masked && state.masked);
+          state.masked = masked;
+        } else state.yielding = false;
+        return target;
       },
       makeDispatcher: () => ({
         scheduleTask: (task) => {

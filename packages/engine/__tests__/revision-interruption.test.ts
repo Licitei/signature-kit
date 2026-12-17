@@ -21,10 +21,8 @@ import {
 } from "./fixtures/interruption.js";
 import type { Outcome } from "./fixtures/interruption.js";
 import { existingField } from "../../../tooling/testing/cosign.js";
-import {
-  localEvidenceServers,
-  validationFixture,
-} from "../../../tooling/testing/evidence-servers.js";
+import { validationFixture } from "../../../tooling/testing/evidence-servers.js";
+import { inProcessEvidenceServers } from "./fixtures/evidence.js";
 import { interruptAtYield } from "../../../tooling/testing/interrupt-at-yield.js";
 
 type Carries<A, Depth extends 0[] = []> = 0 extends 1 & A
@@ -125,7 +123,7 @@ type StandaloneOperation = {
 type Fixture = {
   readonly source: RevisionRef;
   readonly session: A1SessionInfo;
-  readonly servers: Effect.Success<typeof localEvidenceServers>;
+  readonly servers: Effect.Success<typeof inProcessEvidenceServers>;
 };
 type Services = Layer.Success<ReturnType<typeof countedRuntime>["layer"]>;
 type SigningError = Effect.Error<ReturnType<typeof signIcpBrasilPdf>>;
@@ -356,7 +354,7 @@ const sweep = (prepareCase: Case) =>
       const { attempt } = yield* prepareCase({
         source,
         session,
-        servers: yield* localEvidenceServers,
+        servers: yield* inProcessEvidenceServers,
       });
       const at = (point: number) =>
         Effect.gen(function* () {
