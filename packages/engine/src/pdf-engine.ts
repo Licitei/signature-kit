@@ -40,6 +40,7 @@ import type {
   ZipExtractedEntry,
   ZipLimits,
 } from "./rpc.js";
+import { withRollback } from "./rpc-ownership.js";
 import { makeFitPdf } from "./scoped-pdf.js";
 import * as Traced from "./tracing.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
@@ -216,7 +217,8 @@ export const pdfEngineLayer = Layer.effectContext(
               Effect.orElseSucceed(() => Option.none()),
             ),
           );
-        const append: PdfRevision["append"] = (appendix) => store.storeRevision(source, appendix);
+        const append: PdfRevision["append"] = (appendix, rollback) =>
+          store.storeRevision(source, appendix, rollback);
         const check: PdfRevision["check"] = (appendix, validate) => {
           const fallback = core.pipe(
             Effect.flatMap((backend) => backend.openSigningDocument([...parts, appendix])),
@@ -332,32 +334,44 @@ export const pdfEngineLayer = Layer.effectContext(
         ),
       );
     const split: PdfEngine["Service"]["split"] = (revision, plan, options = {}) =>
-      tool("pdfSplitFailed", (backend) =>
-        Effect.gen(function* () {
-          const documentsOut = yield* backend.split(yield* revisionBytes(revision), plan, options);
-          const revisions = yield* store.storeDocuments(
-            Arr.map(documentsOut, ({ bytes }) => bytes),
-          );
-          const overBudget = documentsOut.flatMap(({ overBudget: flagged }, index) =>
-            flagged ? [index] : [],
-          );
-          return { revisions, overBudget };
-        }),
-      ).pipe(Traced.withSpan("local.pdf.split"));
+      withRollback(undefined, (rollback) =>
+        tool("pdfSplitFailed", (backend) =>
+          Effect.gen(function* () {
+            const documentsOut = yield* backend.split(
+              yield* revisionBytes(revision),
+              plan,
+              options,
+            );
+            const revisions = yield* store.storeDocuments(
+              Arr.map(documentsOut, ({ bytes }) => bytes),
+              rollback,
+            );
+            const overBudget = documentsOut.flatMap(({ overBudget: flagged }, index) =>
+              flagged ? [index] : [],
+            );
+            return { revisions, overBudget };
+          }),
+        ).pipe(Traced.withSpan("local.pdf.split")),
+      );
     const optimizeToTarget: PdfEngine["Service"]["optimizeToTarget"] = ({
       revision,
       targetMaxBytes,
       options,
     }) =>
-      tool("pdfOptimizeFailed", (backend) =>
-        Effect.gen(function* () {
-          const { bytes, ...report } = yield* backend.optimizeToTargetSize(
-            yield* revisionBytes(revision),
-            targetMaxBytes,
-            options,
-          );
-          return { revision: yield* documents.open(bytes, { transfer: true }), ...report };
-        }),
+      withRollback(undefined, (rollback) =>
+        tool("pdfOptimizeFailed", (backend) =>
+          Effect.gen(function* () {
+            const { bytes, ...report } = yield* backend.optimizeToTargetSize(
+              yield* revisionBytes(revision),
+              targetMaxBytes,
+              options,
+            );
+            return {
+              revision: yield* documents.open(bytes, { transfer: true }, rollback),
+              ...report,
+            };
+          }),
+        ),
       );
     yield* documents.onRelease((handle) =>
       lock(
@@ -399,28 +413,32 @@ export const pdfEngineLayer = Layer.effectContext(
             ),
           ),
         optimize: (revision, options = {}) =>
-          tool("pdfOptimizeFailed", (backend) =>
-            Effect.gen(function* () {
-              const { bytes, stats } = yield* backend.optimize(
-                yield* revisionBytes(revision),
-                options,
-              );
-              const [stored] = yield* store.storeDocuments([bytes]);
-              return { revision: stored, stats };
-            }),
-          ).pipe(Traced.withSpan("local.pdf.optimize")),
+          withRollback(undefined, (rollback) =>
+            tool("pdfOptimizeFailed", (backend) =>
+              Effect.gen(function* () {
+                const { bytes, stats } = yield* backend.optimize(
+                  yield* revisionBytes(revision),
+                  options,
+                );
+                const [stored] = yield* store.storeDocuments([bytes], rollback);
+                return { revision: stored, stats };
+              }),
+            ).pipe(Traced.withSpan("local.pdf.optimize")),
+          ),
         transform: (revision, steps, options = {}) =>
-          tool("pdfTransformFailed", (backend) =>
-            Effect.gen(function* () {
-              const bytes = yield* backend.transform(
-                yield* revisionBytes(revision),
-                steps,
-                options,
-              );
-              const [stored] = yield* store.storeDocuments([bytes]);
-              return { revision: stored };
-            }),
-          ).pipe(Traced.withSpan("local.pdf.transform")),
+          withRollback(undefined, (rollback) =>
+            tool("pdfTransformFailed", (backend) =>
+              Effect.gen(function* () {
+                const bytes = yield* backend.transform(
+                  yield* revisionBytes(revision),
+                  steps,
+                  options,
+                );
+                const [stored] = yield* store.storeDocuments([bytes], rollback);
+                return { revision: stored };
+              }),
+            ).pipe(Traced.withSpan("local.pdf.transform")),
+          ),
         split,
         readPage: ({ handle, pageIndex }) =>
           tool("pdfInspectFailed", () =>
@@ -466,48 +484,62 @@ export const pdfEngineLayer = Layer.effectContext(
             }),
           ),
         merge: ({ sources, options }) =>
-          tool("pdfTransformFailed", (backend) =>
-            Effect.gen(function* () {
-              const inputs = yield* Effect.forEach(sources, ({ revision, pageIndexes }) =>
-                revisionBytes(revision).pipe(Effect.map((pdf) => ({ pdf, pageIndexes }))),
-              );
-              const bytes = yield* backend.merge(inputs, options);
-              return yield* documents.open(bytes, { transfer: true });
-            }),
+          withRollback(undefined, (rollback) =>
+            tool("pdfTransformFailed", (backend) =>
+              Effect.gen(function* () {
+                const inputs = yield* Effect.forEach(sources, ({ revision, pageIndexes }) =>
+                  revisionBytes(revision).pipe(Effect.map((pdf) => ({ pdf, pageIndexes }))),
+                );
+                const bytes = yield* backend.merge(inputs, options);
+                return yield* documents.open(bytes, { transfer: true }, rollback);
+              }),
+            ),
           ),
         decrypt: ({ revision, password }) =>
-          tool("pdfTransformFailed", (backend) =>
-            Effect.gen(function* () {
-              const bytes = yield* backend
-                .decryptPdf(yield* revisionBytes(revision), password)
-                .pipe(
-                  Effect.catchIf(
-                    ({ code }) => code === PdfCoreErrorCodeValue.encryptedPdf,
-                    (error) => Effect.fail(LocalError.fromPdfCore("pdfWrongPassword")(error)),
-                  ),
-                );
-              return yield* documents.open(bytes, { transfer: true });
-            }),
+          withRollback(undefined, (rollback) =>
+            tool("pdfTransformFailed", (backend) =>
+              Effect.gen(function* () {
+                const bytes = yield* backend
+                  .decryptPdf(yield* revisionBytes(revision), password)
+                  .pipe(
+                    Effect.catchIf(
+                      ({ code }) => code === PdfCoreErrorCodeValue.encryptedPdf,
+                      (error) => Effect.fail(LocalError.fromPdfCore("pdfWrongPassword")(error)),
+                    ),
+                  );
+                return yield* documents.open(bytes, { transfer: true }, rollback);
+              }),
+            ),
           ),
         redact: ({ revision, request }) =>
-          tool("pdfTransformFailed", (backend) =>
-            Effect.gen(function* () {
-              const { bytes, ...report } = yield* backend.redact(
-                yield* revisionBytes(revision),
-                request,
-              );
-              return { revision: yield* documents.open(bytes, { transfer: true }), ...report };
-            }),
+          withRollback(undefined, (rollback) =>
+            tool("pdfTransformFailed", (backend) =>
+              Effect.gen(function* () {
+                const { bytes, ...report } = yield* backend.redact(
+                  yield* revisionBytes(revision),
+                  request,
+                );
+                return {
+                  revision: yield* documents.open(bytes, { transfer: true }, rollback),
+                  ...report,
+                };
+              }),
+            ),
           ),
         sanitize: ({ revision, options }) =>
-          tool("pdfTransformFailed", (backend) =>
-            Effect.gen(function* () {
-              const { bytes, stats } = yield* backend.sanitizePdf(
-                yield* revisionBytes(revision),
-                options,
-              );
-              return { revision: yield* documents.open(bytes, { transfer: true }), stats };
-            }),
+          withRollback(undefined, (rollback) =>
+            tool("pdfTransformFailed", (backend) =>
+              Effect.gen(function* () {
+                const { bytes, stats } = yield* backend.sanitizePdf(
+                  yield* revisionBytes(revision),
+                  options,
+                );
+                return {
+                  revision: yield* documents.open(bytes, { transfer: true }, rollback),
+                  stats,
+                };
+              }),
+            ),
           ),
         optimizeToTarget,
         renderPage: Effect.fn(

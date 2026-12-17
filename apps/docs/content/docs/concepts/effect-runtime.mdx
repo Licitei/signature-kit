@@ -56,6 +56,41 @@ const { pages } = await runtime.runPromise(core.document(pdf))
 const pieces = await runtime.runPromise(core.split(pdf, { kind: "everyPages", pages: 10 }))
 ```
 
+## Quem libera um documento [#delivery]
+
+Um método do cliente entrega o resultado em um único passo. Se a chamada for interrompida antes dele, o cliente libera o que o worker criou. Depois dele, o handle é do seu código, e o cliente não tem como saber se você o guardou. Alguns combinadores descartam um resultado que já foi entregue:
+
+- `Effect.all` com `concurrency` falha assim que um ramo falha e descarta os documentos que os outros ramos abriram.
+- `Effect.race` fica com um resultado. Se os dois ramos terminarem, o outro é descartado.
+- `Effect.timeout` pode vencer depois que o documento foi entregue e antes de o Effect com prazo terminar.
+
+Chame `Effect.acquireRelease` dentro de cada ramo. Assim, todo handle entregue fica registrado no escopo antes que um combinador possa descartá-lo. Envolver o Effect já combinado é tarde demais. Todos os documentos, inclusive os que você usa, são liberados quando o escopo fecha. Com `interruptible: true`, um prazo vencido ou uma corrida perdida interrompe uma abertura ainda em andamento:
+
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import { Effect } from "effect";
+
+const openOwned = (pdf: Uint8Array) =>
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    return yield* Effect.acquireRelease(
+      client.openDocument(pdf),
+      ({ handle }) => client.releaseDocument(handle).pipe(Effect.ignore),
+      { interruptible: true },
+    );
+  });
+
+export const openAll = (contract: Uint8Array, annex: Uint8Array, receipt: Uint8Array) =>
+  Effect.all([openOwned(contract), openOwned(annex), openOwned(receipt)], { concurrency: 2 });
+
+export const openFirst = (primary: Uint8Array, mirror: Uint8Array) =>
+  Effect.race(openOwned(primary), openOwned(mirror));
+
+export const openInTime = (pdf: Uint8Array) => openOwned(pdf).pipe(Effect.timeout("10 seconds"));
+```
+
+Execute esses Effects dentro de `Effect.scoped` ou de um `Scope` que você mesmo fecha. A mesma regra vale para todo método que devolve uma nova revisão, preparação, sessão ou lote. No Node, use `documents.open` e `documents.release` do mesmo jeito.
+
 ## Compor camadas no Node [#node-layers]
 
 `@signature-kit/engine/node` expõe só camadas. Não há fábrica que devolva uma Promise: a aplicação junta as camadas `node*Layer` de que precisa e cria um único `ManagedRuntime`. `nodePdfEngineLayer`, `nodePdfSigningLayer` e `nodeValidationLayer` usam a mesma camada de runtime. Por isso a combinação tem um só `Documents`, um só registro de sessões A1 e um só `LocalRuntime`, e um handle aberto vale para assinar e para validar. O sistema de arquivos vem de `@effect/platform-node`, que você instala junto com o pacote. As camadas já trazem os serviços `Digest`, `Signature` e `SecureRandom` de `webCryptoLayer`, que o Effect não fornece por padrão. O `ManagedRuntime` monta a camada uma vez só: se a montagem falha, por exemplo por falta de um arquivo WebAssembly, todas as chamadas seguintes devolvem a mesma falha até você descartar o runtime e criar outro.

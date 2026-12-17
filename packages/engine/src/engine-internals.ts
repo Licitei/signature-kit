@@ -1,5 +1,5 @@
 import { Context, Duration, Exit } from "effect";
-import type { Effect } from "effect";
+import type { Effect, Scope } from "effect";
 import type { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import type { makeDetachedSigner } from "./cms/detached.js";
 import type { Handle, LocalError } from "./rpc-signing.js";
@@ -44,9 +44,11 @@ export class DocumentStore extends Context.Service<
     readonly storeRevision: (
       source: RevisionBytes,
       appendix: Uint8Array,
+      rollback: Scope.Scope,
     ) => Effect.Effect<RevisionRef, LocalError>;
     readonly storeDocuments: (
       bytes: readonly [Uint8Array<ArrayBuffer>, ...ReadonlyArray<Uint8Array<ArrayBuffer>>],
+      rollback: Scope.Scope,
     ) => Effect.Effect<PdfSplitResult["revisions"], LocalError>;
     readonly loadSource: (handle: Handle) => Effect.Effect<StoredRevision, LocalError>;
     readonly loadRevision: (handle: Handle) => Effect.Effect<RevisionBytes, LocalError>;
@@ -98,7 +100,10 @@ export type PdfRevision = {
   readonly inspection: Effect.Effect<PdfInspection, LocalError>;
   readonly layout: (pageIndexes?: ReadonlyArray<number>) => Effect.Effect<PdfLayout, LocalError>;
   readonly signing: Effect.Effect<PdfCoreSigningSession, LocalError>;
-  readonly append: (appendix: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
+  readonly append: (
+    appendix: Uint8Array,
+    rollback: Scope.Scope,
+  ) => Effect.Effect<RevisionRef, LocalError>;
   readonly check: (
     appendix: Uint8Array,
     validate: (document: PdfCoreSigningVerificationSession) => Effect.Effect<void, LocalError>,

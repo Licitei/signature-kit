@@ -170,7 +170,8 @@ describe("signing handler ownership", () => {
         ...base,
         prepare: (revision, options, allocation, rollback) =>
           gates.prepare.wrap(base.prepare(revision, options, allocation, rollback)),
-        confirm: (preparationId, owner) => gates.confirm.wrap(base.confirm(preparationId, owner)),
+        confirm: (preparationId, owner, rollback) =>
+          gates.confirm.wrap(base.confirm(preparationId, owner, rollback)),
       });
     }),
   ).pipe(Layer.provide([pdfSignaturesLayer, signingGatesLayer]));
@@ -298,8 +299,8 @@ describe("signing handler ownership", () => {
         const base = yield* PdfSignatures;
         return PdfSignatures.of({
           ...base,
-          confirm: (preparationId, owner) =>
-            base.confirm(preparationId, owner).pipe(
+          confirm: (preparationId, owner, rollback) =>
+            base.confirm(preparationId, owner, rollback).pipe(
               Effect.tap((receipt) =>
                 Effect.withFiber((fiber) => Deferred.succeed(confirmed, { fiber, receipt })),
               ),

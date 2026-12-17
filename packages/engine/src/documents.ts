@@ -82,66 +82,6 @@ export const documentsLayer = (instanceId: InstanceId) =>
         const source = yield* sourceFor(handle);
         return "blob" in source ? yield* source.materialize : source;
       });
-      const storeBatch = Effect.fnUntraced(function* (
-        revisions: readonly [StoredRevision, ...ReadonlyArray<StoredRevision>],
-      ) {
-        const entries = yield* Effect.forEach(revisions, (revision) =>
-          random
-            .uuidV4()
-            .pipe(Effect.map((id) => ({ handle: Handle.make(`${prefix}${id}`), revision }))),
-        );
-        const stored = yield* Ref.modify(documents, (current) => {
-          if (current === undefined) return [false, current];
-          const next = HashMap.mutate(current, (map) => {
-            for (const { handle, revision } of entries) {
-              HashMap.set(map, handle, revision);
-            }
-          });
-          return [true, next];
-        });
-        if (!stored) return yield* new LocalError({ code: "runtimeClosed" });
-        return Arr.map(entries, ({ handle, revision }) => ({
-          handle,
-          byteLength: revision.byteLength,
-        }));
-      });
-
-      const storeOne = Effect.fnUntraced(function* (revision: StoredRevision) {
-        const [ref] = yield* storeBatch([revision]);
-        return ref;
-      });
-
-      const readRevision = Effect.fnUntraced(function* (revision: RevisionRef) {
-        const stored = yield* load(revision.handle);
-        if (revision.byteLength !== stored.byteLength) {
-          return yield* new LocalError({ code: "preparationStale" });
-        }
-        return stored;
-      });
-
-      const store = DocumentStore.of({
-        storeRevision: Effect.fn(function* (source, appendix) {
-          const parts = [...source.parts, new Uint8Array(appendix)];
-          const byteLength = source.byteLength + appendix.byteLength;
-          const hash = yield* makeRevisionHash(core, digest, parts, byteLength, source.hash);
-          return yield* storeOne({ parts, byteLength, hash });
-        }),
-        storeDocuments: Effect.fn(function* (bytes) {
-          const revisions = yield* Effect.forEach(
-            bytes,
-            Effect.fnUntraced(function* (pdf) {
-              const parts = [pdf];
-              const byteLength = pdf.byteLength;
-              const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
-              return { parts, byteLength, hash };
-            }),
-          );
-          return yield* storeBatch(revisions);
-        }),
-        loadRevision: load,
-        loadSource: sourceFor,
-      });
-
       const release = Effect.fn(
         function* (handle: Handle) {
           if (!handle.startsWith(prefix)) return yield* new LocalError({ code: "staleHandle" });
@@ -158,13 +98,71 @@ export const documentsLayer = (instanceId: InstanceId) =>
         Effect.uninterruptible,
         Traced.withSpan("local.documents.release"),
       );
-      const storeOwned = (stored: StoredRevision, rollback: Scope.Scope) =>
-        storeOne(stored).pipe(
-          Effect.tap(({ handle }) =>
-            Scope.addFinalizer(rollback, release(handle).pipe(Effect.ignore)),
-          ),
-          Effect.uninterruptible,
+      const storeBatch = Effect.fnUntraced(function* (
+        revisions: readonly [StoredRevision, ...ReadonlyArray<StoredRevision>],
+        rollback: Scope.Scope,
+      ) {
+        const entries = yield* Effect.forEach(revisions, (revision) =>
+          random
+            .uuidV4()
+            .pipe(Effect.map((id) => ({ handle: Handle.make(`${prefix}${id}`), revision }))),
         );
+        const stored = yield* Ref.modify(documents, (current) => {
+          if (current === undefined) return [false, current];
+          const next = HashMap.mutate(current, (map) => {
+            for (const { handle, revision } of entries) {
+              HashMap.set(map, handle, revision);
+            }
+          });
+          return [true, next];
+        });
+        if (!stored) return yield* new LocalError({ code: "runtimeClosed" });
+        yield* Scope.addFinalizer(
+          rollback,
+          Effect.forEach(entries, ({ handle }) => Effect.ignore(release(handle)), {
+            discard: true,
+          }),
+        );
+        return Arr.map(entries, ({ handle, revision }) => ({
+          handle,
+          byteLength: revision.byteLength,
+        }));
+      }, Effect.uninterruptible);
+
+      const storeOne = (revision: StoredRevision, rollback: Scope.Scope) =>
+        Effect.map(storeBatch([revision], rollback), ([ref]) => ref);
+
+      const readRevision = Effect.fnUntraced(function* (revision: RevisionRef) {
+        const stored = yield* load(revision.handle);
+        if (revision.byteLength !== stored.byteLength) {
+          return yield* new LocalError({ code: "preparationStale" });
+        }
+        return stored;
+      });
+
+      const store = DocumentStore.of({
+        storeRevision: Effect.fn(function* (source, appendix, rollback) {
+          const parts = [...source.parts, new Uint8Array(appendix)];
+          const byteLength = source.byteLength + appendix.byteLength;
+          const hash = yield* makeRevisionHash(core, digest, parts, byteLength, source.hash);
+          return yield* storeOne({ parts, byteLength, hash }, rollback);
+        }),
+        storeDocuments: Effect.fn(function* (bytes, rollback) {
+          const revisions = yield* Effect.forEach(
+            bytes,
+            Effect.fnUntraced(function* (pdf) {
+              const parts = [pdf];
+              const byteLength = pdf.byteLength;
+              const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
+              return { parts, byteLength, hash };
+            }),
+          );
+          return yield* storeBatch(revisions, rollback);
+        }),
+        loadRevision: load,
+        loadSource: sourceFor,
+      });
+
       const openWith = Effect.fn(
         function* (bytes: Uint8Array, options: DocumentOpenOptions, rollback: Scope.Scope) {
           const transfer = options.transfer === true;
@@ -174,7 +172,7 @@ export const documentsLayer = (instanceId: InstanceId) =>
           const parts = [stored];
           const byteLength = stored.byteLength;
           const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
-          return yield* storeOwned({ parts, byteLength, hash }, rollback);
+          return yield* storeOne({ parts, byteLength, hash }, rollback);
         },
         (effect, bytes: Uint8Array) =>
           effect.pipe(
@@ -200,7 +198,7 @@ export const documentsLayer = (instanceId: InstanceId) =>
           }),
           successTimeToLive,
         );
-        return yield* storeOwned({ blob, byteLength, materialize }, rollback);
+        return yield* storeOne({ blob, byteLength, materialize }, rollback);
       });
       const service = Documents.of({
         openBlob: (blob) => withRollback(undefined, (rollback) => openBlobWith(blob, rollback)),
@@ -208,7 +206,7 @@ export const documentsLayer = (instanceId: InstanceId) =>
           withRollback(rollback, (owned) => openWith(bytes, options ?? {}, owned)),
         retain: (revision) =>
           withRollback(undefined, (rollback) =>
-            readRevision(revision).pipe(Effect.flatMap((stored) => storeOwned(stored, rollback))),
+            readRevision(revision).pipe(Effect.flatMap((stored) => storeOne(stored, rollback))),
           ),
         read: (revision) =>
           readRevision(revision).pipe(

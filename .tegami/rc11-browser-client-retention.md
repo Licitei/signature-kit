@@ -27,3 +27,7 @@ packages:
 - An interrupt that lands just as a call returns no longer leaves its result behind. This covers every client method that creates a document revision, an A1 session, a preparation or a batch, and `Documents.open`, `openBlob`, `retain`, `A1Sessions.open` and `PdfSignatures.prepare` on the server.
 - The README documents when `confirmPdf` fails with `preparationUnknown` because another caller's interrupted confirmation was discarded.
 - `@signature-kit/engine/rpc` exports `SignatureKitEvents` in place of `currentEvents`. `currentEvents` is still exported from `@signature-kit/engine/events`.
+- Interrupting `PdfEngine.optimizeToTarget`, `merge`, `decrypt`, `redact` or `sanitize` no longer deadlocks the Node engine. The rollback now runs after the engine lock is released.
+- `PdfEngine` and `PdfSignatures` methods, and `Batches.prepare`, release the revisions they created if they are interrupted at any point before the result is returned.
+- If every caller of `PdfSignatures.confirm` is interrupted after the document is signed, the engine releases the signed revision and the preparation. `confirm` accepts an optional rollback scope, like `prepare`.
+- The README and the Effect runtime page explain who releases a document opened inside `Effect.all`, `Effect.race` or `Effect.timeout`.
