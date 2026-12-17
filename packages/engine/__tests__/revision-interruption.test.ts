@@ -329,7 +329,13 @@ const standalone = {
         );
         return {
           attempt: Effect.succeed({
-            run: Effect.scoped(fitPdf(pages, { maxBytes: 900, split: true })),
+            run: Effect.scoped(
+              fitPdf(pages, { maxBytes: 64, split: true }).pipe(
+                Effect.tap(({ parts }) =>
+                  Effect.sync(() => expect(parts.length).toBeGreaterThan(1)),
+                ),
+              ),
+            ),
             delivers: false,
           }),
         };

@@ -40,7 +40,7 @@ import { Hex } from "effect/encoding";
 import { digestAlgorithm } from "./crypto/config.js";
 import { A1Sessions, Documents } from "./engine.js";
 import { A1Keys, PdfRevisions } from "./engine-internals.js";
-import type { PdfRevision } from "./engine-internals.js";
+import type { PdfRevision, SessionCertificate } from "./engine-internals.js";
 import {
   A1SessionBinding,
   LocalError,
@@ -191,13 +191,15 @@ export class PdfSignatures extends Context.Service<
 
 type Preparation = {
   readonly binding: PdfPreparation["binding"];
-  readonly external: Effect.Success<ReturnType<typeof bindExternalSigner>> | undefined;
+  readonly external:
+    | (Effect.Success<ReturnType<typeof bindExternalSigner>> &
+        Pick<SessionCertificate, "committed">)
+    | undefined;
   readonly timestamp: SignatureTimestamp | undefined;
   readonly source: PdfRevision;
   readonly prepared: PreparedSignature;
   readonly digest: Uint8Array;
   readonly signedAt: Date;
-  readonly committed: Ref.Ref<Uint8Array | undefined>;
 };
 
 type TimestampRequester = Effect.Success<ReturnType<typeof makeTimestampRequester>>;
@@ -291,6 +293,9 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
       Schema.decodeUnknownEffect(ExternalSignerSchema)(signer).pipe(
         Effect.mapError(LocalError.fromSchemaIssue("keyImportFailed", "ExternalSigner")),
         Effect.andThen(bindExternalSigner(signer, digester, signature, codecs)),
+        Effect.bind("committed", () =>
+          Ref.make<WeakMap<object, Uint8Array> | undefined>(new WeakMap()),
+        ),
         Effect.mapError(signingFailure),
       );
     const idDigest = (value: string) =>
@@ -586,7 +591,6 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
                 prepared,
                 digest,
                 signedAt: now,
-                committed: yield* Ref.make<Uint8Array | undefined>(undefined),
               }),
               claims: yield* Ref.make(1),
               holders: yield* Ref.make(0),
@@ -688,7 +692,7 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
                 : Effect.interruptible(external.sign(attributes, digest)).pipe(
                     Effect.flatMap(external.encode),
                   ),
-            preparation.committed,
+            certificate.committed,
             timestamp === undefined || requester === undefined
               ? undefined
               : (cms) =>

@@ -6,7 +6,7 @@ import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import { StampLevel } from "./stamp-facts.js";
 import type { CmsError } from "./cms/config.js";
 import type { Documents } from "./engine.js";
-import type { PdfRevision, PdfRevisions } from "./engine-internals.js";
+import type { CommittedSignatures, PdfRevision, PdfRevisions } from "./engine-internals.js";
 import {
   decodeSignatureContents,
   embedPreparedSignature,
@@ -320,14 +320,16 @@ export const signPrepared = Effect.fnUntraced(function* (
   },
   bindCms: Effect.Success<ReturnType<typeof makeDetachedSigner>>,
   sign: (attributes: Uint8Array) => Effect.Effect<Uint8Array, LocalError | CmsError>,
-  committed: Ref.Ref<Uint8Array | undefined>,
+  committed: CommittedSignatures,
   timestamp?: (cms: Uint8Array) => Effect.Effect<Uint8Array, CmsError | PdfCoreError>,
 ) {
-  const previous = yield* Ref.get(committed);
+  const previous = (yield* Ref.get(committed))?.get(prepared);
   const base =
     previous ??
     (yield* signBase(bindCms, { digest, signedAt, policy }, sign).pipe(
-      Effect.tap((signature) => Ref.set(committed, signature)),
+      Effect.tap((signature) =>
+        Ref.update(committed, (signatures) => signatures?.set(prepared, signature)),
+      ),
     ));
   const cms = timestamp === undefined ? base : yield* timestamp(base);
   const embedded = (bytes: Uint8Array) =>

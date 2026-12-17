@@ -170,9 +170,15 @@ Quando a busca ao TSA falha, `LocalError` e `CmsError` carregam o `evidenceCode`
 | Parou antes de o assinador devolver a assinatura. | Chame `confirm` de novo. O assinador é chamado outra vez. |
 | A assinatura foi feita, mas o pedido de carimbo do tempo falhou ou foi interrompido. | Chame `confirm` de novo. Ele reaproveita a assinatura, pede outro carimbo e não chama o assinador. |
 | Foi interrompido depois de assinar o PDF, e ninguém recebeu o recibo. | Chame `prepare` de novo. O motor libera a revisão assinada e a preparação, e `confirm` falha com `preparationUnknown`. |
-| Falhou com `preparationExpired` (15 minutos depois de `prepare`) ou `certificateExpired`, ou a preparação foi liberada. | Chame `prepare` de novo, com um certificado válido se o anterior venceu. |
+| Falhou com `preparationExpired` (mais de 15 minutos depois de `signedAt`) ou `certificateExpired`, ou a preparação foi liberada. | Chame `prepare` de novo, com um certificado válido se o anterior venceu. |
 
 A assinatura com A1 não pode ser interrompida no meio. A chamada a um `ExternalSigner` pode, e por isso dá para cancelar um pedido que espera aprovação. Se você interromper a chamada enquanto o provedor trabalha, o motor não tem como saber se ele assinou. A preparação continua válida, e o próximo `confirm` chama `sign` de novo com os mesmos atributos, hash e digest do conteúdo. O provedor pode, então, assinar duas vezes. Se isso importa, use um hash dos atributos assinados como chave de idempotência no provedor ou consulte o pedido anterior dentro de `sign`.
+
+`signedAt` é o horário de `prepare`. Se você passar um selo já resolvido, vale o `signedAt` do selo, e o prazo pode acabar antes.
+
+Uma assinatura que não corresponde ao certificado não é guardada, e o próximo `confirm` chama o assinador de novo. Se a codificação não serve para a chave do certificado, como uma assinatura RSA de outro tamanho, `confirm` falha com `signFailed` e `cmsCode` `cms.SIGN_ERROR`. Se a codificação serve, mas a verificação recusa a assinatura, ele falha com `selfVerificationFailed`.
+
+Fechar ou trocar uma sessão A1 descarta as assinaturas que ela guardava para novas tentativas. As preparações dela passam a falhar com `staleGeneration`.
 
 ## Servidor RPC no Node [#rpc-server]
 

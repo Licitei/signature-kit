@@ -1,5 +1,5 @@
 import { Context, Duration, Exit } from "effect";
-import type { Effect, Scope } from "effect";
+import type { Effect, Ref, Scope } from "effect";
 import type { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import type { makeDetachedSigner } from "./cms/detached.js";
 import type { Handle, LocalError } from "./rpc-signing.js";
@@ -57,6 +57,8 @@ export class DocumentStore extends Context.Service<
 
 export type DetachedSigner = Effect.Success<ReturnType<typeof makeDetachedSigner>>;
 
+export type CommittedSignatures = Ref.Ref<WeakMap<object, Uint8Array> | undefined>;
+
 export type SessionCertificate = {
   readonly certificateDer: Uint8Array;
   readonly chainDer: readonly Uint8Array[];
@@ -64,6 +66,7 @@ export type SessionCertificate = {
   readonly signatureBytes: number;
   readonly cms: Effect.Effect<DetachedSigner, LocalError>;
   readonly hash: A1Hash;
+  readonly committed: CommittedSignatures;
 };
 
 export class A1Keys extends Context.Service<
