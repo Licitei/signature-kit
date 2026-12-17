@@ -27,6 +27,7 @@ import {
 } from "@signature-kit/browser";
 import { Lifecycle, lifecycleLayer, localClientLayer } from "@signature-kit/browser/client";
 import { SignatureKitEvents, type SignatureKitEventInput } from "@signature-kit/engine/events";
+import { findIn, isHandle } from "./messages.js";
 import { observed, recordStream } from "./record.js";
 import { createViewerController, paintPage } from "@signature-kit/browser/viewer";
 import { lease, runIn, scoped } from "./scoped.js";
@@ -154,23 +155,6 @@ it("interrupts blocked renders and viewer operations promptly and restores viewe
   await runtime.runPromise(client.releaseDocument(revision.handle));
 }, 20000);
 
-const handlePattern =
-  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const findIn = <A>(
-  value: unknown,
-  match: (value: unknown) => value is A,
-  depth = 0,
-): A | undefined => {
-  if (match(value)) return value;
-  if (depth > 8 || typeof value !== "object" || value === null) return undefined;
-  for (const entry of Object.values(value)) {
-    const found = findIn(entry, match, depth + 1);
-    if (found !== undefined) return found;
-  }
-  return undefined;
-};
-const isHandle = (value: unknown): value is string =>
-  typeof value === "string" && handlePattern.test(value);
 const isBitmap = (value: unknown): value is ImageBitmap => value instanceof ImageBitmap;
 
 it("releases documents and bitmaps whose response arrives as the caller is interrupted", async () => {

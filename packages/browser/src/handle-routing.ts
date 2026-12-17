@@ -1,4 +1,4 @@
-import { Duration, Effect, Exit, ScopedCache } from "effect";
+import { Duration, Effect, Exit, Scope, ScopedCache } from "effect";
 import { LocalError } from "@signature-kit/engine/rpc";
 import type { Handle, RevisionRef } from "@signature-kit/engine/rpc";
 import type { WorkerSession } from "./worker-session.js";
@@ -22,14 +22,24 @@ export const makeHandleRouting = Effect.fnUntraced(function* (
       const bytes = yield* source.call("heavy", (rpc) => rpc.DocumentsExport({ handle }), {
         handles: [handle],
       });
-      return yield* Effect.acquireRelease(
-        destination.call("heavy", (rpc) => rpc.DocumentsOpen({ bytes })),
-        (revision) =>
-          destination
-            .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }), {
-              handles: [revision.handle],
-            })
-            .pipe(Effect.ignore),
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const rollback = yield* Scope.make();
+          const revision = yield* restore(
+            destination.call("heavy", (rpc) => rpc.DocumentsOpen({ bytes }), {
+              orphan: (rpc, late) => rpc.DocumentsRelease({ handle: late.handle }),
+              rollback,
+            }),
+          ).pipe(Effect.onError((cause) => Scope.close(rollback, Exit.failCause(cause))));
+          yield* Effect.addFinalizer(() =>
+            destination
+              .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }), {
+                handles: [revision.handle],
+              })
+              .pipe(Effect.ignore),
+          );
+          return revision;
+        }),
       );
     }),
   });

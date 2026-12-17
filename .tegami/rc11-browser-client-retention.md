@@ -17,3 +17,7 @@ packages:
 - Closing the client layer now lets an admitted `releaseBatch` finish before in-flight calls are interrupted.
 - If a caller interrupts `composeDocument` after the worker has composed the document, the client releases the composed revision.
 - `lifecycleLayer` now has type `Layer<Lifecycle>`. The internal lifecycle publisher is a `Context.Reference` whose default does nothing.
+- A signed revision delivered by `confirmPdf` now stays open after `releasePdf`, even when another interrupted confirmation of the same preparation is cleaned up later. The client releases the revision only when no caller received it.
+- If a caller interrupts `confirmPdf` while the `pdf.signed` event is emitted, the client releases that caller's signed revision. It stays open if another caller received it.
+- `releaseBatch` now drops cross-worker copies of the batch's revisions as soon as the worker confirms the release, even if the caller is interrupted afterwards.
+- Interrupting a call that is copying a revision to the other worker now returns promptly instead of waiting for the copy. The client releases a copy that arrives late.
