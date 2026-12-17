@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -241,5 +241,17 @@ describe("doc snippet type-check gate", () => {
         ),
       ),
     60_000,
+  );
+
+  it.each(["packages/browser/README.md", "apps/docs/content/docs/concepts/effect-runtime.mdx"])(
+    "shows the tested delivery example in %s",
+    async (page) => {
+      const example = await readFile(
+        join(root, "packages/browser/__tests__/fixtures/delivery-boundary.ts"),
+        "utf8",
+      );
+      const { snippets } = extractSnippets(page, await readFile(join(root, page), "utf8"));
+      expect(snippets.map(({ code }) => code)).toContain(example);
+    },
   );
 });

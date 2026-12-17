@@ -45,9 +45,8 @@ export const bindExternalSigner = Effect.fn(function* (
     hash,
     cms: Effect.succeed(cms),
     signatureBytes: keyKind.kind === "rsa" ? Math.ceil(bits / 8) : bits / 4 + 8,
-    sign: (attributes: Uint8Array, contentDigest: Uint8Array) => {
-      const result = sign(attributes, hash, new Uint8Array(contentDigest));
-      return raw ? result.pipe(Effect.flatMap(ecdsaRawToDer)) : result;
-    },
+    sign: (attributes: Uint8Array, contentDigest: Uint8Array) =>
+      sign(attributes, hash, new Uint8Array(contentDigest)),
+    encode: (signed: Uint8Array) => (raw ? ecdsaRawToDer(signed) : Effect.succeed(signed)),
   };
 });

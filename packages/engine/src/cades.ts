@@ -94,7 +94,9 @@ const signCms = Effect.fnUntraced(function* (content: Uint8Array, valid: Detache
     signingTime,
     icpBrasil: valid.policy === undefined ? undefined : IcpBrasilCadesPolicy[valid.policy],
   });
-  const cms = yield* detached.sign((attributes) => signer.sign(attributes, messageDigest));
+  const cms = yield* detached.sign((attributes) =>
+    Effect.flatMap(signer.sign(attributes, messageDigest), signer.encode),
+  );
   if (!(yield* detached.verify(cms)))
     return yield* new CmsError({
       code: CmsErrorCodeValue.verifyError,

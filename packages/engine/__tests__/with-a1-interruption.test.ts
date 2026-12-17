@@ -17,23 +17,12 @@ import { PdfCoreError, PdfCoreErrorCodeValue } from "@signature-kit/engine/wasm/
 import { codecsFileLayer } from "@signature-kit/engine/wasm/file";
 import { makeLazyPdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { PdfTools } from "@signature-kit/engine/wasm/pdf-signing-core";
-import {
-  Context,
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Redacted,
-  Schedule,
-  Scheduler,
-  Scope,
-  Tracer,
-} from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Schedule, Scope, Tracer } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import { TestClock } from "effect/testing";
 import { trustAt } from "../../../tooling/testing/cosign.js";
 import { readFile } from "node:fs/promises";
+import { interruptAtYield } from "../../../tooling/testing/interrupt-at-yield.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 import type { LocalResponse } from "../../../tooling/testing/local-http.js";
 
@@ -300,52 +289,6 @@ it.effect(
   120_000,
 );
 
-const interruptAtYield = <A, E, R>(effect: Effect.Effect<A, E, R>, interruptAt: number) =>
-  Effect.gen(function* () {
-    const context = yield* Effect.context<R>();
-    const state: {
-      fiber: Fiber.Fiber<A, E> | undefined;
-      yielding: boolean;
-      yields: number;
-      pending: boolean;
-      returned: number;
-    } = { fiber: undefined, yielding: false, yields: 0, pending: false, returned: 0 };
-    const queue: Array<() => void> = [];
-    const drain = () => {
-      for (const task of queue.splice(0)) task();
-    };
-    const scheduler: Scheduler.Scheduler = {
-      executionMode: "async",
-      shouldYield: (fiber) => {
-        state.yielding = state.fiber === undefined || fiber === state.fiber;
-        return state.yielding;
-      },
-      makeDispatcher: () => ({
-        scheduleTask: (task) => {
-          if (state.yielding) {
-            state.yielding = false;
-            state.yields += 1;
-            if (state.yields === interruptAt) {
-              if (state.fiber === undefined) state.pending = true;
-              else state.fiber.interruptUnsafe();
-            }
-          }
-          if (queue.push(task) === 1) queueMicrotask(drain);
-        },
-        flush: drain,
-      }),
-    };
-    const fiber = Effect.runForkWith(Context.add(context, Scheduler.Scheduler, scheduler))(
-      Effect.map(effect, (value) => {
-        state.returned = state.yields;
-        return value;
-      }),
-    );
-    state.fiber = fiber;
-    if (state.pending) fiber.interruptUnsafe();
-    return { exit: yield* Fiber.await(fiber), yields: state.yields, returned: state.returned };
-  });
-
 it.effect(
   "never leaves an interrupted A1 open, document open, retain or PDF preparation alive at any yield",
   () =>
@@ -397,8 +340,7 @@ it.effect(
             expect(yield* alive(value, ids, point)).toBe(false);
           }
           expect(interrupted.length).toBeGreaterThan(complete.yields / 2);
-          expect(complete.returned).toBeGreaterThan(complete.yields - 3);
-          return leaks.filter((point) => point < complete.returned);
+          return leaks;
         });
 
         const opened = yield* sweep(

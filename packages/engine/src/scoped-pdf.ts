@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Scope, Semaphore } from "effect";
+import { Effect, Exit, Scope, Semaphore } from "effect";
 import {
   makeObserver,
   currentEvents,
@@ -23,6 +23,7 @@ import type {
   WorkerPrepareOptions,
 } from "./rpc-signing.js";
 import type { PdfOptimizeToTargetResult, PdfSplitResult } from "./rpc.js";
+import { settleAll } from "./rpc-ownership.js";
 import type { PdfFitOptions } from "./pdf-fit-options.js";
 
 type Documents = {
@@ -39,13 +40,6 @@ const settledCodes: ReadonlySet<LocalError["code"]> = new Set([
   "staleGeneration",
   "preparationUnknown",
 ]);
-
-export const failures = (exits: ReadonlyArray<Exit.Exit<void>>): Effect.Effect<void> => {
-  const [first, ...rest] = exits.flatMap((exit) => (Exit.isFailure(exit) ? [exit.cause] : []));
-  return first === undefined
-    ? Effect.void
-    : Effect.failCause(rest.reduce((all, cause) => Cause.combine(all, cause), first));
-};
 
 export const finalizeRelease = <E extends LocalError>(release: Effect.Effect<void, E>) =>
   release.pipe(
@@ -103,10 +97,7 @@ export const makeFitPdf = (
       return { parts: [{ revision, overBudget }], achieved: !overBudget };
     const result = yield* Effect.acquireRelease(
       split(revision, { kind: "maxBytes", maxBytes }),
-      ({ revisions }) =>
-        Effect.forEach(revisions, (revision) => Effect.exit(release(revision))).pipe(
-          Effect.flatMap(failures),
-        ),
+      ({ revisions }) => settleAll(revisions.map(release)),
     );
     const flags = new Set(result.overBudget);
     const parts = result.revisions.map((revision, index) => ({

@@ -56,21 +56,30 @@ export const a1SessionsLayer = (hash: A1Hash) =>
       const codecs = yield* Codecs;
       const { observe } = makeObserver(yield* currentEvents);
       const state = yield* Ref.make<SessionState | undefined>({ generation: 0 });
-      yield* Effect.addFinalizer(() => Ref.set(state, undefined));
-      const advance = Effect.fnUntraced(function* (expected?: number) {
-        const generation = yield* Ref.modify(
-          state,
-          (current): readonly [number | undefined, SessionState | undefined] => {
-            if (current === undefined) return [undefined, current];
-            if (expected !== undefined && expected !== current.generation)
-              return [current.generation, current];
-            const next = current.generation + 1;
-            return [next, { generation: next }];
-          },
-        );
-        if (generation === undefined) return yield* new LocalError({ code: "runtimeClosed" });
-        return generation;
-      });
+      const forget = (ended: SessionState | undefined) =>
+        ended?.active === undefined ? Effect.void : Ref.set(ended.active.committed, undefined);
+      yield* Effect.addFinalizer(() => Effect.flatMap(Ref.getAndSet(state, undefined), forget));
+      const advance = (expected?: number) =>
+        Effect.gen(function* () {
+          const { generation, ended } = yield* Ref.modify(
+            state,
+            (
+              current,
+            ): readonly [
+              { readonly generation?: number; readonly ended?: SessionState },
+              SessionState | undefined,
+            ] => {
+              if (current === undefined) return [{}, current];
+              if (expected !== undefined && expected !== current.generation)
+                return [{ generation: current.generation }, current];
+              const next = current.generation + 1;
+              return [{ generation: next, ended: current }, { generation: next }];
+            },
+          );
+          yield* forget(ended);
+          if (generation === undefined) return yield* new LocalError({ code: "runtimeClosed" });
+          return generation;
+        }).pipe(Effect.uninterruptible);
       const install = Effect.fnUntraced(function* (generation: number, active: ActiveSession) {
         const rejected = yield* Ref.modify(
           state,
@@ -134,6 +143,7 @@ export const a1SessionsLayer = (hash: A1Hash) =>
           certificateDer: session.certificateDer,
           chainDer: session.chainDer,
           signatureBytes: session.signatureBytes,
+          committed: yield* Ref.make<WeakMap<object, Uint8Array> | undefined>(new WeakMap()),
         } satisfies ActiveSession;
       });
 
@@ -212,7 +222,7 @@ export const a1SessionsLayer = (hash: A1Hash) =>
       const keys = A1Keys.of({
         exclusive: (effect) => exclusive.withPermit(effect),
         certificate: Effect.fn(function* ({ sessionId, generation }) {
-          const { certificateDer, chainDer, profile, signatureBytes, hash, cms } =
+          const { certificateDer, chainDer, profile, signatureBytes, hash, cms, committed } =
             yield* activeSession(sessionId, generation);
           return {
             certificateDer: new Uint8Array(certificateDer),
@@ -225,6 +235,7 @@ export const a1SessionsLayer = (hash: A1Hash) =>
             signatureBytes,
             hash,
             cms,
+            committed,
           };
         }),
         sign: Effect.fn(function* (sessionId, generation, data) {

@@ -190,7 +190,7 @@ const runtime = localClientLayer(() => new LocalWorker());
 const result = readBack(new Uint8Array([1, 2, 3])).pipe(Effect.provide(runtime));
 ```
 
-Each worker starts on first use and checks the protocol version with a `Hello`; the check runs again for every new worker generation, after a crash or an idle eviction. The client and the worker speak RPC protocol 24: install `@signature-kit/browser` and `@signature-kit/engine` at matching versions and ship the worker bundle built from them, because a client and worker on different protocol versions fail with a typed `protocolMismatch`. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Each call has a deadline by operation class: `control` 5 s (including `Hello`), `interactive` 10 s, `thumbnail` 30 s, `sign` 60 s, `heavy` 120 s and `stream` 120 s between responses. Override a class with `timeouts` (Effect durations). The optional `requestTimeout` sets the deadline for every class without an override in `timeouts`. A deadline fails with `workerTimeout`. `idleTimeoutMs` stops the tools worker after that long with no calls in flight and no open documents; the next call starts a new worker. With a single worker factory that worker also holds the A1 session, so an idle eviction closes the session too: open the certificate again before signing, or use two factories.
+Each worker starts on first use and checks the protocol version with a `Hello`; the check runs again for every new worker generation, after a crash or an idle eviction. The client and the worker speak RPC protocol 24: install `@signature-kit/browser` and `@signature-kit/engine` at matching versions and ship the worker bundle built from them, because a client and worker on different protocol versions fail with a typed `protocolMismatch`. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Each call has a deadline by operation class: `control` 5 s (including `Hello`), `interactive` 10 s, `thumbnail` 30 s, `sign` 60 s, `heavy` 120 s and `stream` 120 s between responses. Override a class with `timeouts` (Effect durations). The optional `requestTimeout` sets the deadline for every class without an override in `timeouts`. A deadline fails with `workerTimeout`. `idleTimeoutMs` stops the tools worker after that long with no calls in flight, no open documents and no live batches; the next call starts a new worker. With a single worker factory that worker also holds the A1 session, so an idle eviction closes the session too: open the certificate again before signing, or use two factories.
 
 To keep signing available during rendering, give the client two factories.
 
@@ -205,7 +205,7 @@ const runtime = localClientLayer({
 });
 ```
 
-Workers start on first use, not when the layer is built: the tools worker on the first document or tool call, the signer worker only for A1, signing or `prewarm()`. After a crash, the next call starts a new worker. Calls that were running or queued on the crashed worker fail with `workerUnavailable` instead of moving to the new worker. Every new worker receives the registered fonts in `WorkerInit` on its `Hello` handshake. Each factory must create a fresh worker. After a crash, reopen the affected worker's documents or A1 session. The client never replays signing requests. Setting `idleTimeoutMs` reclaims an idle tools worker once no call is running and every revision the client returned from it has been released: documents opened, composed, decrypted or merged; tool outputs such as optimized, split or transformed revisions; signing previews and signed revisions from `confirmPdf`; and revisions appended by `addPdfSignatureFields`, `addPdfValidationData` or `addPdfDocumentTimestamp`. A call that returns its input revision unchanged, such as `addPdfValidationData` with no new evidence, does not add a second hold. Repeating `confirmPdf` for the same preparation returns the same signed revision, which needs one release. Releasing a handle from a replaced or reclaimed worker is a no-op. In single-worker mode that also closes the A1 session.
+Workers start on first use, not when the layer is built: the tools worker on the first document or tool call, the signer worker only for A1, signing or `prewarm()`. After a crash, the next call starts a new worker. Calls that were running or queued on the crashed worker fail with `workerUnavailable` instead of moving to the new worker. Every new worker receives the registered fonts in `WorkerInit` on its `Hello` handshake. Each factory must create a fresh worker. After a crash, reopen the affected worker's documents or A1 session. The client never replays signing requests. Setting `idleTimeoutMs` reclaims an idle tools worker once no call is running and every revision the client returned from it has been released: documents opened, composed, decrypted or merged; tool outputs such as optimized, split or transformed revisions; signing previews and signed revisions from `confirmPdf`; and revisions appended by `addPdfSignatureFields`, `addPdfValidationData` or `addPdfDocumentTimestamp`. A call that returns its input revision unchanged, such as `addPdfValidationData` with no new evidence, does not add a second hold. Repeating `confirmPdf` for the same preparation returns the same signed revision, which needs one release. A batch from `prepareBatch` holds its worker until `releaseBatch` succeeds, or answers `batchUnknown`; the hold belongs to the worker that prepared the batch and ends if that worker crashes. Releasing a handle from a replaced or reclaimed worker is a no-op. In single-worker mode that also closes the A1 session.
 
 `prewarm()` explicitly warms the PDF core and the signing path before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Browsers without the idle callback pair use a one-millisecond timer. Idle prewarm is never enabled by default.
 
@@ -332,11 +332,65 @@ byte length; call `documentDigest(revision)` when you need the content SHA-256 (
 audit record). The worker computes it on demand once per revision, so signing a large document
 hashes its bytes only once, for the ByteRange digest.
 
+Callers that confirm the same preparation share one signed revision. If every caller that asked for
+it is interrupted before receiving it, the client discards the signed revision and the preparation.
+`confirmPdf` can therefore fail with `preparationUnknown` because another caller's interrupted
+confirmation was discarded. Call `preparePdf` again to get a new preparation. The outcome of a retry
+depends on when it starts:
+
+- Before the discard starts, while the interrupted confirmation is still running, the retry joins it
+  and receives the receipt.
+- During the discard, the retry waits for it to finish and then fails with `preparationUnknown`. The
+  wait counts toward the `sign` deadline (60 seconds by default), after which the call fails with
+  `workerTimeout`.
+
 Use `releasePdf(preparationId)` to discard the preparation or its retained receipt. Release the
 source, preview, and signed document handles independently with `releaseDocument`. An open PDF
 can be inspected with `pdfSignatureFields` and verified with `verifyPdf`. Trust evaluation
 requires explicit DER roots and accepts an optional evaluation date. `validatePdf` returns a
 `ValidationReport` checked against the ICP-Brasil trust store; the bundled worker runs validation offline.
+
+### Who releases a document
+
+A client method hands its result over in one step. If the call is interrupted before that step,
+the client releases whatever the worker created. After it, your code owns the handle, and the
+client cannot tell whether you kept it. Some combinators drop a result that was already delivered:
+
+- `Effect.all` with `concurrency` fails as soon as one branch fails, and discards the documents the
+  other branches opened.
+- `Effect.race` keeps one result. If both branches finish, the other one is discarded.
+- `Effect.timeout` can expire after the document was delivered but before the timed effect ends.
+
+Call `Effect.acquireRelease` inside each branch, so every delivered handle is registered in the
+scope before a combinator can drop it. Wrapping the combined effect instead is too late. All
+documents, including the ones you keep, are released when the scope closes. `interruptible: true`
+lets a timeout or a lost race stop an open that is still running:
+
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import { Effect } from "effect";
+
+const openOwned = (pdf: Uint8Array) =>
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    return yield* Effect.acquireRelease(
+      client.openDocument(pdf),
+      ({ handle }) => client.releaseDocument(handle).pipe(Effect.ignore),
+      { interruptible: true },
+    );
+  });
+
+export const openAll = (contract: Uint8Array, annex: Uint8Array, receipt: Uint8Array) =>
+  Effect.all([openOwned(contract), openOwned(annex), openOwned(receipt)], { concurrency: 2 });
+
+export const openFirst = (primary: Uint8Array, mirror: Uint8Array) =>
+  Effect.race(openOwned(primary), openOwned(mirror));
+
+export const openInTime = (pdf: Uint8Array) => openOwned(pdf).pipe(Effect.timeout("10 seconds"));
+```
+
+Run them inside `Effect.scoped` or a `Scope` you close yourself. The same rule applies to every
+method that returns a new revision, preparation, session or batch.
 
 ### Online validation and a custom trust store
 
@@ -473,8 +527,9 @@ Chromium's heap and internal PDF and cryptographic scratch allocations have thei
 own lifetimes.
 
 Batches live in the runtime worker's memory and sign with the session's
-non-extractable `CryptoKey`, so the PFX is parsed once. Reloading the page or
-closing the worker discards the batch; prepare it again from the source documents.
+non-extractable `CryptoKey`, so the PFX is parsed once. A live batch keeps its
+worker from idle eviction until `releaseBatch`. Reloading the page, closing the
+layer or a worker crash discards the batch; prepare it again from the source documents.
 
 ## Vision
 

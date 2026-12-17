@@ -1,5 +1,20 @@
 import { expect, it, onTestFinished } from "vitest";
-import { Cause, Deferred, Duration, Effect, Exit, ManagedRuntime, Redacted, Schema } from "effect";
+import {
+  Cause,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+  Predicate,
+  Redacted,
+  Schema,
+  Scope,
+  Stream,
+} from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { isSignatureKitError } from "@signature-kit/engine/errors";
 import {
@@ -10,7 +25,9 @@ import {
   SignatureKit,
   toVisibleRect,
 } from "@signature-kit/browser";
-import { localClientLayer } from "@signature-kit/browser/client";
+import { Lifecycle, lifecycleLayer, localClientLayer } from "@signature-kit/browser/client";
+import { SignatureKitEvents, type SignatureKitEventInput } from "@signature-kit/engine/events";
+import { findIn, isHandle } from "./messages.js";
 import { observed, recordStream } from "./record.js";
 import { createViewerController, paintPage } from "@signature-kit/browser/viewer";
 import { lease, runIn, scoped } from "./scoped.js";
@@ -138,23 +155,6 @@ it("interrupts blocked renders and viewer operations promptly and restores viewe
   await runtime.runPromise(client.releaseDocument(revision.handle));
 }, 20000);
 
-const handlePattern =
-  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const findIn = <A>(
-  value: unknown,
-  match: (value: unknown) => value is A,
-  depth = 0,
-): A | undefined => {
-  if (match(value)) return value;
-  if (depth > 8 || typeof value !== "object" || value === null) return undefined;
-  for (const entry of Object.values(value)) {
-    const found = findIn(entry, match, depth + 1);
-    if (found !== undefined) return found;
-  }
-  return undefined;
-};
-const isHandle = (value: unknown): value is string =>
-  typeof value === "string" && handlePattern.test(value);
 const isBitmap = (value: unknown): value is ImageBitmap => value instanceof ImageBitmap;
 
 it("releases documents and bitmaps whose response arrives as the caller is interrupted", async () => {
@@ -489,6 +489,222 @@ it("keeps signing previews and receipts open past the idle timeout until they ar
   await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
   expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
 }, 20000);
+
+const batchTemplate = {
+  field: { kind: "create", name: "Batch", page: 0, rect: [20, 20, 180, 60] },
+  appearance: { kind: "badge" },
+  policy: "cades",
+} as const;
+
+it("rolls back a prepared batch whose caller is interrupted before the snapshot is delivered", async () => {
+  const lifecycle: string[] = [];
+  const reached = Deferred.makeUnsafe<void>();
+  const blockingEvents = Layer.succeed(SignatureKitEvents, {
+    enabled: true,
+    emit: (input: SignatureKitEventInput) =>
+      input.type === "batch.progress"
+        ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+        : Effect.succeed(true),
+    events: Stream.empty,
+    subscribe: Effect.succeed(Stream.empty),
+  });
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(tools, { idleTimeoutMs: 100 }).pipe(
+      Layer.provide(
+        Layer.effectDiscard(
+          recordStream(
+            Lifecycle.use(({ subscribe }) => subscribe),
+            ({ type }) => lifecycle.push(type),
+          ),
+        ),
+      ),
+      Layer.provideMerge(Layer.merge(blockingEvents, lifecycleLayer)),
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const session = await runtime.runPromise(client.openA1(await credentials()));
+  const source = await runtime.runPromise(client.openDocument(createPages(1)));
+  const controller = new AbortController();
+  const preparing = runtime.runPromiseExit(
+    client.prepareBatch({
+      session,
+      documents: [{ itemId: "one", revision: source }],
+      template: batchTemplate,
+    }),
+    { signal: controller.signal },
+  );
+  await Effect.runPromise(Deferred.await(reached));
+  controller.abort();
+  const exit = await preparing;
+  expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  await runtime.runPromise(client.releaseDocument(source.handle));
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+}, 30000);
+
+it("drops the batch hold when releaseBatch is interrupted as its response arrives", async () => {
+  const lifecycle: string[] = [];
+  const responseListeners = new Set<(data: unknown) => void>();
+  await using runtime = ManagedRuntime.make(
+    observed(
+      localClientLayer(
+        () => {
+          const worker = tools();
+          worker.addEventListener("message", ({ data }: MessageEvent<unknown>) =>
+            responseListeners.forEach((listener) => listener(data)),
+          );
+          return worker;
+        },
+        { idleTimeoutMs: 100 },
+      ),
+      { lifecycle: ({ type }) => lifecycle.push(type) },
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const session = await runtime.runPromise(client.openA1(await credentials()));
+  const source = await runtime.runPromise(client.openDocument(createPages(1)));
+  const batch = await runtime.runPromise(
+    client.prepareBatch({
+      session,
+      documents: [{ itemId: "one", revision: source }],
+      template: batchTemplate,
+    }),
+  );
+  await runtime.runPromise(client.releaseDocument(source.handle));
+  await runtime.runPromise(client.cancelBatch(batch.batchId));
+  const controller = new AbortController();
+  const seen = Deferred.makeUnsafe<void>();
+  const isReleased = (value: unknown): value is { readonly batchId: string } =>
+    Predicate.hasProperty(value, "batchId") && value.batchId === batch.batchId;
+  const onResponse = (data: unknown) => {
+    if (findIn(data, isReleased) === undefined) return;
+    responseListeners.delete(onResponse);
+    Deferred.doneUnsafe(seen, Effect.void);
+    controller.abort();
+  };
+  responseListeners.add(onResponse);
+  const exit = await runtime.runPromiseExit(client.releaseBatch(batch.batchId), {
+    signal: controller.signal,
+  });
+  responseListeners.delete(onResponse);
+  expect(Deferred.isDoneUnsafe(seen)).toBe(true);
+  expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  await expect(runtime.runPromise(client.releaseBatch(batch.batchId))).rejects.toMatchObject({
+    code: "batchUnknown",
+  });
+}, 30000);
+
+it("drains an admitted releaseBatch on a blocked worker before the client layer closes", async () => {
+  const name = crypto.randomUUID();
+  const pfx = await credentials();
+  const released = await Effect.runPromise(
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(
+        localClientLayer(
+          () => new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name }),
+          { idleTimeoutMs: 100 },
+        ),
+        scope,
+      );
+      const client = Context.get(context, LocalClient);
+      const session = yield* client.openA1(pfx);
+      const source = yield* client.openDocument(createPages(1));
+      const batch = yield* client.prepareBatch({
+        session,
+        documents: [{ itemId: "one", revision: source }],
+        template: batchTemplate,
+      });
+      yield* client.cancelBatch(batch.batchId);
+      yield* Effect.promise(() => block(name, 800));
+      const releasing = yield* Effect.forkDetach(client.releaseBatch(batch.batchId));
+      yield* Effect.sleep("20 millis");
+      yield* Scope.close(scope, Exit.void);
+      return yield* Fiber.await(releasing);
+    }),
+  );
+  expect(Exit.isSuccess(released) ? released.value.state : String(released)).toBe("cancelled");
+}, 30000);
+
+it("releases a composed revision whose caller is interrupted while its event is emitted", async () => {
+  const lifecycle: string[] = [];
+  const reached = Deferred.makeUnsafe<void>();
+  const blockingEvents = Layer.succeed(SignatureKitEvents, {
+    enabled: true,
+    emit: (input: SignatureKitEventInput) =>
+      input.type === "pdf.composed"
+        ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+        : Effect.succeed(true),
+    events: Stream.empty,
+    subscribe: Effect.succeed(Stream.empty),
+  });
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(tools, { idleTimeoutMs: 100 }).pipe(
+      Layer.provide(
+        Layer.effectDiscard(
+          recordStream(
+            Lifecycle.use(({ subscribe }) => subscribe),
+            ({ type }) => lifecycle.push(type),
+          ),
+        ),
+      ),
+      Layer.provideMerge(Layer.merge(blockingEvents, lifecycleLayer)),
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const controller = new AbortController();
+  const composing = runtime.runPromiseExit(
+    client.composeDocument({ document: Document(Page([Text("Rollback")])) }),
+    { signal: controller.signal },
+  );
+  await Effect.runPromise(Deferred.await(reached));
+  controller.abort();
+  expect(Exit.hasInterrupts(await composing)).toBe(true);
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+}, 30000);
+
+it("keeps a single worker with a live batch past the idle timeout until the batch is released", async () => {
+  const lifecycle: string[] = [];
+  await using runtime = ManagedRuntime.make(
+    observed(localClientLayer(tools, { idleTimeoutMs: 100 }), {
+      lifecycle: ({ type }) => lifecycle.push(type),
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const idle = () => new Promise((resolve) => setTimeout(resolve, 400));
+  const session = await runtime.runPromise(client.openA1(await credentials()));
+  const source = await runtime.runPromise(client.openDocument(createPages(1)));
+  const batch = await runtime.runPromise(
+    client.prepareBatch({
+      session,
+      documents: [{ itemId: "one", revision: source }],
+      template: {
+        field: { kind: "create", name: "Batch", page: 0, rect: [20, 20, 180, 60] },
+        appearance: { kind: "badge" },
+        policy: "cades",
+      },
+    }),
+  );
+  await runtime.runPromise(client.releaseDocument(source.handle));
+  await idle();
+  expect(lifecycle).not.toContain("worker.disposed");
+  const prepared = batch.items[0]?.preparation ?? expect.fail(JSON.stringify(batch.items));
+  await runtime.runPromise(
+    client.confirmBatch(batch.batchId, [{ itemId: "one", preparationId: prepared.preparationId }]),
+  );
+  await runtime.runPromise(Stream.runDrain(client.batchEvents(batch.batchId)));
+  await idle();
+  expect(lifecycle).not.toContain("worker.disposed");
+  const completed = await runtime.runPromise(client.batchSnapshot(batch.batchId));
+  expect(completed.state).toBe("completed");
+  expect(completed.items[0]?.receipt).toBeDefined();
+  await runtime.runPromise(client.releaseBatch(batch.batchId));
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
+  await expect(runtime.runPromise(client.releaseBatch(batch.batchId))).rejects.toMatchObject({
+    code: "batchUnknown",
+  });
+}, 30000);
 
 const scriptedSigner = (name: string) => () =>
   new Worker(new URL("./scripted-signer.worker.ts", import.meta.url), { type: "module", name });

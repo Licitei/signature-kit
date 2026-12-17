@@ -1,12 +1,10 @@
-import { Context, Effect, Exit, Layer, Redacted, Ref } from "effect";
+import { Context, Effect, Layer, Redacted, Ref } from "effect";
 import { a1Details, readA1Certificate } from "./a1-raw.js";
 import { Batches } from "./batches.js";
 import type { ComposeFont } from "./composition/schemas.js";
 import { fontKey } from "./contracts/fonts.js";
 import {
-  type Handle,
   type ObservabilityConfig,
-  type PreparationId,
   PROTOCOL_VERSION,
   protocolMismatchError,
   type RevisionRef,
@@ -18,7 +16,7 @@ import { Documents } from "./documents.js";
 import { LocalRuntime } from "./engine.js";
 import { PdfEngine } from "./pdf-engine.js";
 import { PdfSignatures, StampResolver } from "./pdf-signatures.js";
-import { releaseCreated, releaseOnInterrupt } from "./rpc-ownership.js";
+import { releaseCreated, releaseOnInterrupt, withRollback } from "./rpc-ownership.js";
 import * as Traced from "./tracing.js";
 
 export class RegisteredFonts extends Context.Service<
@@ -39,12 +37,6 @@ export class ServerPlatform extends Context.Service<
   }
 >()("@signature-kit/engine/ServerPlatform") {}
 
-type Claim = {
-  readonly pending: number;
-  readonly delivered: boolean;
-  readonly orphan?: Handle | undefined;
-};
-
 const wipePfx = (pfx: Redacted.Redacted<Uint8Array>) =>
   Effect.sync(() => Redacted.value(pfx).fill(0));
 
@@ -63,18 +55,6 @@ export const signingHandlersLayer = (
       const batches = yield* Batches;
       const platform = yield* ServerPlatform;
       const fonts = yield* RegisteredFonts;
-      const claims = yield* Ref.make<ReadonlyMap<PreparationId, Claim>>(new Map());
-      const claim = (preparationId: PreparationId, change: (claim: Claim) => Claim) =>
-        Ref.modify(
-          claims,
-          (current): readonly [Handle | undefined, ReadonlyMap<PreparationId, Claim>] => {
-            const next = new Map(current);
-            const updated = change(current.get(preparationId) ?? { pending: 0, delivered: false });
-            if (updated.pending > 0 || updated.delivered) next.set(preparationId, updated);
-            else next.delete(preparationId);
-            return [updated.pending > 0 || updated.delivered ? undefined : updated.orphan, next];
-          },
-        );
       const keepRevision = <E, R>(create: Effect.Effect<RevisionRef, E, R>, input?: RevisionRef) =>
         releaseOnInterrupt(create, releaseCreated(documents, input?.handle));
       return SigningRpcs.of({
@@ -131,36 +111,10 @@ export const signingHandlersLayer = (
           return yield* signatures.prepare(revision, stamp);
         }),
         PdfConfirm: ({ preparationId }) =>
-          Effect.uninterruptibleMask((restore) =>
-            Effect.gen(function* () {
-              yield* claim(preparationId, (held) => ({ ...held, pending: held.pending + 1 }));
-              const receipt = yield* Effect.exit(signatures.confirm(preparationId));
-              const delivered = Exit.isSuccess(receipt)
-                ? yield* Effect.exit(restore(Effect.void))
-                : Exit.void;
-              const orphan = yield* claim(preparationId, (held) => ({
-                pending: held.pending - 1,
-                delivered: held.delivered || (Exit.isSuccess(receipt) && Exit.isSuccess(delivered)),
-                orphan: Exit.isSuccess(receipt) ? receipt.value.signedRevision.handle : held.orphan,
-              }));
-              if (orphan !== undefined)
-                yield* Effect.ignore(
-                  signatures.release(preparationId).pipe(Effect.andThen(documents.release(orphan))),
-                );
-              if (Exit.isFailure(delivered)) return yield* Effect.failCause(delivered.cause);
-              return yield* receipt;
-            }),
+          withRollback(undefined, (rollback) =>
+            signatures.confirm(preparationId, undefined, rollback),
           ),
-        PdfRelease: ({ preparationId }) =>
-          signatures.release(preparationId).pipe(
-            Effect.andThen(
-              Ref.update(claims, (current) => {
-                const next = new Map(current);
-                next.delete(preparationId);
-                return next;
-              }),
-            ),
-          ),
+        PdfRelease: ({ preparationId }) => signatures.release(preparationId),
         BatchPrepare: (input) =>
           releaseOnInterrupt(batches.prepare(input), ({ batchId }) =>
             batches.cancel(batchId).pipe(Effect.andThen(batches.release(batchId))),

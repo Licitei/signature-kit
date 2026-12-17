@@ -42,13 +42,13 @@ export type { Matrix } from "./wasm/display-list.js";
 export { pdfToViewer } from "./placement.js";
 export type { PlacementViewport, ViewerRect } from "./placement.js";
 export { makeFitPdf, makeWithA1 } from "./scoped-pdf.js";
-export { withRollback } from "./rpc-ownership.js";
+export { settleAll, withRollback } from "./rpc-ownership.js";
 export { PdfFitOptionsSchema } from "./pdf-fit-options.js";
 export type { PdfFitOptions } from "./pdf-fit-options.js";
 export * as Traced from "./tracing.js";
 export {
   makeObserver,
-  currentEvents,
+  SignatureKitEvents,
   signFailed,
   a1Failed,
   classifyUnsupportedFeature,

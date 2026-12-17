@@ -21,7 +21,8 @@ import {
 import { SecureRandom } from "effect/crypto";
 import { A1Sessions, Documents } from "./engine.js";
 import { PdfSignatures, StampResolver } from "./pdf-signatures.js";
-import { failures, finalizeRelease } from "./scoped-pdf.js";
+import { failures, withRollback } from "./rpc-ownership.js";
+import { finalizeRelease } from "./scoped-pdf.js";
 import { checkAppearanceClaims } from "./contracts/signing.js";
 import {
   batchSigningOptions,
@@ -705,45 +706,42 @@ export const batchRuntimeLayer = (
           }),
         );
       return Batches.of({
-        prepare: Effect.fn(function* (input) {
-          const parsed = yield* Schema.decodeUnknownEffect(WorkerBatchPrepareInputSchema)(
-            input,
-          ).pipe(
-            Effect.mapError(
-              LocalError.fromSchemaIssue("batchSelection", "WorkerBatchPrepareInput"),
-            ),
-          );
-          if (parsed.template.appearance !== undefined)
-            yield* checkAppearanceClaims(input.template.appearance ?? parsed.template.appearance);
-          if (
-            new Set(parsed.documents.map(({ itemId }) => itemId)).size !== parsed.documents.length
-          ) {
-            return yield* new LocalError({ code: "batchSelection" });
-          }
-          yield* a1.validate(parsed.session);
-          const id = yield* random.uuidV4();
-          return yield* Effect.uninterruptibleMask((restore) =>
-            Effect.gen(function* () {
-              const scope = yield* Scope.fork(runtimeScope);
-              const exit = yield* Effect.exit(
-                restore(
-                  Effect.gen(function* () {
-                    const batch = yield* Scope.provide(makeBatch(id, parsed, scope), scope);
-                    return { batch, snapshot: yield* batch.prepare };
-                  }),
+        prepare: (input) =>
+          withRollback(
+            undefined,
+            Effect.fnUntraced(function* (rollback) {
+              const parsed = yield* Schema.decodeUnknownEffect(WorkerBatchPrepareInputSchema)(
+                input,
+              ).pipe(
+                Effect.mapError(
+                  LocalError.fromSchemaIssue("batchSelection", "WorkerBatchPrepareInput"),
                 ),
               );
-              if (Exit.isFailure(exit)) {
-                yield* Scope.close(scope, exit);
-                return yield* Effect.failCause(exit.cause);
+              if (parsed.template.appearance !== undefined)
+                yield* checkAppearanceClaims(
+                  input.template.appearance ?? parsed.template.appearance,
+                );
+              if (
+                new Set(parsed.documents.map(({ itemId }) => itemId)).size !==
+                parsed.documents.length
+              ) {
+                return yield* new LocalError({ code: "batchSelection" });
               }
-              yield* SynchronizedRef.update(batches, (current) =>
-                new Map(current).set(id, exit.value.batch),
-              );
-              return exit.value.snapshot;
+              yield* a1.validate(parsed.session);
+              const id = yield* random.uuidV4();
+              const scope = yield* Effect.acquireRelease(Scope.fork(runtimeScope), (owned, exit) =>
+                SynchronizedRef.update(batches, (current) => {
+                  const next = new Map(current);
+                  next.delete(id);
+                  return next;
+                }).pipe(Effect.andThen(Scope.close(owned, exit))),
+              ).pipe(Scope.provide(rollback));
+              const batch = yield* Scope.provide(makeBatch(id, parsed, scope), scope);
+              const snapshot = yield* batch.prepare;
+              yield* SynchronizedRef.update(batches, (current) => new Map(current).set(id, batch));
+              return snapshot;
             }),
-          );
-        }),
+          ),
         confirm: (id, selection) =>
           find(id).pipe(Effect.flatMap((batch) => batch.confirm(selection))),
         cancel: (id) => find(id).pipe(Effect.flatMap((batch) => batch.cancel)),
