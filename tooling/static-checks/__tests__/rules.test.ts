@@ -232,6 +232,38 @@ const result = await Effect.runPromise(program);
   });
 
   it.each([
+    [
+      "packages/engine/src/events.ts",
+      'export class SignatureKitEvents extends Context.Reference<Shape>("k", { defaultValue }) {}',
+      false,
+    ],
+    [
+      "packages/engine/src/events.ts",
+      'export class OtherEvents extends Context.Reference<Shape>("k", { defaultValue }) {}',
+      true,
+    ],
+    [
+      "packages/engine/src/fonts.ts",
+      'export class SignatureKitEvents extends Context.Reference<Shape>("k", { defaultValue }) {}',
+      true,
+    ],
+    [
+      "packages/engine/src/events.ts",
+      'const current = Context.Reference<Shape>("k", { defaultValue });',
+      true,
+    ],
+    [
+      "packages/engine/src/events.ts",
+      'export class SignatureKitEvents extends Context.Tag("k")<SignatureKitEvents, Shape>() {}',
+      true,
+    ],
+  ])(
+    "allows Context.Reference only for allowlisted declarations (%s: %s)",
+    (path, source, flagged) => {
+      expect(anyCheckMatchesSource(effectBoundaryChecks, path, source)).toBe(flagged);
+    },
+  );
+  it.each([
     ["packages/engine/src/wasm/promise.ts", true],
     ["packages/engine/src/wasm/node.ts", true],
     ["packages/engine/src/wasm/pdf-core.ts", true],

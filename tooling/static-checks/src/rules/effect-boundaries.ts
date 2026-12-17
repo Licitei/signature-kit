@@ -248,11 +248,12 @@ const hasLegacyEffectServiceApi = (line: string): boolean =>
   /\b(?:Context\.(?:Tag|GenericTag)|Effect\.(?:Tag|Service))\s*[<(]/.test(line);
 
 const contextReferenceDeclaration =
-  /^(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*Context\.Reference\s*[<(]/;
+  /^(?:export\s+)?(?:const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=|class\s+([A-Za-z_$][\w$]*)\s+extends)\s*Context\.Reference\s*[<(]/;
 
 const hasUnlistedContextReference = ({ line, path }: CheckContext): boolean => {
   if (!/\bContext\.Reference\b/.test(line)) return false;
-  const declared = contextReferenceDeclaration.exec(line)?.[1];
+  const match = contextReferenceDeclaration.exec(line);
+  const declared = match?.[1] ?? match?.[2];
   return declared === undefined || !(allowedContextReferences[path] ?? []).includes(declared);
 };
 
