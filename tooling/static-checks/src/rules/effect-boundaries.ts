@@ -1,6 +1,7 @@
 import * as ts from "typescript";
 import type { Check, CheckContext } from "../model";
 import {
+  allowedContextReferences,
   allowedEffectProvideSites,
   exactEffectProvideSites,
   lazyChunkBoundaries,
@@ -244,7 +245,16 @@ const hasEscapedEffectBoundary = (context: CheckContext): boolean =>
     ]));
 
 const hasLegacyEffectServiceApi = (line: string): boolean =>
-  /\b(?:Context\.(?:Reference|Tag|GenericTag)|Effect\.(?:Tag|Service))\s*[<(]/.test(line);
+  /\b(?:Context\.(?:Tag|GenericTag)|Effect\.(?:Tag|Service))\s*[<(]/.test(line);
+
+const contextReferenceDeclaration =
+  /^(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*Context\.Reference\s*[<(]/;
+
+const hasUnlistedContextReference = ({ line, path }: CheckContext): boolean => {
+  if (!/\bContext\.Reference\b/.test(line)) return false;
+  const declared = contextReferenceDeclaration.exec(line)?.[1];
+  return declared === undefined || !(allowedContextReferences[path] ?? []).includes(declared);
+};
 
 const hasLocalEffectBoundary = (context: CheckContext): boolean =>
   hasDirectiveFor(context.sourceFile, context.path, "provide", context.lineNumber - 1);
@@ -490,8 +500,14 @@ export const effectBoundaryChecks: readonly Check[] = [
     ignoreImportLine: false,
   },
   {
-    message: "Use Context.Service/Layer v4; do not use Context.Reference/Context.Tag/Effect.Tag.",
+    message: "Use Context.Service/Layer v4; do not use Context.Tag/Effect.Tag.",
     test: ({ line }) => hasLegacyEffectServiceApi(line),
+    ignoreImportLine: true,
+  },
+  {
+    message:
+      "Context.Reference is only for a real default: declare it as `const Name = Context.Reference(...)` in its owner module and list Name under that path in allowedContextReferences (tooling/static-checks/src/config.ts); required dependencies use Context.Service so they appear in R.",
+    test: hasUnlistedContextReference,
     ignoreImportLine: true,
   },
   {

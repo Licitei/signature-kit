@@ -3,7 +3,7 @@ import { observeParser } from "../events.js";
 import { ZipCreateOptionsSchema } from "./config.js";
 import type { ParsersError, ZipCreateOptions } from "./config.js";
 import { fetchWasmModule } from "./instance.js";
-import { invalidOptions, makeParsersRun, moduleFailed } from "./parsers-runtime.js";
+import { invalidOptions, makeParsersRun, moduleFailed, moduleTimedOut } from "./parsers-runtime.js";
 import type { ParsersRun } from "./parsers-runtime.js";
 import { decodeZipCreate, zipCreateRequest, ZipCreateEntry, zipParts } from "./zip.js";
 
@@ -44,5 +44,5 @@ export const parsersZipLayer = (
   );
 
 export const parsersZipBrowserLayer = parsersZipLayer(
-  fetchWasmModule(new URL("./parsers.wasm", import.meta.url), moduleFailed),
+  fetchWasmModule(new URL("./parsers.wasm", import.meta.url), moduleFailed, moduleTimedOut),
 );

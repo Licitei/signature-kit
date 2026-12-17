@@ -160,6 +160,12 @@ export const fontLibraryBrowserLayer = make((url) =>
         status,
         phase,
       }),
+    () =>
+      new ComposeError({
+        code: "assetLoadTimeout",
+        reason: "Timed out loading a bundled font",
+        phase: "fetch",
+      }),
   ),
 );
 

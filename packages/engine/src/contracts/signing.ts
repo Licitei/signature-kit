@@ -99,7 +99,7 @@ export const PdfPreparationPolicy = Schema.Literals([
 ]);
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-export const PROTOCOL_VERSION = 23;
+export const PROTOCOL_VERSION = 24;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 

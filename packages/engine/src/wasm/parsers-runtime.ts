@@ -46,6 +46,7 @@ type ParsersCore = typeof ParsersExportsSchema.Type & {
 const loadFailed = () => new ParsersError({ code: "wasmLoadFailed" });
 export const moduleFailed: WasmLoadFailure<ParsersError> = (phase, status) =>
   new ParsersError({ code: "wasmLoadFailed", phase, status });
+export const moduleTimedOut = () => new ParsersError({ code: "wasmLoadTimeout", phase: "fetch" });
 export const invalidResult = () => new ParsersError({ code: "invalidResult" });
 export const limitExceeded = () => new ParsersError({ code: "limitExceeded" });
 const memoryExhausted = () => new ParsersError({ code: "memoryExhausted" });

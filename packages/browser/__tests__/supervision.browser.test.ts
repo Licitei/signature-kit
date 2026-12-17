@@ -17,7 +17,12 @@ import { lease, runIn, scoped } from "./scoped.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 import lockedUrl from "./locked.pdf?url";
-import { type LocalError, PdfReadPageInputSchema, PreparationId } from "@signature-kit/engine/rpc";
+import {
+  type LocalError,
+  PdfReadPageInputSchema,
+  PreparationId,
+  PROTOCOL_VERSION,
+} from "@signature-kit/engine/rpc";
 import { signatories } from "../../../tooling/testing/cosign.js";
 import rootUrl from "../../../tooling/testing/fixtures/cosign/root.der?url&inline";
 
@@ -708,6 +713,23 @@ it("replaces a worker that fails to spawn or answers a skewed Hello and terminat
   expect(attempts).toEqual(["throw", "skewed", "tools"]);
   expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(3);
   expect(lifecycle.filter((type) => type === "worker.ready")).toHaveLength(1);
+}, 15000);
+
+it("rejects a worker that still announces protocol 23", async () => {
+  expect(PROTOCOL_VERSION).toBe(24);
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(
+      () =>
+        new Worker(new URL("./skewed-hello.worker.ts", import.meta.url), {
+          type: "module",
+          name: `${crypto.randomUUID()}:23`,
+        }),
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  await expect(runtime.runPromise(client.instanceId)).rejects.toMatchObject({
+    code: "protocolMismatch",
+  });
 }, 15000);
 
 it("retries thumbnails after a failed open and serves keyed sources with interruption", async () => {

@@ -62,7 +62,7 @@ Além do `code`, os erros guardam a origem da falha em campos tipados. Use esses
 | --- | --- | --- |
 | `pdfCode`, `cmsCode`, `composeCode`, `zipCode`, `asn1Code` | `LocalError` | O código do erro de origem, por exemplo `pdfCore.MEMORY_EXHAUSTED` ou `cms.TIMESTAMP_ERROR`. |
 | `evidenceCode`, `status` | `LocalError`, `CmsError` | Só quando a busca ao TSA falha: o código do `EvidenceFetchError` (veja [Evidências online](#evidence)) e, para uma resposta HTTP fora da faixa 2xx, o status. Uma resposta 200 vazia dá `response` sem `status`. Um TSA que responde mas recusa o pedido ou não devolve token gera `cms.TIMESTAMP_ERROR` sem `evidenceCode`. |
-| `phase`, `status` | `PdfCoreError`, `ComposeError`, `ParsersError` | Em que fase o carregamento de um módulo WebAssembly ou o download de uma fonte falhou: `fetch` (rede, status HTTP ou conexão interrompida), `read` (arquivo ausente ou caminho que não é uma URL `file:`) ou `compile` (módulo inválido). `status` traz o status HTTP de uma resposta com erro. Uma fonte lida do disco por `fontLibraryFileLayer` falha com `assetLoadFailed` sem `phase`. |
+| `phase`, `status` | `PdfCoreError`, `ComposeError`, `ParsersError` | Em que fase o carregamento de um módulo WebAssembly ou o download de uma fonte falhou: `fetch` (rede, status HTTP ou conexão interrompida), `read` (arquivo ausente ou caminho que não é uma URL `file:`) ou `compile` (módulo inválido). `status` traz o status HTTP de uma resposta com erro. Uma fonte lida do disco por `fontLibraryFileLayer` falha com `assetLoadFailed` sem `phase`. Um download que passa do prazo (30 s por padrão, `wasmLoad.timeoutMillis` em `localWorker`) falha com `phase: "fetch"` e o código de prazo da classe: `pdfCore.WASM_LOAD_TIMEOUT`, `ParsersError` `wasmLoadTimeout` ou `ComposeError` `assetLoadTimeout`. Pelo worker, o cliente recebe o primeiro em `LocalError.pdfCode`, o último em `LocalError.composeCode` (`pdfComposeFailed`) e o `ParsersError` como está; se o prazo da chamada no cliente for menor, ela falha antes com `workerTimeout`. |
 | `phase` | `VisionError` | A fase em que `nodeVisionLayer` não conseguiu ler (`read`) ou compilar (`compile`) o `vision.wasm`. Sem `status`. |
 | `schemaName`, `issueMessage` | `PdfCoreError`, `ParsersError`, `CmsError`, `VisionError`, `LocalError` | O nome do schema que rejeitou a entrada, por exemplo `CsvOptions`, `OcrPageInput` ou `IcpBrasilPdfOptions`, e o texto do problema. A mensagem localizada continua a do código. |
 | `detail` | `LocalError` | Contexto curto e estável, como a classe de prazo em `workerTimeout`. |
@@ -173,6 +173,7 @@ const rows = Effect.gen(function* () {
 | Código | Significado |
 | --- | --- |
 | `pdfCore.WASM_LOAD_FAILED` | Não foi possível carregar o módulo WebAssembly. |
+| `pdfCore.WASM_LOAD_TIMEOUT` | O módulo WebAssembly não terminou de carregar dentro do prazo de download (30 s por padrão), com `phase: "fetch"`. O pedido foi abortado, e a próxima chamada tenta de novo. |
 | `pdfCore.INVALID_PDF` | Documento PDF inválido. |
 | `pdfCore.ENCRYPTED_PDF` | O PDF exige senha de abertura, ou a operação não processa PDFs criptografados. |
 | `pdfCore.LIMIT_EXCEEDED` | O documento passa de um limite de processamento. Na validação, falha com erro técnico em vez de gerar relatório `invalid`. |

@@ -12,6 +12,7 @@ import {
   stopRuntimeContractPki,
   stopRuntimeContractPkis,
 } from "./runtime-contract-command.ts";
+import { stallWasmDownload } from "./wasm-stall-command.ts";
 
 export default defineConfig({
   assetsInclude: ["**/*.p12"],
@@ -59,6 +60,7 @@ export default defineConfig({
         startRuntimeContractPki,
         stopRuntimeContractPki,
         stopRuntimeContractPkis,
+        stallWasmDownload,
         verifyPdfIndependently,
       },
       headless: true,

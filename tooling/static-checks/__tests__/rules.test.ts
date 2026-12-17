@@ -373,6 +373,47 @@ Effect.provide(Layer.empty);
     ).toBe(true);
   });
 
+  it("accepts Context.Reference only for an allowlisted default in its owner module", () => {
+    const wasmConfig = "packages/engine/src/wasm/config.ts";
+    const loadTimeout =
+      'export const WasmLoadTimeout = Context.Reference<Duration.Duration>(\n  "@signature-kit/engine/WasmLoadTimeout",\n  { defaultValue: () => defaultWasmLoadTimeout },\n);\n';
+    expect(anyCheckMatchesSource(effectBoundaryChecks, wasmConfig, loadTimeout)).toBe(false);
+    expect(
+      anyCheckMatchesSource(effectBoundaryChecks, "packages/engine/src/wasm/fonts.ts", loadTimeout),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        wasmConfig,
+        'export const Database = Context.Reference<Database>("Database", {\n  defaultValue: () => Effect.die("missing database"),\n});\n',
+      ),
+    ).toBe(true);
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks,
+        wasmConfig,
+        "const timeout = Effect.provideService(program, Context.Reference(key, options), value);\n",
+      ),
+    ).toBe(true);
+    for (const line of [
+      'export class Database extends Context.Tag("Database")<Database, Db>() {}',
+      'export const Database = Context.GenericTag<Db>("Database");',
+      'export class Database extends Effect.Service<Database>()("Database", {}) {}',
+    ]) {
+      expect(anyCheckMatches(effectBoundaryChecks, line)).toBe(true);
+    }
+  });
+
+  it("rejects a manual contract without a Schema even when a Context.Reference names it", () => {
+    expect(
+      anyCheckMatchesSource(
+        schemaContractChecks,
+        "packages/engine/src/wasm/config.ts",
+        'export type LoaderOptions = { readonly timeoutMillis: number };\nexport const WasmLoadTimeout = Context.Reference<LoaderOptions>("loader", {\n  defaultValue: () => ({ timeoutMillis: 30_000 }),\n});\n',
+      ),
+    ).toBe(true);
+  });
+
   it("ignores allowlist text that only appears in comments or strings", () => {
     expect(
       anyCheckMatchesSource(

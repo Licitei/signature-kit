@@ -7,6 +7,7 @@ import * as RpcServer from "effect/rpc/RpcServer";
 import { PROTOCOL_VERSION } from "@signature-kit/engine/rpc";
 
 const channel = new BroadcastChannel(self.name);
+const announced = Number(self.name.split(":")[1] ?? PROTOCOL_VERSION + 1);
 channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
   if (data === "ping") channel.postMessage("pong");
 });
@@ -32,7 +33,7 @@ BrowserRuntime.runMain(
           Hello: () =>
             Effect.succeed({
               instanceId: crypto.randomUUID(),
-              version: PROTOCOL_VERSION + 1,
+              version: announced,
               capabilities: [],
               offscreenCanvas: false,
               onlineValidation: false,

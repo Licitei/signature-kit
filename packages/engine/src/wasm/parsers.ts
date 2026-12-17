@@ -62,6 +62,7 @@ import {
   limitExceeded,
   makeParsersRun,
   moduleFailed,
+  moduleTimedOut,
 } from "./parsers-runtime.js";
 import type { ParsersWrite } from "./parsers-runtime.js";
 import { makeZipCreate } from "./parsers-zip.js";
@@ -611,7 +612,9 @@ export const parsersFileLayer = parsersLayer(
     return yield* readWasmModule(fileSystem, path, wasm, moduleFailed);
   }),
 );
-export const parsersBrowserLayer = parsersLayer(fetchWasmModule(wasm, moduleFailed));
+export const parsersBrowserLayer = parsersLayer(
+  fetchWasmModule(wasm, moduleFailed, moduleTimedOut),
+);
 
 export class ParsersLoader extends Context.Service<
   ParsersLoader,

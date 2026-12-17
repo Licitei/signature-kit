@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Context, Duration, Effect, Layer, Schema } from "effect";
 import { WasmLoadPhase } from "../composition/config.js";
 import { Locale } from "../locale.js";
 import * as Transferable from "effect/workers/Transferable";
@@ -70,8 +70,32 @@ export type {
   PdfCoreRevisionChanges,
 } from "./pdf-schemas.js";
 
+export const WasmLoadOptionsSchema = Schema.Struct({
+  timeoutMillis: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+});
+export type WasmLoadOptions = (typeof WasmLoadOptionsSchema)["Type"];
+
+const defaultWasmLoadTimeout = Duration.seconds(30);
+
+export const WasmLoadTimeout = Context.Reference<Duration.Duration>(
+  "@signature-kit/engine/WasmLoadTimeout",
+  { defaultValue: () => defaultWasmLoadTimeout },
+);
+
+export const wasmLoadLayer = (options: WasmLoadOptions) =>
+  Layer.effect(
+    WasmLoadTimeout,
+    Schema.decodeUnknownEffect(WasmLoadOptionsSchema)(options).pipe(
+      Effect.orDie,
+      Effect.map(({ timeoutMillis }) =>
+        timeoutMillis === undefined ? defaultWasmLoadTimeout : Duration.millis(timeoutMillis),
+      ),
+    ),
+  );
+
 export const PdfCoreErrorCodeSchema = Schema.Literals([
   "pdfCore.WASM_LOAD_FAILED",
+  "pdfCore.WASM_LOAD_TIMEOUT",
   "pdfCore.INVALID_PDF",
   "pdfCore.ENCRYPTED_PDF",
   "pdfCore.LIMIT_EXCEEDED",
@@ -95,6 +119,7 @@ export type PdfCoreErrorCode = (typeof PdfCoreErrorCodeSchema)["Type"];
 
 export const PdfCoreErrorCodeValue = {
   wasmLoadFailed: "pdfCore.WASM_LOAD_FAILED",
+  wasmLoadTimeout: "pdfCore.WASM_LOAD_TIMEOUT",
   invalidPdf: "pdfCore.INVALID_PDF",
   encryptedPdf: "pdfCore.ENCRYPTED_PDF",
   limitExceeded: "pdfCore.LIMIT_EXCEEDED",
@@ -123,6 +148,7 @@ export type PdfCoreErrorMessages = (typeof PdfCoreErrorMessagesSchema)["Type"];
 
 const pdfCoreErrorMessagesEnUs = {
   "pdfCore.WASM_LOAD_FAILED": "The PDF core WebAssembly module could not be loaded.",
+  "pdfCore.WASM_LOAD_TIMEOUT": "The PDF core WebAssembly module did not load before the deadline.",
   "pdfCore.INVALID_PDF": "Invalid PDF document.",
   "pdfCore.ENCRYPTED_PDF": "The operation could not process this encrypted PDF.",
   "pdfCore.LIMIT_EXCEEDED": "The PDF document exceeds a processing limit.",
@@ -148,6 +174,8 @@ export const pdfCoreErrorMessages = {
   "en-US": pdfCoreErrorMessagesEnUs,
   "pt-BR": {
     "pdfCore.WASM_LOAD_FAILED": "Não foi possível carregar o módulo WebAssembly do núcleo PDF.",
+    "pdfCore.WASM_LOAD_TIMEOUT":
+      "O módulo WebAssembly do núcleo PDF não terminou de carregar dentro do prazo.",
     "pdfCore.INVALID_PDF": "Documento PDF inválido.",
     "pdfCore.ENCRYPTED_PDF": "A operação não pôde processar este PDF criptografado.",
     "pdfCore.LIMIT_EXCEEDED": "O documento PDF excede um limite de processamento.",
@@ -437,6 +465,7 @@ export const ParsersErrorCode = Schema.Literals([
   "unsupportedFormat",
   "pdfCoreRequired",
   "wasmLoadFailed",
+  "wasmLoadTimeout",
   "invalidOptions",
   "invalidResult",
   "limitExceeded",
@@ -479,6 +508,7 @@ const parsersErrorMessagesEnUs = {
   unsupportedFormat: "The file format is not supported.",
   pdfCoreRequired: "Reading PDF text needs the PDF core.",
   wasmLoadFailed: "The parsers WebAssembly module could not be loaded.",
+  wasmLoadTimeout: "The parsers WebAssembly module did not load before the deadline.",
   invalidOptions: "Invalid parser options.",
   invalidResult: "The parser returned an invalid result.",
   limitExceeded: "The file exceeds a parser limit.",
@@ -534,6 +564,7 @@ export const parsersErrorMessages = {
     unsupportedFormat: "O formato do arquivo não é suportado.",
     pdfCoreRequired: "Ler o texto de um PDF exige o núcleo PDF.",
     wasmLoadFailed: "Não foi possível carregar o módulo WebAssembly dos leitores.",
+    wasmLoadTimeout: "O módulo WebAssembly dos leitores não terminou de carregar dentro do prazo.",
     invalidOptions: "Opções de leitura inválidas.",
     invalidResult: "O leitor devolveu um resultado inválido.",
     limitExceeded: "O arquivo excede um limite de leitura.",
