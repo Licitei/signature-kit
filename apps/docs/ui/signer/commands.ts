@@ -3,14 +3,16 @@ import { HtmlFiles } from "effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
 import {
   A1SessionBinding,
+  BatchId,
+  Handle,
   isDedicatedBuffer,
   LocalError,
   PreparationId,
   RevisionRef,
 } from "@signature-kit/engine/rpc";
-import type { BatchItem, BatchSnapshot, PdfPrepareOptions } from "@signature-kit/engine/rpc";
+import type { BatchItem, PdfPrepareOptions } from "@signature-kit/engine/rpc";
 import { AutoPlaceSigner, mergePlacementContext } from "@signature-kit/engine/placement";
-import { Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
+import { Effect, Layer, Match, Option, Redacted, Ref, Result, Schema, Stream } from "effect";
 import { captureDocsEvent } from "../analytics";
 import { describeError } from "../tool-client";
 import { SignerEngine } from "./engine";
@@ -20,9 +22,12 @@ import {
   fieldSpec,
   initialDocument,
   signatureFieldName,
+  signedGroup,
   maxLogoBytes,
 } from "./state";
 import type { BatchItemUpdate, BatchOutcome, ResultState, SignerDocument } from "./state";
+
+const pdfBlob = (bytes: Uint8Array<ArrayBuffer>) => new Blob([bytes], { type: "application/pdf" });
 
 const unreadableFile = "Não foi possível ler o arquivo. Escolha de novo.";
 
@@ -47,7 +52,7 @@ const SignerItem = Schema.Struct({
 const batchState: Record<BatchItem["state"], ResultState> = {
   pending: "pending",
   ready: "ready",
-  needsAttention: "failed",
+  needsAttention: "needsAttention",
   queued: "queued",
   signing: "signing",
   signed: "signed",
@@ -60,6 +65,12 @@ const itemUpdate = (item: BatchItem): BatchItemUpdate => ({
   id: item.itemId,
   state: batchState[item.state],
   error: item.reason === undefined ? null : describeError(new LocalError({ code: item.reason })),
+});
+
+const outcomeOf = (item: BatchItem, retryable = false): BatchOutcome => ({
+  ...itemUpdate(item),
+  url: null,
+  retryable,
 });
 
 export class TrackSigner extends Command.Service<TrackSigner>()("signer/TrackSigner", {
@@ -88,10 +99,10 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
       const engine = yield* SignerEngine;
       const open = (file: File, render: boolean, group: string, holder: AutoPlaceSigner) =>
         Effect.gen(function* () {
+          const revision = yield* engine.openDocument(file);
           const opened = yield* engine.use(
             Effect.gen(function* () {
               const client = yield* LocalClient;
-              const revision = yield* client.openDocument(file);
               const first = yield* client.pdfPlacementContext(revision, [0]);
               const last = Math.max(first.pages.length - 1, 0);
               const context =
@@ -150,6 +161,7 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
           });
           return SignerMessage.LoadedDocuments({ group, documents });
         }).pipe(
+          Effect.scoped,
           Effect.catch((error) =>
             engine.revoke(group).pipe(
               Effect.tap(() =>
@@ -190,29 +202,13 @@ export class LoadPageText extends Command.Service<LoadPageText>()("signer/LoadPa
 
 export class ReleaseDocuments extends Command.Service<ReleaseDocuments>()(
   "signer/ReleaseDocuments",
-  { args: { revisions: Schema.Array(RevisionRef), preparations: Schema.Array(PreparationId) } },
+  { args: { documents: Schema.Array(Handle), previews: Schema.Array(Handle) } },
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const engine = yield* SignerEngine;
-      return ({ revisions, preparations }) =>
-        engine
-          .use(
-            Effect.gen(function* () {
-              const client = yield* LocalClient;
-              yield* Effect.forEach(
-                preparations,
-                (id) => client.releasePdf(id).pipe(Effect.ignore),
-                { discard: true },
-              );
-              yield* Effect.forEach(
-                revisions,
-                (revision) => client.releaseDocument(revision.handle).pipe(Effect.ignore),
-                { discard: true },
-              );
-            }),
-          )
-          .pipe(Effect.ignore);
+      return ({ documents, previews }) =>
+        engine.releasePreviews(previews).pipe(Effect.andThen(engine.releaseDocuments(documents)));
     }),
   );
 }
@@ -232,13 +228,38 @@ export class RevokeUrls extends Command.Service<RevokeUrls>()("signer/RevokeUrls
 }
 
 export class CancelBatch extends Command.Service<CancelBatch>()("signer/CancelBatch", {
-  args: { batchId: Schema.String },
+  args: { batchId: BatchId },
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const engine = yield* SignerEngine;
       return ({ batchId }) =>
         engine.use(LocalClient.use((client) => client.cancelBatch(batchId))).pipe(Effect.ignore);
+    }),
+  );
+}
+
+export class ReleaseAttempt extends Command.Service<ReleaseAttempt>()("signer/ReleaseAttempt", {
+  args: { attempt: Schema.Int, session: Schema.NullOr(A1SessionBinding) },
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const engine = yield* SignerEngine;
+      return ({ attempt, session }) =>
+        engine
+          .releaseAttempt(attempt)
+          .pipe(Effect.andThen(session === null ? Effect.void : engine.closeSession(session)));
+    }),
+  );
+}
+
+export class ReleaseSession extends Command.Service<ReleaseSession>()("signer/ReleaseSession", {
+  args: { session: A1SessionBinding },
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const engine = yield* SignerEngine;
+      return ({ session }) => engine.closeSession(session);
     }),
   );
 }
@@ -286,21 +307,17 @@ export class OpenCertificate extends Command.Service<OpenCertificate>()("signer/
             ),
           );
           captureDocsEvent("pdf_signer_certificate_loaded");
-          const opened = yield* engine.use(
-            Effect.gen(function* () {
-              const client = yield* LocalClient;
-              return yield* client.openA1({
-                pfx: Redacted.make(isDedicatedBuffer(bytes) ? bytes : new Uint8Array(bytes)),
-                password,
-              });
-            }),
-          );
+          const opened = yield* engine.openSession({
+            pfx: Redacted.make(isDedicatedBuffer(bytes) ? bytes : new Uint8Array(bytes)),
+            password,
+          });
           captureDocsEvent("pdf_signer_certificate_profile_loaded");
           return SignerMessage.LoadedCertificate({
             session: { sessionId: opened.sessionId, generation: opened.generation },
             signerName: opened.profile.subjectName,
           });
         }).pipe(
+          Effect.scoped,
           Effect.catch((error) =>
             Effect.sync(() => {
               captureDocsEvent("pdf_signer_certificate_profile_failed");
@@ -361,17 +378,12 @@ export class PreparePreview extends Command.Service<PreparePreview>()("signer/Pr
           const appearance = badge(accent, yield* engine.logo);
           const previews = yield* Effect.forEach(documents, (item) =>
             Effect.gen(function* () {
-              const preparation = yield* engine.use(
-                Effect.gen(function* () {
-                  const client = yield* LocalClient;
-                  return yield* client.preparePdf(item.revision, {
-                    session,
-                    field: fieldSpec(item.placement, item.fieldName),
-                    appearance,
-                    policy,
-                  });
-                }),
-              );
+              const preparation = yield* engine.preparePdf(item.revision, {
+                session,
+                field: fieldSpec(item.placement, item.fieldName),
+                appearance,
+                policy,
+              });
               const page = yield* engine.pageImage(
                 group,
                 preparation.previewRevision.handle,
@@ -380,6 +392,7 @@ export class PreparePreview extends Command.Service<PreparePreview>()("signer/Pr
               return {
                 id: item.id,
                 preparationId: preparation.preparationId,
+                previewHandle: preparation.previewRevision.handle,
                 page: item.placement.page,
                 image: page.image,
                 incomplete: page.incomplete,
@@ -388,6 +401,7 @@ export class PreparePreview extends Command.Service<PreparePreview>()("signer/Pr
           );
           return SignerMessage.PreparedPreview({ generation, group, previews });
         }).pipe(
+          Effect.scoped,
           Effect.catch((error) =>
             engine
               .revoke(group)
@@ -403,12 +417,29 @@ export class PreparePreview extends Command.Service<PreparePreview>()("signer/Pr
   );
 }
 
-type Outcome = typeof BatchOutcome.Type;
+const SigningItem = Schema.Struct({
+  id: Schema.String,
+  preparationId: PreparationId,
+  previewHandle: Handle,
+});
 
-const SigningItem = Schema.Struct({ id: Schema.String, preparationId: PreparationId });
+const byPreparation = (documents: ReadonlyArray<typeof SigningItem.Type>) =>
+  [
+    ...documents
+      .reduce(
+        (groups, item) =>
+          groups.set(item.preparationId, [...(groups.get(item.preparationId) ?? []), item.id]),
+        new Map<PreparationId, ReadonlyArray<string>>(),
+      )
+      .entries(),
+  ].map(([preparationId, ids]) => ({ preparationId, ids }));
 
 export class SignDocuments extends Command.Service<SignDocuments>()("signer/SignDocuments", {
-  args: { group: Schema.String, documents: Schema.Array(SigningItem) },
+  args: {
+    attempt: Schema.Int,
+    session: A1SessionBinding,
+    documents: Schema.Array(SigningItem),
+  },
   success: SignerMessage,
   mode: "switch",
   stream: true,
@@ -416,45 +447,66 @@ export class SignDocuments extends Command.Service<SignDocuments>()("signer/Sign
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const engine = yield* SignerEngine;
-      const sign = (group: string, id: string, preparationId: PreparationId) =>
+      const sign = (group: string, preparationId: PreparationId) =>
         engine
           .use(
             Effect.gen(function* () {
               const client = yield* LocalClient;
               const receipt = yield* client.confirmPdf(preparationId);
-              return yield* client.exportDocument(receipt.signedRevision.handle);
+              return yield* Effect.acquireUseRelease(
+                Effect.succeed(receipt.signedRevision.handle),
+                (handle) => client.exportDocument(handle),
+                (handle) => client.releaseDocument(handle).pipe(Effect.ignore),
+              );
             }),
           )
           .pipe(
-            Effect.flatMap((bytes) =>
-              engine.objectUrl(group, new Blob([bytes], { type: "application/pdf" })),
-            ),
-            Effect.match({
-              onSuccess: (url) =>
-                SignerMessage.ChangedResult({ update: { id, state: "signed", error: null }, url }),
-              onFailure: (error) =>
-                SignerMessage.ChangedResult({
-                  update: { id, state: "failed", error: describeError(error) },
-                  url: null,
-                }),
-            }),
+            Effect.flatMap((bytes) => engine.objectUrl(group, pdfBlob(bytes))),
+            Effect.result,
           );
-      return ({ group, documents }) =>
-        Stream.fromIterable(documents).pipe(
-          Stream.flatMap(({ id, preparationId }) =>
+      return ({ attempt, session, documents }) =>
+        Stream.unwrap(
+          engine
+            .beginAttempt(attempt, session)
+            .pipe(Effect.as(Stream.fromIterable(byPreparation(documents)))),
+        ).pipe(
+          Stream.flatMap(({ preparationId, ids }) =>
             Stream.concat(
-              Stream.succeed(
-                SignerMessage.ChangedResult({
-                  update: { id, state: "signing", error: null },
-                  url: null,
-                }),
+              Stream.fromIterable(
+                ids.map((id) =>
+                  SignerMessage.ChangedResult({
+                    attempt,
+                    update: { id, state: "signing", error: null },
+                    url: null,
+                  }),
+                ),
               ),
-              Stream.fromEffect(sign(group, id, preparationId)),
+              Stream.fromEffect(sign(signedGroup(attempt), preparationId)).pipe(
+                Stream.flatMap((signed) =>
+                  Stream.fromIterable(
+                    ids.map((id) =>
+                      Result.isSuccess(signed)
+                        ? SignerMessage.ChangedResult({
+                            attempt,
+                            update: { id, state: "signed", error: null },
+                            url: signed.success,
+                          })
+                        : SignerMessage.ChangedResult({
+                            attempt,
+                            update: { id, state: "failed", error: describeError(signed.failure) },
+                            url: null,
+                          }),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
-          Stream.concat(Stream.succeed(SignerMessage.FinishedSigning())),
+          Stream.concat(Stream.succeed(SignerMessage.FinishedSigning({ attempt }))),
           Stream.ensuring(
-            engine.use(LocalClient.use((client) => client.closeA1())).pipe(Effect.ignore),
+            engine
+              .releasePreviews(documents.map((item) => item.previewHandle))
+              .pipe(Effect.andThen(engine.releaseAttempt(attempt))),
           ),
         );
     }),
@@ -463,93 +515,11 @@ export class SignDocuments extends Command.Service<SignDocuments>()("signer/Sign
 
 export class PrepareBatch extends Command.Service<PrepareBatch>()("signer/PrepareBatch", {
   args: {
+    attempt: Schema.Int,
     session: A1SessionBinding,
     accent: Schema.String,
     documents: Schema.Array(SignerItem),
   },
-  success: SignerMessage,
-  mode: "switch",
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const engine = yield* SignerEngine;
-      return ({ session, accent, documents }) =>
-        Effect.gen(function* () {
-          const [first, ...rest] = documents.map((item) => ({
-            itemId: item.id,
-            revision: item.revision,
-            anchors: { signature: { page: item.placement.page, rect: item.placement.rect } },
-          }));
-          if (first === undefined) return yield* new LocalError({ code: "batchSelection" });
-          const appearance = badge(accent, yield* engine.logo);
-          const snapshot = yield* engine.use(
-            Effect.gen(function* () {
-              const client = yield* LocalClient;
-              const prepared = yield* client.prepareBatch({
-                documents: [first, ...rest],
-                session,
-                template: {
-                  field: {
-                    kind: "anchor",
-                    name: documents[0]?.fieldName ?? signatureFieldName,
-                    anchor: "signature",
-                  },
-                  appearance,
-                  policy,
-                },
-              });
-              const [ready, ...others] = prepared.items.flatMap((item) =>
-                item.preparation === undefined
-                  ? []
-                  : [{ itemId: item.itemId, preparationId: item.preparation.preparationId }],
-              );
-              if (ready === undefined) return prepared;
-              return yield* client.confirmBatch(prepared.batchId, [ready, ...others]);
-            }),
-          );
-          return SignerMessage.PreparedBatch({
-            batchId: snapshot.batchId,
-            items: snapshot.items.map(itemUpdate),
-          });
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.succeed(SignerMessage.FailedBatch({ reason: describeError(error) })),
-          ),
-        );
-    }),
-  );
-}
-
-export class RetryBatch extends Command.Service<RetryBatch>()("signer/RetryBatch", {
-  args: { batchId: Schema.String, itemIds: Schema.Array(Schema.String) },
-  success: SignerMessage,
-  mode: "switch",
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const engine = yield* SignerEngine;
-      return ({ batchId, itemIds }) =>
-        Effect.gen(function* () {
-          const [first, ...rest] = itemIds;
-          if (first === undefined) return yield* new LocalError({ code: "batchSelection" });
-          const snapshot = yield* engine.use(
-            LocalClient.use((client) => client.retryBatch(batchId, [first, ...rest])),
-          );
-          return SignerMessage.PreparedBatch({
-            batchId: snapshot.batchId,
-            items: snapshot.items.map(itemUpdate),
-          });
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.succeed(SignerMessage.FailedBatch({ reason: describeError(error) })),
-          ),
-        );
-    }),
-  );
-}
-
-export class WatchBatch extends Command.Service<WatchBatch>()("signer/WatchBatch", {
-  args: { batchId: Schema.String, round: Schema.Int, group: Schema.String },
   success: SignerMessage,
   mode: "switch",
   stream: true,
@@ -557,57 +527,216 @@ export class WatchBatch extends Command.Service<WatchBatch>()("signer/WatchBatch
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const engine = yield* SignerEngine;
-      const outcomes = (group: string, snapshot: BatchSnapshot) =>
-        engine.use(
-          Effect.gen(function* () {
-            const client = yield* LocalClient;
-            return yield* Effect.forEach(
-              snapshot.items,
-              (item): Effect.Effect<Outcome, LocalError> =>
-                item.state !== "signed" || item.receipt === undefined
-                  ? Effect.succeed({ id: item.itemId, url: null, error: itemUpdate(item).error })
-                  : client.exportDocument(item.receipt.signedRevision.handle).pipe(
-                      Effect.flatMap((bytes) =>
-                        engine.objectUrl(group, new Blob([bytes], { type: "application/pdf" })),
-                      ),
-                      Effect.map((url) => ({ id: item.itemId, url, error: null })),
-                    ),
-            );
-          }),
-        );
-      return ({ batchId, group }) =>
+      return ({ attempt, session, accent, documents }) =>
         Stream.unwrap(
-          engine.use(
-            LocalClient.use((client) =>
-              Effect.succeed(
-                client.batchEvents(batchId).pipe(
-                  Stream.flatMap((event) =>
-                    event._tag === "itemStateChanged"
-                      ? Stream.succeed(
-                          SignerMessage.ChangedResult({
-                            update: itemUpdate(event.item),
-                            url: null,
+          Effect.gen(function* () {
+            yield* engine.beginAttempt(attempt, session);
+            const [first, ...rest] = documents.map((item) => ({
+              itemId: item.id,
+              revision: item.revision,
+              anchors: { signature: { page: item.placement.page, rect: item.placement.rect } },
+            }));
+            if (first === undefined) return yield* new LocalError({ code: "batchSelection" });
+            const appearance = badge(accent, yield* engine.logo);
+            const prepared = yield* engine.prepareBatch(attempt, {
+              documents: [first, ...rest],
+              session,
+              template: {
+                field: {
+                  kind: "anchor",
+                  name: documents[0]?.fieldName ?? signatureFieldName,
+                  anchor: "signature",
+                },
+                appearance,
+                policy,
+              },
+            });
+            const adopted = Stream.succeed(
+              SignerMessage.AdoptedBatch({
+                attempt,
+                batchId: prepared.batchId,
+                items: prepared.items.map(itemUpdate),
+              }),
+            );
+            return Match.value(prepared.state).pipe(
+              Match.when("reviewing", () => {
+                const [ready, ...others] = prepared.items.flatMap((item) =>
+                  item.preparation === undefined
+                    ? []
+                    : [{ itemId: item.itemId, preparationId: item.preparation.preparationId }],
+                );
+                return ready === undefined
+                  ? Stream.fromEffect(
+                      engine.releaseAttempt(attempt).pipe(
+                        Effect.as(
+                          SignerMessage.FinishedBatch({
+                            attempt,
+                            outcomes: prepared.items.map((item) => outcomeOf(item)),
                           }),
-                        )
-                      : event._tag === "snapshot"
-                        ? Stream.fromIterable(
-                            event.snapshot.items.map((item) =>
-                              SignerMessage.ChangedResult({ update: itemUpdate(item), url: null }),
+                        ),
+                      ),
+                    )
+                  : Stream.concat(
+                      adopted,
+                      Stream.unwrap(
+                        engine
+                          .use(
+                            LocalClient.use((client) =>
+                              client.confirmBatch(prepared.batchId, [ready, ...others]),
                             ),
                           )
-                        : Stream.empty,
-                  ),
-                  Stream.concat(
-                    Stream.fromEffect(
-                      client.batchSnapshot(batchId).pipe(
-                        Effect.flatMap((snapshot) =>
-                          outcomes(group, snapshot).pipe(
-                            Effect.map((items) =>
-                              SignerMessage.FinishedBatch({
-                                outcomes: items,
-                                failed: snapshot.items.some((item) => item.state !== "signed"),
-                              }),
+                          .pipe(
+                            Effect.match({
+                              onSuccess: () => Stream.empty,
+                              onFailure: (error) =>
+                                Stream.succeed(
+                                  SignerMessage.FailedConfirmation({
+                                    attempt,
+                                    reason: describeError(error),
+                                  }),
+                                ),
+                            }),
+                          ),
+                      ),
+                    );
+              }),
+              Match.whenOr("preparing", "confirming", "draining", () => adopted),
+              Match.whenOr("completed", "cancelled", "failed", () => adopted),
+              Match.exhaustive,
+            );
+          }),
+        ).pipe(
+          Stream.catch((error) =>
+            Stream.succeed(SignerMessage.FailedBatch({ attempt, reason: describeError(error) })),
+          ),
+        );
+    }),
+  );
+}
+
+export class RetryBatch extends Command.Service<RetryBatch>()("signer/RetryBatch", {
+  args: { attempt: Schema.Int, batchId: BatchId, itemIds: Schema.Array(Schema.String) },
+  success: SignerMessage,
+  mode: "switch",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const engine = yield* SignerEngine;
+      return ({ attempt, batchId, itemIds }) =>
+        Effect.gen(function* () {
+          const [first, ...rest] = itemIds;
+          if (first === undefined) return yield* new LocalError({ code: "batchSelection" });
+          const snapshot = yield* engine.use(
+            LocalClient.use((client) => client.retryBatch(batchId, [first, ...rest])),
+          );
+          return SignerMessage.AdoptedBatch({
+            attempt,
+            batchId: snapshot.batchId,
+            items: snapshot.items.map(itemUpdate),
+          });
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed(SignerMessage.FailedBatch({ attempt, reason: describeError(error) })),
+          ),
+        );
+    }),
+  );
+}
+
+type Exported = Pick<BatchOutcome, "state" | "url" | "error">;
+
+export class WatchBatch extends Command.Service<WatchBatch>()("signer/WatchBatch", {
+  args: {
+    attempt: Schema.Int,
+    batchId: BatchId,
+    exported: Schema.Array(Schema.String),
+  },
+  success: SignerMessage,
+  mode: "switch",
+  stream: true,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const engine = yield* SignerEngine;
+      const exportSigned = (attempt: number, handle: Handle) =>
+        engine.use(LocalClient.use((client) => client.exportDocument(handle))).pipe(
+          Effect.flatMap((bytes) => engine.objectUrl(signedGroup(attempt), pdfBlob(bytes))),
+          Effect.match({
+            onSuccess: (url): Exported => ({ state: "signed", url, error: null }),
+            onFailure: (error): Exported => ({
+              state: "exportFailed",
+              url: null,
+              error: describeError(error),
+            }),
+          }),
+        );
+      return ({ attempt, batchId, exported }) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const files = yield* Ref.make<ReadonlyMap<Handle, Exported>>(new Map());
+            const fileOf = (handle: Handle) =>
+              Ref.get(files).pipe(
+                Effect.flatMap((known) => {
+                  const file = known.get(handle);
+                  return file === undefined
+                    ? exportSigned(attempt, handle).pipe(
+                        Effect.tap((made) =>
+                          Ref.update(files, (current) => new Map(current).set(handle, made)),
+                        ),
+                      )
+                    : Effect.succeed(file);
+                }),
+              );
+            const settle = (item: BatchItem) =>
+              item.receipt === undefined || exported.includes(item.itemId)
+                ? Effect.succeed(outcomeOf(item))
+                : fileOf(item.receipt.signedRevision.handle).pipe(
+                    Effect.map((file): BatchOutcome => ({
+                      id: item.itemId,
+                      retryable: false,
+                      ...file,
+                    })),
+                  );
+            return yield* engine.use(
+              LocalClient.use((client) =>
+                Effect.succeed(
+                  client.batchEvents(batchId).pipe(
+                    Stream.flatMap((event) =>
+                      Match.valueTags(event, {
+                        itemStateChanged: ({ item }) => Stream.succeed(item),
+                        snapshot: ({ snapshot }) => Stream.fromIterable(snapshot.items),
+                        progress: () => Stream.empty,
+                        batchStateChanged: () => Stream.empty,
+                      }),
+                    ),
+                    Stream.buffer({ capacity: "unbounded" }),
+                    Stream.mapEffect((item) =>
+                      settle(item).pipe(
+                        Effect.map(({ id, state, error, url }) =>
+                          SignerMessage.ChangedResult({
+                            attempt,
+                            update: { id, state, error },
+                            url,
+                          }),
+                        ),
+                      ),
+                    ),
+                    Stream.concat(
+                      Stream.fromEffect(
+                        client.batchSnapshot(batchId).pipe(
+                          Effect.flatMap((snapshot) =>
+                            Effect.forEach(snapshot.items, (item) =>
+                              settle(item).pipe(
+                                Effect.map((outcome) => ({
+                                  ...outcome,
+                                  retryable:
+                                    snapshot.state === "completed" && item.state === "failed",
+                                })),
+                              ),
                             ),
+                          ),
+                          Effect.map((outcomes) =>
+                            SignerMessage.FinishedBatch({ attempt, outcomes }),
                           ),
                         ),
                       ),
@@ -615,11 +744,11 @@ export class WatchBatch extends Command.Service<WatchBatch>()("signer/WatchBatch
                   ),
                 ),
               ),
-            ),
-          ),
+            );
+          }),
         ).pipe(
           Stream.catch((error) =>
-            Stream.succeed(SignerMessage.FailedBatch({ reason: describeError(error) })),
+            Stream.succeed(SignerMessage.FailedBatch({ attempt, reason: describeError(error) })),
           ),
         );
     }),
@@ -665,6 +794,8 @@ export const signerCommandsLayer = Layer.mergeAll(
   ReleaseDocuments.layer,
   RevokeUrls.layer,
   CancelBatch.layer,
+  ReleaseAttempt.layer,
+  ReleaseSession.layer,
   StageCertificate.layer,
   OpenCertificate.layer,
   StageLogo.layer,
