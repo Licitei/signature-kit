@@ -21,8 +21,8 @@ import {
 import { SecureRandom } from "effect/crypto";
 import { A1Sessions, Documents } from "./engine.js";
 import { PdfSignatures, StampResolver } from "./pdf-signatures.js";
-import { withRollback } from "./rpc-ownership.js";
-import { failures, finalizeRelease } from "./scoped-pdf.js";
+import { failures, withRollback } from "./rpc-ownership.js";
+import { finalizeRelease } from "./scoped-pdf.js";
 import { checkAppearanceClaims } from "./contracts/signing.js";
 import {
   batchSigningOptions,

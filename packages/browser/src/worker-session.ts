@@ -23,6 +23,7 @@ import {
   LocalServerRpcs,
   ObservabilityConfigSchema,
   PROTOCOL_VERSION,
+  settleAll,
   Traced,
 } from "@signature-kit/engine/rpc";
 import type { Handle, WorkerInit } from "@signature-kit/engine/rpc";
@@ -169,9 +170,7 @@ export type Binding<A> = {
 const releaseRetained =
   <A>(retained: (value: A) => ReadonlyArray<Handle>) =>
   (rpc: Rpc, value: A) =>
-    Effect.forEach(retained(value), (handle) => rpc.DocumentsRelease({ handle }), {
-      discard: true,
-    });
+    settleAll(retained(value).map((handle) => rpc.DocumentsRelease({ handle })));
 
 const owned = (session: Session, handle: Handle) =>
   handle.startsWith(session.hello.instanceId + "/");

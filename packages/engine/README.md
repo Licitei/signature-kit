@@ -178,6 +178,22 @@ const archive = (revision: RevisionRef, signer: ExternalSigner, root: Uint8Array
   });
 ```
 
+### Retry a confirmation
+
+`PdfSignatures.confirm(preparationId)` keeps at most one signature per preparation. After a failure or an interruption, the next step depends on how far the first call got:
+
+| What happened to `confirm`                                                                                                 | What to do                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| It returned a receipt.                                                                                                     | Nothing. Another `confirm` returns the same receipt.                                                                              |
+| It stopped before the signer returned a signature.                                                                         | Call `confirm` again. The signer is called again.                                                                                 |
+| The signature was made, but the timestamp request failed or was interrupted.                                               | Call `confirm` again. It reuses the signature, requests a new timestamp and does not call the signer.                             |
+| It was interrupted after the PDF was signed, and no caller received the receipt.                                           | Call `prepare` again. The engine releases the signed revision and the preparation, and `confirm` fails with `preparationUnknown`. |
+| It failed with `preparationExpired` (15 minutes after `prepare`) or `certificateExpired`, or the preparation was released. | Call `prepare` again, with a valid certificate if the old one expired.                                                            |
+
+An A1 signature cannot be interrupted halfway. An `ExternalSigner` call can, so you can cancel a request that waits for approval. If you interrupt the call while the provider works, the engine cannot know whether the provider signed. The preparation stays valid, and the next `confirm` calls `sign` again with the same attributes, hash and content digest, so the provider may sign twice. If that matters, use a hash of the signed attributes as the provider's idempotency key, or look up the earlier request inside `sign`.
+
+A signature that does not match the certificate fails with `selfVerificationFailed` and is not kept. The next `confirm` calls the signer again.
+
 AD-RB signs a base revision. AD-RT adds a signature timestamp. AD-RV requests B-LT with signer and TSA validation data in DSS/VRI. Use `pdfTimestampSignaturesLayer()` (with the PDF tools layer or its lazy loader) for AD-RT, AD-RV and AD-RA. The incremental editor writes each evidence stream once and references it from both dictionaries. The [ITI PAdES policy list](https://www.gov.br/iti/pt-br/assuntos/repositorio/lista-de-politicas-de-assinatura) calls this complete-data policy **AD-RC**. The PDF and report use its actual OID. AD-RA adds a document timestamp covering the evidence. Configure exact allowed hosts for certificate URLs or supply trusted `ocspUrl` and `crlUrl` overrides. Release the returned revision through `Documents` when finished. Every intermediate revision is released when signing fails or is interrupted, including while preparation, the OCSP lookup or the document timestamp request is in flight. Malformed options fail with `LocalError` `validationDataFailed` and `detail: "IcpBrasilPdfOptions"` before any revision is prepared. When the signature timestamp fetch fails, `LocalError` reports `cmsCode` and the fetcher's `evidenceCode`, plus `status` for a non-2xx HTTP response. A TSA rejection has no `evidenceCode`, and the AD-RA document timestamp request fails with its `CmsError` directly.
 
 `profileEvidence.observedLevel` describes the PDF structure. `verifiedLevel`, `policyHashValid`, `complete` and `missing` describe the evidence the engine verified. A valid B-T timestamp alone leaves revocation unresolved offline. The policy checks cover the signed identifier and digest plus the reported evidence requirements. They do not certify regulatory compliance or replace an independent validator.

@@ -235,3 +235,37 @@ it.live("releases the signed revision when interruption lands while the scope cl
     }).pipe(Effect.provide(signingLayer)),
   ),
 );
+
+it.live("releases every AD-RA revision when a release hook dies while signing completes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const servers = yield* localEvidenceServers;
+      const ca = yield* validationFixture("ca.der");
+      const released: Handle[] = [];
+      yield* documents.onRelease((handle) =>
+        Effect.suspend(() =>
+          released.push(handle) === 2 ? Effect.die("release hook failed") : Effect.void,
+        ),
+      );
+      const session = yield* (yield* A1Sessions).open({
+        pfx: Redacted.make(yield* validationFixture("signer.p12")),
+        password: Redacted.make("changeit"),
+      });
+      const source = yield* documents.open(yield* sourcePdf);
+      const exit = yield* Effect.exit(
+        signIcpBrasilPdf(source, {
+          session,
+          ...options,
+          policy: "AD-RA",
+          timestamp: { tsaUrl: servers.tsaUrl, trustedRoots: [ca] },
+          validation: { trustedRoots: [ca], ocspUrl: servers.ocspUrl },
+        }),
+      );
+      expect(Exit.hasDies(exit)).toBe(true);
+      expect(new Set(released).size).toBe(4);
+      expect(released).not.toContain(source.handle);
+      yield* documents.validate(source);
+    }).pipe(Effect.provide(signingLayer)),
+  ),
+);

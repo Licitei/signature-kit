@@ -20,7 +20,7 @@ import { PdfSignatures, StampResolver } from "./pdf-signatures.js";
 import { stampResolverLayerWith } from "./pdf-stamps.js";
 import { validationReportPdf } from "./pdf-validation-report.js";
 import { PdfVerification } from "./pdf-verification.js";
-import { releaseCreated, releaseOnInterrupt } from "./rpc-ownership.js";
+import { releaseCreated, releaseOnInterrupt, settleAll } from "./rpc-ownership.js";
 import { RegisteredFonts } from "./rpc-signing-handlers.js";
 import type { ParsersError } from "./wasm/config.js";
 import { Parsers, ParsersLoader } from "./wasm/parsers.js";
@@ -179,7 +179,7 @@ const toolsHandlers = Effect.gen(function* () {
       keepResult(pdf.transform(revision, steps, options), revision.handle),
     PdfSplit: ({ revision, plan, options }) =>
       releaseOnInterrupt(pdf.split(revision, plan, options), ({ revisions }) =>
-        Effect.forEach(revisions, releaseCreated(documents, revision.handle), { discard: true }),
+        settleAll(revisions.map(releaseCreated(documents, revision.handle))),
       ),
     ZipExtract: ({ bytes, limits }) => pdf.extractZip(bytes, limits),
   } satisfies ToolsHandlers;

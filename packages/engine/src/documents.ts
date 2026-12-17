@@ -13,7 +13,7 @@ import type {
   RevisionRef,
   ZipExportEntry,
 } from "./rpc.js";
-import { withRollback } from "./rpc-ownership.js";
+import { settleAll, withRollback } from "./rpc-ownership.js";
 import * as Traced from "./tracing.js";
 import { SigningPdfCore } from "./wasm/pdf-signing-core.js";
 
@@ -91,9 +91,9 @@ export const documentsLayer = (instanceId: InstanceId) =>
               : [true, HashMap.remove(current, handle)],
           );
           if (!removed) return;
-          yield* Effect.forEach(yield* Ref.get(hooks), (hook) => hook.invalidate(handle), {
-            discard: true,
-          });
+          yield* settleAll(
+            (yield* Ref.get(hooks)).map((hook) => Effect.suspend(() => hook.invalidate(handle))),
+          );
         },
         Effect.uninterruptible,
         Traced.withSpan("local.documents.release"),
@@ -119,9 +119,7 @@ export const documentsLayer = (instanceId: InstanceId) =>
         if (!stored) return yield* new LocalError({ code: "runtimeClosed" });
         yield* Scope.addFinalizer(
           rollback,
-          Effect.forEach(entries, ({ handle }) => Effect.ignore(release(handle)), {
-            discard: true,
-          }),
+          settleAll(entries.map(({ handle }) => Effect.ignore(release(handle)))),
         );
         return Arr.map(entries, ({ handle, revision }) => ({
           handle,

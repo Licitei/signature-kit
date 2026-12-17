@@ -1,7 +1,23 @@
-import { Effect, Exit, Scope } from "effect";
-import type { Cause } from "effect";
+import { Cause, Effect, Exit, Scope } from "effect";
 import type { Handle, LocalError, RevisionRef } from "./contracts/signing.js";
 import type { Documents } from "./documents.js";
+
+export const failures = <E>(
+  exits: ReadonlyArray<Exit.Exit<unknown, E>>,
+): Effect.Effect<void, E> => {
+  const [first, ...rest] = exits.flatMap((exit) => (Exit.isFailure(exit) ? [exit.cause] : []));
+  return first === undefined
+    ? Effect.void
+    : Effect.failCause(rest.reduce((all, cause) => Cause.combine(all, cause), first));
+};
+
+export const settleAll = <E, R>(
+  releases: ReadonlyArray<Effect.Effect<unknown, E, R>>,
+): Effect.Effect<void, E, R> =>
+  Effect.flatMap(
+    Effect.forEach(releases, (release) => Effect.exit(release)),
+    failures,
+  );
 
 type Restore = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 

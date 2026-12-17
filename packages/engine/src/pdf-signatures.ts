@@ -197,6 +197,7 @@ type Preparation = {
   readonly prepared: PreparedSignature;
   readonly digest: Uint8Array;
   readonly signedAt: Date;
+  readonly committed: Ref.Ref<Uint8Array | undefined>;
 };
 
 type TimestampRequester = Effect.Success<ReturnType<typeof makeTimestampRequester>>;
@@ -585,6 +586,7 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
                 prepared,
                 digest,
                 signedAt: now,
+                committed: yield* Ref.make<Uint8Array | undefined>(undefined),
               }),
               claims: yield* Ref.make(1),
               holders: yield* Ref.make(0),
@@ -676,22 +678,24 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
           const requester = timestamp === undefined ? undefined : requestTimestamp;
           if (timestamp !== undefined && requester === undefined)
             return yield* new LocalError({ code: "operationUnavailable" });
-          const sign = signPrepared(
+          const signed = yield* signPrepared(
             preparation.source,
             { prepared, digest, signedAt, policy },
             yield* certificate.cms,
             (attributes) =>
               external === undefined
                 ? a1.sign(session.sessionId, session.generation, attributes)
-                : external.sign(attributes, digest),
+                : Effect.interruptible(external.sign(attributes, digest)).pipe(
+                    Effect.flatMap(external.encode),
+                  ),
+            preparation.committed,
             timestamp === undefined || requester === undefined
               ? undefined
-              : (cms) => timestampSignature(cms, timestamp, requester, codecs, digester),
+              : (cms) =>
+                  Effect.interruptible(
+                    timestampSignature(cms, timestamp, requester, codecs, digester),
+                  ),
           ).pipe(Effect.mapError(signingFailure));
-          const signed =
-            external === undefined && (policy === "cades" || policy === "icpBrasilAdRbV11")
-              ? yield* sign
-              : yield* Effect.interruptible(sign);
           if (external !== undefined || timestamp !== undefined) {
             const completedAt = yield* Clock.currentTimeMillis;
             if (completedAt > certificate.profile.notAfter.getTime())

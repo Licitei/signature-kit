@@ -160,6 +160,20 @@ await using runtime = ManagedRuntime.make(
 
 Quando a busca ao TSA falha, `LocalError` e `CmsError` carregam o `evidenceCode` do `EvidenceFetchError` (`blockedHost`, `transport`, `status`, `response`, `timeout`...) e, só para uma resposta HTTP fora da faixa 2xx, o `status`. Uma resposta 200 vazia dá `response` sem `status`. Um TSA que responde mas recusa o pedido gera `cms.TIMESTAMP_ERROR` sem `evidenceCode`, e o pedido do carimbo do documento na AD-RA falha direto com o `CmsError`. A URL do TSA nunca entra na mensagem.
 
+## Repetir uma confirmação no motor [#confirm-retry]
+
+`PdfSignatures.confirm(preparationId)`, de `@signature-kit/engine/pdf-signatures`, guarda no máximo uma assinatura por preparação. Depois de uma falha ou interrupção, o próximo passo depende de até onde a chamada chegou:
+
+| O que aconteceu com `confirm` | O que fazer |
+| --- | --- |
+| Devolveu o recibo. | Nada. Confirmar de novo devolve o mesmo recibo. |
+| Parou antes de o assinador devolver a assinatura. | Chame `confirm` de novo. O assinador é chamado outra vez. |
+| A assinatura foi feita, mas o pedido de carimbo do tempo falhou ou foi interrompido. | Chame `confirm` de novo. Ele reaproveita a assinatura, pede outro carimbo e não chama o assinador. |
+| Foi interrompido depois de assinar o PDF, e ninguém recebeu o recibo. | Chame `prepare` de novo. O motor libera a revisão assinada e a preparação, e `confirm` falha com `preparationUnknown`. |
+| Falhou com `preparationExpired` (15 minutos depois de `prepare`) ou `certificateExpired`, ou a preparação foi liberada. | Chame `prepare` de novo, com um certificado válido se o anterior venceu. |
+
+A assinatura com A1 não pode ser interrompida no meio. A chamada a um `ExternalSigner` pode, e por isso dá para cancelar um pedido que espera aprovação. Se você interromper a chamada enquanto o provedor trabalha, o motor não tem como saber se ele assinou. A preparação continua válida, e o próximo `confirm` chama `sign` de novo com os mesmos atributos, hash e digest do conteúdo. O provedor pode, então, assinar duas vezes. Se isso importa, use um hash dos atributos assinados como chave de idempotência no provedor ou consulte o pedido anterior dentro de `sign`.
+
 ## Servidor RPC no Node [#rpc-server]
 
 Os handlers do worker vivem no motor, então um servidor Node atende o mesmo contrato `LocalServerRpcs` que o worker do navegador:

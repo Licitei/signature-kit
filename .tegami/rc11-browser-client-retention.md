@@ -31,3 +31,7 @@ packages:
 - `PdfEngine` and `PdfSignatures` methods, and `Batches.prepare`, release the revisions they created if they are interrupted at any point before the result is returned.
 - If every caller of `PdfSignatures.confirm` is interrupted after the document is signed, the engine releases the signed revision and the preparation. `confirm` accepts an optional rollback scope, like `prepare`.
 - The README and the Effect runtime page explain who releases a document opened inside `Effect.all`, `Effect.race` or `Effect.timeout`.
+- `PdfSignatures.confirm` keeps at most one signature per preparation, for every policy and for A1 and external signers. Once a signature exists, a retry after a failed or interrupted timestamp request reuses it and does not call the signer again. Before, interrupting an A1 AD-RB or external confirmation right after signing and retrying produced a second signature.
+- A release hook that fails with a defect no longer stops the release of the other revisions of a split, a fitted PDF, an ICP-Brasil signature or a batch. The other release hooks still run too.
+- Interrupting `signIcpBrasilPdf` just as it completes no longer leaves the signed revision open.
+- The README and the Effect runtime page explain when `PdfSignatures.confirm` can be retried and what happens when an external signer is interrupted during its call.

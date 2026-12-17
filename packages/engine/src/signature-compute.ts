@@ -1,5 +1,5 @@
 import type { makeDetachedSigner } from "./cms/detached.js";
-import { Bytes, Effect, Match, Schema } from "effect";
+import { Bytes, Effect, Match, Ref, Schema } from "effect";
 import type { Context } from "effect";
 import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
@@ -163,7 +163,7 @@ const selfVerify = Effect.fnUntraced(function* (
   prepared: PreparedSignature,
   sourceLength: number,
   sourceRevisionEnd: number,
-  verifyCms: (cms: Uint8Array) => Effect.Effect<boolean, CmsError | PdfCoreError>,
+  embedded: (cms: Uint8Array) => boolean,
   signed: Uint8Array,
   check: (
     use: (session: PdfCoreSigningVerificationSession) => Effect.Effect<void, LocalError>,
@@ -189,21 +189,8 @@ const selfVerify = Effect.fnUntraced(function* (
     Effect.mapError(
       () => new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" }),
     ),
-    Effect.flatMap((cms) =>
-      verifyCms(cms).pipe(
-        Traced.withSpan("local.pdf.checkCms"),
-        Effect.mapError(
-          (error) =>
-            new LocalError({
-              code: "selfVerificationFailed",
-              check: "cmsSignature",
-              ...(error._tag === "CmsError" ? cmsCause(error) : { pdfCode: error.code }),
-            }),
-        ),
-      ),
-    ),
-    Effect.flatMap((valid) =>
-      valid
+    Effect.flatMap((contents) =>
+      embedded(contents)
         ? Effect.void
         : Effect.fail(new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" })),
     ),
@@ -281,6 +268,43 @@ export const signingFailure = (error: LocalError | CmsError | PdfCoreError) =>
         ...(error._tag === "CmsError" ? cmsCause(error) : { pdfCode: error.code }),
       });
 
+const signBase = Effect.fnUntraced(function* (
+  bindCms: Effect.Success<ReturnType<typeof makeDetachedSigner>>,
+  {
+    digest,
+    signedAt,
+    policy,
+  }: {
+    readonly digest: Uint8Array;
+    readonly signedAt: Date;
+    readonly policy: PdfPreparation["binding"]["policy"];
+  },
+  sign: (attributes: Uint8Array) => Effect.Effect<Uint8Array, LocalError | CmsError>,
+) {
+  const detached = yield* bindCms({
+    messageDigest: digest,
+    signingTime: signedAt,
+    icpBrasil: padesPolicy(policy),
+  });
+  const signature = yield* detached
+    .sign(sign)
+    .pipe(Traced.withSpan("local.pdf.cms", { attributes: { policy } }));
+  const valid = yield* detached.verify(signature).pipe(
+    Traced.withSpan("local.pdf.checkCms"),
+    Effect.mapError(
+      (error) =>
+        new LocalError({
+          code: "selfVerificationFailed",
+          check: "cmsSignature",
+          ...(error._tag === "CmsError" ? cmsCause(error) : { pdfCode: error.code }),
+        }),
+    ),
+  );
+  if (!valid)
+    return yield* new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" });
+  return signature;
+});
+
 export const signPrepared = Effect.fnUntraced(function* (
   revision: PdfRevision,
   {
@@ -296,27 +320,19 @@ export const signPrepared = Effect.fnUntraced(function* (
   },
   bindCms: Effect.Success<ReturnType<typeof makeDetachedSigner>>,
   sign: (attributes: Uint8Array) => Effect.Effect<Uint8Array, LocalError | CmsError>,
+  committed: Ref.Ref<Uint8Array | undefined>,
   timestamp?: (cms: Uint8Array) => Effect.Effect<Uint8Array, CmsError | PdfCoreError>,
 ) {
-  const detached = yield* bindCms({
-    messageDigest: digest,
-    signingTime: signedAt,
-    icpBrasil: padesPolicy(policy),
-  });
-  const base = yield* detached
-    .sign(sign)
-    .pipe(Traced.withSpan("local.pdf.cms", { attributes: { policy } }));
-  if (timestamp !== undefined && !(yield* detached.verify(base)))
-    return yield* new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" });
+  const previous = yield* Ref.get(committed);
+  const base =
+    previous ??
+    (yield* signBase(bindCms, { digest, signedAt, policy }, sign).pipe(
+      Effect.tap((signature) => Ref.set(committed, signature)),
+    ));
   const cms = timestamp === undefined ? base : yield* timestamp(base);
-  const verify =
-    timestamp === undefined
-      ? detached.verify
-      : (bytes: Uint8Array) =>
-          Effect.succeed(
-            Bytes.Equivalence(bytes.subarray(0, cms.length), cms) &&
-              bytes.subarray(cms.length).every((byte) => byte === 0),
-          );
+  const embedded = (bytes: Uint8Array) =>
+    Bytes.Equivalence(bytes.subarray(0, cms.length), cms) &&
+    bytes.subarray(cms.length).every((byte) => byte === 0);
   const sourceLength = revision.byteLength;
   const signed = yield* embedPreparedSignature(
     {
@@ -329,7 +345,7 @@ export const signPrepared = Effect.fnUntraced(function* (
   const sourceRevisionEnd = (yield* revision.fields).revisions.at(-1);
   if (sourceRevisionEnd === undefined || sourceRevisionEnd > sourceLength)
     return yield* new LocalError({ code: "selfVerificationFailed", check: "revisionChanges" });
-  yield* selfVerify(prepared, sourceLength, sourceRevisionEnd, verify, signed, (use) =>
+  yield* selfVerify(prepared, sourceLength, sourceRevisionEnd, embedded, signed, (use) =>
     revision.check(signed, use),
   );
   return signed;

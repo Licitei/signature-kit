@@ -57,6 +57,7 @@ import {
   LocalError,
   makeWithA1,
   makeFitPdf,
+  settleAll,
   withRollback,
   PdfComposeDocumentInputSchema,
   fontKey,
@@ -533,11 +534,10 @@ export const localClientLayer = (
         ] as const;
       }).pipe(
         Effect.flatMap((ready) =>
-          Effect.forEach(
-            ready,
-            (preparationId) =>
+          settleAll(
+            ready.map((preparationId) =>
               Effect.ignore(call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId }))),
-            { discard: true },
+            ),
           ),
         ),
         Effect.forkIn(holdScope),
@@ -680,9 +680,7 @@ export const localClientLayer = (
           const next = new Map(tracked);
           next.delete(batchId);
           return [tracked.get(batchId) ?? new Set<Handle>(), next];
-        }).pipe(
-          Effect.flatMap((handles) => Effect.forEach(handles, forgetCopy, { discard: true })),
-        );
+        }).pipe(Effect.flatMap((handles) => settleAll([...handles].map(forgetCopy))));
       const batchGone = (exit: Exit.Exit<unknown, unknown>) =>
         Exit.isSuccess(exit) ||
         Exit.findErrorOption(exit).pipe(
