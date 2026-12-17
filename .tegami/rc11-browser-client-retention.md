@@ -16,3 +16,4 @@ packages:
 - A response from a worker generation that has ended now fails with `workerUnavailable`, whether or not `idleTimeoutMs` is set. Previously the call succeeded and later failed with `staleHandle`.
 - Closing the client layer now lets an admitted `releaseBatch` finish before in-flight calls are interrupted.
 - If a caller interrupts `composeDocument` after the worker has composed the document, the client releases the composed revision.
+- `lifecycleLayer` now has type `Layer<Lifecycle>`. The internal lifecycle publisher is a `Context.Reference` whose default does nothing.

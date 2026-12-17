@@ -1,5 +1,5 @@
 import type { Scope, Take } from "effect";
-import { Context, Effect, Exit, Layer, Option, PubSub, Schema, Stream } from "effect";
+import { Context, Effect, Exit, Layer, PubSub, Schema, Stream } from "effect";
 
 export const LifecycleEventSchema = Schema.Struct({
   worker: Schema.Literals(["tools", "signer"]),
@@ -22,17 +22,13 @@ export class Lifecycle extends Context.Service<Lifecycle, LifecycleService>()(
   "@signature-kit/browser/Lifecycle",
 ) {}
 
-export class LifecyclePublisher extends Context.Service<
-  LifecyclePublisher,
-  { readonly publishUnsafe: (event: LifecycleEvent) => void }
->()("@signature-kit/browser/LifecyclePublisher") {}
+export const LifecyclePublisher = Context.Reference<{
+  readonly publishUnsafe: (event: LifecycleEvent) => void;
+}>("@signature-kit/browser/LifecyclePublisher", {
+  defaultValue: () => ({ publishUnsafe: () => undefined }),
+});
 
-export const currentPublisher: Effect.Effect<LifecyclePublisher["Service"]> = Effect.map(
-  Effect.serviceOption(LifecyclePublisher),
-  Option.getOrElse(() => LifecyclePublisher.of({ publishUnsafe: () => undefined })),
-);
-
-export const lifecycleLayer: Layer.Layer<Lifecycle | LifecyclePublisher> = Layer.effectContext(
+export const lifecycleLayer: Layer.Layer<Lifecycle> = Layer.effectContext(
   Effect.gen(function* () {
     const pubsub = yield* PubSub.sliding<Take.Take<LifecycleEvent>>({ capacity: 64, replay: 16 });
     yield* Effect.addFinalizer(() => PubSub.end(pubsub, Exit.void));
@@ -45,14 +41,11 @@ export const lifecycleLayer: Layer.Layer<Lifecycle | LifecyclePublisher> = Layer
         ),
       }),
     ).pipe(
-      Context.add(
-        LifecyclePublisher,
-        LifecyclePublisher.of({
-          publishUnsafe: (event) => {
-            PubSub.publishUnsafe(pubsub, [event]);
-          },
-        }),
-      ),
+      Context.add(LifecyclePublisher, {
+        publishUnsafe: (event) => {
+          PubSub.publishUnsafe(pubsub, [event]);
+        },
+      }),
     );
   }),
 );

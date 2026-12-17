@@ -74,6 +74,7 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
 export const allowedContextReferences: Record<string, readonly string[]> = {
   "packages/engine/src/events.ts": ["SignatureKitEvents"],
   "packages/engine/src/wasm/config.ts": ["WasmLoadTimeout"],
+  "packages/browser/src/lifecycle.ts": ["LifecyclePublisher"],
 };
 
 export const pureEffectFnModules: readonly string[] = [

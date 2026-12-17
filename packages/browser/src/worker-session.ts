@@ -24,7 +24,7 @@ import {
   Traced,
 } from "@signature-kit/engine/rpc";
 import type { Handle, WorkerInit } from "@signature-kit/engine/rpc";
-import { currentPublisher, type LifecycleEvent } from "./lifecycle.js";
+import { LifecyclePublisher, type LifecycleEvent } from "./lifecycle.js";
 
 const deadlines = {
   control: Duration.seconds(5),
@@ -161,7 +161,7 @@ export const supervise = Effect.fn(function* (
 ) {
   const scope = yield* Effect.scope;
   const attempts = yield* Scope.fork(scope);
-  const publisher = yield* currentPublisher;
+  const publisher = yield* LifecyclePublisher;
   const duration = (kind: OperationClass) =>
     options.timeouts?.[kind] ?? options.requestTimeout ?? deadlines[kind];
   const idle =
