@@ -116,7 +116,7 @@ const runtime = localClientLayer(() => new LocalWorker(), {
 });
 ```
 
-`idleTimeoutMs` encerra o worker de ferramentas depois desse tempo sem chamadas em andamento e sem documentos abertos. A próxima chamada cria outro worker. Com uma única fábrica de worker, o mesmo worker guarda a sessão A1, então encerrá-lo por ociosidade também fecha a sessão: abra o certificado de novo antes de assinar, ou use duas fábricas. Sem a opção, o worker fica ativo até a layer fechar.
+`idleTimeoutMs` encerra o worker de ferramentas depois desse tempo sem chamadas em andamento, sem documentos abertos e sem lotes ativos. Um lote criado com `prepareBatch` mantém o worker ativo até `releaseBatch`. A próxima chamada cria outro worker. Com uma única fábrica de worker, o mesmo worker guarda a sessão A1, então encerrá-lo por ociosidade também fecha a sessão: abra o certificado de novo antes de assinar, ou use duas fábricas. Sem a opção, o worker fica ativo até a layer fechar.
 
 `prewarm()` aquece o motor de PDF e a assinatura antes do primeiro documento. Para fazer isso no tempo ocioso do navegador, passe `{ prewarmOnIdle: true }`: o cliente agenda um único `requestIdleCallback` e o cancela se o runtime fechar antes.
 

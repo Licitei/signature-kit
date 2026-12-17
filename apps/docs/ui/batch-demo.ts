@@ -10,7 +10,7 @@ import {
   LocalErrorCode,
   PreparationId,
 } from "@signature-kit/engine/rpc";
-import type { BatchSnapshot } from "@signature-kit/engine/rpc";
+import type { A1SessionBinding, BatchSnapshot } from "@signature-kit/engine/rpc";
 import { Context, Effect, Exit, Layer, Option, Redacted, Ref, Schema, Stream } from "effect";
 import { exampleContract } from "./compose-preview";
 import { docsClientLayer } from "./docs-client";
@@ -77,7 +77,17 @@ const reviewItems = (batch: BatchSnapshot): ReadonlyArray<BatchItemView> =>
     reason: item.reason,
   }));
 
-type HeldBatch = { readonly batchId: typeof BatchId.Type; readonly generation: number };
+export type HeldBatch = {
+  readonly batchId: typeof BatchId.Type;
+  readonly session: A1SessionBinding;
+};
+
+export class HeldContractBatch extends Context.Service<
+  HeldContractBatch,
+  Ref.Ref<Option.Option<HeldBatch>>
+>()("docs/HeldContractBatch") {
+  static readonly layer = Layer.effect(HeldContractBatch, Ref.make(Option.none<HeldBatch>()));
+}
 
 class ContractBatch extends Context.Service<
   ContractBatch,
@@ -93,19 +103,19 @@ class ContractBatch extends Context.Service<
     ContractBatch,
     Effect.gen(function* () {
       const client = yield* LocalClient;
-      const held = yield* Ref.make(Option.none<HeldBatch>());
+      const held = yield* HeldContractBatch;
       const release = Ref.getAndSet(held, Option.none()).pipe(
         Effect.flatMap(
           Option.match({
             onNone: () => Effect.void,
-            onSome: ({ batchId, generation }) =>
+            onSome: ({ batchId, session }) =>
               client
                 .cancelBatch(batchId)
                 .pipe(
                   Effect.ignore,
                   Effect.andThen(client.batchEvents(batchId).pipe(Stream.runDrain, Effect.ignore)),
                   Effect.andThen(client.releaseBatch(batchId).pipe(Effect.ignore)),
-                  Effect.andThen(client.closeA1(generation).pipe(Effect.ignore)),
+                  Effect.andThen(client.closeA1(session.generation).pipe(Effect.ignore)),
                 ),
           }),
         ),
@@ -149,9 +159,7 @@ class ContractBatch extends Context.Service<
                 },
               }),
             ).pipe(
-              Effect.tap(({ batchId }) =>
-                Ref.set(held, Option.some({ batchId, generation: session.generation })),
-              ),
+              Effect.tap(({ batchId }) => Ref.set(held, Option.some({ batchId, session }))),
               Effect.tap(() =>
                 Effect.addFinalizer((exit) => (Exit.isSuccess(exit) ? Effect.void : release)),
               ),
@@ -526,19 +534,25 @@ const BatchDemoView = BatchDemoDef.make({
       ),
 });
 
-export const BatchDemo = Component.provide(
-  BatchDemoView,
-  Layer.mergeAll(
-    PrepareContractBatch.layer,
-    SignContractBatch.layer,
-    DownloadSignedPdf.layer,
-    ReleaseContractBatch.layer,
-  ).pipe(
-    // [allow-provide: docs demo component assembly]
-    Layer.provideMerge(Layer.provideMerge(ContractBatch.layer, docsClientLayer)),
-  ),
-  {
-    onFailure: () => BatchDemoMessage.FailedStartBatchWorker(),
-    server: false,
-  },
-);
+export const withBatchClient = (
+  client: Layer.Layer<LocalClient, LocalError>,
+  held: Layer.Layer<HeldContractBatch> = HeldContractBatch.layer,
+) =>
+  Component.provide(
+    BatchDemoView,
+    Layer.mergeAll(
+      PrepareContractBatch.layer,
+      SignContractBatch.layer,
+      DownloadSignedPdf.layer,
+      ReleaseContractBatch.layer,
+    ).pipe(
+      // [allow-provide: docs demo component assembly]
+      Layer.provideMerge(Layer.provideMerge(ContractBatch.layer, Layer.merge(client, held))),
+    ),
+    {
+      onFailure: () => BatchDemoMessage.FailedStartBatchWorker(),
+      server: false,
+    },
+  );
+
+export const BatchDemo = withBatchClient(docsClientLayer);

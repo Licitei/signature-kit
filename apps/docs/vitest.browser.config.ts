@@ -32,6 +32,7 @@ export default defineConfig({
       "@effect/platform-browser/BrowserWorkerRunner",
       "effect/encoding",
       "effect/rpc/RpcServer",
+      "effect/ui/testing",
       "effect/workers/WorkerRunner",
     ],
     exclude: ["@typeonce/effect-machine"],

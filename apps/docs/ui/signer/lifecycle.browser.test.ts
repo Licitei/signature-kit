@@ -1,9 +1,14 @@
 import { Query, Renderer } from "effect/ui";
 import { BrowserHost, Html } from "effect/ui/html";
 import { Story } from "effect/ui/testing";
-import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import {
+  Lifecycle,
+  LocalClient,
+  lifecycleLayer,
+  localClientLayer,
+} from "@signature-kit/browser/client";
 import { component as pdfComponent, renderDocument } from "@signature-kit/engine/pdf-ui";
-import { BatchId } from "@signature-kit/engine/rpc";
+import { BatchId, localErrorMessages } from "@signature-kit/engine/rpc";
 import type { A1SessionBinding, BatchSnapshot, Handle } from "@signature-kit/engine/rpc";
 import {
   Clock,
@@ -21,6 +26,7 @@ import {
   Stream,
 } from "effect";
 import { expect, it } from "vitest";
+import ecnpjUrl from "../../../../tooling/testing/fixtures/local/ecnpj.p12?inline";
 import ecpfUrl from "../../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import {
   CancelBatch,
@@ -30,6 +36,7 @@ import {
   PreparePreview,
   ReleaseAttempt,
   RetryBatch,
+  RevokeUrls,
   ReleaseDocuments,
   ReleaseSession,
   SignDocuments,
@@ -743,7 +750,7 @@ const signingStory = (session: A1SessionBinding, documents: ReadonlyArray<Signer
     .given((model) => ({ ...model, session, documents }))
     .send(SignerMessage.RequestedSign());
   expect(story.model.session).toBeNull();
-  expect(story.model.attempt).toEqual({ id: 1, session, batchId: null });
+  expect(story.model.attempt).toEqual({ id: 1, fingerprint: null, session, batchId: null });
   return story.keepPending(PrepareBatch).keepPending(TrackSigner);
 };
 
@@ -833,7 +840,12 @@ it(
             const failed = tagOf(required(watched[0], "watcher failure"), "FailedBatch");
             story.next(WatchBatch, failed).end(WatchBatch);
             expect(story.model.phase).toBe("editing");
-            expect(story.model.attempt).toEqual({ id: 1, session: null, batchId: null });
+            expect(story.model.attempt).toEqual({
+              id: 1,
+              fingerprint: null,
+              session: null,
+              batchId: null,
+            });
             expect(story.model.status).toEqual({ tone: "error", text: failed.reason });
             expect(story.model.results.map((result) => result.state)).toEqual(["cancelled"]);
             story.expectHas(ReleaseAttempt.make({ attempt: 1, session }));
@@ -910,7 +922,11 @@ it(
   210000,
 );
 
-const mountSigner = (client: LocalClient["Service"], preset: SignerPreset) =>
+const mountSigner = (
+  client: LocalClient["Service"],
+  preset: SignerPreset,
+  lifecycle: Layer.Layer<Lifecycle>,
+) =>
   Effect.gen(function* () {
     const owned = yield* Ref.make(emptyOwnership);
     const host = yield* Effect.acquireRelease(
@@ -920,7 +936,10 @@ const mountSigner = (client: LocalClient["Service"], preset: SignerPreset) =>
     const scope = yield* Scope.fork(yield* Effect.scope);
     yield* Layer.buildWithScope(
       BrowserHost.mount(
-        withSignerClient(Layer.succeed(LocalClient, client), Layer.succeed(SignerOwnership, owned)),
+        withSignerClient(
+          Layer.merge(Layer.succeed(LocalClient, client), lifecycle),
+          Layer.succeed(SignerOwnership, owned),
+        ),
         { preset, files: [] },
         host,
         { head: false },
@@ -955,15 +974,14 @@ const poll = <A>(read: () => A) =>
 
 const submitPassword = (panel: HTMLElement) =>
   Effect.gen(function* () {
-    const status = () => panel.querySelector("#signer-status")?.textContent;
-    required(panel.querySelector<HTMLInputElement>("#signer-password"), "password").value =
-      "changeit";
+    const field = () => panel.querySelector<HTMLInputElement>("#signer-password");
+    const submitted = required(field(), "password");
+    submitted.value = "changeit";
     required(
       panel.querySelector<HTMLFormElement>('form[aria-label="Certificado"]'),
       "form",
     ).requestSubmit();
-    yield* poll(() => status()?.includes("Carregando o certificado") === false);
-    yield* poll(() => status()?.includes("Certificado carregado"));
+    yield* poll(() => field() !== null && field() !== submitted);
   });
 
 const loadSigner = (
@@ -971,9 +989,10 @@ const loadSigner = (
   pfx: Uint8Array,
   files: ReadonlyArray<File>,
   preset: SignerPreset = "lote",
+  lifecycle: Layer.Layer<Lifecycle> = lifecycleLayer,
 ) =>
   Effect.gen(function* () {
-    const mounted = yield* mountSigner(client, preset);
+    const mounted = yield* mountSigner(client, preset, lifecycle);
     yield* poll(() => mounted.host.querySelector("[data-signer]"));
     const panel = required(mounted.host.querySelector<HTMLElement>("[data-signer]"), "signer");
     choose(panel.querySelector<HTMLInputElement>("#signer-certificate"), [
@@ -1062,6 +1081,24 @@ it(
   210000,
 );
 
+const showPlacement = (panel: HTMLElement) =>
+  required(
+    Array.from(panel.querySelectorAll<HTMLElement>('[role="tab"]')).find((tab) =>
+      tab.textContent?.includes("Completa"),
+    ),
+    "full mode tab",
+  ).click();
+
+const press = (panel: HTMLElement, label: string) =>
+  required(
+    Array.from(panel.querySelectorAll("button")).find((candidate) =>
+      candidate.textContent?.includes(label),
+    ),
+    label,
+  ).click();
+
+const ready = (panel: HTMLElement) => panel.getAttribute("data-signer-ready") === "true";
+
 const urlAlive = (url: string) =>
   Effect.promise(() =>
     fetch(url).then(
@@ -1081,12 +1118,7 @@ it(
           [pdf(clean, "a.pdf"), pdf(clean, "b.pdf")],
           "rapida",
         );
-        required(
-          Array.from(panel.querySelectorAll<HTMLElement>('[role="tab"]')).find((tab) =>
-            tab.textContent?.includes("Completa"),
-          ),
-          "full mode tab",
-        ).click();
+        showPlacement(panel);
         yield* poll(() => panel.querySelector("[data-signer-page] img"));
         yield* poll(() =>
           panel.querySelector("#signer-status")?.textContent?.includes("Prévias prontas"),
@@ -1098,10 +1130,7 @@ it(
         const removed = [...(images.get(shown) ?? [])];
         expect(removed.length).toBeGreaterThan(1);
         for (const url of removed) expect(yield* urlAlive(url)).toBe(true);
-        const remove = Array.from(panel.querySelectorAll("button")).find((candidate) =>
-          candidate.textContent?.includes("Remover documento"),
-        );
-        required(remove, "remove button").click();
+        press(panel, "Remover documento");
         yield* poll(
           () => panel.querySelector<HTMLImageElement>("[data-signer-page] img")?.alt !== shown,
         );
@@ -1203,10 +1232,14 @@ const crashingClient = Effect.gen(function* () {
       },
       createToolsWorker: () =>
         new Worker(new URL("../compose-worker.ts", import.meta.url), { type: "module" }),
-    }),
+    }).pipe(Layer.provideMerge(lifecycleLayer)),
   );
   const client = yield* Effect.service(LocalClient).pipe(Effect.provide(context));
-  return { client, workers, crash: () => workers.at(-1)?.postMessage("crash") };
+  const lifecycle = Layer.succeed(
+    Lifecycle,
+    yield* Effect.service(Lifecycle).pipe(Effect.provide(context)),
+  );
+  return { client, lifecycle, workers, crash: () => workers.at(-1)?.postMessage("crash") };
 });
 
 const readDownload = (row: Element) =>
@@ -1223,11 +1256,13 @@ it.each([
   ({ cancelling }) =>
     scenario(({ pfx, clean }) =>
       Effect.gen(function* () {
-        const { client, workers, crash } = yield* crashingClient;
+        const { client, lifecycle, workers, crash } = yield* crashingClient;
         const { panel, owned, button, unmount } = yield* loadSigner(
           client,
           pfx,
           Array.from({ length: 40 }, (_, index) => pdf(clean, `${index}.pdf`)),
+          "lote",
+          lifecycle,
         );
         const rows = (state: string) =>
           Array.from(panel.querySelectorAll(`[data-signer-result="${state}"]`));
@@ -1270,10 +1305,14 @@ it(
   () =>
     scenario(({ pfx, clean }) =>
       Effect.gen(function* () {
-        const { client, crash } = yield* crashingClient;
-        const { panel, owned, button, unmount } = yield* loadSigner(client, pfx, [
-          pdf(clean, "a.pdf"),
-        ]);
+        const { client, lifecycle, crash } = yield* crashingClient;
+        const { panel, owned, button, unmount } = yield* loadSigner(
+          client,
+          pfx,
+          [pdf(clean, "a.pdf")],
+          "lote",
+          lifecycle,
+        );
         const first = yield* heldSession(owned);
         required(button("Assinar lote"), "sign button").click();
         yield* poll(() => panel.querySelector('[data-signer-result="signed"] a[download]'));
@@ -1346,6 +1385,7 @@ it(
             untouched();
             expect(story.model.attempt).toEqual({
               id: 2,
+              fingerprint: null,
               session: next,
               batchId: adopted.batchId,
             });
@@ -1368,21 +1408,28 @@ it("drops a retry whose key was replaced and a session that loaded for a replace
     ...model,
     certificateName: "a.p12",
     phase: "finished",
-    attempt: { id: 1, session, batchId },
+    attempt: { id: 1, fingerprint: null, session, batchId },
     results: [
-      { id: "a", name: "a.pdf", state: "failed", url: null, error: "falhou", retryable: true },
+      {
+        id: "a",
+        name: "a.pdf",
+        state: "failed",
+        file: null,
+        error: "falhou",
+        retryable: true,
+      },
     ],
   }));
   story
     .send(SignerMessage.SubmittedCertificate({ password: Redacted.make("changeit") }))
     .keepPending(OpenCertificate);
-  expect(story.model.attempt).toEqual({ id: 1, session: null, batchId });
+  expect(story.model.attempt).toEqual({ id: 1, fingerprint: null, session: null, batchId });
   expect(retrySelection(story.model.results)).toEqual([]);
   story
     .send(SignerMessage.ChoseCertificate({ files: [new File([], "b.p12")] }))
     .keepPending(StageCertificate)
     .keepPending(ReleaseAttempt);
-  story.send(SignerMessage.LoadedCertificate({ session: late, signerName: "A" }));
+  story.send(SignerMessage.LoadedCertificate({ session: late, fingerprint: "a", signerName: "A" }));
   expect(story.model.session).toBeNull();
   story.expectHas(ReleaseSession.make({ session: late }));
 });
@@ -1393,11 +1440,32 @@ it("never shows a signed item whose file was lost as signed", () => {
   const story = Story.start(Signer, { preset: "lote", files: [] }).given((model) => ({
     ...model,
     phase: "finished",
-    attempt: { id: 1, session, batchId },
+    attempt: { id: 1, fingerprint: null, session, batchId },
     results: [
-      { id: "a", name: "a.pdf", state: "signed", url: "blob:a", error: null, retryable: false },
-      { id: "b", name: "b.pdf", state: "exportFailed", url: null, error: "x", retryable: false },
-      { id: "c", name: "c.pdf", state: "failed", url: null, error: "y", retryable: true },
+      {
+        id: "a",
+        name: "a.pdf",
+        state: "signed",
+        file: { url: "blob:a", attempt: 1 },
+        error: null,
+        retryable: false,
+      },
+      {
+        id: "b",
+        name: "b.pdf",
+        state: "exportFailed",
+        file: null,
+        error: "x",
+        retryable: false,
+      },
+      {
+        id: "c",
+        name: "c.pdf",
+        state: "failed",
+        file: null,
+        error: "y",
+        retryable: true,
+      },
     ],
   }));
   story
@@ -1432,3 +1500,748 @@ it("never shows a signed item whose file was lost as signed", () => {
   ]);
   story.keepPending(TrackSigner).keepPending(ReleaseAttempt);
 });
+
+it(
+  "prepares the remaining previews again when a document is removed during preparation",
+  () =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const count = 24;
+        const { panel, owned, button, unmount } = yield* loadSigner(
+          client,
+          pfx,
+          Array.from({ length: count }, (_, index) => pdf(clean, `${index}.pdf`)),
+          "rapida",
+        );
+        showPlacement(panel);
+        yield* poll(() => panel.querySelector("#signer-document"));
+        required(panel.querySelector<HTMLElement>("#signer-document"), "document select").click();
+        const last = () =>
+          Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) =>
+            option.textContent?.includes(`${count - 1}.pdf`),
+          );
+        yield* poll(last);
+        required(last(), "last document").click();
+        yield* poll(() =>
+          panel
+            .querySelector<HTMLImageElement>("[data-signer-page] img")
+            ?.alt.startsWith(`${count - 1}.pdf`),
+        );
+        expect(Ref.getUnsafe(owned).previews.size).toBeLessThan(count - 1);
+        press(panel, "Remover documento");
+        yield* poll(() => ready(panel));
+        const held = yield* Ref.get(owned);
+        expect(held.documents.size).toBe(count - 1);
+        expect(held.previews.size).toBe(count - 1);
+        required(button("Assinar"), "sign button").click();
+        yield* poll(
+          () => panel.querySelectorAll('[data-signer-result="signed"]').length === count - 1,
+        );
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it(
+  "asks for the certificate after an idle crash and keeps the earlier download until it is replaced",
+  () =>
+    scenario(({ pfx, clean }) =>
+      Effect.gen(function* () {
+        const { client, lifecycle, crash } = yield* crashingClient;
+        const { panel, owned, button, unmount } = yield* loadSigner(
+          client,
+          pfx,
+          [pdf(clean, "a.pdf")],
+          "lote",
+          lifecycle,
+        );
+        const row = (state: string) => panel.querySelector(`[data-signer-result="${state}"]`);
+        const status = (text: string) =>
+          panel.querySelector("#signer-status")?.textContent?.includes(text);
+        const sign = () => required(button("Assinar lote"), "sign button").click();
+        sign();
+        yield* poll(() => row("signed")?.querySelector("a[download]"));
+        yield* poll(() => button("Assinar lote")?.disabled === false);
+        const first = required(row("signed")?.querySelector("a"), "first download").href;
+        crash();
+        yield* poll(() => status("O assinador foi reiniciado"));
+        yield* poll(() => Ref.getUnsafe(owned).attempts.size === 0);
+        sign();
+        yield* poll(() => status("Carregue o certificado antes de assinar"));
+        expect(required(row("signed")?.querySelector("a"), "kept download").href).toBe(first);
+        expect(yield* urlAlive(first)).toBe(true);
+        yield* submitPassword(panel);
+        sign();
+        crash();
+        yield* poll(() => row("failed"));
+        const failed = required(row("failed"), "failed row");
+        expect(failed.textContent).toContain("assinatura anterior");
+        expect(yield* readDownload(failed)).toBe("%PDF-");
+        expect(required(failed.querySelector("a"), "earlier download").href).toBe(first);
+        yield* poll(() => button("Assinar lote")?.disabled === false);
+        yield* poll(() => Ref.getUnsafe(owned).attempts.size === 0);
+        yield* submitPassword(panel);
+        sign();
+        yield* poll(() => row("signed")?.querySelector("a[download]"));
+        const replaced = required(row("signed"), "replaced row");
+        expect(yield* readDownload(replaced)).toBe("%PDF-");
+        expect(required(replaced.querySelector("a"), "new download").href).not.toBe(first);
+        expect(yield* eventually(urlAlive(first).pipe(Effect.map((alive) => !alive)))).toBe(true);
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it(
+  "offers no signing retry after the certificate was reopened and still exports again",
+  () =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const { unmount } = yield* inSigner(client, pfx, (_, session) =>
+          Effect.gen(function* () {
+            const opened = tagOf(
+              yield* openAll([pdf(clean, "a.pdf"), pdf(clean, "b.pdf")], "p"),
+              "LoadedDocuments",
+            );
+            const engine = yield* SignerEngine;
+            const [first, ...rest] = items(opened.documents).map((item) => ({
+              itemId: item.id,
+              revision: item.revision,
+              anchors: { signature: { page: item.placement.page, rect: item.placement.rect } },
+            }));
+            yield* engine.beginAttempt(1, session);
+            const prepared = yield* engine.prepareBatch(1, {
+              documents: [required(first, "first item"), ...rest],
+              session,
+              template: {
+                field: { kind: "anchor", name: "Retry", anchor: "signature" },
+                appearance: { kind: "none" },
+                policy: "cades",
+              },
+            });
+            const [ready, ...others] = prepared.items.map((item) => ({
+              itemId: item.itemId,
+              preparationId: required(item.preparation, "preparation").preparationId,
+            }));
+            const next = yield* openSigner(pfx);
+            yield* client.confirmBatch(prepared.batchId, [required(ready, "ready"), ...others]);
+            const finished = yield* finish(1, prepared.batchId);
+            expect(finished.outcomes.every((outcome) => outcome.retryable)).toBe(true);
+            const [a, b] = opened.documents.map((document) => document.id);
+            const row = { file: null, error: "x" };
+            const story = Story.start(Signer, { preset: "lote", files: [] }).given((model) => ({
+              ...model,
+              session: next,
+              documents: opened.documents,
+              phase: "finished",
+              attempt: { id: 1, fingerprint: null, session: null, batchId: prepared.batchId },
+              results: [
+                {
+                  ...row,
+                  id: required(a, "a"),
+                  name: "a.pdf",
+                  state: "exportFailed",
+                  retryable: false,
+                },
+                { ...row, id: required(b, "b"), name: "b.pdf", state: "failed", retryable: true },
+              ],
+            }));
+            story
+              .send(SignerMessage.RequestedRetry())
+              .next(WatchBatch, finished)
+              .end(WatchBatch)
+              .keepPending(TrackSigner);
+            expect(story.model.phase).toBe("finished");
+            expect(story.model.results.some((result) => result.retryable)).toBe(false);
+            story.send(SignerMessage.RequestedRetry());
+            expect(story.model.phase).toBe("finished");
+          }),
+        );
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it(
+  "drops the previews of the previous certificate when the new password is wrong",
+  () =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const { panel, owned, images, unmount } = yield* loadSigner(
+          client,
+          pfx,
+          [pdf(clean, "a.pdf")],
+          "rapida",
+        );
+        showPlacement(panel);
+        yield* poll(() => ready(panel));
+        yield* poll(() => panel.querySelector("[data-signer-page] img"));
+        const previews = [...(yield* Ref.get(owned)).previews.keys()];
+        expect(previews).toHaveLength(1);
+        const shown = required(
+          panel.querySelector<HTMLImageElement>("[data-signer-page] img"),
+          "preview image",
+        );
+        const { alt, src } = shown;
+        required(panel.querySelector<HTMLInputElement>("#signer-password"), "password").value =
+          "errada";
+        required(
+          panel.querySelector<HTMLFormElement>('form[aria-label="Certificado"]'),
+          "form",
+        ).requestSubmit();
+        yield* poll(() =>
+          panel
+            .querySelector("#signer-status")
+            ?.textContent?.includes(localErrorMessages["pt-BR"].wrongPassword),
+        );
+        expect(ready(panel)).toBe(false);
+        yield* poll(() => Ref.getUnsafe(owned).previews.size === 0);
+        for (const preview of previews)
+          expect(yield* eventually(released(client, preview))).toBe(true);
+        expect(images.get(alt)).toContain(src);
+        expect(yield* eventually(urlAlive(src).pipe(Effect.map((alive) => !alive)))).toBe(true);
+        yield* submitPassword(panel);
+        yield* poll(() => ready(panel));
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it.each([
+  { name: "its document was removed", message: SignerMessage.RemovedDocument() },
+  {
+    name: "the certificate was replaced",
+    message: SignerMessage.ChoseCertificate({ files: [new File([], "b.p12")] }),
+  },
+  {
+    name: "the certificate is opened again",
+    message: SignerMessage.SubmittedCertificate({ password: Redacted.make("changeit") }),
+  },
+])(
+  "releases a preview that arrives after $name",
+  ({ message }) =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const { unmount } = yield* inSigner(client, pfx, (owned, session) =>
+          Effect.gen(function* () {
+            const opened = tagOf(yield* openAll([pdf(clean, "a.pdf")], "p"), "LoadedDocuments");
+            const story = Story.start(Signer, { preset: "rapida", files: [] })
+              .given((model) => ({
+                ...model,
+                certificateName: "a.p12",
+                certificateLoading: true,
+                pagesGroup: "p",
+                documents: opened.documents,
+              }))
+              .send(
+                SignerMessage.LoadedCertificate({ session, fingerprint: "a", signerName: "A" }),
+              );
+            expect(story.model.previewing).toBe(true);
+            const { generation } = story.model;
+            const group = `preview-${generation}`;
+            story.expectHas(PreparePreview);
+            const prepare = yield* PreparePreview;
+            const prepared = tagOf(
+              yield* prepare({
+                generation,
+                group,
+                session,
+                accent: story.model.accent,
+                documents: items(opened.documents),
+              }),
+              "PreparedPreview",
+            );
+            const [preview] = prepared.previews;
+            const { previewHandle, image } = required(preview, "preview");
+            story.keepPending(PreparePreview).send(message);
+            expect(story.current.interrupted.map(({ name }) => name)).toContain(
+              "signer/PreparePreview",
+            );
+            for (const command of story.current.pending) story.keepPending(command.command);
+            story.send(prepared);
+            expect(story.model.documents.every((document) => document.preview === null)).toBe(true);
+            const revokeUrls = { groups: [group], urls: [] };
+            const releaseDocuments = { documents: [], previews: [previewHandle] };
+            story
+              .expectHas(RevokeUrls.make(revokeUrls))
+              .expectHas(ReleaseDocuments.make(releaseDocuments));
+            const revoke = yield* RevokeUrls;
+            const release = yield* ReleaseDocuments;
+            expect(yield* urlAlive(image)).toBe(true);
+            yield* revoke(revokeUrls);
+            yield* release(releaseDocuments);
+            expect(yield* urlAlive(image)).toBe(false);
+            expect(yield* released(client, previewHandle)).toBe(true);
+            expect((yield* Ref.get(owned)).previews.size).toBe(0);
+          }),
+        );
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it.each([
+  {
+    name: "automatic placement",
+    move: (panel: HTMLElement) => press(panel, "Posicionar automaticamente"),
+  },
+  {
+    name: "a placement key",
+    move: (panel: HTMLElement) =>
+      required(panel.querySelector("[data-signer-page]"), "page").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }),
+      ),
+  },
+  {
+    name: "removing the last document",
+    move: (panel: HTMLElement) => press(panel, "Remover documento"),
+  },
+])(
+  "revokes the signed downloads that $name clears and withdraws the completed status",
+  ({ move }) =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const { panel, button, unmount } = yield* loadSigner(
+          client,
+          pfx,
+          [pdf(clean, "a.pdf")],
+          "rapida",
+        );
+        showPlacement(panel);
+        yield* poll(() => ready(panel));
+        required(button("Assinar"), "sign button").click();
+        const link = () =>
+          panel.querySelector<HTMLAnchorElement>('[data-signer-result="signed"] a[download]');
+        yield* poll(link);
+        yield* poll(() => button("Assinar")?.disabled === false);
+        const { href } = required(link(), "signed download");
+        expect(yield* urlAlive(href)).toBe(true);
+        const status = () => panel.querySelector("#signer-status")?.textContent ?? "";
+        expect(status()).toContain("Assinatura concluída");
+        move(panel);
+        yield* poll(() => panel.querySelector("[data-signer-result]") === null);
+        yield* poll(() => !status().includes("Baixe os PDFs assinados"));
+        expect(yield* eventually(urlAlive(href).pipe(Effect.map((alive) => !alive)))).toBe(true);
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it(
+  "unlocks the signer and releases the attempt when a retry fails while cancelling",
+  () =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const { session, unmount } = yield* inSigner(client, pfx, (owned, session) =>
+          Effect.gen(function* () {
+            const opened = tagOf(yield* openAll([pdf(clean, "a.pdf")], "p"), "LoadedDocuments");
+            const { batchId } = adoptedOf(yield* prepareAll(1, session, opened.documents));
+            yield* finish(1, batchId);
+            const id = required(opened.documents[0], "document").id;
+            const story = Story.start(Signer, { preset: "lote", files: [] }).given((model) => ({
+              ...model,
+              documents: opened.documents,
+              phase: "finished",
+              attempt: { id: 1, fingerprint: null, session, batchId },
+              results: [
+                {
+                  id,
+                  name: "a.pdf",
+                  state: "failed",
+                  file: null,
+                  error: "x",
+                  retryable: true,
+                },
+              ],
+            }));
+            story
+              .send(SignerMessage.RequestedRetry())
+              .keepPending(RetryBatch)
+              .send(SignerMessage.RequestedCancel())
+              .keepPending(CancelBatch);
+            expect(story.model.phase).toBe("cancelling");
+            yield* client.releaseBatch(batchId);
+            const retry = yield* RetryBatch;
+            const failed = tagOf(
+              yield* retry({ attempt: 1, batchId, itemIds: [id] }),
+              "FailedBatch",
+            );
+            story.resolve(RetryBatch, failed).keepPending(TrackSigner);
+            expect(story.model.phase).toBe("editing");
+            expect(story.model.attempt).toEqual({
+              id: 1,
+              fingerprint: null,
+              session: null,
+              batchId: null,
+            });
+            expect(story.model.results.map(({ state, error }) => [state, error])).toEqual([
+              ["cancelled", failed.reason],
+            ]);
+            story.expectHas(ReleaseAttempt.make({ attempt: 1, session }));
+            const release = yield* ReleaseAttempt;
+            yield* release({ attempt: 1, session });
+            expect((yield* Ref.get(owned)).attempts.size).toBe(0);
+          }),
+        );
+        expect(yield* sessionClosed(client, session)).toBe(true);
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+const requestedDownloads = Effect.acquireRelease(
+  Effect.sync(() => {
+    const names: Array<string> = [];
+    const listener = (event: NavigateEvent) => {
+      if (event.downloadRequest === null) return;
+      event.preventDefault();
+      names.push(event.downloadRequest);
+    };
+    window.navigation.addEventListener("navigate", listener);
+    return { names, listener };
+  }),
+  ({ listener }) => Effect.sync(() => window.navigation.removeEventListener("navigate", listener)),
+).pipe(Effect.map(({ names }) => names));
+
+const chooseCertificateFile = (panel: HTMLElement, bytes: Uint8Array, name: string) => {
+  choose(panel.querySelector<HTMLInputElement>("#signer-certificate"), [
+    new File([new Uint8Array(bytes)], name),
+  ]);
+  return submitPassword(panel);
+};
+
+it(
+  "downloads in bulk only the files of the current certificate and attempt",
+  () =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const count = 32;
+        const downloads = yield* requestedDownloads;
+        const ecnpj = yield* Effect.promise(() => load(ecnpjUrl));
+        const { panel, button, unmount } = yield* loadSigner(
+          client,
+          pfx,
+          Array.from({ length: count }, (_, index) => pdf(clean, `${index}.pdf`)),
+        );
+        const links = (prefix: string) =>
+          Array.from(panel.querySelectorAll<HTMLAnchorElement>("a[download]")).filter((link) =>
+            link.download.startsWith(prefix),
+          );
+        required(button("Assinar lote"), "sign button").click();
+        yield* poll(() => links("assinado-").length === count);
+        yield* poll(() => button("Assinar lote")?.disabled === false);
+        yield* chooseCertificateFile(panel, ecnpj, "ecnpj.p12");
+        yield* Effect.callback<void>((resume) => {
+          const observer = new MutationObserver(() => {
+            if (links("assinado-").length < 2) return;
+            observer.disconnect();
+            required(button("Cancelar"), "cancel button").click();
+            resume(Effect.void);
+          });
+          observer.observe(panel, { subtree: true, childList: true, attributes: true });
+          required(button("Assinar lote"), "sign button").click();
+          return Effect.sync(() => observer.disconnect());
+        });
+        yield* poll(() => button("Assinar lote")?.disabled === false);
+        const current = links("assinado-").map((link) => link.download);
+        const previous = links("assinatura-anterior-");
+        expect(current.length).toBeGreaterThanOrEqual(2);
+        expect(previous.length).toBeGreaterThan(0);
+        expect(current.length + previous.length).toBe(count);
+        for (const link of previous) {
+          expect(link.textContent).toContain("(assinatura anterior)");
+          expect(yield* urlAlive(link.href)).toBe(true);
+        }
+        expect(downloads).toEqual([]);
+        required(button("Baixar todos"), "bulk download").click();
+        yield* poll(() => downloads.length >= current.length);
+        expect(downloads.toSorted()).toEqual(current.toSorted());
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it(
+  "marks results as previous when another certificate is loaded and not when the same is reopened",
+  () =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const ecnpj = yield* Effect.promise(() => load(ecnpjUrl));
+        const { panel, button, unmount } = yield* loadSigner(client, pfx, [
+          pdf(clean, "a.pdf"),
+          pdf(clean, "b.pdf"),
+        ]);
+        const rows = () =>
+          Array.from(panel.querySelectorAll("[data-signer-result]")).map((row) => {
+            const link = row.querySelector<HTMLAnchorElement>("a[download]");
+            return {
+              text: row.textContent,
+              name: link?.download ?? "",
+              url: link?.href ?? "",
+            };
+          });
+        required(button("Assinar lote"), "sign button").click();
+        yield* poll(() => rows().length === 2 && rows().every(({ url }) => url !== ""));
+        yield* poll(() => button("Assinar lote")?.disabled === false);
+        const signed = rows();
+        expect(signed.map(({ name }) => name)).toEqual(["assinado-a.pdf", "assinado-b.pdf"]);
+        expect(signed.some(({ text }) => text?.includes("anterior"))).toBe(false);
+        yield* submitPassword(panel);
+        expect(rows()).toEqual(signed);
+        yield* chooseCertificateFile(panel, pfx, "copia.p12");
+        expect(rows()).toEqual(signed);
+        expect(button("Baixar todos")).toBeDefined();
+        yield* chooseCertificateFile(panel, ecnpj, "ecnpj.p12");
+        const previous = rows();
+        expect(previous.map(({ name }) => name)).toEqual([
+          "assinatura-anterior-a.pdf",
+          "assinatura-anterior-b.pdf",
+        ]);
+        expect(previous.map(({ url }) => url)).toEqual(signed.map(({ url }) => url));
+        for (const { text, url } of previous) {
+          expect(text).toContain("Assinado (assinatura anterior)");
+          expect(yield* urlAlive(url)).toBe(true);
+        }
+        expect(button("Baixar todos")).toBeUndefined();
+        expect(panel.querySelector('[role="progressbar"]')).toBeNull();
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it(
+  "drops the reopened session when the worker crashes during an export retry",
+  () =>
+    scenario(({ pfx, clean }) =>
+      Effect.gen(function* () {
+        const { client, lifecycle, crash } = yield* crashingClient;
+        const { unmount } = yield* inSigner(client, pfx, (owned, session) =>
+          Effect.gen(function* () {
+            const opened = tagOf(yield* openAll([pdf(clean, "a.pdf")], "p"), "LoadedDocuments");
+            const { batchId } = adoptedOf(yield* prepareAll(1, session, opened.documents));
+            yield* finish(1, batchId);
+            const reopened = yield* openSigner(pfx);
+            const story = Story.start(Signer, { preset: "lote", files: [] }).given((model) => ({
+              ...model,
+              session: reopened,
+              documents: opened.documents,
+              phase: "finished",
+              attempt: { id: 1, fingerprint: null, session: null, batchId },
+              results: opened.documents.map(({ id, name }) => ({
+                id,
+                name,
+                state: "exportFailed",
+                file: null,
+                error: "x",
+                retryable: false,
+              })),
+            }));
+            story.send(SignerMessage.RequestedRetry()).keepPending(WatchBatch);
+            expect(story.model.phase).toBe("signing");
+            const crashes = yield* Effect.service(Lifecycle).pipe(
+              Effect.flatMap(({ subscribe }) => subscribe),
+              // [allow-provide: the test listens to the crashing client's own events]
+              Effect.provide(lifecycle),
+            );
+            crash();
+            yield* crashes.pipe(
+              Stream.filter(({ worker, type }) => worker === "signer" && type === "worker.crashed"),
+              Stream.runHead,
+            );
+            story.subscription("signer-crashes", SignerMessage.LostSigner());
+            expect(story.model.phase).toBe("signing");
+            expect(story.model.session).toBeNull();
+            story.expectHas(ReleaseSession.make({ session: reopened })).keepPending(ReleaseSession);
+            const release = yield* ReleaseSession;
+            yield* release({ session: reopened });
+            expect((yield* Ref.get(owned)).session).toBeNull();
+            const watch = yield* WatchBatch;
+            const watched = yield* Stream.runCollect(watch({ attempt: 1, batchId, exported: [] }));
+            const failed = tagOf(required(watched.at(-1), "watcher failure"), "FailedBatch");
+            story
+              .next(WatchBatch, failed)
+              .end(WatchBatch)
+              .keepPending(TrackSigner)
+              .expectHas(ReleaseAttempt.make({ attempt: 1, session: null }))
+              .keepPending(ReleaseAttempt);
+            expect(story.model.phase).toBe("editing");
+            expect(story.model.results.map(({ state }) => state)).toEqual(["failed"]);
+            story.send(SignerMessage.RequestedSign()).keepPending(TrackSigner);
+            expect(story.model.phase).toBe("editing");
+            expect(story.model.status?.text).toContain("Carregue o certificado antes de assinar");
+          }),
+        );
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it(
+  "treats results as previous while another certificate is staged and fails to open",
+  () =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const ecnpj = yield* Effect.promise(() => load(ecnpjUrl));
+        const { panel, button, unmount } = yield* loadSigner(client, pfx, [
+          pdf(clean, "a.pdf"),
+          pdf(clean, "b.pdf"),
+        ]);
+        const names = () =>
+          Array.from(panel.querySelectorAll<HTMLAnchorElement>("a[download]")).map(
+            (link) => link.download,
+          );
+        required(button("Assinar lote"), "sign button").click();
+        yield* poll(() => names().length === 2);
+        yield* poll(() => button("Assinar lote")?.disabled === false);
+        const signed = names();
+        expect(signed).toEqual(["assinado-a.pdf", "assinado-b.pdf"]);
+        choose(panel.querySelector<HTMLInputElement>("#signer-certificate"), [
+          new File([new Uint8Array(ecnpj)], "ecnpj.p12"),
+        ]);
+        yield* poll(() => names().every((name) => name.startsWith("assinatura-anterior-")));
+        required(panel.querySelector<HTMLInputElement>("#signer-password"), "password").value =
+          "errada";
+        required(
+          panel.querySelector<HTMLFormElement>('form[aria-label="Certificado"]'),
+          "form",
+        ).requestSubmit();
+        yield* poll(() =>
+          panel
+            .querySelector("#signer-status")
+            ?.textContent?.includes(localErrorMessages["pt-BR"].wrongPassword),
+        );
+        expect(names()).toEqual(["assinatura-anterior-a.pdf", "assinatura-anterior-b.pdf"]);
+        for (const row of panel.querySelectorAll("[data-signer-result]"))
+          expect(row.textContent).toContain("Assinado (assinatura anterior)");
+        expect(button("Baixar todos")).toBeUndefined();
+        expect(panel.querySelector('[role="progressbar"]')).toBeNull();
+        yield* chooseCertificateFile(panel, pfx, "copia.p12");
+        expect(names()).toEqual(signed);
+        expect(button("Baixar todos")).toBeDefined();
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
+
+it(
+  "keeps the batch of a failed export until a different certificate is confirmed",
+  () =>
+    scenario(({ client, pfx, clean }) =>
+      Effect.gen(function* () {
+        const { unmount } = yield* inSigner(client, pfx, (owned, session) =>
+          Effect.gen(function* () {
+            const opened = tagOf(yield* openAll([pdf(clean, "a.pdf")], "p"), "LoadedDocuments");
+            const { batchId } = adoptedOf(yield* prepareAll(1, session, opened.documents));
+            yield* finish(1, batchId);
+            const failedExport = (held: {
+              readonly model: A1SessionBinding | null;
+              readonly attempt: A1SessionBinding | null;
+            }) =>
+              Story.start(Signer, { preset: "lote", files: [] }).given((model) => ({
+                ...model,
+                session: held.model,
+                certificateName: "a.p12",
+                fingerprint: "a",
+                documents: opened.documents,
+                phase: "finished",
+                attempt: { id: 1, fingerprint: "a", session: held.attempt, batchId },
+                results: opened.documents.map(({ id, name }) => ({
+                  id,
+                  name,
+                  state: "exportFailed",
+                  file: null,
+                  error: "x",
+                  retryable: false,
+                })),
+              }));
+            const stage = (story: ReturnType<typeof failedExport>, name: string) =>
+              story
+                .send(SignerMessage.ChoseCertificate({ files: [new File([], name)] }))
+                .keepPending(StageCertificate);
+            const submit = (story: ReturnType<typeof failedExport>) =>
+              story.send(
+                SignerMessage.SubmittedCertificate({ password: Redacted.make("changeit") }),
+              );
+            const states = (story: ReturnType<typeof failedExport>) =>
+              story.model.results.map(({ state }) => state);
+            const releaseSession = yield* ReleaseSession;
+            const story = failedExport({ model: null, attempt: session });
+            stage(story, "copia.p12")
+              .expectHas(ReleaseSession.make({ session }))
+              .keepPending(ReleaseSession);
+            yield* releaseSession({ session });
+            expect(yield* sessionClosed(client, session)).toBe(true);
+            expect((yield* Ref.get(owned)).attempts.get(1)).toEqual({ session: null, batchId });
+            submit(story).resolve(
+              OpenCertificate,
+              SignerMessage.FailedCertificate({ reason: "Senha do certificado incorreta." }),
+            );
+            expect(states(story)).toEqual(["exportFailed"]);
+            expect(story.model.attempt).toEqual({
+              id: 1,
+              fingerprint: "a",
+              session: null,
+              batchId,
+            });
+            story.send(SignerMessage.RequestedRetry());
+            expect(story.model.phase).toBe("finished");
+            story.send(SignerMessage.RequestedSign()).keepPending(TrackSigner);
+            expect(story.model.phase).toBe("finished");
+            expect(story.model.status?.text).toContain("Carregue o certificado antes de assinar");
+            expect(yield* batchGone(client, batchId)).toBe(false);
+            const copy = yield* openSigner(pfx);
+            submit(story).resolve(
+              OpenCertificate,
+              SignerMessage.LoadedCertificate({
+                session: copy,
+                fingerprint: "a",
+                signerName: "A",
+              }),
+            );
+            expect(states(story)).toEqual(["exportFailed"]);
+            story.send(SignerMessage.RequestedRetry());
+            expect(story.model.phase).toBe("signing");
+            const exported = yield* finish(1, batchId);
+            story.next(WatchBatch, exported).end(WatchBatch).keepPending(TrackSigner);
+            expect(states(story)).toEqual(["signed"]);
+            expect(story.model.results[0]?.file?.url).toMatch(/^blob:/u);
+            expect(story.model.session).toEqual(copy);
+            const switched = failedExport({ model: copy, attempt: null });
+            stage(switched, "b.p12").keepPending(ReleaseSession);
+            yield* releaseSession({ session: copy });
+            const other = yield* openSigner(pfx);
+            submit(switched).resolve(
+              OpenCertificate,
+              SignerMessage.LoadedCertificate({
+                session: other,
+                fingerprint: "b",
+                signerName: "B",
+              }),
+            );
+            expect(states(switched)).toEqual(["failed"]);
+            switched
+              .expectHas(ReleaseAttempt.make({ attempt: 1, session: null }))
+              .keepPending(ReleaseAttempt);
+            const releaseAttempt = yield* ReleaseAttempt;
+            yield* releaseAttempt({ attempt: 1, session: null });
+            expect(yield* batchGone(client, batchId)).toBe(true);
+            expect((yield* Ref.get(owned)).attempts.size).toBe(0);
+            expect(yield* sessionClosed(client, other)).toBe(false);
+          }),
+        );
+        yield* unmount;
+      }),
+    ),
+  210000,
+);
