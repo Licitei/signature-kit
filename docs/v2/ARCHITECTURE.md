@@ -143,8 +143,7 @@ Delivery order is fixed:
 - Product events: `@signature-kit/engine/events` is a closed, zero-PII event
   schema (size buckets and code catalogs). `SignatureKitEvents` is a
   `Context.Reference` whose default is the disabled service, so events stay an
-  opt-in edge concern and never appear in API requirements (`currentEvents`
-  reads the same value). Code that must know whether `eventsLayer` was installed
+  opt-in edge concern and never appear in API requirements. Code that must know whether `eventsLayer` was installed
   uses `Context.getOrUndefined`, which ignores the default. `eventsLayer` owns a sliding `PubSub`, and
   its sampling, dedupe and rate state lives in a `Ref` on `Clock`. A1 sessions
   and the browser client capture the events service when their layer is built.

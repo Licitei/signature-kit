@@ -19,7 +19,6 @@ import {
 import { TestClock } from "effect/testing";
 import {
   classifyUnsupportedFeature,
-  currentEvents,
   disabledEvents,
   ENGINE_VERSION,
   eventsLayer,
@@ -85,7 +84,7 @@ const at = (millis: number) => TestClock.setTime(millis);
 describe("privacy-preserving events", () => {
   it.effect("is disabled unless an events layer is provided", () =>
     Effect.gen(function* () {
-      const events = yield* currentEvents;
+      const events = yield* SignatureKitEvents;
       expect(events.enabled).toBe(false);
       expect(yield* SignatureKitEvents).toBe(events);
       expect(yield* events.emit(parsed("op-1"))).toBe(false);
@@ -118,7 +117,7 @@ describe("privacy-preserving events", () => {
       const probeLayer = Layer.effect(
         Probe,
         Effect.gen(function* () {
-          const { observeParser } = makeObserver(yield* currentEvents, {
+          const { observeParser } = makeObserver(yield* SignatureKitEvents, {
             browserVersion: "9.9.9",
           });
           return Probe.of({ run: observeParser(Effect.succeed(7), "csv") });

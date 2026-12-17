@@ -376,6 +376,116 @@ const result = await Effect.runPromise(program);
     expect(anyCheckMatchesSource(effectBoundaryChecks, "apps/docs/ui/probe.ts", source)).toBe(true);
   });
 
+  it.each([
+    ["then callback", 'import("effect").then((m) => m.Context.Reference("k"));'],
+    [
+      "then destructured callback",
+      'import("effect").then(({ Context }) => Context.Reference("k"));',
+    ],
+    [
+      "then function expression",
+      'import("effect").then(function (m) {\n  return m.Context.Reference("k");\n});',
+    ],
+    ["then submodule", 'import("effect/Context").then(({ Reference }) => Reference("k"));'],
+    ["then submodule namespace", 'import("effect/Context").then((C) => C.Reference("k"));'],
+    ["then escaped Context", 'const load = import("effect").then((m) => m.Context);'],
+    ["then computed member", 'import("effect").then(({ [key]: C }) => C);'],
+    ["awaited member", 'const a = (await import("effect")).Context.Reference("k");'],
+    ["awaited submodule", 'const a = (await import("effect/Context")).Reference("k");'],
+    ["awaited element access", 'const a = (await import("effect"))["Context"].Reference("k");'],
+    [
+      "awaited Context alias",
+      'const C = (await import("effect")).Context;\nconst a = C.Reference("k");',
+    ],
+    ["awaited Context passed on", 'register((await import("effect")).Context);'],
+    [
+      "stored promise then",
+      'const p = import("effect");\np.then((m) => m.Context.Reference("k", { defaultValue: () => 0 }));',
+    ],
+    [
+      "stored submodule promise awaited",
+      'const p = import("effect/Context");\nconst { Reference } = await p;',
+    ],
+    ["stored promise passed to then", 'const p = import("effect");\np.then(load);'],
+    [
+      "Promise.all destructured",
+      'const [{ Context }] = await Promise.all([import("effect"), Promise.resolve(1)]);\nContext.Reference("k");',
+    ],
+    [
+      "Promise.all then",
+      'Promise.all([Promise.resolve(1), import("effect/Context")]).then(([, C]) => C.Reference("k"));',
+    ],
+    [
+      "Promise.all element access",
+      'const loaded = await Promise.all([import("effect")]);\nloaded[0].Context.Reference("k");',
+    ],
+    [
+      "nested computed then",
+      'import("effect").then(({ Context: { ["Reference"]: make } }) => make("k"));',
+    ],
+    [
+      "nested computed await",
+      'const { Context: { ["Reference"]: make } } = await import("effect");\nmake("k");',
+    ],
+    [
+      "nested const computed key",
+      'const key = "Reference";\nconst { Context: { [key]: make } } = await import("effect");\nmake("k");',
+    ],
+    [
+      "nested unresolved computed key",
+      'import("effect").then(({ Context: { [key]: make } }) => make("k"));',
+    ],
+    ["parenthesized specifier", 'const a = (await import(("effect"))).Context.Reference("k");'],
+    [
+      "const specifier",
+      'const name = "effect";\nconst a = (await import(name)).Context.Reference("k");',
+    ],
+    [
+      "this parameter",
+      'import("effect").then(function (this: void, m) {\n  return m.Context.Reference("k");\n});',
+    ],
+    ["awaited computed member", 'const { [key]: C } = await import("effect");'],
+  ])("rejects Context.Reference from an unbound dynamic import: %s", (_name, source) => {
+    expect(anyCheckMatchesSource(effectBoundaryChecks, "apps/docs/ui/probe.ts", source)).toBe(true);
+  });
+
+  it.each([
+    ["relative module", 'import("./local.js").then((m) => m.Context.Reference("k"));'],
+    ["other promise", 'promise.then((m) => m.Context.Reference("k"));'],
+    ["other object", 'const value = registry.Reference("k");'],
+    ["awaited other member", 'const value = (await import("effect")).Context.make(Tag, 1);'],
+    ["then other member", 'import("effect").then(({ Context }) => Context.make(Tag, 1));'],
+    ["then other module member", 'import("effect").then((m) => m.Effect.succeed(1));'],
+    [
+      "nested other Context member",
+      'import("effect").then((m) => {\n  const { Context: { empty } } = m;\n  return empty();\n});',
+    ],
+    [
+      "Promise.all other position",
+      'const [{ Context }, other] = await Promise.all([import("effect"), import("./local.js")]);\nother.Context.Reference("k");\nContext.make(Tag, 1);',
+    ],
+    ["stored promise other member", 'const p = import("effect");\np.then((m) => m.Effect.void);'],
+    [
+      "this parameter other member",
+      'import("effect").then(function (this: void, m) {\n  return m.Effect.void;\n});',
+    ],
+    ["self-referential binding", 'const a = b;\nconst b = a;\nb.Reference("k");'],
+  ])("accepts dynamic imports without Context.Reference: %s", (_name, source) => {
+    expect(anyCheckMatchesSource(effectBoundaryChecks, "apps/docs/ui/probe.ts", source)).toBe(
+      false,
+    );
+  });
+
+  it("accepts an awaited Context.Reference in its owner module", () => {
+    expect(
+      anyCheckMatchesSource(
+        effectBoundaryChecks.filter((check) => check.message.startsWith("Context.Reference")),
+        eventsPath,
+        `export const SignatureKitEvents = (await import("effect")).Context.Reference<Shape>(${listed});`,
+      ),
+    ).toBe(false);
+  });
+
   it("accepts other members of a dynamically imported Context", () => {
     expect(
       anyCheckMatchesSource(

@@ -14,7 +14,7 @@ import type { A1Hash, A1KeyKind, A1SigningKey, A1SigningProfile } from "./a1-cer
 import { makeDetachedSigner } from "./cms/detached.js";
 import { A1Keys } from "./engine-internals.js";
 import type { SessionCertificate } from "./engine-internals.js";
-import { a1Failed, currentEvents, makeObserver } from "./events.js";
+import { a1Failed, makeObserver, SignatureKitEvents } from "./events.js";
 import { isBrowserMainThread } from "./main-thread.js";
 import { LocalError } from "./rpc-signing.js";
 import type { A1SessionInfo } from "./rpc-signing.js";
@@ -54,7 +54,7 @@ export const a1SessionsLayer = (hash: A1Hash) =>
       const signature = yield* Signature.Signature;
       const digest = yield* Digest.Digest;
       const codecs = yield* Codecs;
-      const { observe } = makeObserver(yield* currentEvents);
+      const { observe } = makeObserver(yield* SignatureKitEvents);
       const state = yield* Ref.make<SessionState | undefined>({ generation: 0 });
       const forget = (ended: SessionState | undefined) =>
         ended?.active === undefined ? Effect.void : Ref.set(ended.active.committed, undefined);

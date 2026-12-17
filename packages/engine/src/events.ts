@@ -392,8 +392,6 @@ export class SignatureKitEvents extends Context.Reference<SignatureKitEventsServ
   { defaultValue: () => disabledEvents },
 ) {}
 
-export const currentEvents: Effect.Effect<SignatureKitEventsService> = SignatureKitEvents;
-
 export const eventsLayer = (config: TelemetryConfig = {}) =>
   Layer.effect(
     SignatureKitEvents,
@@ -657,7 +655,7 @@ export const observe = <A, E, R>(
   success: ((value: A) => EventDetails) | undefined,
   failure?: (cause: unknown) => EventDetails,
 ): Effect.Effect<A, E, R> =>
-  Effect.flatMap(currentEvents, (events) =>
+  Effect.flatMap(SignatureKitEvents, (events) =>
     makeObserver(events).observe(operation, effect, success, failure),
   );
 
@@ -667,7 +665,7 @@ export const observeParser = <A, E, R>(
   bytes?: Uint8Array,
   describe?: (value: A) => ParsedText,
 ): Effect.Effect<A, E, R> =>
-  Effect.flatMap(currentEvents, (events) =>
+  Effect.flatMap(SignatureKitEvents, (events) =>
     makeObserver(events).observeParser(effect, format, bytes, describe),
   );
 
@@ -676,6 +674,6 @@ export const observeCompose = <E, R>(
   format: typeof ComposeFormat.Type,
   conformance?: typeof Conformance.Type,
 ): Effect.Effect<Uint8Array, E, R> =>
-  Effect.flatMap(currentEvents, (events) =>
+  Effect.flatMap(SignatureKitEvents, (events) =>
     makeObserver(events).observeCompose(effect, format, conformance),
   );
