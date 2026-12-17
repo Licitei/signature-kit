@@ -21,13 +21,11 @@ export {
 export type { LocalClientOptions } from "./worker-session.js";
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import {
-  type Cause,
   Context,
   Deferred,
   Duration,
   Effect,
   Exit,
-  Fiber,
   Layer,
   MutableRef,
   Option,
@@ -45,7 +43,7 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import * as EffectWorker from "effect/workers/Worker";
 import {
   makeObserver,
-  currentEvents,
+  SignatureKitEvents,
   signFailed,
   a1Failed,
   classifyUnsupportedFeature,
@@ -353,7 +351,7 @@ export const localClientLayer = (
       const options = yield* Schema.decodeUnknownEffect(LocalClientOptionsSchema)(input).pipe(
         Effect.orDie,
       );
-      const observer = makeObserver(yield* currentEvents, { browserVersion: BROWSER_VERSION });
+      const observer = makeObserver(yield* SignatureKitEvents, { browserVersion: BROWSER_VERSION });
       const { observe, observeParser } = observer;
       const observability =
         options.observability === undefined ? {} : { observability: options.observability };
@@ -434,7 +432,12 @@ export const localClientLayer = (
         kind: OperationClass,
         request: (rpc: Rpc) => Effect.Effect<A, E | RpcClientError>,
         binding?: Binding<A>,
-      ) => run(() => lane.call(kind, request, binding));
+      ) =>
+        binding?.retain === undefined
+          ? run(() => lane.call(kind, request, binding))
+          : withRollback(binding.rollback, (rollback) =>
+              run(() => lane.call(kind, request, { ...binding, rollback })),
+            );
       const callOwner = <A, E>(
         handle: Handle,
         kind: OperationClass,
@@ -647,37 +650,10 @@ export const localClientLayer = (
         );
         return { ...item, revision, rendered };
       });
-      const deliver = <A, E>(create: (rollback: Scope.Scope) => Effect.Effect<A, E>) =>
-        Effect.uninterruptibleMask((restore) =>
-          Effect.gen(function* () {
-            const rollback = yield* Scope.make();
-            const undo = (cause: Cause.Cause<E>) =>
-              Scope.close(rollback, Exit.failCause(cause)).pipe(
-                Effect.andThen(Effect.failCause(cause)),
-              );
-            const value = yield* restore(create(rollback)).pipe(Effect.catchCause(undo));
-            const taken = yield* Deferred.make<void>();
-            const commit = yield* Deferred.await(taken).pipe(
-              Effect.andThen(Scope.close(rollback, Exit.void)),
-              Effect.forkIn(holdScope),
-            );
-            return { value, taken, commit, undo };
-          }).pipe(
-            Effect.flatMap(({ value, taken, commit, undo }) =>
-              restore(
-                Effect.sync(() => {
-                  Deferred.doneUnsafe(taken, Effect.void);
-                  return value;
-                }),
-              ).pipe(
-                Effect.catchCause((cause) =>
-                  Fiber.interrupt(commit).pipe(Effect.andThen(undo(cause))),
-                ),
-              ),
-            ),
-          ),
-        );
-      const confirm = (preparationId: PreparationId, rollback: Scope.Scope) =>
+      const confirm = (
+        preparationId: PreparationId,
+        delivery: Pick<Binding<PdfReceipt>, "rollback" | "taken"> = {},
+      ) =>
         call(signer, "sign", (rpc) => rpc.PdfConfirm({ preparationId }), {
           receipt: {
             group: preparationId,
@@ -686,7 +662,7 @@ export const localClientLayer = (
           },
           orphan: (rpc, { signedRevision }) =>
             rpc.DocumentsRelease({ handle: signedRevision.handle }),
-          rollback,
+          ...delivery,
         });
       const batchRevisions = yield* Ref.make(new Map<string, ReadonlySet<Handle>>());
       const trackBatch = (batchId: string, items: ReadonlyArray<BatchSnapshot["items"][number]>) =>
@@ -1108,16 +1084,21 @@ export const localClientLayer = (
             ),
           ),
         confirmPdf: (preparationId) =>
-          deliver((rollback) =>
-            observe(
-              "pdf.sign",
-              confirm(preparationId, rollback),
-              (receipt) => ({
-                type: "pdf.signed",
-                format: "pades",
-                byteBucket: toByteBucket(receipt.signedRevision.byteLength),
-              }),
-              signFailed("pades"),
+          Effect.flatMap(Deferred.make<void>(), (taken) =>
+            withRollback(
+              undefined,
+              (rollback) =>
+                observe(
+                  "pdf.sign",
+                  confirm(preparationId, { rollback, taken }),
+                  (receipt) => ({
+                    type: "pdf.signed",
+                    format: "pades",
+                    byteBucket: toByteBucket(receipt.signedRevision.byteLength),
+                  }),
+                  signFailed("pades"),
+                ),
+              () => Deferred.doneUnsafe(taken, Effect.void),
             ),
           ),
         releasePdf: (preparationId) =>
@@ -1258,7 +1239,7 @@ export const localClientLayer = (
           { open: openA1, close: client.closeA1, details: client.a1Details },
           {
             prepare: prepareWith,
-            confirm: (id) => Effect.scopedWith((rollback) => confirm(id, rollback)),
+            confirm: (id) => confirm(id),
             release: client.releasePdf,
           },
         ),

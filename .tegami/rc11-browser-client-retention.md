@@ -2,6 +2,8 @@
 packages:
   "@signature-kit/browser":
     type: patch
+  "@signature-kit/engine":
+    type: patch
 ---
 
 ## Batches keep their worker, and malformed compose input stays typed
@@ -21,3 +23,7 @@ packages:
 - If a caller interrupts `confirmPdf` while the `pdf.signed` event is emitted, the client releases that caller's signed revision. It stays open if another caller received it.
 - `releaseBatch` now drops cross-worker copies of the batch's revisions as soon as the worker confirms the release, even if the caller is interrupted afterwards.
 - Interrupting a call that is copying a revision to the other worker now returns promptly instead of waiting for the copy. The client releases a copy that arrives late.
+- `confirmPdf` no longer waits forever when the worker times out or crashes while an interrupted confirmation is being discarded. The wait ends with the discard or the worker, and counts toward the `sign` deadline.
+- An interrupt that lands just as a call returns no longer leaves its result behind. This covers every client method that creates a document revision, an A1 session, a preparation or a batch, and `Documents.open`, `openBlob`, `retain`, `A1Sessions.open` and `PdfSignatures.prepare` on the server.
+- The README documents when `confirmPdf` fails with `preparationUnknown` because another caller's interrupted confirmation was discarded.
+- `@signature-kit/engine/rpc` exports `SignatureKitEvents` in place of `currentEvents`. `currentEvents` is still exported from `@signature-kit/engine/events`.

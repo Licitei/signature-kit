@@ -452,6 +452,7 @@ describe("signing handler ownership", () => {
         }),
     });
     return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.UTC(2026, 11, 1));
       const pdf = yield* Effect.promise(() =>
         fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
       );
@@ -491,6 +492,7 @@ describe("signing handler ownership", () => {
       Effect.withTracerEnabled(true),
       Effect.scoped,
       Effect.provide(sweepHandlersLayer),
+      Effect.provide(TestClock.layer()),
       Effect.runPromise,
     );
   });

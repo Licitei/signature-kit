@@ -48,7 +48,7 @@ export type { PdfFitOptions } from "./pdf-fit-options.js";
 export * as Traced from "./tracing.js";
 export {
   makeObserver,
-  currentEvents,
+  SignatureKitEvents,
   signFailed,
   a1Failed,
   classifyUnsupportedFeature,

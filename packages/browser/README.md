@@ -332,6 +332,18 @@ byte length; call `documentDigest(revision)` when you need the content SHA-256 (
 audit record). The worker computes it on demand once per revision, so signing a large document
 hashes its bytes only once, for the ByteRange digest.
 
+Callers that confirm the same preparation share one signed revision. If every caller that asked for
+it is interrupted before receiving it, the client discards the signed revision and the preparation.
+`confirmPdf` can therefore fail with `preparationUnknown` because another caller's interrupted
+confirmation was discarded. Call `preparePdf` again to get a new preparation. The outcome of a retry
+depends on when it starts:
+
+- Before the discard starts, while the interrupted confirmation is still running, the retry joins it
+  and receives the receipt.
+- During the discard, the retry waits for it to finish and then fails with `preparationUnknown`. The
+  wait counts toward the `sign` deadline (60 seconds by default), after which the call fails with
+  `workerTimeout`.
+
 Use `releasePdf(preparationId)` to discard the preparation or its retained receipt. Release the
 source, preview, and signed document handles independently with `releaseDocument`. An open PDF
 can be inspected with `pdfSignatureFields` and verified with `verifyPdf`. Trust evaluation
