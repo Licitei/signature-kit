@@ -268,15 +268,23 @@ const patternMember = (element: ts.BindingElement): string | undefined => {
   return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined;
 };
 
+const innerExpression = (node: ts.Expression): ts.Expression =>
+  ts.isParenthesizedExpression(node) ||
+  ts.isAsExpression(node) ||
+  ts.isSatisfiesExpression(node) ||
+  ts.isNonNullExpression(node)
+    ? innerExpression(node.expression)
+    : node;
+
 const dynamicImportBinding = (node: ts.Node): EffectBinding | undefined => {
   if (ts.isBindingElement(node)) {
     const source = dynamicImportBinding(node.parent.parent);
     return node.dotDotDotToken === undefined ? memberBinding(source, patternMember(node)) : source;
   }
   if (!ts.isVariableDeclaration(node) || node.initializer === undefined) return undefined;
-  const initializer = ts.skipOuterExpressions(node.initializer);
+  const initializer = innerExpression(node.initializer);
   if (!ts.isAwaitExpression(initializer)) return undefined;
-  const call = ts.skipOuterExpressions(initializer.expression);
+  const call = innerExpression(initializer.expression);
   const module = ts.isCallExpression(call) ? call.arguments[0] : undefined;
   return ts.isCallExpression(call) &&
     call.expression.kind === ts.SyntaxKind.ImportKeyword &&
