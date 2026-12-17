@@ -26,7 +26,8 @@ import {
   stampSize,
 } from "@signature-kit/engine/stamp";
 import type { StampConfig, StampHandwriting } from "@signature-kit/engine/stamp";
-import { Clock, Effect, Layer, Option, Schema, Stream } from "effect";
+import { Clock, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
+import { fetchBody } from "../site-fetch";
 import { Accordion, toggleExpanded } from "../fluid/components/accordion";
 import type { Options as AccordionOptions } from "../fluid/components/accordion";
 import { Button } from "../fluid/components/button";
@@ -516,16 +517,15 @@ const logoSlot = "logo";
 const photoSlot = "photo";
 const samplePhoto = { href: "/photos/canteiro-de-obras.webp", name: "canteiro-de-obras.webp" };
 
+const assetDeadline = Duration.seconds(30);
+
 const asset = (name: string) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch(`/letterheads/art/${name}`, { signal });
-      return response.ok
-        ? new Uint8Array(await response.arrayBuffer())
-        : Promise.reject(response.status);
-    },
-    catch: () => "unavailable",
-  }).pipe(Effect.option);
+  fetchBody(
+    `/letterheads/art/${name}`,
+    {},
+    assetDeadline,
+    async (response) => new Uint8Array(await response.arrayBuffer()),
+  ).pipe(Effect.option);
 
 const SampleDocument = pdfComponent({
   name: "LetterheadSample",
@@ -701,24 +701,14 @@ class LoadSamplePhoto extends Command.Service<LoadSamplePhoto>()(
       const files = yield* ChosenFiles;
       const urls = yield* ObjectUrls;
       return ({ previous }) =>
-        Effect.tryPromise({
-          try: async () => {
-            const response = await fetch(samplePhoto.href);
-            return response.ok ? await response.blob() : undefined;
-          },
-          catch: () => new LocalError({ code: "pdfReadFailed" }),
-        }).pipe(
+        fetchBody(samplePhoto.href, {}, assetDeadline, (response) => response.blob()).pipe(
           Effect.flatMap((blob) =>
-            blob === undefined
-              ? Effect.succeed(
-                  Message.Failed({ message: "Não foi possível carregar a foto de exemplo." }),
-                )
-              : keepPhoto(
-                  files,
-                  urls,
-                  new File([blob], samplePhoto.name, { type: blob.type }),
-                  previous,
-                ),
+            keepPhoto(
+              files,
+              urls,
+              new File([blob], samplePhoto.name, { type: blob.type }),
+              previous,
+            ),
           ),
           Effect.orElseSucceed(() =>
             Message.Failed({ message: "Não foi possível carregar a foto de exemplo." }),

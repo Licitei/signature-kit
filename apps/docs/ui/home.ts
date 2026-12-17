@@ -31,16 +31,20 @@ export const CopyHome = Command.make(
   { args: { request: HomeCopyRequest } },
   ({ request }) =>
     Effect.tryPromise({
-      try: async () => {
-        await navigator.clipboard.writeText(installCommand);
-        captureDocsEvent("install_command_copied", { analytics_location: "footer" });
-        return HomeCopyFinished.make({ request, ok: true });
-      },
-      catch: () => {
-        captureDocsEvent("install_command_copy_failed", { analytics_location: "footer" });
-        return HomeCopyFinished.make({ request, ok: false });
-      },
-    }).pipe(Effect.catch((failure) => Effect.succeed(failure))),
+      try: () => navigator.clipboard.writeText(installCommand),
+      catch: () => "clipboardDenied" as const,
+    }).pipe(
+      Effect.match({
+        onFailure: () => {
+          captureDocsEvent("install_command_copy_failed", { analytics_location: "footer" });
+          return HomeCopyFinished.make({ request, ok: false });
+        },
+        onSuccess: () => {
+          captureDocsEvent("install_command_copied", { analytics_location: "footer" });
+          return HomeCopyFinished.make({ request, ok: true });
+        },
+      }),
+    ),
 );
 
 export const signFreeCta = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>

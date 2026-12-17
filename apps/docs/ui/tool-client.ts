@@ -1,8 +1,9 @@
 import type { LocalClient } from "@signature-kit/browser/client";
 import { LocalError, localErrorMessages } from "@signature-kit/engine/rpc";
+import type { A1Details } from "@signature-kit/engine/contracts/signing";
 import { pdfCoreErrorMessages } from "@signature-kit/engine/wasm/config";
 import type { PdfCoreError } from "@signature-kit/engine/wasm/config";
-import { Effect, Redacted, Schema } from "effect";
+import { Clock, Effect, Redacted, Schema } from "effect";
 import { captureDocsEvent } from "./analytics";
 
 export const describeError = (error: LocalError): string => localErrorMessages["pt-BR"][error.code];
@@ -26,7 +27,6 @@ export const CertificateReport = Schema.Struct({
   cnpj: Schema.NullOr(Schema.String),
   organization: Schema.NullOr(Schema.String),
   issuer: Schema.String,
-  issuerOrganization: Schema.NullOr(Schema.String),
   serialNumber: Schema.String,
   fingerprint: Schema.String,
   validFrom: Schema.Finite,
@@ -34,48 +34,41 @@ export const CertificateReport = Schema.Struct({
   status: Schema.Literals(["notYetValid", "valid", "expired"]),
   daysUntilExpiry: Schema.Int,
   elapsed: Schema.Finite,
-  chainLength: Schema.Int,
 });
 export type CertificateReport = typeof CertificateReport.Type;
 
 const dayMillis = 24 * 60 * 60 * 1000;
+
+export const certificateReport = (details: A1Details) =>
+  Effect.map(Clock.currentTimeMillis, (now): CertificateReport => {
+    const validFrom = details.notBefore.getTime();
+    const validTo = details.notAfter.getTime();
+    return {
+      holder: details.subjectName,
+      holderKind: details.holderKind,
+      cpf: details.cpf,
+      cnpj: details.cnpj,
+      organization: details.organization,
+      issuer: details.issuerName,
+      serialNumber: details.serialNumber,
+      fingerprint: details.fingerprintSha256,
+      validFrom,
+      validTo,
+      status: now < validFrom ? "notYetValid" : now > validTo ? "expired" : "valid",
+      daysUntilExpiry: Math.max(0, Math.ceil((validTo - now) / dayMillis)),
+      elapsed: Math.max(0, Math.min(1, (now - validFrom) / Math.max(1, validTo - validFrom))),
+    };
+  });
 
 export const readCertificateFile = (
   client: LocalClient["Service"],
   file: File,
   password: Redacted.Redacted<string>,
 ) =>
-  Effect.gen(function* () {
-    const bytes = yield* fileBytes(file);
-    const profile = yield* Effect.acquireUseRelease(
-      client.openA1({
-        pfx: Redacted.make(bytes),
-        password,
-      }),
-      (session) => Effect.succeed(session.profile),
-      () => client.closeA1().pipe(Effect.ignore),
-    );
-    const now = Date.now();
-    const validFrom = profile.notBefore.getTime();
-    const validTo = profile.notAfter.getTime();
-    const status = now < validFrom ? "notYetValid" : now > validTo ? "expired" : "valid";
-    const report: CertificateReport = {
-      holder: profile.subjectName,
-      holderKind: profile.holderKind,
-      cpf: null,
-      cnpj: null,
-      organization: null,
-      issuer: profile.issuerName,
-      issuerOrganization: null,
-      serialNumber: "",
-      fingerprint: profile.fingerprintSha256,
-      validFrom,
-      validTo,
-      status,
-      daysUntilExpiry: Math.max(0, Math.ceil((validTo - now) / dayMillis)),
-      elapsed: Math.max(0, Math.min(1, (now - validFrom) / Math.max(1, validTo - validFrom))),
-      chainLength: 0,
-    };
-    captureDocsEvent("tool_finished", { tool: "certificate", ok: true });
-    return report;
-  });
+  fileBytes(file).pipe(
+    Effect.flatMap((bytes) => client.readA1({ pfx: Redacted.make(bytes), password })),
+    Effect.flatMap(certificateReport),
+    Effect.tap(() =>
+      Effect.sync(() => captureDocsEvent("tool_finished", { tool: "certificate", ok: true })),
+    ),
+  );

@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
+import { fetchBody } from "./site-fetch";
 
 const selectedBlocks = new WeakMap<Document, { blockId: string; blockBody: string }>();
 const selectionOwners = new WeakMap<Document, () => void>();
@@ -47,18 +48,21 @@ export const installFeedbackSelection = (document: Document, endpointOrigin = ""
   return dispose;
 };
 
+const feedbackDeadline = Duration.seconds(15);
+
 const postFeedback = (path: string, body: unknown) =>
-  Effect.tryPromise({
-    try: async () => {
-      const response = await fetch(`${feedbackOrigins.get(document) ?? ""}${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      return response.ok;
+  fetchBody(
+    `${feedbackOrigins.get(document) ?? ""}${path}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
     },
-    catch: () => null,
-  }).pipe(Effect.orElseSucceed(() => false));
+    feedbackDeadline,
+    async (response) => {
+      await response.body?.cancel();
+    },
+  ).pipe(Effect.match({ onFailure: () => false, onSuccess: () => true }));
 
 export const submitFeedbackEffect = (route: string, opinion: "good" | "bad") =>
   Effect.gen(function* () {

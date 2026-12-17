@@ -127,6 +127,13 @@ it("reads an A1 certificate and toggles the password visibility", async () => {
       yield* click(submit);
       yield* query(host, '[data-tool="certificate"][data-state="done"]');
       yield* query(host, '[data-certificate-card="back"]');
+      const verso = yield* query(host, '[data-tool="certificate"] dl');
+      expect(verso.textContent).toContain("Número de série");
+      expect(verso.textContent).toContain("SHA-256");
+      expect(verso.textContent).not.toContain("Cadeia no arquivo");
+      expect(host.querySelector('[data-certificate-card="back"]')?.textContent).toMatch(
+        /CPF \d{3}\.\d{3}\.\d{3}-\d{2}/,
+      );
     }),
   );
 }, 55000);

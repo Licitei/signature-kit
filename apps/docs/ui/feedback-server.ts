@@ -1,6 +1,12 @@
 import { Effect, Result, Schema } from "effect";
 import { resolveContent } from "./content";
 import {
+  earlyResponse,
+  readRequestText,
+  requestBodyErrorResponse,
+  requestMediaType,
+} from "./request-body";
+import {
   AnalyticsDeliveryError,
   defaultServerAnalyticsLayer,
   ServerAnalytics,
@@ -26,27 +32,6 @@ export const isFeedbackPath = (path: string) =>
 
 const maxFeedbackBytes = 8192;
 
-const readLimitedText = async (
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  decoder: TextDecoder,
-  text: string,
-  size: number,
-): Promise<string | null> => {
-  const chunk = await reader.read();
-  if (chunk.done) return text + decoder.decode();
-  const nextSize = size + chunk.value.length;
-  if (nextSize > maxFeedbackBytes) {
-    await reader.cancel();
-    return null;
-  }
-  return readLimitedText(
-    reader,
-    decoder,
-    text + decoder.decode(chunk.value, { stream: true }),
-    nextSize,
-  );
-};
-
 const feedbackResponseWithAnalytics = (
   request: Request,
 ): Effect.Effect<Response | undefined, never, ServerAnalytics> =>
@@ -54,35 +39,26 @@ const feedbackResponseWithAnalytics = (
     const path = new URL(request.url).pathname;
     if (!isFeedbackPath(path)) return undefined;
     if (request.method !== "POST")
-      return new Response(null, { status: 405, headers: { allow: "POST" } });
-    if (
-      request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
-      "application/json"
-    )
-      return new Response(null, { status: 415 });
+      return yield* earlyResponse(
+        request,
+        new Response(null, { status: 405, headers: { allow: "POST" } }),
+      );
+    if (requestMediaType(request) !== "application/json")
+      return yield* earlyResponse(request, new Response(null, { status: 415 }));
     const length = Number(request.headers.get("content-length") ?? "0");
     if (!Number.isFinite(length) || length > maxFeedbackBytes)
-      return new Response(null, { status: 413 });
-    const body = yield* Effect.tryPromise({
-      try: async () => {
-        if (request.body === null) return "";
-        return readLimitedText(request.body.getReader(), new TextDecoder(), "", 0);
-      },
-      catch: () => null,
-    }).pipe(Effect.option);
-    if (body._tag === "None") return new Response(null, { status: 400 });
-    if (body.value === null) return new Response(null, { status: 413 });
-    const rawBody = body.value;
-    const json = yield* Effect.try({ try: () => JSON.parse(rawBody), catch: () => null }).pipe(
-      Effect.option,
+      return yield* earlyResponse(request, new Response(null, { status: 413 }));
+    const decoded = yield* readRequestText(request, maxFeedbackBytes).pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(
+          Schema.fromJsonString(path.endsWith("/page") ? PageFeedback : TextFeedback),
+          { onExcessProperty: "error" },
+        ),
+      ),
+      Effect.result,
     );
-    if (json._tag === "None") return new Response(null, { status: 400 });
-    const decoded = yield* Schema.decodeUnknownEffect(
-      path.endsWith("/page") ? PageFeedback : TextFeedback,
-      { onExcessProperty: "error" },
-    )(json.value).pipe(Effect.option);
-    if (decoded._tag === "None") return new Response(null, { status: 400 });
-    const data = decoded.value;
+    if (Result.isFailure(decoded)) return requestBodyErrorResponse(decoded.failure);
+    const data = decoded.success;
     const match = /^\/docs(?:\/(.*))?$/.exec(data.route);
     if (match === null || resolveContent("docs", match[1] ?? "") === undefined)
       return new Response(null, { status: 400 });
