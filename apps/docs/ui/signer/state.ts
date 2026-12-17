@@ -1,6 +1,8 @@
 import { UiSchema } from "effect/ui";
 import {
   A1SessionBinding,
+  BatchId,
+  Handle,
   PdfViewport,
   PreparationId,
   RevisionRef,
@@ -92,6 +94,7 @@ export type PointerPress = typeof PointerPress.Type;
 export const Preview = Schema.Struct({
   id: Schema.String,
   preparationId: PreparationId,
+  previewHandle: Handle,
   page: Schema.Int,
   image: Schema.String,
   incomplete: Schema.Boolean,
@@ -144,10 +147,12 @@ export type SignerDocument = typeof SignerDocument.Type;
 export const ResultState = Schema.Literals([
   "pending",
   "ready",
+  "needsAttention",
   "queued",
   "signing",
   "signed",
   "failed",
+  "exportFailed",
   "cancelled",
 ]);
 export type ResultState = typeof ResultState.Type;
@@ -158,8 +163,21 @@ export const SignerResult = Schema.Struct({
   state: ResultState,
   url: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
+  retryable: Schema.Boolean,
 });
 export type SignerResult = typeof SignerResult.Type;
+
+export const retrySelection = (
+  results: ReadonlyArray<{ readonly id: string; readonly retryable: boolean }>,
+) => results.flatMap((result) => (result.retryable ? [result.id] : []));
+
+export const SigningAttempt = Schema.Struct({
+  id: Schema.Int,
+  session: Schema.NullOr(A1SessionBinding),
+  batchId: Schema.NullOr(BatchId),
+});
+
+export const signedGroup = (attempt: number) => `signed-${attempt}`;
 
 export const Phase = Schema.Literals(["editing", "signing", "cancelling", "finished"]);
 
@@ -187,9 +205,7 @@ export const SignerModel = Schema.Struct({
   previewing: Schema.Boolean,
   phase: Phase,
   results: Schema.Array(SignerResult),
-  signedGroup: Schema.NullOr(Schema.String),
-  batchId: Schema.NullOr(Schema.String),
-  batchRound: Schema.Int,
+  attempt: Schema.NullOr(SigningAttempt),
   dragTarget: Schema.NullOr(DropTarget),
   press: Schema.NullOr(PointerPress),
   status: Schema.NullOr(Status),
@@ -209,9 +225,12 @@ export type BatchItemUpdate = typeof BatchItemUpdate.Type;
 
 export const BatchOutcome = Schema.Struct({
   id: Schema.String,
+  state: ResultState,
   url: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
+  retryable: Schema.Boolean,
 });
+export type BatchOutcome = typeof BatchOutcome.Type;
 
 export const SignerMessage = UiSchema.TaggedEnum({
   SelectedMode: { mode: SignerMode },
@@ -253,14 +272,19 @@ export const SignerMessage = UiSchema.TaggedEnum({
   },
   FailedPreview: { generation: Schema.Int, reason: Schema.String },
   RequestedSign: {},
-  ChangedResult: { update: BatchItemUpdate, url: Schema.NullOr(Schema.String) },
-  FinishedSigning: {},
+  ChangedResult: {
+    attempt: Schema.Int,
+    update: BatchItemUpdate,
+    url: Schema.NullOr(Schema.String),
+  },
+  FinishedSigning: { attempt: Schema.Int },
   RequestedCancel: {},
-  PreparedBatch: { batchId: Schema.String, items: Schema.Array(BatchItemUpdate) },
-  FailedBatch: { reason: Schema.String },
+  AdoptedBatch: { attempt: Schema.Int, batchId: BatchId, items: Schema.Array(BatchItemUpdate) },
+  FailedBatch: { attempt: Schema.Int, reason: Schema.String },
+  FailedConfirmation: { attempt: Schema.Int, reason: Schema.String },
   FailedStartSigner: {},
   RetriedStartSigner: {},
-  FinishedBatch: { outcomes: Schema.Array(BatchOutcome), failed: Schema.Boolean },
+  FinishedBatch: { attempt: Schema.Int, outcomes: Schema.Array(BatchOutcome) },
   RequestedRetry: {},
   RequestedDownloadAll: {},
   ClickedDownload: {},
