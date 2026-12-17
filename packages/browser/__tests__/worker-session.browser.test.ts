@@ -216,3 +216,83 @@ it("keeps a receipt delivered to one caller when another caller's orphaned claim
   );
   expect(typeof outcome === "number" ? outcome > 0 : outcome).toBe(true);
 }, 20000);
+
+it("holds a receipt for a later caller after every earlier caller was interrupted", async () => {
+  const outcome = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* supervise(
+          "tools",
+          tools,
+          { idleTimeoutMs: 100 },
+          Effect.succeed({}),
+          (worker, ended) =>
+            Effect.gen(function* () {
+              yield* Effect.addFinalizer(ended);
+              const context = yield* Layer.build(
+                RpcClient.layerProtocolWorker({
+                  minSize: 0,
+                  maxSize: 1,
+                  concurrency: 16,
+                  timeToLive: Duration.infinity,
+                }).pipe(Layer.provide(BrowserWorker.layer(() => worker))),
+              );
+              return yield* rpcClient.pipe(Effect.provideContext(context));
+            }),
+        );
+        const opened = yield* session.call("control", (rpc) =>
+          rpc.DocumentsOpen({ bytes: new Uint8Array(createPages(1)) }),
+        );
+        const receipt = { group: "shared", handle: opened.handle };
+        const answer = yield* Deferred.make<void>();
+        const cleaned = yield* Deferred.make<void>();
+        const callers = yield* Effect.forEach([0, 1], () =>
+          Effect.gen(function* () {
+            const requested = yield* Deferred.make<void>();
+            const cleaning = yield* Deferred.make<void>();
+            const fiber = yield* Effect.forkChild(
+              session.call(
+                "control",
+                (rpc) =>
+                  Deferred.succeed(requested, undefined).pipe(
+                    Effect.andThen(Deferred.await(answer)),
+                    Effect.andThen(rpc.Hello({ version: PROTOCOL_VERSION })),
+                  ),
+                {
+                  receipt: () => receipt,
+                  orphan: () =>
+                    Deferred.succeed(cleaning, undefined).pipe(
+                      Effect.andThen(Deferred.await(cleaned)),
+                    ),
+                },
+              ),
+            );
+            yield* Deferred.await(requested);
+            yield* Fiber.interrupt(fiber);
+            return cleaning;
+          }),
+        );
+        yield* Deferred.succeed(answer, undefined);
+        yield* Effect.forEach(callers, (cleaning) => Deferred.await(cleaning));
+        yield* Deferred.succeed(cleaned, undefined);
+        yield* session.connect;
+        yield* session.call("control", (rpc) => rpc.Hello({ version: PROTOCOL_VERSION }), {
+          receipt: () => receipt,
+          orphan: () => Effect.void,
+        });
+        yield* Effect.sleep("400 millis");
+        return yield* session
+          .call("control", (rpc) => rpc.DocumentsExport({ handle: opened.handle }), {
+            handles: [opened.handle],
+          })
+          .pipe(
+            Effect.match({
+              onFailure: (error) => error.code,
+              onSuccess: (bytes) => bytes.byteLength,
+            }),
+          );
+      }),
+    ),
+  );
+  expect(typeof outcome === "number" ? outcome > 0 : outcome).toBe(true);
+}, 20000);

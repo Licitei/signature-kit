@@ -72,7 +72,7 @@ type Receipt = { readonly generation: number; readonly group: string; readonly h
 type Claim = {
   readonly generation: number;
   readonly provisional: number;
-  readonly delivered: boolean;
+  readonly state: "pending" | "held" | "released";
 };
 type Usage = {
   readonly calls: number;
@@ -87,7 +87,6 @@ type Retained = {
   readonly fresh: ReadonlyArray<Handle>;
   readonly batch?: string | undefined;
   readonly freshBatch?: boolean | undefined;
-  readonly receipt?: Receipt | undefined;
 };
 const nothingRetained: Retained = { handles: [], fresh: [] };
 const claim = <K>(claims: ReadonlyMap<K, Claim>, keys: ReadonlyArray<K>, generation: number) => {
@@ -97,7 +96,7 @@ const claim = <K>(claims: ReadonlyMap<K, Claim>, keys: ReadonlyArray<K>, generat
     next.set(
       key,
       held === undefined
-        ? { generation, provisional: 1, delivered: false }
+        ? { generation, provisional: 1, state: "pending" }
         : { ...held, provisional: held.provisional + 1 },
     );
   }
@@ -113,7 +112,7 @@ const step = <K>(
     const held = next.get(key);
     if (held === undefined) continue;
     const changed = change(held);
-    if (changed.provisional === 0 && !changed.delivered) next.delete(key);
+    if (changed.provisional === 0 && changed.state !== "held") next.delete(key);
     else next.set(key, changed);
   }
   return next;
@@ -121,10 +120,13 @@ const step = <K>(
 const delivered = (held: Claim): Claim => ({
   ...held,
   provisional: held.provisional - 1,
-  delivered: true,
+  state: held.state === "pending" ? "held" : held.state,
 });
 const abandoned = (held: Claim): Claim => ({ ...held, provisional: held.provisional - 1 });
-const revoked = (held: Claim): Claim => ({ ...held, delivered: false });
+const revoked = (held: Claim): Claim => ({
+  ...held,
+  state: held.state === "held" ? "released" : held.state,
+});
 type Session = { readonly generation: number; readonly rpc: Rpc; readonly hello: Hello };
 export type Binding<A> = {
   readonly handles?: ReadonlyArray<Handle> | undefined;
@@ -385,7 +387,6 @@ export const supervise = Effect.fn(function* (
               fresh: handles.filter((handle) => !state.handles.has(handle)),
               batch,
               freshBatch: batch !== undefined && !state.batches.has(batch),
-              receipt: added,
             },
             {
               ...state,
@@ -404,41 +405,31 @@ export const supervise = Effect.fn(function* (
           ),
         );
   const resolve = (
-    retained: Retained,
     handles: ReadonlyArray<Handle>,
     batches: ReadonlyArray<string>,
     change: (held: Claim) => Claim,
   ) =>
     Ref.updateAndGet(usage, (state): Usage => {
       const next = step(state.handles, handles, change);
-      const receipt = retained.receipt;
+      const undelivered = handles.filter(
+        (handle) => state.handles.get(handle)?.state === "pending" && !next.has(handle),
+      );
       return {
         ...state,
         handles: next,
         batches: step(state.batches, batches, change),
         receipts:
-          receipt === undefined || next.has(receipt.handle)
+          undelivered.length === 0
             ? state.receipts
-            : state.receipts.filter((entry) => entry !== receipt),
+            : state.receipts.filter(({ handle }) => !undelivered.includes(handle)),
       };
     }).pipe(Effect.flatMap(settle));
   const deliver = (retained: Retained) =>
-    resolve(
-      retained,
-      retained.handles,
-      retained.batch === undefined ? [] : [retained.batch],
-      delivered,
-    );
+    resolve(retained.handles, retained.batch === undefined ? [] : [retained.batch], delivered);
   const abandon = (retained: Retained) =>
-    resolve(
-      retained,
-      retained.handles,
-      retained.batch === undefined ? [] : [retained.batch],
-      abandoned,
-    );
+    resolve(retained.handles, retained.batch === undefined ? [] : [retained.batch], abandoned);
   const revoke = (retained: Retained) =>
     resolve(
-      retained,
       retained.fresh,
       retained.batch === undefined || retained.freshBatch !== true ? [] : [retained.batch],
       revoked,
