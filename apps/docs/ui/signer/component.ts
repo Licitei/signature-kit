@@ -24,6 +24,8 @@ import {
   OpenDocuments,
   PrepareBatch,
   PreparePreview,
+  ReleaseAttempt,
+  ReleaseSession,
   ReleaseDocuments,
   RetryBatch,
   RevokeUrls,
@@ -34,7 +36,7 @@ import {
   WatchBatch,
   signerCommandsLayer,
 } from "./commands";
-import { SignerEngine, signerClientLayer } from "./engine";
+import { SignerEngine, SignerOwnership, signerClientLayer } from "./engine";
 import {
   SignerMessage,
   SignerModel,
@@ -55,7 +57,9 @@ import {
   pageCount,
   placeAt,
   placeAtCenter,
+  retrySelection,
   planDocument,
+  signedGroup,
   signerFromSubject,
   snapToContext,
 } from "./state";
@@ -121,6 +125,8 @@ type SignerCommand =
   | ReturnType<typeof TrackSigner.make>
   | ReturnType<typeof OpenDocuments.make>
   | ReturnType<typeof ReleaseDocuments.make>
+  | ReturnType<typeof ReleaseAttempt.make>
+  | ReturnType<typeof ReleaseSession.make>
   | ReturnType<typeof RevokeUrls.make>
   | ReturnType<typeof PreparePreview.make>
   | ReturnType<typeof LoadPageText.make>;
@@ -134,6 +140,87 @@ const info = (text: string): Status => ({ tone: "info", text });
 const failure = (text: string): Status => ({ tone: "error", text });
 
 const locked = (model: SignerModel) => model.phase === "signing" || model.phase === "cancelling";
+
+const previewHandles = (documents: ReadonlyArray<SignerDocument>) =>
+  documents.flatMap((document) =>
+    document.preview === null ? [] : [document.preview.previewHandle],
+  );
+
+const isCurrent = (model: SignerModel, attempt: number) =>
+  locked(model) && model.attempt?.id === attempt;
+
+const releaseAttempt = ({ model, commands }: Plan): Plan => {
+  const attempt = model.attempt;
+  if (attempt === null || (attempt.session === null && attempt.batchId === null))
+    return { model, commands };
+  return {
+    model: {
+      ...model,
+      attempt: { id: attempt.id, session: null, batchId: null },
+      results: model.results.map((result) => ({
+        ...result,
+        state: result.state === "exportFailed" ? "failed" : result.state,
+        retryable: false,
+      })),
+    },
+    commands: [...commands, ReleaseAttempt.make({ attempt: attempt.id, session: attempt.session })],
+  };
+};
+
+const revokeSigned = (model: SignerModel) =>
+  model.attempt === null
+    ? []
+    : [RevokeUrls.make({ groups: [signedGroup(model.attempt.id)], urls: [] })];
+
+const clearResults = (plan: Plan): Plan => {
+  const { model, commands } = releaseAttempt(plan);
+  return {
+    model: { ...model, attempt: null, results: [] },
+    commands: [...commands, ...revokeSigned(model)],
+  };
+};
+
+const releaseSession = (model: SignerModel) =>
+  model.session === null ? [] : [ReleaseSession.make({ session: model.session })];
+
+const chooseCertificate = (model: SignerModel, file: File): Plan => {
+  const plan = releaseAttempt(
+    clearPreviews(
+      {
+        ...model,
+        certificateName: file.name,
+        certificateLoading: false,
+        session: null,
+        signerName: null,
+        status: null,
+      },
+      everyDocument,
+    ),
+  );
+  return { model: plan.model, commands: [...plan.commands, ...releaseSession(model)] };
+};
+
+const failBatch = (model: SignerModel, reason: string): Plan => {
+  const unfinished = model.phase === "cancelling" ? "cancelled" : "failed";
+  const signed = model.results.filter((result) => result.url !== null).length;
+  return releaseAttempt({
+    model: {
+      ...model,
+      phase: "editing",
+      status: failure(reason),
+      results: model.results.map((result): SignerResult =>
+        settled(result) ? result : { ...result, state: unfinished, error: reason },
+      ),
+    },
+    commands: [
+      track("pdf_signer_sign_completed", {
+        attempted_count: model.results.length,
+        failed_count: model.results.length - signed,
+        signed_count: signed,
+      }),
+    ],
+  });
+};
 
 const clearPreviews = (
   model: SignerModel,
@@ -153,12 +240,7 @@ const clearPreviews = (
       cleared.length === 0
         ? []
         : [
-            ReleaseDocuments.make({
-              revisions: [],
-              preparations: cleared.flatMap((document) =>
-                document.preview === null ? [] : [document.preview.preparationId],
-              ),
-            }),
+            ReleaseDocuments.make({ documents: [], previews: previewHandles(cleared) }),
             RevokeUrls.make({
               groups: [],
               urls: cleared.flatMap((document) =>
@@ -275,18 +357,30 @@ const resultsOf = (documents: ReadonlyArray<SignerDocument>): ReadonlyArray<Sign
     state: "pending",
     url: null,
     error: null,
+    retryable: false,
   }));
 
 const settled = (result: SignerResult) =>
-  result.state === "signed" || result.state === "failed" || result.state === "cancelled";
+  result.state === "signed" ||
+  result.state === "failed" ||
+  result.state === "exportFailed" ||
+  result.state === "needsAttention" ||
+  result.state === "cancelled";
+
+const retryable = (result: SignerResult) => result.retryable || result.state === "exportFailed";
+
+const previewImages = (documents: ReadonlyArray<SignerDocument>) =>
+  documents.flatMap((document) => (document.preview === null ? [] : [document.preview.image]));
 
 const resultLabel: Record<ResultState, string> = {
   pending: "Na fila",
   ready: "Pronto",
+  needsAttention: "Não preparado",
   queued: "Na fila",
   signing: "Assinando…",
   signed: "Assinado",
   failed: "Falhou",
+  exportFailed: "Falha ao exportar",
   cancelled: "Cancelado",
 };
 
@@ -310,9 +404,7 @@ const initialModel = (preset: SignerPreset): SignerModel => ({
   previewing: false,
   phase: "editing",
   results: [],
-  signedGroup: null,
-  batchId: null,
-  batchRound: 0,
+  attempt: null,
   dragTarget: null,
   press: null,
   status: null,
@@ -335,7 +427,7 @@ const chooseDocuments = (
     };
   const generation = model.generation + 1;
   const group = `pages-${generation}`;
-  return {
+  return clearResults({
     model: {
       ...model,
       generation,
@@ -345,16 +437,13 @@ const chooseDocuments = (
       selected: 0,
       page: 0,
       previewing: false,
-      results: [],
       phase: "editing",
       status: info(files.length === 1 ? "Carregando o PDF…" : `Carregando ${files.length} PDFs…`),
     },
     commands: [
       ReleaseDocuments.make({
-        revisions: model.documents.map((document) => document.revision),
-        preparations: model.documents.flatMap((document) =>
-          document.preview === null ? [] : [document.preview.preparationId],
-        ),
+        documents: model.documents.map((document) => document.revision.handle),
+        previews: previewHandles(model.documents),
       }),
       RevokeUrls.make({
         groups: model.pagesGroup === null ? [] : [model.pagesGroup],
@@ -369,7 +458,7 @@ const chooseDocuments = (
         holder: signerFromSubject(model.signerName),
       }),
     ],
-  };
+  });
 };
 
 const SignerDef = Html.component({
@@ -818,7 +907,7 @@ const signView = SignerDef.fragment((h, model: SignerModel) => {
   const lote = h.props.preset === "lote";
   const total = model.results.length;
   const done = model.results.filter(settled).length;
-  const failed = model.results.filter((result) => result.state === "failed").length;
+  const failed = model.results.filter(retryable).length;
   const signed = model.results.filter((result) => result.url !== null).length;
   return h.section
     .attr("class", cx(signing.card, signing.areaSign))
@@ -883,7 +972,7 @@ const signView = SignerDef.fragment((h, model: SignerModel) => {
             .attr("aria-label", "Documentos assinados")
             .children(model.results.map((result) => resultView(h, result))),
       h.div.attr("class", cx(signing.actions)).children(
-        lote && model.phase === "finished" && failed > 0
+        lote && model.phase === "finished" && failed > 0 && model.attempt?.batchId != null
           ? Button(h, {
               variant: "secondary",
               size: "sm",
@@ -975,11 +1064,12 @@ const SignerNoDeps = SignerDef.make({
     SelectedMode: ($, { mode }) => (locked($.model) ? $ : $.evolve({ mode })),
     ChoseCertificate: ($, { files: [file] }) => {
       if (file === undefined || locked($.model)) return $;
-      const plan = clearPreviews(
-        { ...$.model, certificateName: file.name, session: null, signerName: null, status: null },
-        everyDocument,
+      const plan = chooseCertificate($.model, file);
+      return $.set(plan.model).run(
+        Command.interrupt(OpenCertificate),
+        ...plan.commands,
+        StageCertificate.make({ file }),
       );
-      return $.set(plan.model).run(...plan.commands, StageCertificate.make({ file }));
     },
     SubmittedCertificate: ($, { password }) => {
       if (locked($.model)) return $;
@@ -991,11 +1081,18 @@ const SignerNoDeps = SignerDef.make({
         return $.evolve({ status: failure("Digite a senha do certificado.") });
       return $.evolve({
         certificateLoading: true,
+        session: null,
+        signerName: null,
+        generation: $.model.generation + 1,
+        previewing: false,
+        attempt: $.model.attempt === null ? null : { ...$.model.attempt, session: null },
+        results: (results) => results.map((result) => ({ ...result, retryable: false })),
         status: info("Carregando o certificado…"),
-      }).run(OpenCertificate.make({ password }));
+      }).run(...releaseSession($.model), OpenCertificate.make({ password }));
     },
     ToggledPassword: ($) => $.evolve({ passwordVisible: (visible) => !visible }),
     LoadedCertificate: ($, { session, signerName }) => {
+      if (!$.model.certificateLoading) return $.run(ReleaseSession.make({ session }));
       const plan = refresh(
         {
           ...$.model,
@@ -1023,8 +1120,8 @@ const SignerNoDeps = SignerDef.make({
         return $.run(
           RevokeUrls.make({ groups: [group], urls: [] }),
           ReleaseDocuments.make({
-            revisions: documents.map((document) => document.revision),
-            preparations: [],
+            documents: documents.map((document) => document.revision.handle),
+            previews: [],
           }),
         );
       const plan = preview(
@@ -1062,16 +1159,26 @@ const SignerNoDeps = SignerDef.make({
       if (document === undefined || locked($.model)) return $;
       const documents = $.model.documents.filter((item) => item.id !== document.id);
       const selected = Math.min($.model.selected, Math.max(0, documents.length - 1));
-      return $.evolve({
-        documents,
-        selected,
-        page: documents[selected]?.placement?.page ?? 0,
-        results: [],
-      }).run(
-        ReleaseDocuments.make({
-          revisions: [document.revision],
-          preparations: document.preview === null ? [] : [document.preview.preparationId],
-        }),
+      const plan = clearResults({
+        model: {
+          ...$.model,
+          documents,
+          selected,
+          page: documents[selected]?.placement?.page ?? 0,
+        },
+        commands: [
+          ReleaseDocuments.make({
+            documents: [document.revision.handle],
+            previews: previewHandles([document]),
+          }),
+          RevokeUrls.make({
+            groups: [],
+            urls: [...previewImages([document]), ...document.pages.map((page) => page.image)],
+          }),
+        ],
+      });
+      return $.set(plan.model).run(
+        ...plan.commands,
         track("pdf_signer_document_removed", { remaining_count: documents.length }),
       );
     },
@@ -1235,23 +1342,41 @@ const SignerNoDeps = SignerDef.make({
         return $.run(
           RevokeUrls.make({ groups: [group], urls: [] }),
           ReleaseDocuments.make({
-            revisions: [],
-            preparations: previews.map((item) => item.preparationId),
+            documents: [],
+            previews: previews.map((item) => item.previewHandle),
           }),
         );
+      const orphans = previews.filter(
+        (item) =>
+          !$.model.documents.some(
+            (document) => document.id === item.id && document.preview === null,
+          ),
+      );
       return $.evolve({
         previewing: false,
         documents: (documents) =>
           documents.map((document) => {
             const prepared = previews.find((item) => item.id === document.id);
-            return prepared === undefined ? document : { ...document, preview: prepared };
+            return prepared === undefined || document.preview !== null
+              ? document
+              : { ...document, preview: prepared };
           }),
         status: info(
           $.model.documents.length === 1
             ? "Prévia pronta. Confira o carimbo e clique em Assinar."
             : "Prévias prontas. Confira o carimbo e clique em Assinar.",
         ),
-      });
+      }).run(
+        ...(orphans.length === 0
+          ? []
+          : [
+              ReleaseDocuments.make({
+                documents: [],
+                previews: orphans.map((item) => item.previewHandle),
+              }),
+              RevokeUrls.make({ groups: [], urls: orphans.map((item) => item.image) }),
+            ]),
+      );
     },
     FailedPreview: ($, { generation, reason }) =>
       generation === $.model.generation
@@ -1260,7 +1385,8 @@ const SignerNoDeps = SignerDef.make({
     RequestedSign: ($) => {
       const model = $.model;
       if (locked(model)) return $;
-      if (model.session === null)
+      const session = model.session ?? model.attempt?.session ?? null;
+      if (session === null)
         return $.evolve({
           status: failure(
             "Carregue o certificado antes de assinar: escolha o arquivo, digite a senha e clique em Carregar.",
@@ -1287,62 +1413,69 @@ const SignerNoDeps = SignerDef.make({
         return $.evolve({
           status: failure("Posicione a assinatura em cada documento."),
         }).run(track("pdf_signer_sign_blocked", { reason: "no_signature_placement" }));
-      const signedGroup = `signed-${model.generation + 1}`;
-      const revoke = RevokeUrls.make({
-        groups: model.signedGroup === null ? [] : [model.signedGroup],
-        urls: [],
-      });
       const started = track("pdf_signer_sign_started", { document_count: placed.length });
       const phase: SignerModel["phase"] = "signing";
+      const attempt = model.generation + 1;
       const signing = {
-        generation: model.generation + 1,
-        signedGroup,
+        generation: attempt,
+        session: null,
+        attempt: { id: attempt, session, batchId: null },
         phase,
         results: resultsOf(model.documents),
         status: info(placed.length === 1 ? "Assinando o documento…" : "Assinando os documentos…"),
       };
       if ($.props.preset === "lote")
-        return $.evolve({ ...signing, batchId: null }).run(
-          revoke,
+        return $.evolve(signing).run(
+          ...revokeSigned(model),
           started,
-          PrepareBatch.make({ session: model.session, accent: model.accent, documents: placed }),
+          PrepareBatch.make({ attempt, session, accent: model.accent, documents: placed }),
         );
       const prepared = model.documents.flatMap((document) =>
         document.preview === null
           ? []
-          : [{ id: document.id, preparationId: document.preview.preparationId }],
+          : [
+              {
+                id: document.id,
+                preparationId: document.preview.preparationId,
+                previewHandle: document.preview.previewHandle,
+              },
+            ],
       );
       if (prepared.length !== model.documents.length)
         return $.evolve({ status: info("Aguarde a prévia da assinatura.") }).run(
           track("pdf_signer_sign_blocked", { reason: "preview_pending" }),
         );
       return $.evolve(signing).run(
-        revoke,
+        ...revokeSigned(model),
         started,
-        SignDocuments.make({ group: signedGroup, documents: prepared }),
+        SignDocuments.make({ attempt, session, documents: prepared }),
       );
     },
-    ChangedResult: ($, { update, url }) =>
-      $.evolve({
-        results: (results) =>
-          results.map((result) =>
-            result.id === update.id
-              ? { ...result, state: update.state, error: update.error, url: url ?? result.url }
-              : result,
-          ),
-      }),
-    FinishedSigning: ($) => {
+    ChangedResult: ($, { attempt, update, url }) =>
+      isCurrent($.model, attempt)
+        ? $.evolve({
+            results: (results) =>
+              results.map((result) =>
+                result.id === update.id
+                  ? { ...result, state: update.state, error: update.error, url: url ?? result.url }
+                  : result,
+              ),
+          })
+        : $.run(...(url === null ? [] : [RevokeUrls.make({ groups: [], urls: [url] })])),
+    FinishedSigning: ($, { attempt }) => {
+      if (!isCurrent($.model, attempt)) return $;
       const failed = $.model.results.filter((result) => result.state !== "signed").length;
       const signed = $.model.results.length - failed;
       return $.evolve({
         phase: "finished",
-        session: null,
+        attempt: { id: attempt, session: null, batchId: null },
         documents: (documents) => documents.map((document) => ({ ...document, preview: null })),
         status:
           failed === 0
             ? { tone: "success", text: "Assinatura concluída. Baixe os PDFs assinados abaixo." }
             : failure("Alguns PDFs não puderam ser assinados. Veja o motivo de cada um na lista."),
       }).run(
+        RevokeUrls.make({ groups: [], urls: previewImages($.model.documents) }),
         track("pdf_signer_sign_completed", {
           attempted_count: $.model.results.length,
           failed_count: failed,
@@ -1352,38 +1485,54 @@ const SignerNoDeps = SignerDef.make({
     },
     RequestedCancel: ($) => {
       if ($.model.phase !== "signing") return $;
-      const cancelled = $.evolve({
-        phase: "editing",
-        session: null,
-        documents: (documents) => documents.map((document) => ({ ...document, preview: null })),
-        results: (results) =>
-          results.map((result): SignerResult =>
+      const batchId = $.model.attempt?.batchId ?? null;
+      if (batchId !== null)
+        return $.evolve({ phase: "cancelling", status: info("Cancelando o lote…") }).run(
+          CancelBatch.make({ batchId }),
+        );
+      const plan = releaseAttempt({
+        model: {
+          ...$.model,
+          phase: "editing",
+          documents: $.model.documents.map((document) => ({ ...document, preview: null })),
+          results: $.model.results.map((result): SignerResult =>
             settled(result) ? result : { ...result, state: "cancelled" },
           ),
-        status: info("Assinatura cancelada. Carregue o certificado de novo para assinar."),
+          status: info("Assinatura cancelada. Carregue o certificado de novo para assinar."),
+        },
+        commands: [RevokeUrls.make({ groups: [], urls: previewImages($.model.documents) })],
       });
-      return $.props.preset === "lote"
-        ? cancelled.run(
-            Command.interrupt(PrepareBatch),
-            Command.interrupt(WatchBatch),
-            ...($.model.batchId === null ? [] : [CancelBatch.make({ batchId: $.model.batchId })]),
-          )
-        : cancelled.run(Command.interrupt(SignDocuments));
+      return $.set(plan.model).run(
+        $.props.preset === "lote"
+          ? Command.interrupt(PrepareBatch)
+          : Command.interrupt(SignDocuments),
+        ...plan.commands,
+      );
     },
-    PreparedBatch: ($, { batchId, items }) => {
-      if ($.model.phase !== "signing") return $;
-      const round = $.model.batchRound + 1;
+    AdoptedBatch: ($, { attempt, batchId, items }) => {
+      const current = $.model.attempt;
+      if (current === null || !isCurrent($.model, attempt)) return $;
       return $.evolve({
-        batchId,
-        batchRound: round,
+        attempt: { ...current, batchId },
         results: (results) =>
           results.map((result) => {
             const item = items.find((entry) => entry.id === result.id);
-            return item === undefined
+            return item === undefined || result.url !== null
               ? result
-              : { ...result, state: item.state, error: item.error };
+              : {
+                  ...result,
+                  state: item.state === "signed" ? "signing" : item.state,
+                  error: item.error,
+                };
           }),
-      }).run(WatchBatch.make({ batchId, round, group: $.model.signedGroup ?? `signed-${round}` }));
+      }).run(
+        WatchBatch.make({
+          attempt,
+          batchId,
+          exported: $.model.results.flatMap((result) => (result.url === null ? [] : [result.id])),
+        }),
+        ...($.model.phase === "cancelling" ? [CancelBatch.make({ batchId })] : []),
+      );
     },
     FailedStartSigner: ($) =>
       $.evolve({
@@ -1400,33 +1549,51 @@ const SignerNoDeps = SignerDef.make({
       const plan = chooseDocuments(model, $.props.preset, $.props.files);
       return $.set(plan.model).run(...plan.commands);
     },
-    FailedBatch: ($, { reason }) =>
-      $.evolve({ phase: "editing", status: failure(reason) }).run(
-        track("pdf_signer_sign_completed", {
-          attempted_count: $.model.results.length,
-          failed_count: $.model.results.length,
-          signed_count: 0,
-        }),
-      ),
-    FinishedBatch: ($, { outcomes, failed }) => {
+    FailedBatch: ($, { attempt, reason }) => {
+      if (!isCurrent($.model, attempt)) return $;
+      const plan = failBatch($.model, reason);
+      return $.set(plan.model).run(...plan.commands);
+    },
+    FailedConfirmation: ($, { attempt, reason }) => {
+      if ($.model.phase !== "signing" || !isCurrent($.model, attempt)) return $;
+      const plan = failBatch($.model, reason);
+      return $.set(plan.model).run(Command.interrupt(WatchBatch), ...plan.commands);
+    },
+    FinishedBatch: ($, { attempt, outcomes }) => {
+      const current = $.model.attempt;
+      if (current === null || !isCurrent($.model, attempt)) return $;
+      const released = current.batchId === null;
+      const cancelling = $.model.phase === "cancelling";
       const results = $.model.results.map((result): SignerResult => {
         const outcome = outcomes.find((item) => item.id === result.id);
         return outcome === undefined
           ? result
           : {
               ...result,
-              state: outcome.url === null ? "failed" : "signed",
+              state: outcome.state,
               url: outcome.url ?? result.url,
               error: outcome.error,
+              retryable: outcome.retryable,
             };
       });
       const signed = results.filter((result) => result.url !== null).length;
+      const retry = results.filter(retryable).length;
       return $.evolve({
         phase: "finished",
         results,
-        status: failed
-          ? failure("Alguns PDFs não puderam ser assinados. Tente de novo os que falharam.")
-          : { tone: "success", text: "Lote assinado. Baixe os PDFs assinados abaixo." },
+        attempt: released ? { ...current, session: null } : current,
+        status:
+          signed === results.length
+            ? { tone: "success", text: "Lote assinado. Baixe os PDFs assinados abaixo." }
+            : cancelling
+              ? info("Lote cancelado. Baixe abaixo os PDFs que já tinham sido assinados.")
+              : retry > 0
+                ? failure("Alguns PDFs não puderam ser assinados. Tente de novo os que falharam.")
+                : failure(
+                    released
+                      ? "Nenhum PDF pôde ser preparado. Veja o motivo de cada um na lista e carregue o certificado de novo para assinar."
+                      : "Alguns PDFs não puderam ser preparados. Veja o motivo de cada um na lista.",
+                  ),
       }).run(
         track("pdf_signer_sign_completed", {
           attempted_count: results.length,
@@ -1436,17 +1603,33 @@ const SignerNoDeps = SignerDef.make({
       );
     },
     RequestedRetry: ($) => {
-      const batchId = $.model.batchId;
-      const failed = $.model.results.filter((result) => result.state === "failed");
-      if (batchId === null || failed.length === 0 || locked($.model)) return $;
-      return $.evolve({
+      const attempt = $.model.attempt;
+      if (attempt === null || attempt.batchId === null || locked($.model)) return $;
+      const { id, batchId } = attempt;
+      const failed = retrySelection($.model.results);
+      const unexported = $.model.results.filter((result) => result.state === "exportFailed");
+      if (failed.length === 0 && unexported.length === 0) return $;
+      const retrying = $.evolve({
         phase: "signing",
         status: info("Tentando de novo os PDFs que falharam…"),
         results: (results) =>
           results.map((result): SignerResult =>
-            result.state === "failed" ? { ...result, state: "queued", error: null } : result,
+            retryable(result)
+              ? { ...result, state: "queued", error: null, retryable: false }
+              : result,
           ),
-      }).run(RetryBatch.make({ batchId, itemIds: failed.map((result) => result.id) }));
+      });
+      return failed.length > 0
+        ? retrying.run(RetryBatch.make({ attempt: id, batchId, itemIds: failed }))
+        : retrying.run(
+            WatchBatch.make({
+              attempt: id,
+              batchId,
+              exported: $.model.results.flatMap((result) =>
+                result.url === null ? [] : [result.id],
+              ),
+            }),
+          );
     },
     RequestedDownloadAll: ($) =>
       $.run(
@@ -1468,26 +1651,32 @@ const SignerNoDeps = SignerDef.make({
       const [file] = files;
       if (file === undefined) return $.set(cleared);
       if (target === "logo") return $.set(cleared).run(StageLogo.make({ file }));
-      const plan = clearPreviews(
-        { ...cleared, certificateName: file.name, session: null, signerName: null, status: null },
-        everyDocument,
+      const plan = chooseCertificate(cleared, file);
+      return $.set(plan.model).run(
+        Command.interrupt(OpenCertificate),
+        ...plan.commands,
+        StageCertificate.make({ file }),
       );
-      return $.set(plan.model).run(...plan.commands, StageCertificate.make({ file }));
     },
   },
   view: signerView,
 });
 
-export const withSignerClient = (client: Layer.Layer<LocalClient, LocalError>) =>
+export const withSignerClient = (
+  client: Layer.Layer<LocalClient, LocalError>,
+  ownership: Layer.Layer<SignerOwnership> = SignerOwnership.layer,
+) =>
   Component.provide(
     SignerNoDeps,
     {
       key: (_, model) => model.engineAttempt,
-      layer: () =>
-        signerCommandsLayer.pipe(
-          // [allow-provide: each signer instance owns its signing workers and object URLs]
-          Layer.provideMerge(Layer.provideMerge(SignerEngine.layer, client)),
-        ),
+      layer: () => {
+        const services = Layer.merge(client, ownership);
+        // [allow-provide: each signer instance owns its signing workers and object URLs]
+        const engine = Layer.provideMerge(SignerEngine.layer, services);
+        // [allow-provide: each signer instance owns its signing workers and object URLs]
+        return Layer.provideMerge(signerCommandsLayer, engine);
+      },
     },
     { onFailure: () => SignerMessage.FailedStartSigner(), server: false },
   );

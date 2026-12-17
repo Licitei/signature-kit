@@ -11,7 +11,7 @@ import {
   PreparationId,
 } from "@signature-kit/engine/rpc";
 import type { BatchSnapshot } from "@signature-kit/engine/rpc";
-import { Effect, Layer, Redacted, Schema, Stream } from "effect";
+import { Context, Effect, Exit, Layer, Option, Redacted, Ref, Schema, Stream } from "effect";
 import { exampleContract } from "./compose-preview";
 import { docsClientLayer } from "./docs-client";
 import { Button } from "./fluid/components/button";
@@ -77,6 +77,92 @@ const reviewItems = (batch: BatchSnapshot): ReadonlyArray<BatchItemView> =>
     reason: item.reason,
   }));
 
+type HeldBatch = { readonly batchId: typeof BatchId.Type; readonly generation: number };
+
+class ContractBatch extends Context.Service<
+  ContractBatch,
+  {
+    readonly prepare: (
+      certificate: File,
+      password: Redacted.Redacted<string>,
+    ) => Effect.Effect<BatchSnapshot, LocalError>;
+    readonly release: Effect.Effect<void>;
+  }
+>()("docs/ContractBatch") {
+  static readonly layer = Layer.effect(
+    ContractBatch,
+    Effect.gen(function* () {
+      const client = yield* LocalClient;
+      const held = yield* Ref.make(Option.none<HeldBatch>());
+      const release = Ref.getAndSet(held, Option.none()).pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.void,
+            onSome: ({ batchId, generation }) =>
+              client
+                .cancelBatch(batchId)
+                .pipe(
+                  Effect.ignore,
+                  Effect.andThen(client.batchEvents(batchId).pipe(Stream.runDrain, Effect.ignore)),
+                  Effect.andThen(client.releaseBatch(batchId).pipe(Effect.ignore)),
+                  Effect.andThen(client.closeA1(generation).pipe(Effect.ignore)),
+                ),
+          }),
+        ),
+        Effect.uninterruptible,
+      );
+      yield* Effect.addFinalizer(() => release);
+      const openContract = (itemId: string) =>
+        Effect.acquireRelease(client.composeDocument({ document: exampleContract() }), (revision) =>
+          client.releaseDocument(revision.handle).pipe(Effect.ignore),
+        ).pipe(Effect.map((revision) => ({ itemId, revision })));
+      const prepare = (certificate: File, password: Redacted.Redacted<string>) =>
+        Effect.gen(function* () {
+          yield* release;
+          const pfx = yield* Effect.tryPromise({
+            try: () => certificate.arrayBuffer(),
+            catch: () => new LocalError({ code: "invalidPkcs12" }),
+          });
+          const session = yield* Effect.uninterruptibleMask((restore) =>
+            restore(client.openA1({ pfx: Redacted.make(new Uint8Array(pfx)), password })).pipe(
+              Effect.tap(({ generation }) =>
+                Effect.addFinalizer((exit) =>
+                  Exit.isSuccess(exit)
+                    ? Effect.void
+                    : client.closeA1(generation).pipe(Effect.ignore),
+                ),
+              ),
+            ),
+          );
+          const first = yield* openContract("1");
+          const second = yield* openContract("2");
+          const third = yield* openContract("3");
+          return yield* Effect.uninterruptibleMask((restore) =>
+            restore(
+              client.prepareBatch({
+                documents: [first, second, third],
+                session,
+                template: {
+                  field: { kind: "existing", name: "assinatura-contratante" },
+                  appearance: { kind: "visible" },
+                  policy: "cades",
+                },
+              }),
+            ).pipe(
+              Effect.tap(({ batchId }) =>
+                Ref.set(held, Option.some({ batchId, generation: session.generation })),
+              ),
+              Effect.tap(() =>
+                Effect.addFinalizer((exit) => (Exit.isSuccess(exit) ? Effect.void : release)),
+              ),
+            ),
+          );
+        }).pipe(Effect.scoped);
+      return ContractBatch.of({ prepare, release });
+    }),
+  );
+}
+
 class PrepareContractBatch extends Command.Service<PrepareContractBatch>()(
   "docs/PrepareContractBatch",
   {
@@ -85,47 +171,19 @@ class PrepareContractBatch extends Command.Service<PrepareContractBatch>()(
       password: Schema.Redacted(Schema.String),
     },
     success: BatchDemoMessage,
+    mode: "switch",
   },
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
-      const client = yield* LocalClient;
-      const openContract = (itemId: string) =>
-        Effect.acquireRelease(client.composeDocument({ document: exampleContract() }), (revision) =>
-          client.releaseDocument(revision.handle).pipe(Effect.ignore),
-        ).pipe(Effect.map((revision) => ({ itemId, revision })));
+      const batch = yield* ContractBatch;
       return ({ certificate, password }) =>
-        Effect.gen(function* () {
-          const pfx = yield* Effect.tryPromise({
-            try: () => certificate.arrayBuffer(),
-            catch: () => new LocalError({ code: "invalidPkcs12" }),
-          });
-          const session = yield* client.openA1({
-            pfx: Redacted.make(new Uint8Array(pfx)),
-            password,
-          });
-          return yield* Effect.scoped(
-            Effect.gen(function* () {
-              const first = yield* openContract("1");
-              const second = yield* openContract("2");
-              const third = yield* openContract("3");
-              return yield* client.prepareBatch({
-                documents: [first, second, third],
-                session,
-                template: {
-                  field: { kind: "existing", name: "assinatura-contratante" },
-                  appearance: { kind: "visible" },
-                  policy: "cades",
-                },
-              });
-            }),
-          );
-        }).pipe(
+        batch.prepare(certificate, password).pipe(
           Effect.match({
-            onSuccess: (batch) =>
+            onSuccess: (prepared) =>
               BatchDemoMessage.SucceededPrepareContractBatch({
-                batchId: batch.batchId,
-                items: reviewItems(batch),
+                batchId: prepared.batchId,
+                items: reviewItems(prepared),
               }),
             onFailure: ({ code }) => BatchDemoMessage.FailedPrepareContractBatch({ code }),
           }),
@@ -147,7 +205,6 @@ class SignContractBatch extends Command.Service<SignContractBatch>()("docs/SignC
           yield* client.batchEvents(batchId).pipe(Stream.runDrain);
           const result = yield* client.batchSnapshot(batchId);
           if (result.reason !== undefined) return yield* new LocalError({ code: result.reason });
-          yield* client.closeA1();
           return result.items.map((item) => ({
             itemId: item.itemId,
             handle: item.receipt?.signedRevision.handle,
@@ -159,6 +216,18 @@ class SignContractBatch extends Command.Service<SignContractBatch>()("docs/SignC
             onFailure: ({ code }) => BatchDemoMessage.FailedSignContractBatch({ code }),
           }),
         );
+    }),
+  );
+}
+
+class ReleaseContractBatch extends Command.Service<ReleaseContractBatch>()(
+  "docs/ReleaseContractBatch",
+  { args: {} },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const batch = yield* ContractBatch;
+      return () => batch.release;
     }),
   );
 }
@@ -435,7 +504,11 @@ const BatchDemoView = BatchDemoDef.make({
     FailedDownloadSignedPdf: ($, { code }) => $.evolve({ notice: code }),
     FailedPaintBatchPreview: ($, { code }) =>
       $.model.phase._tag === "reviewing" ? $.evolve({ notice: code }) : $.model,
-    ClickedRestart: ($) => $.evolve({ phase: Collecting.make({}), notice: null }),
+    ClickedRestart: ($) =>
+      $.evolve({ phase: Collecting.make({}), notice: null }).run(
+        Command.interrupt(SignContractBatch),
+        ReleaseContractBatch.make({}),
+      ),
     FailedStartBatchWorker: ($) => $.evolve({ phase: Failed.make({ code: "workerUnavailable" }) }),
   },
   view: (h, model) =>
@@ -455,9 +528,14 @@ const BatchDemoView = BatchDemoDef.make({
 
 export const BatchDemo = Component.provide(
   BatchDemoView,
-  Layer.mergeAll(PrepareContractBatch.layer, SignContractBatch.layer, DownloadSignedPdf.layer).pipe(
+  Layer.mergeAll(
+    PrepareContractBatch.layer,
+    SignContractBatch.layer,
+    DownloadSignedPdf.layer,
+    ReleaseContractBatch.layer,
+  ).pipe(
     // [allow-provide: docs demo component assembly]
-    Layer.provideMerge(docsClientLayer),
+    Layer.provideMerge(Layer.provideMerge(ContractBatch.layer, docsClientLayer)),
   ),
   {
     onFailure: () => BatchDemoMessage.FailedStartBatchWorker(),
