@@ -742,39 +742,42 @@ export const localClientLayer = (
             }).pipe(Effect.tap(() => replay));
           }),
         composeDocument: (input) =>
-          observe(
-            "pdf.compose",
-            Schema.decodeUnknownEffect(PdfComposeDocumentInputSchema, {
-              onExcessProperty: "error",
-            })(input).pipe(
-              Effect.mapError(
-                ({ issue }) =>
-                  new LocalError({
-                    code: "pdfComposeFailed",
-                    composeCode: "invalidDocument",
-                    detail: formatIssue(issue),
+          withRollback(undefined, (rollback) =>
+            observe(
+              "pdf.compose",
+              Schema.decodeUnknownEffect(PdfComposeDocumentInputSchema, {
+                onExcessProperty: "error",
+              })(input).pipe(
+                Effect.mapError(
+                  ({ issue }) =>
+                    new LocalError({
+                      code: "pdfComposeFailed",
+                      composeCode: "invalidDocument",
+                      detail: formatIssue(issue),
+                    }),
+                ),
+                Effect.flatMap((payload) =>
+                  tool("PdfComposeDocument", (rpc) => rpc.PdfComposeDocument(payload), {
+                    retain: retainRevision,
+                    rollback,
                   }),
+                ),
               ),
-              Effect.flatMap((payload) =>
-                tool("PdfComposeDocument", (rpc) => rpc.PdfComposeDocument(payload), {
-                  retain: retainRevision,
-                }),
-              ),
+              (revision) => ({
+                type: "pdf.composed",
+                format: "markdown" in input ? "markdown" : "document",
+                byteBucket: toByteBucket(revision.byteLength),
+                letterheadDesign: "markdown" in input ? input.letterhead?.design : undefined,
+                conformance: "options" in input ? input.options?.conformance : undefined,
+              }),
+              (cause) => ({
+                type: "pdf.composeFailed",
+                format: Predicate.hasProperty(input, "markdown") ? "markdown" : "document",
+                composeCode: Schema.is(LocalError)(cause)
+                  ? (cause.composeCode ?? "unexpected")
+                  : "unexpected",
+              }),
             ),
-            (revision) => ({
-              type: "pdf.composed",
-              format: "markdown" in input ? "markdown" : "document",
-              byteBucket: toByteBucket(revision.byteLength),
-              letterheadDesign: "markdown" in input ? input.letterhead?.design : undefined,
-              conformance: "options" in input ? input.options?.conformance : undefined,
-            }),
-            (cause) => ({
-              type: "pdf.composeFailed",
-              format: Predicate.hasProperty(input, "markdown") ? "markdown" : "document",
-              composeCode: Schema.is(LocalError)(cause)
-                ? (cause.composeCode ?? "unexpected")
-                : "unexpected",
-            }),
           ),
         addPdfRubricFields: (revision, fields) =>
           onTools(revision, (local) =>
@@ -1163,21 +1166,24 @@ export const localClientLayer = (
             Stream.tap((event) => trackEvent(batchId, event)),
           ),
         releaseBatch: (batchId) =>
-          progress(
-            call(
-              signer,
-              "control",
-              (rpc) =>
-                rpc
-                  .BatchRelease({ batchId })
-                  .pipe(
-                    Effect.onExit((exit) =>
-                      batchGone(exit) ? signer.forgetBatch(batchId) : Effect.void,
+          run(() =>
+            progress(
+              signer.call(
+                "control",
+                (rpc) =>
+                  rpc
+                    .BatchRelease({ batchId })
+                    .pipe(
+                      Effect.onExit((exit) =>
+                        batchGone(exit) ? signer.forgetBatch(batchId) : Effect.void,
+                      ),
                     ),
-                  ),
-              { orphan: () => untrackBatch(batchId) },
+                { orphan: () => untrackBatch(batchId) },
+              ),
+            ).pipe(
+              Effect.onExit((exit) => (batchGone(exit) ? untrackBatch(batchId) : Effect.void)),
             ),
-          ).pipe(Effect.onExit((exit) => (batchGone(exit) ? untrackBatch(batchId) : Effect.void))),
+          ),
         verifyPdf: (revision, options = {}) =>
           onTools(revision, (local) =>
             tool("PdfVerify", (rpc) => rpc.PdfVerify({ revision: local, options }), {

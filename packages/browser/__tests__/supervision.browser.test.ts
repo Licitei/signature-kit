@@ -1,15 +1,18 @@
 import { expect, it, onTestFinished } from "vitest";
 import {
   Cause,
+  Context,
   Deferred,
   Duration,
   Effect,
   Exit,
+  Fiber,
   Layer,
   ManagedRuntime,
   Predicate,
   Redacted,
   Schema,
+  Scope,
   Stream,
 } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
@@ -605,6 +608,75 @@ it("drops the batch hold when releaseBatch is interrupted as its response arrive
   await expect(runtime.runPromise(client.releaseBatch(batch.batchId))).rejects.toMatchObject({
     code: "batchUnknown",
   });
+}, 30000);
+
+it("drains an admitted releaseBatch on a blocked worker before the client layer closes", async () => {
+  const name = crypto.randomUUID();
+  const pfx = await credentials();
+  const released = await Effect.runPromise(
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(
+        localClientLayer(
+          () => new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name }),
+          { idleTimeoutMs: 100 },
+        ),
+        scope,
+      );
+      const client = Context.get(context, LocalClient);
+      const session = yield* client.openA1(pfx);
+      const source = yield* client.openDocument(createPages(1));
+      const batch = yield* client.prepareBatch({
+        session,
+        documents: [{ itemId: "one", revision: source }],
+        template: batchTemplate,
+      });
+      yield* client.cancelBatch(batch.batchId);
+      yield* Effect.promise(() => block(name, 800));
+      const releasing = yield* Effect.forkDetach(client.releaseBatch(batch.batchId));
+      yield* Effect.sleep("20 millis");
+      yield* Scope.close(scope, Exit.void);
+      return yield* Fiber.await(releasing);
+    }),
+  );
+  expect(Exit.isSuccess(released) ? released.value.state : String(released)).toBe("cancelled");
+}, 30000);
+
+it("releases a composed revision whose caller is interrupted while its event is emitted", async () => {
+  const lifecycle: string[] = [];
+  const reached = Deferred.makeUnsafe<void>();
+  const blockingEvents = Layer.succeed(SignatureKitEvents, {
+    enabled: true,
+    emit: (input: SignatureKitEventInput) =>
+      input.type === "pdf.composed"
+        ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+        : Effect.succeed(true),
+    events: Stream.empty,
+    subscribe: Effect.succeed(Stream.empty),
+  });
+  await using runtime = ManagedRuntime.make(
+    localClientLayer(tools, { idleTimeoutMs: 100 }).pipe(
+      Layer.provide(
+        Layer.effectDiscard(
+          recordStream(
+            Lifecycle.use(({ subscribe }) => subscribe),
+            ({ type }) => lifecycle.push(type),
+          ),
+        ),
+      ),
+      Layer.provideMerge(Layer.merge(blockingEvents, lifecycleLayer)),
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const controller = new AbortController();
+  const composing = runtime.runPromiseExit(
+    client.composeDocument({ document: Document(Page([Text("Rollback")])) }),
+    { signal: controller.signal },
+  );
+  await Effect.runPromise(Deferred.await(reached));
+  controller.abort();
+  expect(Exit.hasInterrupts(await composing)).toBe(true);
+  await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
 }, 30000);
 
 it("keeps a single worker with a live batch past the idle timeout until the batch is released", async () => {

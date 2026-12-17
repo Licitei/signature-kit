@@ -12,3 +12,7 @@ packages:
 - If a caller interrupts `prepareBatch` after the worker has prepared the batch, the client cancels and releases that batch and drops its hold. An interrupted `releaseBatch` whose release reached the worker also drops the hold.
 - A response that arrives after its worker generation ended is no longer retained; the call fails with `workerUnavailable`, and replacement workers stay eligible for idle eviction.
 - Cross-worker revision copies are recreated at most three times before failing with `workerUnavailable`.
+- Concurrent `confirmPdf` calls that receive the same signed revision share one hold. An interrupted caller's late cleanup no longer releases a revision that another caller received.
+- A response from a worker generation that has ended now fails with `workerUnavailable`, whether or not `idleTimeoutMs` is set. Previously the call succeeded and later failed with `staleHandle`.
+- Closing the client layer now lets an admitted `releaseBatch` finish before in-flight calls are interrupted.
+- If a caller interrupts `composeDocument` after the worker has composed the document, the client releases the composed revision.

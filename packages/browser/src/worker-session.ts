@@ -69,19 +69,62 @@ export type Lane = "tools" | "signer";
 type Hello = Effect.Success<ReturnType<Rpc["Hello"]>>;
 
 type Receipt = { readonly generation: number; readonly group: string; readonly handle: Handle };
+type Claim = {
+  readonly generation: number;
+  readonly provisional: number;
+  readonly delivered: boolean;
+};
 type Usage = {
   readonly calls: number;
   readonly orphans: number;
-  readonly handles: ReadonlyMap<Handle, number>;
-  readonly batches: ReadonlyMap<string, number>;
+  readonly handles: ReadonlyMap<Handle, Claim>;
+  readonly batches: ReadonlyMap<string, Claim>;
   readonly receipts: ReadonlyArray<Receipt>;
   readonly live: ReadonlySet<number>;
 };
 type Retained = {
   readonly handles: ReadonlyArray<Handle>;
+  readonly fresh: ReadonlyArray<Handle>;
   readonly batch?: string | undefined;
+  readonly freshBatch?: boolean | undefined;
   readonly receipt?: Receipt | undefined;
 };
+const nothingRetained: Retained = { handles: [], fresh: [] };
+const claim = <K>(claims: ReadonlyMap<K, Claim>, keys: ReadonlyArray<K>, generation: number) => {
+  const next = new Map(claims);
+  for (const key of keys) {
+    const held = next.get(key);
+    next.set(
+      key,
+      held === undefined
+        ? { generation, provisional: 1, delivered: false }
+        : { ...held, provisional: held.provisional + 1 },
+    );
+  }
+  return next;
+};
+const step = <K>(
+  claims: ReadonlyMap<K, Claim>,
+  keys: ReadonlyArray<K>,
+  change: (held: Claim) => Claim,
+) => {
+  const next = new Map(claims);
+  for (const key of keys) {
+    const held = next.get(key);
+    if (held === undefined) continue;
+    const changed = change(held);
+    if (changed.provisional === 0 && !changed.delivered) next.delete(key);
+    else next.set(key, changed);
+  }
+  return next;
+};
+const delivered = (held: Claim): Claim => ({
+  ...held,
+  provisional: held.provisional - 1,
+  delivered: true,
+});
+const abandoned = (held: Claim): Claim => ({ ...held, provisional: held.provisional - 1 });
+const revoked = (held: Claim): Claim => ({ ...held, delivered: false });
 type Session = { readonly generation: number; readonly rpc: Rpc; readonly hello: Hello };
 export type Binding<A> = {
   readonly handles?: ReadonlyArray<Handle> | undefined;
@@ -117,6 +160,7 @@ export const supervise = Effect.fn(function* (
   ) => Effect.Effect<Rpc, WorkerError, Scope.Scope>,
 ) {
   const scope = yield* Effect.scope;
+  const attempts = yield* Scope.fork(scope);
   const publisher = yield* currentPublisher;
   const duration = (kind: OperationClass) =>
     options.timeouts?.[kind] ?? options.requestTimeout ?? deadlines[kind];
@@ -164,8 +208,8 @@ export const supervise = Effect.fn(function* (
   ): Usage => ({
     calls,
     orphans,
-    handles: new Map([...handles].filter(([, owner]) => owner !== generation)),
-    batches: new Map([...batches].filter(([, owner]) => owner !== generation)),
+    handles: new Map([...handles].filter(([, held]) => held.generation !== generation)),
+    batches: new Map([...batches].filter(([, held]) => held.generation !== generation)),
     receipts: receipts.filter((receipt) => receipt.generation !== generation),
     live: new Set([...live].filter((entry) => entry !== generation)),
   });
@@ -311,38 +355,45 @@ export const supervise = Effect.fn(function* (
     binding: Binding<A>,
     value: A,
   ): Effect.Effect<Retained, LocalError> =>
-    idle === undefined ||
-    (binding.retain === undefined && binding.receipt === undefined && binding.batch === undefined)
-      ? Effect.succeed<Retained>({ handles: [] })
+    binding.retain === undefined && binding.receipt === undefined && binding.batch === undefined
+      ? Effect.succeed(nothingRetained)
       : Ref.modify(usage, (state): [Retained | undefined, Usage] => {
           if (!state.live.has(session.generation)) return [undefined, state];
+          if (idle === undefined) return [nothingRetained, state];
           const receipt = binding.receipt?.(value);
-          if (
+          const known =
             receipt !== undefined &&
             state.receipts.some(
               ({ group, handle }) => group === receipt.group && handle === receipt.handle,
-            )
-          )
-            return [{ handles: [] }, state];
-          const kept = [
-            ...(binding.retain?.(value) ?? []),
-            ...(receipt === undefined ? [] : [receipt.handle]),
-          ].filter((handle) => !state.handles.has(handle));
+            );
+          const handles = [
+            ...new Set([
+              ...(binding.retain?.(value) ?? []),
+              ...(receipt === undefined || (known && !state.handles.has(receipt.handle))
+                ? []
+                : [receipt.handle]),
+            ]),
+          ];
           const added =
-            receipt === undefined ? undefined : { generation: session.generation, ...receipt };
+            receipt === undefined || known
+              ? undefined
+              : { generation: session.generation, ...receipt };
           const batch = binding.batch?.(value);
           return [
-            { handles: kept, batch, receipt: added },
+            {
+              handles,
+              fresh: handles.filter((handle) => !state.handles.has(handle)),
+              batch,
+              freshBatch: batch !== undefined && !state.batches.has(batch),
+              receipt: added,
+            },
             {
               ...state,
+              handles: claim(state.handles, handles, session.generation),
               batches:
                 batch === undefined
                   ? state.batches
-                  : new Map(state.batches).set(batch, session.generation),
-              handles: new Map([
-                ...state.handles,
-                ...kept.map((handle) => [handle, session.generation] as const),
-              ]),
+                  : claim(state.batches, [batch], session.generation),
               receipts: added === undefined ? state.receipts : [...state.receipts, added],
             },
           ];
@@ -352,19 +403,46 @@ export const supervise = Effect.fn(function* (
             () => unavailable("WorkerReceiveError"),
           ),
         );
-  const unretain = ({ handles, batch, receipt }: Retained) =>
+  const resolve = (
+    retained: Retained,
+    handles: ReadonlyArray<Handle>,
+    batches: ReadonlyArray<string>,
+    change: (held: Claim) => Claim,
+  ) =>
     Ref.updateAndGet(usage, (state): Usage => {
-      const kept = new Map(state.handles);
-      for (const handle of handles) kept.delete(handle);
-      const batches = new Map(state.batches);
-      if (batch !== undefined) batches.delete(batch);
+      const next = step(state.handles, handles, change);
+      const receipt = retained.receipt;
       return {
         ...state,
-        handles: kept,
-        batches,
-        receipts: state.receipts.filter((entry) => entry !== receipt),
+        handles: next,
+        batches: step(state.batches, batches, change),
+        receipts:
+          receipt === undefined || next.has(receipt.handle)
+            ? state.receipts
+            : state.receipts.filter((entry) => entry !== receipt),
       };
     }).pipe(Effect.flatMap(settle));
+  const deliver = (retained: Retained) =>
+    resolve(
+      retained,
+      retained.handles,
+      retained.batch === undefined ? [] : [retained.batch],
+      delivered,
+    );
+  const abandon = (retained: Retained) =>
+    resolve(
+      retained,
+      retained.handles,
+      retained.batch === undefined ? [] : [retained.batch],
+      abandoned,
+    );
+  const revoke = (retained: Retained) =>
+    resolve(
+      retained,
+      retained.fresh,
+      retained.batch === undefined || retained.freshBatch !== true ? [] : [retained.batch],
+      revoked,
+    );
   const stale = (session: Session, handles: ReadonlyArray<Handle> = []) =>
     handles.some((handle) => !owned(session, handle));
   const call = <A, E>(
@@ -414,14 +492,15 @@ export const supervise = Effect.fn(function* (
       );
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const fiber = yield* Effect.forkIn(Effect.interruptible(attempt), scope);
+        const fiber = yield* Effect.forkIn(Effect.interruptible(attempt), attempts);
         const exit = yield* Effect.exit(restore(Fiber.join(fiber)));
         if (Exit.isSuccess(exit)) {
           const { session, value, retained } = exit.value;
+          yield* deliver(retained);
           if (binding.rollback !== undefined)
             yield* Scope.addFinalizer(
               binding.rollback,
-              cleanup(session, value).pipe(Effect.ensuring(unretain(retained))),
+              cleanup(session, value).pipe(Effect.ensuring(revoke(retained))),
             );
           return value;
         }
@@ -437,11 +516,11 @@ export const supervise = Effect.fn(function* (
           Effect.flatMap((late) =>
             Exit.isSuccess(late)
               ? cleanup(late.value.session, late.value.value).pipe(
-                  Effect.ensuring(unretain(late.value.retained)),
+                  Effect.ensuring(abandon(late.value.retained)),
                 )
               : Effect.void,
           ),
-          Effect.forkIn(scope),
+          Effect.forkIn(attempts),
         );
         return yield* Effect.failCause(exit.cause);
       }),
@@ -473,23 +552,15 @@ export const supervise = Effect.fn(function* (
     );
   const connect = use((session) => Effect.succeed(session.hello));
   const forget = (handle: Handle) =>
-    Ref.modify(usage, (state): [boolean, Usage] => {
-      if (!state.handles.has(handle)) return [false, state];
-      const handles = new Map(state.handles);
-      handles.delete(handle);
-      return [true, { ...state, handles }];
-    }).pipe(
-      Effect.flatMap((removed) => (removed ? Effect.flatMap(Ref.get(usage), settle) : Effect.void)),
-    );
+    Ref.updateAndGet(usage, (state) => ({
+      ...state,
+      handles: step(state.handles, [handle], revoked),
+    })).pipe(Effect.flatMap(settle));
   const forgetBatch = (batchId: string) =>
-    Ref.modify(usage, (state): [boolean, Usage] => {
-      if (!state.batches.has(batchId)) return [false, state];
-      const batches = new Map(state.batches);
-      batches.delete(batchId);
-      return [true, { ...state, batches }];
-    }).pipe(
-      Effect.flatMap((removed) => (removed ? Effect.flatMap(Ref.get(usage), settle) : Effect.void)),
-    );
+    Ref.updateAndGet(usage, (state) => ({
+      ...state,
+      batches: step(state.batches, [batchId], revoked),
+    })).pipe(Effect.flatMap(settle));
   const owns = (handle: Handle) =>
     Effect.map(
       Ref.get(current),
