@@ -250,6 +250,13 @@ path("dn-invalid-same", "ok", SIGN, issuer=INVALID, candidates=("invalid-text",)
 path("dn-invalid-other", "issuerNotFound", SIGN,
      issuer=seq(tlv(0x31, seq(oid("2.5.4.3"), tlv(12, b"F05 \xfe CA")))), candidates=("invalid-text",))
 
+CROWD = common("F05 Crowd CA")
+SAME_NAME = tuple(
+    add(f"crowd-{number}", certificate(CROWD, MIDDLE_KEY, CROWD, MIDDLE_KEY, number, CA))
+    for number in range(1, 21)
+)
+path("crowd-without-root", "tooLong", SIGN, issuer=CROWD, candidates=SAME_NAME)
+
 FORGED_KEY = key(16)
 
 

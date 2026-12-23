@@ -120,6 +120,11 @@ DECOYS = [
     certificate(MIDDLE_NAME, DECOY_KEY, ROOT_NAME, DECOY_KEY, serial, *AUTHORITY)
     for serial in (0x20, 0x60)
 ]
+REKEYED = certificate(MIDDLE_NAME, DECOY_KEY, ROOT_NAME, ROOT_KEY, 0x30, *AUTHORITY)
+CROWD = [
+    certificate(MIDDLE_NAME, DECOY_KEY, ROOT_NAME, ROOT_KEY, serial, *AUTHORITY)
+    for serial in range(0x100, 0x120)
+]
 ISSUED = certificate(
     name("F05 CMS Holder"), LEAF_KEY, MIDDLE_NAME, MIDDLE_KEY, SERIAL,
     extension("2.5.29.15", tlv(3, b"\x06\xc0")),
@@ -250,6 +255,11 @@ CASES = [
     ("chain-decoy-before", issued(DECOYS[0], MIDDLE), "trusted"),
     ("chain-decoys-around", issued(DECOYS[0], MIDDLE, DECOYS[1]), "trusted"),
     ("chain-decoys-only", issued(*DECOYS), "valid"),
+    ("chain-rekeyed-issuer-before", issued(REKEYED, MIDDLE), "trusted"),
+    ("chain-rekeyed-issuer-after", issued(MIDDLE, REKEYED), "trusted"),
+    ("chain-rekeyed-issuer-only", issued(REKEYED), "valid"),
+    ("chain-31-same-name-issuers-before", issued(*CROWD[:31], MIDDLE), "trusted"),
+    ("chain-32-same-name-issuers-before", issued(*CROWD, MIDDLE), "valid"),
     ("chain-server-certificate", cms(None, certificates=SERVER), "valid"),
     ("version-three-with-issuer", cms(version=3), "trusted"),
 ]

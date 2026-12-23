@@ -9,7 +9,7 @@ packages:
 These changes make some evidence that used to pass fail, and the other way round. Each follows an RFC clause.
 
 - **Revocation**: serial numbers and issuer names compare by value, so a CRL or OCSP response with a padded serial no longer reports a revoked certificate as good. OCSP responses and CRLs without `nextUpdate` count for seven days after `thisUpdate`; before, they never expired.
-- **Chain**: a decoy intermediate that copies the name of the real one no longer hides the valid path. `path` in `SignedDataReport` gains `alternatives`, and `verifiedPath` from `@signature-kit/engine/wasm/codecs` returns the first path whose signatures hold.
+- **Chain**: a decoy intermediate, or an authority certificate with the same name and another key, no longer hides the valid path. `path` in `SignedDataReport` gains `alternatives`, and `verifiedPath` from `@signature-kit/engine/wasm/codecs` returns the first path whose signatures hold.
 - **Signer certificates**: a certificate whose extended key usage lists no signing purpose, such as `serverAuth` alone, no longer builds a document signing path. ICP-Brasil certificates with `clientAuth` and `emailProtection`, and certificates without the extension, keep verifying. Critical extensions that the engine cannot process are rejected.
 - **CMS**: signed attributes must be DER with sorted sets, the signature must use the message digest algorithm, `ESSCertIDv2.issuerSerial` must name the signer when present, and repeated or malformed signature policy attributes are a `cms.DECODE_ERROR`.
 - **CMS signer**: certificates are embedded byte for byte and only once, and a timestamp token in BER can be attached. Certificates that are not DER are rejected instead of being re-encoded.

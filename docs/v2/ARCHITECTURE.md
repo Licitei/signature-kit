@@ -153,8 +153,9 @@ verdict next to ours.
   build a document signing path.
 - **Path building returns up to 32 candidate paths.** Rust matches names, key
   identifiers and constraints, TypeScript checks signatures and keeps the first
-  path that verifies, so a decoy intermediate with the same name cannot hide the
-  real one.
+  path that verifies, so a decoy intermediate, or an authority that renewed its key
+  under the same name, cannot hide the real one. The search visits at most 4,096
+  certificates, then fails as `tooLong`. A valid path behind 32 others is not found.
 - **Evidence without `nextUpdate`** counts for seven days after `thisUpdate`
   (RFC 6960 §2.4 and §3.2, RFC 5280 §5.1.2.5). Evidence issued after the
   validation time stays usable.
