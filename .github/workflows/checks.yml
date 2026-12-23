@@ -22,12 +22,12 @@ on:
         type: boolean
         default: false
       release:
-        description: Build the packages without any cache and hand them over as the `release-dist` artifact
+        description: Build the packages without any cache and require every suite except Kani
         type: boolean
         default: false
     outputs:
       dist-sha256:
-        description: SHA-256 of the release-dist.tar built when `release` is set
+        description: SHA-256 of package-dist.tar in the `package-dist` artifact
         value: ${{ jobs.build.outputs.dist-sha256 }}
 
 permissions:
@@ -203,29 +203,17 @@ jobs:
       - name: Build packages
         run: bun run build
 
-      - name: Upload package builds
+      - name: Seal the package builds
+        id: dist
+        run: |
+          tar -cf "$RUNNER_TEMP/package-dist.tar" -C packages engine/dist browser/dist
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/package-dist.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the sealed package builds
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package-dist
-          path: |
-            packages/engine/dist
-            packages/browser/dist
-          retention-days: 1
-          if-no-files-found: error
-
-      - name: Seal the package builds for the release
-        id: dist
-        if: ${{ inputs.release }}
-        run: |
-          tar -cf "$RUNNER_TEMP/release-dist.tar" -C packages engine/dist browser/dist
-          echo "sha256=$(sha256sum "$RUNNER_TEMP/release-dist.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload the sealed package builds
-        if: ${{ inputs.release }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: release-dist
-          path: ${{ runner.temp }}/release-dist.tar
+          path: ${{ runner.temp }}/package-dist.tar
           retention-days: 1
           if-no-files-found: error
 
@@ -243,11 +231,10 @@ jobs:
       - name: Set up workspace
         uses: ./.github/actions/setup
 
-      - name: Download package builds
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: Unpack package builds
+        uses: ./.github/actions/package-builds
         with:
-          name: package-dist
-          path: packages
+          sha256: ${{ needs.build.outputs.dist-sha256 }}
 
       - name: Run static and type checks
         run: bun run check:ts
@@ -269,11 +256,10 @@ jobs:
       - name: Set up workspace
         uses: ./.github/actions/setup
 
-      - name: Download package builds
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: Unpack package builds
+        uses: ./.github/actions/package-builds
         with:
-          name: package-dist
-          path: packages
+          sha256: ${{ needs.build.outputs.dist-sha256 }}
 
       - name: Install independent PDF and CMS validators
         run: |
@@ -305,11 +291,10 @@ jobs:
       - name: Set up Chromium
         uses: ./.github/actions/chromium
 
-      - name: Download package builds
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: Unpack package builds
+        uses: ./.github/actions/package-builds
         with:
-          name: package-dist
-          path: packages
+          sha256: ${{ needs.build.outputs.dist-sha256 }}
 
       - name: Run Node performance tests
         run: bun run test:performance:node
@@ -344,11 +329,10 @@ jobs:
       - name: Set up Chromium
         uses: ./.github/actions/chromium
 
-      - name: Download package builds
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: Unpack package builds
+        uses: ./.github/actions/package-builds
         with:
-          name: package-dist
-          path: packages
+          sha256: ${{ needs.build.outputs.dist-sha256 }}
 
       - name: Allow unprivileged user namespaces for the loopback network
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -373,11 +357,10 @@ jobs:
       - name: Set up Chromium
         uses: ./.github/actions/chromium
 
-      - name: Download package builds
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: Unpack package builds
+        uses: ./.github/actions/package-builds
         with:
-          name: package-dist
-          path: packages
+          sha256: ${{ needs.build.outputs.dist-sha256 }}
 
       - name: Allow unprivileged user namespaces for the loopback network
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -486,11 +469,35 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - name: Require every job to pass or be skipped
+      - name: Require every selected suite to succeed
+        id: verdict
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
+          RELEASE: ${{ inputs.release }}
         run: |
-          echo "$RESULTS"
-          if grep -Eq 'failure|cancelled' <<<"$RESULTS"; then
+          rejected="$(jq -r --arg release "$RELEASE" '
+            {
+              build: "build",
+              static: "static",
+              test: "unit",
+              performance: "performance",
+              "browser-packages": "packages",
+              "browser-docs": "docs",
+              rust: "rust",
+              kani: "kani"
+            } as $output
+            | .changes.outputs as $selected
+            | to_entries[]
+            | .key as $job
+            | ($output[$job] != null and $selected[$output[$job]] == "false") as $unselected
+            | select(
+                .value.result != "success" and
+                ((.value.result == "skipped" and $unselected and ($release != "true" or $job == "kani")) | not)
+              )
+            | "\($job): \(.value.result)"
+          ' <<<"$NEEDS")"
+          if [[ -n "$rejected" ]]; then
+            echo "Jobs that had to succeed:"
+            echo "$rejected"
             exit 1
           fi

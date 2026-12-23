@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -200,12 +200,68 @@ const readYaml = async <S extends Schema.ConstraintDecoder<unknown>>(path: strin
 const readRelease = () => readYaml(".github/workflows/release.yml", Workflow);
 const readChecks = () => readYaml(".github/workflows/checks.yml", Workflow);
 const readSetup = () => readYaml(".github/actions/setup/action.yml", Action);
+const readBuilds = () => readYaml(".github/actions/package-builds/action.yml", Action);
 const readChromium = () => readYaml(".github/actions/chromium/action.yml", Action);
 
 const scriptOf = (steps: ReadonlyArray<typeof Step.Type> | undefined, id: string): string => {
   const script = steps?.find((step) => step.id === id)?.run;
   if (script === undefined) throw new Error(`No step "${id}" with a script.`);
   return script;
+};
+
+const runScript = (script: string, cwd: string, env: Record<string, string>) =>
+  spawnSync("bash", ["-e", "-c", script], {
+    cwd,
+    env: { PATH: process.env.PATH, ...env },
+    encoding: "utf8",
+  });
+
+const suites = {
+  build: "build",
+  static: "static",
+  test: "unit",
+  performance: "performance",
+  "browser-packages": "packages",
+  "browser-docs": "docs",
+  rust: "rust",
+  kani: "kani",
+};
+
+const selectSuites = async (env: Record<string, string>) => {
+  const script = scriptOf((await readChecks()).jobs.changes?.steps, "filter");
+  const root = await createTempWorkspace();
+  const output = join(root, "output");
+  expect(runScript(script, root, { GITHUB_OUTPUT: output, ...env }).status).toBe(0);
+  return Object.fromEntries(
+    (await readFile(output, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+  );
+};
+
+const aggregate = async (
+  release: boolean,
+  selected: Record<string, string>,
+  results: Record<string, string>,
+) => {
+  const script = scriptOf((await readChecks()).jobs.ci?.steps, "verdict");
+  const needs = {
+    changes: { result: results.changes ?? "success", outputs: selected },
+    ...Object.fromEntries(
+      Object.entries(suites).map(([job, output]) => [
+        job,
+        {
+          result: results[job] ?? (selected[output] === "true" ? "success" : "skipped"),
+          outputs: {},
+        },
+      ]),
+    ),
+  };
+  return runScript(script, process.cwd(), {
+    NEEDS: JSON.stringify(needs),
+    RELEASE: release ? "true" : "",
+  }).status;
 };
 
 describe("Release workflow", () => {
@@ -222,7 +278,7 @@ describe("Release workflow", () => {
       "pull-requests": "read",
     });
     const commands = jobs.publish?.steps?.flatMap((step) =>
-      step.run === undefined || step.id === "dist" ? [] : [step.run],
+      step.run === undefined ? [] : [step.run],
     );
     expect(commands).toEqual(["bun run release publish"]);
     expect(jobs.publish?.steps?.at(-1)?.run).toBe("bun run release publish");
@@ -235,8 +291,8 @@ describe("Release workflow", () => {
     expect(jobs.validate).toMatchObject({
       needs: "plan",
       uses: "./.github/workflows/checks.yml",
-      with: { release: true },
     });
+    expect(jobs.validate?.with).toEqual({ release: true, performance: true });
     expect(jobs.validate?.if).toBeUndefined();
     expect(jobs.plan?.steps?.flatMap((step) => step.run ?? [])).toEqual([
       "bun run release check-publish",
@@ -244,17 +300,56 @@ describe("Release workflow", () => {
     ]);
   });
 
+  it("selects every suite except Kani for a release", async () => {
+    const inputs = (await readRelease()).jobs.validate?.with;
+    const { kani_crates, ...selected } = await selectSuites({
+      EVENT: "workflow_dispatch",
+      INPUT_PERFORMANCE: inputs?.performance === true ? "true" : "",
+      INPUT_KANI: inputs?.kani === true ? "true" : "",
+    });
+    expect(kani_crates).toBe("");
+    expect(selected).toEqual({
+      ...Object.fromEntries(Object.values(suites).map((output) => [output, "true"])),
+      kani: "false",
+    });
+  });
+
+  it("fails the checks unless every selected suite succeeded", async () => {
+    const { ci, ...others } = (await readChecks()).jobs;
+    expect(ci?.needs).toEqual(Object.keys(others));
+    expect(Object.keys(others)).toEqual(["changes", ...Object.keys(suites)]);
+
+    const all = Object.fromEntries(Object.values(suites).map((output) => [output, "true"]));
+    const selected = { ...all, kani: "false" };
+    for (const release of [true, false]) {
+      expect(await aggregate(release, selected, {})).toBe(0);
+      expect(await aggregate(release, all, {})).toBe(0);
+      expect(await aggregate(release, all, { kani: "skipped" })).toBe(1);
+      expect(await aggregate(release, {}, {})).toBe(1);
+      for (const job of ["changes", ...Object.keys(suites)]) {
+        for (const result of ["skipped", "failure", "cancelled"]) {
+          if (job === "kani" && result === "skipped") continue;
+          expect(await aggregate(release, selected, { [job]: result }), `${job} ${result}`).toBe(1);
+        }
+      }
+    }
+    const docsOnly = { ...selected, rust: "false", performance: "false" };
+    expect(await aggregate(false, docsOnly, {})).toBe(0);
+    expect(await aggregate(true, docsOnly, {})).toBe(1);
+  });
+
   it("pins every external action that a release runs to a commit", async () => {
-    const [release, checks, setup, chromium] = await Promise.all([
+    const [release, checks, ...actions] = await Promise.all([
       readRelease(),
       readChecks(),
       readSetup(),
       readChromium(),
+      readBuilds(),
     ]);
     const jobs = [...Object.values(release.jobs), ...Object.values(checks.jobs)];
     const uses = [
       ...jobs.flatMap((job) => [job.uses, ...(job.steps ?? []).map((step) => step.uses)]),
-      ...[setup, chromium].flatMap((action) => action.runs.steps.map((step) => step.uses)),
+      ...actions.flatMap((action) => action.runs.steps.map((step) => step.uses)),
     ].filter((name) => name !== undefined && !name.startsWith("./"));
     expect(uses.length).toBeGreaterThan(0);
     expect(uses.filter((name) => !/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/.test(name ?? ""))).toEqual([]);
@@ -283,41 +378,70 @@ describe("Release workflow", () => {
     ]);
   });
 
-  it("publishes only the package builds whose digest the build job reported", async () => {
+  it("tests and publishes one sealed archive of the package builds", async () => {
     const [release, checks] = await Promise.all([readRelease(), readChecks()]);
+    const jobs = { ...checks.jobs, publish: release.jobs.publish };
+    const using = (action: RegExp | string) =>
+      Object.entries(jobs).flatMap(([name, job]) =>
+        (job?.steps ?? []).flatMap((step) =>
+          (typeof action === "string" ? step.uses === action : action.test(step.uses ?? ""))
+            ? [[name, step.with]]
+            : [],
+        ),
+      );
+    expect(using(/^actions\/download-artifact@/)).toEqual([]);
+    expect(using(/^actions\/upload-artifact@/)).toEqual([
+      ["build", expect.objectContaining({ path: "${{ runner.temp }}/package-dist.tar" })],
+    ]);
+    const sealed = { sha256: "${{ needs.build.outputs.dist-sha256 }}" };
+    expect(using("./.github/actions/package-builds")).toEqual([
+      ["static", sealed],
+      ["test", sealed],
+      ["performance", sealed],
+      ["browser-packages", sealed],
+      ["browser-docs", sealed],
+      ["publish", { sha256: "${{ needs.validate.outputs.dist-sha256 }}" }],
+    ]);
+  });
+
+  it("unpacks exactly the package builds whose digest the build job reported", async () => {
+    const [builds, checks] = await Promise.all([readBuilds(), readChecks()]);
     const seal = scriptOf(checks.jobs.build?.steps, "dist");
-    const unseal = scriptOf(release.jobs.publish?.steps, "dist");
+    const unseal = scriptOf(builds.runs.steps, "unpack");
     const root = await createTempWorkspace();
     const temp = join(root, "temp");
     const output = join(root, "output");
     const built = join(root, "built");
-    const published = join(root, "published");
-    const run = (script: string, cwd: string, env: Record<string, string>) =>
-      spawnSync("bash", ["-e", "-c", script], {
-        cwd,
-        env: { PATH: process.env.PATH, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...env },
-      }).status;
+    const consumer = join(root, "consumer");
+    const run = (script: string, cwd: string, sha256 = "") =>
+      runScript(script, cwd, { RUNNER_TEMP: temp, GITHUB_OUTPUT: output, DIST_SHA256: sha256 })
+        .status;
     await mkdir(temp);
     for (const name of ["engine", "browser"]) {
-      await mkdir(join(built, "packages", name, "dist"), { recursive: true });
-      await writeFile(join(built, "packages", name, "dist", "index.js"), name);
-      await mkdir(join(published, "packages", name), { recursive: true });
+      const dist = join(built, "packages", name, "dist");
+      await mkdir(dist, { recursive: true });
+      await writeFile(join(dist, "index.js"), name);
+      await writeFile(join(dist, ".hidden"), name);
+      await chmod(join(dist, "index.js"), 0o755);
+      await mkdir(join(consumer, "packages", name), { recursive: true });
     }
-    expect(run(seal, built, {})).toBe(0);
-    const DIST_SHA256 = /^sha256=([0-9a-f]{64})$/m.exec(await readFile(output, "utf8"))?.[1] ?? "";
-    const archive = join(temp, "release-dist.tar");
+    expect(run(seal, built)).toBe(0);
+    const sha256 = /^sha256=([0-9a-f]{64})$/m.exec(await readFile(output, "utf8"))?.[1];
+    const archive = join(temp, "package-dist.tar");
     const sealed = await readFile(archive);
 
     await writeFile(archive, Buffer.concat([sealed, Buffer.from("tampered")]));
-    expect(run(unseal, published, { DIST_SHA256 })).not.toBe(0);
+    expect(run(unseal, consumer, sha256)).not.toBe(0);
     await writeFile(archive, sealed);
-    expect(run(unseal, published, { DIST_SHA256: "" })).not.toBe(0);
-    expect(existsSync(join(published, "packages/engine/dist"))).toBe(false);
+    expect(run(unseal, consumer)).not.toBe(0);
+    expect(existsSync(join(consumer, "packages/engine/dist"))).toBe(false);
 
-    expect(run(unseal, published, { DIST_SHA256 })).toBe(0);
-    expect(await readFile(join(published, "packages/engine/dist/index.js"), "utf8")).toBe("engine");
-    expect(await readFile(join(published, "packages/browser/dist/index.js"), "utf8")).toBe(
-      "browser",
-    );
+    expect(run(unseal, consumer, sha256)).toBe(0);
+    for (const name of ["engine", "browser"]) {
+      const dist = join(consumer, "packages", name, "dist");
+      expect(await readFile(join(dist, "index.js"), "utf8")).toBe(name);
+      expect(await readFile(join(dist, ".hidden"), "utf8")).toBe(name);
+      expect((await stat(join(dist, "index.js"))).mode & 0o100).toBe(0o100);
+    }
   });
 });

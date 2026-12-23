@@ -1,91 +1,45 @@
 # Releasing SignatureKit 2.0
 
 SignatureKit 2.0 ships `@signature-kit/engine` and `@signature-kit/browser` from `main`.
-`release.yml` publishes only from `refs/heads/main`, and the Tegami version PR targets
-`main` (`scripts/tegami.mts`). Development happens on `v2`, so the first 2.0 release
-starts by turning `v2` into `main`. Neither package exists on npm yet.
+Tegami (`scripts/tegami.mts`) owns versions, changelogs and publication, and
+`release.yml` publishes only from `refs/heads/main`.
 
-Each step below names who runs it. Steps marked **owner** change repository settings,
-npm, or published history and need the repository owner.
+Steps marked **owner** change repository settings, npm, or published history and need the
+repository owner.
 
-## 1. Keep 1.x maintainable (owner)
+## 1. Current state
 
-`614e69f9` is the last `main` commit before the 2.0 cutover.
+- Both packages are on npm as release candidates. `scripts/tegami.mts` sets
+  `prerelease: "rc"`, so each release goes to the `rc` dist-tag. The two packages have
+  their own version numbers. Install with the tag: `npm install @signature-kit/engine@rc`.
+- `latest` still points at `0.0.0-tegami-trusted-publish-setup`, the empty placeholder from
+  the trusted publishing setup. An install without `@rc` gets that placeholder until a
+  stable release moves `latest`.
+- npm trusts `release.yml` in `Licitei/signature-kit` for both packages. There is no npm
+  token in the repository.
+- Pull requests do not run Checks: `checks.yml` runs only by hand and inside a release.
+  Before merging, run `bun run build && bun run check && bun run test` and
+  `bun run test:integration:browser` locally and get an independent review.
+- 1.x lives on `release/1.x`, which starts at `614e69f9`. Its fixes land and publish there.
 
-```sh
-git fetch origin
-git push origin 614e69f9:refs/heads/release/1.x
-```
+## 2. Prepare the version pull request
 
-Protect `release/1.x` like `main`. 1.x fixes land there and publish from a copy of the
-1.x release workflow on that branch.
-
-## 2. Move `main` to `v2` (owner)
-
-`v2` must contain `main`, so the move is a fast-forward:
-
-```sh
-git fetch origin
-git merge-base --is-ancestor origin/main origin/v2
-git push origin origin/v2:refs/heads/main
-```
-
-If the ancestor check fails, merge `main` into `v2` through a pull request first. Do not
-force-push `main`.
-
-Then require the `CI` check on `main` and `v2` in branch protection or a ruleset.
-
-## 3. Decide alpha or stable (owner)
-
-The repository disagrees with itself today:
-
-- `scripts/tegami.mts` declares `prerelease: "alpha"` for both packages, and both
-  manifests are at `2.0.0-alpha.1`.
-- `.tegami/publish-lock.yaml` is a pending lock from November that publishes
-  `2.0.0-alpha.1` under the `alpha` dist-tag. It only lists `engine-browser-layout.md`
-  and none of the work merged since.
-- `.tegami/engine-browser-layout.md` is a replay-only entry
-  (`exit-prerelease(npm:@signature-kit/…)`). It was consumed by `2.0.0-alpha.1` and only
-  comes back when the packages leave prerelease. Nothing in the repository leaves
-  prerelease, so it never fires while the config keeps `prerelease: "alpha"`.
-
-Pick one:
-
-- **Alpha.** Keep `prerelease: "alpha"`. The feature changesets in `.tegami/` (`minor`)
-  produce `2.0.0-alpha.2` on the `alpha` dist-tag. `latest` stays unset until stable.
-- **Stable.** Remove `prerelease` from both packages in `scripts/tegami.mts`. Tegami
-  exits prerelease, replays `engine-browser-layout.md`, and versions `2.0.0` on `latest`.
-
-Either way the stale lock must go before versioning. `bun run release version` refuses
-to replace a pending lock:
+On a branch from `main`:
 
 ```sh
-git rm .tegami/publish-lock.yaml
+bun run release check-publish
 bun run release version
 ```
 
-Commit the generated versions, changelogs and the new lock on a branch, open a pull
-request, and let CI validate it. A push or a dry run is not a release.
+`check-publish` exits with 1 when `.tegami/publish-lock.yaml` is already published, which is
+what you want here. If it exits with 0, a release is still pending: publish it first,
+because `release version` refuses to replace a pending lock.
 
-## 4. First publication and trusted publishing (owner)
+`release version` consumes the changesets in `.tegami/`, updates the versions and
+changelogs, and writes the new lock. Commit all of it, open a pull request, run the local
+checks above, and merge it.
 
-npm configures trusted publishing only for packages that already exist. Tegami's
-`npm pretrust` publishes an empty placeholder (`0.0.0-tegami-trusted-publish-setup` on
-the `temp` dist-tag) for each missing package and runs `npm trust github` for
-`Licitei/signature-kit` and `release.yml`. It needs the lock from step 3 and an npm
-login with publish rights on the `@signature-kit` scope:
-
-```sh
-npm login
-bun run release npm pretrust --dry-run
-bun run release npm pretrust
-```
-
-Check that both packages list `release.yml` under trusted publishers on npmjs.com.
-Remove the `temp` dist-tag once the real version is out:
-`npm dist-tag rm @signature-kit/engine temp` (same for browser).
-
-## 5. Publish from CI
+## 3. Publish from CI
 
 Run the Release workflow on `main` (Actions → Release → Run workflow). It has no options
 and no way to skip the checks:
@@ -94,10 +48,12 @@ and no way to skip the checks:
    when no lock is pending.
 2. `validate` runs `checks.yml` on the released commit, performance tests included. Its
    build job restores no Actions cache (Bun, WASM, Rust or Nx) and runs no dependency
-   install scripts, so the WASM comes from source. The other jobs test those builds. The
-   build job also seals them in `release-dist.tar` and reports the SHA-256 as a job output.
-3. `publish` checks `release-dist.tar` against that SHA-256, unpacks it into a clean
-   checkout and runs `release publish`. It is the only job with `id-token: write` and
+   install scripts, so the WASM comes from source. It seals the builds in
+   `package-dist.tar` and reports the SHA-256 as a job output. The jobs that test the
+   packages verify that SHA-256 and unpack the same archive. Every suite must succeed;
+   only the Kani proofs may be skipped.
+3. `publish` verifies and unpacks the same archive in a clean checkout and runs
+   `release publish`. It is the only job with `id-token: write` and
    `contents: write`, and it builds and tests nothing.
 
 If a job fails for a reason outside the code, use "Re-run failed jobs" within a day: the
@@ -111,16 +67,37 @@ Actions are pinned to commits, with the version in a comment. To update one, res
 tag in the action's own repository (`gh api repos/OWNER/REPO/commits/TAG --jq .sha`) and
 change both.
 
-Confirm on npm:
+A push or a dry run is not a release. Confirm on npm:
 
 ```sh
 npm view @signature-kit/engine dist-tags
 npm view @signature-kit/browser dist-tags
 ```
 
+## 4. Go stable (owner)
+
+Remove `prerelease` from both packages in `scripts/tegami.mts`, then prepare the version
+pull request as in step 2. Tegami leaves the prerelease, replays the changesets marked
+`exit-prerelease(...)`, and versions `2.0.0` for `latest`.
+
+## 5. Add a package (owner)
+
+npm configures trusted publishing only for packages that already exist. For a new package,
+Tegami's `npm pretrust` publishes an empty placeholder and runs `npm trust github` for
+`Licitei/signature-kit` and `release.yml`. It needs the pending lock from step 2 and an npm
+login with publish rights on the `@signature-kit` scope:
+
+```sh
+npm login
+bun run release npm pretrust --dry-run
+bun run release npm pretrust
+```
+
+Check that the package lists `release.yml` under trusted publishers on npmjs.com.
+
 ## 6. Deprecate the 1.x packages (owner)
 
-After 2.0 is on npm, point 1.x users at the new packages. On 2026-12-07 the scope had
+After stable 2.0 is on `latest`, point 1.x users at the new packages. On 2026-12-07 the scope had
 these 1.x packages on npm, all published from the 1.x workspace at `614e69f9`:
 
 | Replaced by `@signature-kit/engine` | Replaced by `@signature-kit/browser` | No 2.0 replacement yet |

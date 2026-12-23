@@ -74,19 +74,10 @@ jobs:
           fresh: "true"
           registry-url: https://registry.npmjs.org
 
-      - name: Download the checked package builds
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: Unpack the checked package builds
+        uses: ./.github/actions/package-builds
         with:
-          name: release-dist
-          path: ${{ runner.temp }}
-
-      - name: Verify and unpack the checked package builds
-        id: dist
-        env:
-          DIST_SHA256: ${{ needs.validate.outputs.dist-sha256 }}
-        run: |
-          echo "$DIST_SHA256  $RUNNER_TEMP/release-dist.tar" | sha256sum --check --strict
-          tar -xf "$RUNNER_TEMP/release-dist.tar" -C packages engine/dist browser/dist
+          sha256: ${{ needs.validate.outputs.dist-sha256 }}
 
       - name: Publish packages
         run: bun run release publish

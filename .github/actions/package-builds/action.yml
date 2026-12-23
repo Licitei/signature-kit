@@ -1,0 +1,25 @@
+name: Unpack the package builds
+description: Downloads the package builds sealed by the build job of this run, verifies their SHA-256 and unpacks them into `packages`.
+
+inputs:
+  sha256:
+    description: SHA-256 of package-dist.tar reported by the build job.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Download the sealed package builds
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: package-dist
+        path: ${{ runner.temp }}
+
+    - name: Verify and unpack the package builds
+      id: unpack
+      shell: bash
+      env:
+        DIST_SHA256: ${{ inputs.sha256 }}
+      run: |
+        echo "$DIST_SHA256  $RUNNER_TEMP/package-dist.tar" | sha256sum --check --strict
+        tar -xpf "$RUNNER_TEMP/package-dist.tar" -C packages engine/dist browser/dist
