@@ -1,0 +1,33 @@
+namespace der
+
+// Each test covers its whole input domain, so a pass is a proof for that domain.
+priv fn integers(from: u64, to: u64) -> u64 {
+    let faults: u64 = 0
+    for n in from..to {
+        let a = (n >> 16).to_u8()
+        let b = (n >> 8 & 0xff).to_u8()
+        let src: [u8; 5] = [2, 3, a, b, (n & 0xff).to_u8()]
+        let redundant = a == 0 && b < 128 || a == 255 && b >= 128
+        match try { integer(parse(src, .Der)?, src)? } {
+            .Ok(v) => { if redundant || v != src[2..5] { faults += 1 } }
+            .Err(_) => { if !redundant { faults += 1 } }
+        }
+    }
+    faults
+}
+
+test "integers low" { assert integers(0, 0x80_0000) == 0 }
+test "integers high" { assert integers(0x80_0000, 0x100_0000) == 0 }
+
+test "every four-byte header" {
+    let accepted: u64 = 0
+    for n in 0..0x100_0000u64 {
+        let src: [u8; 4] = [4, (n >> 16).to_u8(), (n >> 8 & 0xff).to_u8(), (n & 0xff).to_u8()]
+        if (try parse(src, .Der)) is .Ok(e) {
+            accepted += 1
+            assert src[1] == 2 && e.raw(src).len() == 4
+        }
+    }
+    assert accepted == 65_536
+}
+

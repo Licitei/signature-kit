@@ -80,6 +80,10 @@ measure the size: `std` code can cost more than the package that uses it.
   hashes.
 - Copy runs with `push_bytes`, `copy_within` or the `memcpy` binding in `abi`, not byte by byte.
 
+- Blood emits SIMD128 by default; the Rust `flate`, `der` and `csv` do not. Without it (`BLOOD_CPU=-mno-simd128`) CSV parsing
+  drops from twice the speed of Rust to about half, and the modules grow. A host without SIMD128 cannot load the default
+  build.
+
 **FFI**
 
 - List each exported symbol in `ffi.symbols`, build by package name, and re-export `sk_alloc` and `sk_free` from every
@@ -88,6 +92,22 @@ measure the size: `std` code can cost more than the package that uses it.
 
 **Tests.** Behaviour goes in `*_tests.blood` beside the package. Rust is the oracle in `harness/differential.ts`: same
 bytes and same codes for repository fixtures, generated input and mutations, and any trap is a failure.
+
+## What replaces the Rust safety net
+
+Tried on these packages with 0.0.19, not taken from the documentation.
+
+| Rust | Blood | Gap |
+| --- | --- | --- |
+| Borrow checker | `blood check` refused all 23 bad ownership programs and every attempt to hide one behind generics, traits, closures or containers | No accepted unsafe program was found, which is not a proof that none exists |
+| `forbid(unsafe_code)` | `caps: []` in `package.blood`: such a package cannot provide `std.Unsafe` or declare FFI. Only `abi` and `modules/*` hold it | Nothing checks `std.Unsafe` code. `MutPtr.write_at` past its block wrote silently in a release WASM module |
+| Bounds checks | On in release WASM: indexing, slices, wide loads and stores, fixed arrays and SIMD loads all trap with kind 4. Overflow traps too, which Rust release builds do not | A trap loses the instance |
+| Kani | `der/exhaustive_tests.blood` runs whole input domains: 33 million inputs in five seconds. `pkg/verify` does the same for finite state machines | No symbolic prover. About four free bytes is the limit, so the Rust proofs over ten symbolic bytes have no equivalent |
+| cargo-mutants | Nothing built in. A scripted sample is the substitute | No tool to maintain the score |
+| libFuzzer | `blood test --fuzz 30s NAME` on the `*/fuzz_tests.blood` tests, guided by coverage | Runs only in the VM, at 70 to 5,000 inputs a second, and cannot be combined with `--guard`. It missed a planted fault behind four magic bytes |
+
+`blood test` runs the fuzz tests on eight seeds. The differential harness is the high-volume check: it runs the release
+WASM module on mutated input and counts any trap as a failure.
 
 ## Intentional differences from Rust
 

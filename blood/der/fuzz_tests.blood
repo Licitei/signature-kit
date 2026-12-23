@@ -1,0 +1,14 @@
+namespace der
+
+test "damaged input never traps" (seed: u64, mut t: std.Tape) {
+    let src = t.bytes(64)
+    let mode: Mode = if t.bool() { .Der } else { .Ber }
+    if (try parse(src, mode)) is .Ok(e) {
+        assert e.raw(src).len() == src.len()
+        let _ = try string(e, src)
+        let _ = try octets(e, src)
+        let _ = try bit_string(e, src)
+        let _ = try time(e, src)
+        let _ = try { oid_text(oid(e, src)?)? }
+    }
+}

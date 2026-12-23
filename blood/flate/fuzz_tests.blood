@@ -1,0 +1,9 @@
+namespace flate
+
+test "damaged streams never trap or pass the limit" (seed: u64, mut t: std.Tape) {
+    let limit = t.uint_span(0, 512)
+    let src = if t.bool() { zlib_compress(t.bytes(128), .Best).into_vec() } else { t.bytes(128) }
+    if !src.is_empty() { src[t.pick(src.len())] = t.pick(256).to_u8() }
+    if (try inflate_zlib(src, limit)) is .Ok(out) { assert out.len() <= limit }
+    if (try inflate_raw(src, limit)) is .Ok(out) { assert out.len() <= limit }
+}

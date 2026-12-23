@@ -286,6 +286,7 @@ const derContent = (random: Random, tag: number): Uint8Array => {
     return random.pick([
       Uint8Array.of(0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d),
       Uint8Array.of(0x2a, 0x80, 0x01),
+      Uint8Array.of(random.pick([39, 40, 79, 80])),
       Uint8Array.of(0x88, 0x37, 0x81, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f),
       random.bytes(random.below(12)),
     ]);
@@ -314,7 +315,14 @@ const derValue = (random: Random, depth: number): Uint8Array => {
   const children = concat(
     ...Array.from({ length: random.below(5) }, () => derValue(random, depth - 1)),
   );
-  const long = random.below(30) === 0 ? Uint8Array.of(0xbf, 0x81, 0x01) : Uint8Array.of(tag);
+  const long =
+    random.below(30) === 0
+      ? random.pick([
+          Uint8Array.of(0xbf, 0x81, 0x01),
+          Uint8Array.of(0xbf, 0x80, 0x20),
+          Uint8Array.of(0xbf, 0x82, 0x80, 0x20),
+        ])
+      : Uint8Array.of(tag);
   return random.below(6) === 0
     ? concat(long, Uint8Array.of(0x80), children, new Uint8Array(2))
     : concat(long, derLength(random, children.length), children);

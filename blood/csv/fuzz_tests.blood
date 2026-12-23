@@ -1,0 +1,6 @@
+namespace csv
+
+test "damaged documents never trap" (seed: u64, mut t: std.Tape) {
+    let limits = Limits { max_columns: 8, max_rows: 8 }
+    if (try read(t.bytes(128), .None, limits)) is .Ok(got) { assert got.rows.len() <= 8 }
+}

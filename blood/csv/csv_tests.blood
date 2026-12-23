@@ -37,6 +37,12 @@ test "the delimiter is found outside quotes" {
     assert read(b"a;b,c\n", .Some(','), Limits {})?.rows == [["a;b", "c"]]
 }
 
+test "the delimiter comes from the first twenty lines" {
+    let tied = "a,b;c\n".repeat(20)
+    assert sniff_delimiter("${tied}a;b\n") == ','
+    assert sniff_delimiter("a;b\n$tied") == ';'
+}
+
 test "damaged quotes are reported and read on" {
     let r = read(b"a,\"b", .None, Limits {})?
     assert r.rows == [["a", "b"]]

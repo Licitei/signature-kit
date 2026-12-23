@@ -74,3 +74,28 @@ test "indefinite and segmented strings are joined in BER" {
     let src = b"\x24\x80\x04\x02\x61\x62\x04\x01\x63\x00\x00"
     assert octets(parse(src, .Ber)?, src)?.view_of() == b"abc"
 }
+
+test "object identifiers keep the first two arcs apart" {
+    let cases: Vec<(Vec<u8>, str)> = [([39], "0.39"), ([40], "1.0"), ([79], "1.39"), ([80], "2.0"), ([0x88, 0x37], "2.999")]
+    for (bytes, text) in cases {
+        assert oid_text(bytes)? == text
+        assert encode_oid(text)?.view_of() == bytes
+    }
+    assert (try oid_text([])) is .Err(_)
+    assert (try oid_text([0x2a, 0x80, 0x01])) == .Err(.NonMinimalOid)
+}
+
+test "high tag numbers have no leading zero group" {
+    assert (try parse([0x1f, 0x80, 0x20, 0x00], .Der)) == .Err(.NonMinimalTag)
+    assert parse([0x1f, 0x82, 0x80, 0x20, 0x00], .Der)?.tag.number == 0x8020
+}
+
+test "only string tags match the constructed form" {
+    let constructed = parse([0x24, 0x00], .Ber)?
+    assert OCTET_STRING.matches(constructed)
+    let sequence = parse([0x30, 0x00], .Der)?
+    let flat = Tag { class: .Universal, form: .Primitive, number: 16 }
+    assert !flat.matches(sequence)
+    let context = Tag.context(4, .Primitive)
+    assert !context.matches(parse([0xa4, 0x00], .Der)?)
+}
