@@ -7,10 +7,6 @@ pub(crate) const OCSP_BASIC: [u8; 9] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30
 pub(crate) const REVOCATION_ARCHIVAL: [u8; 9] =
     [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x2f, 0x01, 0x01, 0x08];
 pub(crate) const RSA_ENCRYPTION: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
-pub(crate) const SHA1: [u8; 5] = [0x2b, 0x0e, 0x03, 0x02, 0x1a];
-pub(crate) const SHA256: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
-pub(crate) const SHA384: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
-pub(crate) const SHA512: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
 pub(crate) const SIGNATURE_POLICY: [u8; 11] = [
     0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x0f,
 ];
@@ -38,14 +34,13 @@ mod tests {
 
     use super::{
         CONTENT_TYPE, DATA, ECDSA_SHA256, ECDSA_SHA384, MESSAGE_DIGEST, OCSP_BASIC,
-        REVOCATION_ARCHIVAL, RSA_ENCRYPTION, SHA1, SHA256, SHA384, SHA512, SIGNATURE_POLICY,
-        SIGNED_DATA, SIGNING_CERTIFICATE, SIGNING_CERTIFICATE_V2, SIGNING_TIME, SPURI,
-        TIMESTAMP_TOKEN, TST_INFO,
+        REVOCATION_ARCHIVAL, RSA_ENCRYPTION, SIGNATURE_POLICY, SIGNED_DATA, SIGNING_CERTIFICATE,
+        SIGNING_CERTIFICATE_V2, SIGNING_TIME, SPURI, TIMESTAMP_TOKEN, TST_INFO,
     };
 
     #[test]
     fn encodings_match_the_typescript_dotted_oids() {
-        let table: [(&[u8], &str); 20] = [
+        let table: [(&[u8], &str); 16] = [
             (&CONTENT_TYPE, "1.2.840.113549.1.9.3"),
             (&DATA, "1.2.840.113549.1.7.1"),
             (&ECDSA_SHA256, "1.2.840.10045.4.3.2"),
@@ -54,10 +49,6 @@ mod tests {
             (&OCSP_BASIC, "1.3.6.1.5.5.7.48.1.1"),
             (&REVOCATION_ARCHIVAL, "1.2.840.113583.1.1.8"),
             (&RSA_ENCRYPTION, "1.2.840.113549.1.1.1"),
-            (&SHA1, "1.3.14.3.2.26"),
-            (&SHA256, "2.16.840.1.101.3.4.2.1"),
-            (&SHA384, "2.16.840.1.101.3.4.2.2"),
-            (&SHA512, "2.16.840.1.101.3.4.2.3"),
             (&SIGNATURE_POLICY, "1.2.840.113549.1.9.16.2.15"),
             (&SIGNED_DATA, "1.2.840.113549.1.7.2"),
             (&SIGNING_CERTIFICATE, "1.2.840.113549.1.9.16.2.12"),

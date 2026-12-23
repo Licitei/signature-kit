@@ -1,5 +1,3 @@
-use signature_kit_crypto as _;
-
 #[cfg(test)]
 mod tests {
     use core::str::from_utf8;
@@ -10,15 +8,25 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use signature_kit_cms::{
-        DetachedRequest, ErrorCode, HashAlgorithm, ICP_BRASIL_AD_RB_V11, Policy,
-        SignatureAlgorithm, SignedData, SignerIdentifier, attach_signature_timestamp,
-        build_detached, finish, matches_template, parse_signed_data, parse_timestamp_response,
-        parse_timestamp_token, parse_tst_info, timestamp_request, unpad,
+        DetachedRequest, ErrorCode, IssuerSerial, Policy, SignatureAlgorithm, SignedData,
+        SignerIdentifier, attach_signature_timestamp, build_detached, finish, parse_signed_data,
+        parse_timestamp_response, parse_timestamp_token, parse_tst_info, timestamp_request, unpad,
     };
+    use signature_kit_crypto::hash::Hash;
     use signature_kit_der::{
         ErrorCode as Asn1Code, Form, Mode, Oid, Reader, Tag, boolean, integer, octets, oid, parse,
     };
 
+    const AD_RB: Policy<'static> = Policy::new(
+        "2.16.76.1.7.1.11.1.1",
+        Hash::Sha256,
+        &[
+            0x44, 0xfc, 0x58, 0x16, 0xeb, 0x2d, 0x70, 0x5d, 0x8c, 0x8f, 0x02, 0x2a, 0x7f, 0x93,
+            0xb3, 0xfb, 0x49, 0xed, 0xfa, 0xe1, 0xa7, 0xb9, 0x14, 0x9e, 0xf6, 0xfa, 0xb8, 0x33,
+            0xe9, 0xbb, 0x63, 0xf8,
+        ],
+        "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_1.der",
+    );
     const CONFIG: &str = "[req]
 distinguished_name = dn
 [dn]
@@ -121,7 +129,7 @@ ess_cert_id_alg = ESS_ALG
         }
     }
 
-    fn digest_name(hash: HashAlgorithm) -> &'static str {
+    fn digest_name(hash: Hash) -> &'static str {
         match hash.output_len() {
             20 => "sha1",
             48 => "sha384",
@@ -179,11 +187,7 @@ ess_cert_id_alg = ESS_ALG
             )
     }
 
-    fn sign_template(
-        scratch: &Scratch,
-        hash: HashAlgorithm,
-        policy: Option<Policy<'_>>,
-    ) -> Vec<u8> {
+    fn sign_template(scratch: &Scratch, hash: Hash, policy: Option<Policy<'_>>) -> Vec<u8> {
         let signer = scratch.read("signer.der");
         let ca = scratch.read("ca.der");
         let (issuer, serial) = identity(&signer);
@@ -202,9 +206,7 @@ ess_cert_id_alg = ESS_ALG
             "dgst -{} -sign signer.key -out sig.bin attrs.der",
             digest_name(hash)
         ));
-        let cms = finish(&built.template, &scratch.read("sig.bin")).unwrap();
-        assert!(matches_template(&built.template, &cms).unwrap());
-        cms
+        finish(&built.template, &scratch.read("sig.bin")).unwrap()
     }
 
     #[test]
@@ -212,9 +214,9 @@ ess_cert_id_alg = ESS_ALG
         let scratch = pki("detached");
         let verify = "cms -verify -binary -inform DER -in cms.der -content data -out verified";
         for (hash, policy) in [
-            (HashAlgorithm::Sha256, Some(ICP_BRASIL_AD_RB_V11)),
-            (HashAlgorithm::Sha384, None),
-            (HashAlgorithm::Sha512, Some(ICP_BRASIL_AD_RB_V11)),
+            (Hash::Sha256, Some(AD_RB)),
+            (Hash::Sha384, None),
+            (Hash::Sha512, Some(AD_RB)),
         ] {
             let cms = sign_template(&scratch, hash, policy);
             scratch.write("cms.der", &cms);
@@ -266,7 +268,7 @@ ess_cert_id_alg = ESS_ALG
             (
                 "ec256",
                 "prime256v1",
-                HashAlgorithm::Sha256,
+                Hash::Sha256,
                 SignatureAlgorithm::EcdsaSha256,
                 72_usize,
                 "ecdsa-with-SHA256",
@@ -274,7 +276,7 @@ ess_cert_id_alg = ESS_ALG
             (
                 "ec384",
                 "secp384r1",
-                HashAlgorithm::Sha384,
+                Hash::Sha384,
                 SignatureAlgorithm::EcdsaSha384,
                 104_usize,
                 "ecdsa-with-SHA384",
@@ -289,7 +291,7 @@ ess_cert_id_alg = ESS_ALG
                 DetachedRequest::new(&signer, issuer, serial, hash, digest.as_bytes(), max_len)
                     .with_signature_algorithm(sig_alg)
                     .with_chain(&chain)
-                    .with_policy(ICP_BRASIL_AD_RB_V11)
+                    .with_policy(AD_RB)
                     .with_signing_time(1_796_646_896_789);
             let built = build_detached(&request).unwrap();
             scratch.write("attrs.der", &built.signed_attributes);
@@ -299,10 +301,6 @@ ess_cert_id_alg = ESS_ALG
             ));
             let sig = scratch.read("sig.bin");
             let cms = finish(&built.template, &sig).unwrap();
-            assert!(matches_template(&built.template, &cms).unwrap());
-            let mut padded = cms.clone();
-            padded.extend_from_slice(&[0; 32]);
-            assert!(matches_template(&built.template, &padded).unwrap());
             scratch.write("cms.der", &cms);
             scratch.run(&format!("{verify} -CAfile ca.pem -purpose any"));
             assert_eq!(scratch.read("verified"), CONTENT);
@@ -327,19 +325,19 @@ ess_cert_id_alg = ESS_ALG
             "tsa.cnf",
             TSA_CONFIG.replace("ESS_ALG", "sha256").as_bytes(),
         );
-        let rsa_cms = sign_template(&scratch, HashAlgorithm::Sha256, Some(ICP_BRASIL_AD_RB_V11));
+        let rsa_cms = sign_template(&scratch, Hash::Sha256, Some(AD_RB));
         issued_ec(&scratch, "ec256", "prime256v1", "leaf");
         let ec_signer = scratch.read("ec256.der");
         let ca = scratch.read("ca.der");
         let (issuer, serial) = identity(&ec_signer);
-        let digest = HashAlgorithm::Sha256.digest(CONTENT);
+        let digest = Hash::Sha256.digest(CONTENT);
         let chain = [ca.as_slice()];
         let ec_built = build_detached(
             &DetachedRequest::new(
                 &ec_signer,
                 issuer,
                 serial,
-                HashAlgorithm::Sha256,
+                Hash::Sha256,
                 digest.as_bytes(),
                 72,
             )
@@ -353,10 +351,9 @@ ess_cert_id_alg = ESS_ALG
 
         for (label, cms) in [("rsa", rsa_cms), ("ec256", ec_cms)] {
             let parsed = parse_signed_data(&cms).unwrap();
-            let sig_bytes = parsed.single_signer().unwrap().signature.to_vec();
-            let sig_digest = HashAlgorithm::Sha256.digest(&sig_bytes);
-            let tsq = timestamp_request(HashAlgorithm::Sha256, sig_digest.as_bytes(), [0x42; 16])
-                .unwrap();
+            let sig_bytes = parsed.signer_infos[0].signature.to_vec();
+            let sig_digest = Hash::Sha256.digest(&sig_bytes);
+            let tsq = timestamp_request(Hash::Sha256, sig_digest.as_bytes(), [0x42; 16]).unwrap();
             scratch.write("sig.tsq", &tsq.der);
             scratch.run("ts -reply -config tsa.cnf -queryfile sig.tsq -out sig.tsr");
             let tsr_bytes = scratch.read("sig.tsr");
@@ -376,7 +373,7 @@ ess_cert_id_alg = ESS_ALG
                 "{label}: timestamp attr missing from\n{printed}"
             );
             let parsed_bt = parse_signed_data(&bt_cms).unwrap();
-            let tokens = parsed_bt.single_signer().unwrap().timestamp_tokens();
+            let tokens = parsed_bt.signer_infos[0].timestamp_tokens();
             assert_eq!(tokens, vec![token.as_slice()], "{label}");
             scratch.write("token.der", &token);
             scratch.write("sigval.bin", &sig_bytes);
@@ -389,21 +386,17 @@ ess_cert_id_alg = ESS_ALG
         }
     }
 
-    fn check_openssl_signer(
-        scratch: &Scratch,
-        name: &str,
-        signed: &SignedData<'_>,
-        hash: HashAlgorithm,
-    ) {
+    fn check_openssl_signer(scratch: &Scratch, name: &str, signed: &SignedData<'_>, hash: Hash) {
         let certificate = scratch.read("signer.der");
         let (issuer, serial) = identity(&certificate);
-        let info = signed.single_signer().unwrap();
+        let info = &signed.signer_infos[0];
         assert_eq!(info.digest_algorithm, *hash.oid());
         match &info.sid {
-            SignerIdentifier::IssuerAndSerial {
+            SignerIdentifier::IssuerAndSerial(IssuerSerial {
                 issuer: found,
                 serial: number,
-            } => {
+                ..
+            }) => {
                 assert_ne!(name, "keyid");
                 assert_eq!(*found, issuer);
                 assert_eq!(number.bytes(), &serial[2..]);
@@ -460,12 +453,12 @@ ess_cert_id_alg = ESS_ALG
         let signer = scratch.read("signer.der");
         let ca = scratch.read("ca.der");
         let variants = [
-            ("detached", "", HashAlgorithm::Sha256),
-            ("attached", "-nodetach", HashAlgorithm::Sha256),
-            ("plain", "-noattr", HashAlgorithm::Sha256),
-            ("keyid", "-keyid", HashAlgorithm::Sha384),
-            ("sha512", "", HashAlgorithm::Sha512),
-            ("chain", "-certfile ca.pem", HashAlgorithm::Sha384),
+            ("detached", "", Hash::Sha256),
+            ("attached", "-nodetach", Hash::Sha256),
+            ("plain", "-noattr", Hash::Sha256),
+            ("keyid", "-keyid", Hash::Sha384),
+            ("sha512", "", Hash::Sha512),
+            ("chain", "-certfile ca.pem", Hash::Sha384),
         ];
         for (name, extra, hash) in variants {
             scratch.run(&format!(
@@ -499,7 +492,7 @@ ess_cert_id_alg = ESS_ALG
         assert_eq!(smime.certificates.len(), 2);
         assert!(smime.certificates.contains(&ca.as_slice()));
         assert_eq!(smime.content, None);
-        check_openssl_signer(&scratch, "smime", &smime, HashAlgorithm::Sha256);
+        check_openssl_signer(&scratch, "smime", &smime, Hash::Sha256);
     }
 
     #[test]
@@ -517,13 +510,8 @@ ess_cert_id_alg = ESS_ALG
         let streamed = parse_signed_data(&stream).unwrap();
         assert_eq!(streamed.content.as_deref(), Some(CONTENT));
         assert_eq!(
-            streamed
-                .single_signer()
-                .unwrap()
-                .message_digest()
-                .unwrap()
-                .as_ref(),
-            HashAlgorithm::Sha256.digest(CONTENT).as_bytes()
+            streamed.signer_infos[0].message_digest().unwrap().as_ref(),
+            Hash::Sha256.digest(CONTENT).as_bytes()
         );
         let error = finish(&stream, &[0; 256]).unwrap_err();
         assert_eq!(
@@ -563,10 +551,6 @@ ess_cert_id_alg = ESS_ALG
         let two = scratch.read("two.der");
         let signed_twice = parse_signed_data(&two).unwrap();
         assert_eq!(signed_twice.signer_infos.len(), 2);
-        assert_eq!(
-            signed_twice.single_signer().unwrap_err().reason,
-            "CMS SignedData must contain exactly one SignerInfo."
-        );
     }
 
     #[test]
@@ -574,9 +558,8 @@ ess_cert_id_alg = ESS_ALG
         let scratch = pki("query");
         scratch.run("ts -query -data data -sha256 -cert -out openssl.tsq");
         let reference = scratch.read("openssl.tsq");
-        let imprint = HashAlgorithm::Sha256.digest(CONTENT);
-        let ours =
-            timestamp_request(HashAlgorithm::Sha256, imprint.as_bytes(), [0x5a; 16]).unwrap();
+        let imprint = Hash::Sha256.digest(CONTENT);
+        let ours = timestamp_request(Hash::Sha256, imprint.as_bytes(), [0x5a; 16]).unwrap();
         for request in [&reference, &ours.der] {
             let mut fields = Reader::children(parse(request, Mode::Der).unwrap()).unwrap();
             let version = integer(fields.expect(Tag::INTEGER).unwrap()).unwrap();
@@ -585,7 +568,7 @@ ess_cert_id_alg = ESS_ALG
             let mut algorithm = Reader::children(message.expect(Tag::SEQUENCE).unwrap()).unwrap();
             assert_eq!(
                 oid(algorithm.expect(Tag::OID).unwrap()).unwrap(),
-                *HashAlgorithm::Sha256.oid()
+                *Hash::Sha256.oid()
             );
             let hashed = octets(message.expect(Tag::OCTET_STRING).unwrap()).unwrap();
             assert_eq!(hashed.as_ref(), imprint.as_bytes());
@@ -607,11 +590,9 @@ ess_cert_id_alg = ESS_ALG
         );
     }
 
-    fn check_reply(scratch: &Scratch, token: &[u8], essential: HashAlgorithm, nonce: &[u8]) {
+    fn check_reply(scratch: &Scratch, token: &[u8], essential: Hash, nonce: &[u8]) {
         let signed = parse_timestamp_token(token).unwrap();
-        let hash = signed
-            .single_signer()
-            .unwrap()
+        let hash = signed.signer_infos[0]
             .timestamp_signing_certificate()
             .unwrap()
             .unwrap();
@@ -621,10 +602,10 @@ ess_cert_id_alg = ESS_ALG
         let info = parse_tst_info(signed.content.as_deref().unwrap()).unwrap();
         assert_eq!(info.version, 1);
         assert_eq!(info.policy.to_string(), reply_text(scratch, "Policy OID:"));
-        assert_eq!(info.hash_algorithm, *HashAlgorithm::Sha256.oid());
+        assert_eq!(info.hash_algorithm, *Hash::Sha256.oid());
         assert_eq!(
             info.hashed_message.as_ref(),
-            HashAlgorithm::Sha256.digest(CONTENT).as_bytes()
+            Hash::Sha256.digest(CONTENT).as_bytes()
         );
         assert_eq!(info.nonce.unwrap().bytes(), nonce);
         let printed = reply_text(scratch, "Nonce:")
@@ -660,15 +641,11 @@ ess_cert_id_alg = ESS_ALG
     #[test]
     fn parses_openssl_timestamp_replies() {
         let scratch = pki("timestamp");
-        let imprint = HashAlgorithm::Sha256.digest(CONTENT);
-        let ours =
-            timestamp_request(HashAlgorithm::Sha256, imprint.as_bytes(), [0x5a; 16]).unwrap();
+        let imprint = Hash::Sha256.digest(CONTENT);
+        let ours = timestamp_request(Hash::Sha256, imprint.as_bytes(), [0x5a; 16]).unwrap();
         scratch.write("ours.tsq", &ours.der);
         scratch.write("tsaserial", b"01\n");
-        for (algorithm, essential) in [
-            ("sha256", HashAlgorithm::Sha256),
-            ("sha1", HashAlgorithm::Sha1),
-        ] {
+        for (algorithm, essential) in [("sha256", Hash::Sha256), ("sha1", Hash::Sha1)] {
             scratch.write(
                 "tsa.cnf",
                 TSA_CONFIG.replace("ESS_ALG", algorithm).as_bytes(),
@@ -685,12 +662,8 @@ ess_cert_id_alg = ESS_ALG
                 &ours.nonce,
             );
         }
-        let rejected = timestamp_request(
-            HashAlgorithm::Sha1,
-            HashAlgorithm::Sha1.digest(CONTENT).as_bytes(),
-            [1; 16],
-        )
-        .unwrap();
+        let rejected =
+            timestamp_request(Hash::Sha1, Hash::Sha1.digest(CONTENT).as_bytes(), [1; 16]).unwrap();
         scratch.write("sha1.tsq", &rejected.der);
         scratch.run("ts -reply -config tsa.cnf -queryfile sha1.tsq -out reply.tsr");
         let bytes = scratch.read("reply.tsr");

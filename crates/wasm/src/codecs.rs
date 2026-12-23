@@ -7,13 +7,11 @@ use crate::alloc_abi::{RESULT_HEADER_LEN, Writer, sk_free};
 use core::hint::black_box;
 use core::{slice, str};
 
-use signature_kit_cms::{self as cms, HashAlgorithm, Policy};
+use signature_kit_cms::{self as cms, Policy};
 use signature_kit_crypto::hash::Hash;
 use signature_kit_der as der;
 use signature_kit_pkcs12::{self as pkcs12, Password};
-use signature_kit_x509::{
-    self as x509, BrazilianIdentity, Certificate, Curve, Info, NameSummary, PublicKey,
-};
+use signature_kit_x509::{self as x509, Certificate, Curve, Info, NameSummary, PublicKey};
 
 use crate::codec_report::signed_data;
 use crate::codec_revocation::{crl, ocsp, ocsp_request};
@@ -215,12 +213,12 @@ pub(crate) const fn hash_code(hash: Hash) -> u32 {
     }
 }
 
-pub(crate) const fn cms_hash(code: u32) -> Option<HashAlgorithm> {
+pub(crate) const fn hash_of(code: u32) -> Option<Hash> {
     match code {
-        1 => Some(HashAlgorithm::Sha1),
-        2 => Some(HashAlgorithm::Sha256),
-        3 => Some(HashAlgorithm::Sha384),
-        4 => Some(HashAlgorithm::Sha512),
+        1 => Some(Hash::Sha1),
+        2 => Some(Hash::Sha256),
+        3 => Some(Hash::Sha384),
+        4 => Some(Hash::Sha512),
         _ => None,
     }
 }
@@ -332,7 +330,7 @@ fn name(out: &mut Output, summary: &NameSummary) {
 
 fn x509_info(der: &[u8]) -> Result<Output, Fail> {
     let info = Info::parse(der)?;
-    let identity = BrazilianIdentity::parse(der)?;
+    let identity = &info.identity;
     let mut out = Output::new();
     out.text(&info.serial_number);
     name(&mut out, &info.subject);
@@ -402,7 +400,7 @@ fn detached(input: &[u8]) -> Result<Output, Fail> {
     let mut fields = Input::new(input);
     let certificate = fields.bytes()?;
     let chain = fields.list()?;
-    let hash = cms_hash(fields.u32()?).ok_or_else(malformed)?;
+    let hash = hash_of(fields.u32()?).ok_or_else(malformed)?;
     let message_digest = fields.bytes()?;
     let signing_time = (fields.u32()? != 0).then_some(fields.i64()?);
     let has_policy = fields.u32()? != 0;
@@ -444,7 +442,7 @@ fn detached(input: &[u8]) -> Result<Output, Fail> {
         request = request.with_signing_time(millis);
     }
     if has_policy {
-        let algorithm = cms_hash(policy_hash_algorithm).ok_or_else(malformed)?;
+        let algorithm = hash_of(policy_hash_algorithm).ok_or_else(malformed)?;
         request = request.with_policy(Policy::new(policy_oid, algorithm, policy_hash, policy_uri));
     }
     let built = cms::build_detached(&request)?;
@@ -524,7 +522,7 @@ pub(crate) unsafe extern "C" fn codecs_timestamp_request(data: *const u8, len: u
     let input = unsafe { request(data, len) };
     publish((|| {
         let mut fields = Input::new(input);
-        let hash = cms_hash(fields.u32()?).ok_or_else(malformed)?;
+        let hash = hash_of(fields.u32()?).ok_or_else(malformed)?;
         let imprint = fields.bytes()?;
         let random = <[u8; 16]>::try_from(fields.bytes()?).map_err(|_length| malformed())?;
         let built = cms::timestamp_request(hash, imprint, random)?;

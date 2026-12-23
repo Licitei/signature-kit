@@ -1,4 +1,4 @@
-use core::{error, fmt};
+use core::{error, fmt, mem};
 
 use crate::algorithm::SignatureAlgorithm;
 use crate::certificate::{Certificate, Version};
@@ -7,6 +7,7 @@ use crate::oids;
 
 pub const MAX_CANDIDATES: usize = 256;
 pub const MAX_LENGTH: usize = 10;
+pub const MAX_PATHS: usize = 32;
 
 const SEARCH_BUDGET: u32 = 4_096;
 
@@ -62,6 +63,7 @@ struct Search<'set, 'data> {
     budget: u32,
     candidates: &'set [Certificate<'data>],
     eligible: Vec<usize>,
+    found: Vec<(Vec<Link>, usize)>,
     leaf: &'set Certificate<'data>,
     leaf_usage: LeafUsage,
     roots: &'set [Certificate<'data>],
@@ -85,13 +87,13 @@ impl LeafUsage {
             ],
         };
         extensions
-            .find(&oids::EXTENDED_KEY_USAGE)
-            .is_none_or(|extension| !extension.critical)
-            || extensions
-                .extended_key_usage
-                .iter()
-                .flatten()
-                .any(|purpose| accepted.contains(&purpose.as_bytes()))
+            .extended_key_usage
+            .as_ref()
+            .is_none_or(|purposes| {
+                purposes
+                    .iter()
+                    .any(|purpose| accepted.contains(&purpose.as_bytes()))
+            })
     }
 }
 
@@ -290,7 +292,30 @@ impl<'set, 'data> Search<'set, 'data> {
         preferred
     }
 
-    fn walk(&mut self, chain: &mut Vec<Link>) -> Result<usize, PathError> {
+    fn path(&self, chain: Vec<Link>, anchor: usize) -> Result<Path<'data>, PathError> {
+        let mut checks = Vec::new();
+        for (child_link, issuer_link) in chain.iter().zip(chain.iter().skip(1)) {
+            let (Some(child), Some(issuer)) = (
+                self.certificate(*child_link),
+                self.certificate(*issuer_link),
+            ) else {
+                return Err(PathError::IssuerNotFound);
+            };
+            checks.push(SignatureCheck {
+                algorithm: child.signature_algorithm,
+                issuer_spki: issuer.spki.raw,
+                signature: child.signature,
+                tbs: child.tbs,
+            });
+        }
+        Ok(Path {
+            anchor,
+            chain,
+            checks,
+        })
+    }
+
+    fn walk(&mut self, chain: &mut Vec<Link>) -> Result<(), PathError> {
         self.budget = self.budget.checked_sub(1).ok_or(PathError::TooLong)?;
         let link = *chain.last().ok_or(PathError::IssuerNotFound)?;
         let certificate = self.certificate(link).ok_or(PathError::IssuerNotFound)?;
@@ -313,78 +338,79 @@ impl<'set, 'data> Search<'set, 'data> {
                 return Err(PathError::SigningKeyUsageMissing);
             }
         } else {
-            if !self.leaf_usage.permits(&certificate.extensions) {
+            if certificate
+                .extensions
+                .find(&oids::EXTENDED_KEY_USAGE)
+                .is_some_and(|extension| extension.critical)
+                && !self.leaf_usage.permits(&certificate.extensions)
+            {
                 return Err(PathError::UnsupportedExtension);
             }
             self.check_issuer(chain, certificate, link)?;
         }
         if let Some(anchor) = self.anchor(link, certificate) {
-            return Ok(anchor);
+            self.found.push((chain.clone(), anchor));
+            return Ok(());
         }
         if chain.len() >= MAX_LENGTH {
             return Err(PathError::TooLong);
         }
         let mut failure = PathError::IssuerNotFound;
+        let known = self.found.len();
         for issuer in self.issuers(certificate, chain) {
-            chain.push(issuer);
-            match self.walk(chain) {
-                Ok(anchor) => return Ok(anchor),
-                Err(error) => {
-                    if error.rank() > failure.rank() {
-                        failure = error;
-                    }
-                    chain.truncate(chain.len().saturating_sub(1));
-                }
+            if self.found.len() >= MAX_PATHS {
+                break;
             }
+            chain.push(issuer);
+            if let Err(error) = self.walk(chain)
+                && error.rank() > failure.rank()
+            {
+                failure = error;
+            }
+            chain.truncate(chain.len().saturating_sub(1));
         }
-        Err(failure)
+        if self.found.len() > known {
+            Ok(())
+        } else {
+            Err(failure)
+        }
     }
 }
 
+/// Returns up to [`MAX_PATHS`] structurally valid paths, best key-identifier match first.
+///
+/// Signatures are left to the caller, so a certificate that only copies an issuer's name must not
+/// hide the real one: the caller tries each path until every signature check of one holds.
+///
 /// # Errors
 ///
 /// Returns the most specific [`PathError`] met while searching when no chain from `leaf` through
 /// `candidates` reaches one of `roots` under the structural RFC 5280 rules at `at_millis` (Unix
 /// milliseconds), or when `leaf` is not fit for `leaf_usage`.
-pub fn build_with_usage_millis<'data>(
+pub fn paths<'data>(
     leaf: &Certificate<'data>,
     candidates: &[Certificate<'data>],
     roots: &[Certificate<'data>],
     at_millis: i64,
     leaf_usage: LeafUsage,
-) -> Result<Path<'data>, PathError> {
+) -> Result<Vec<Path<'data>>, PathError> {
     let mut search = Search {
         at_millis,
         budget: SEARCH_BUDGET,
         candidates,
         eligible: Vec::new(),
+        found: Vec::new(),
         leaf,
         leaf_usage,
         roots,
     };
     search.admit()?;
     let mut chain = vec![Link::Leaf];
-    let anchor = search.walk(&mut chain)?;
-    let mut checks = Vec::new();
-    for pair in chain.windows(2) {
-        let (Some(child), Some(issuer)) = (
-            pair.first().and_then(|link| search.certificate(*link)),
-            pair.get(1).and_then(|link| search.certificate(*link)),
-        ) else {
-            return Err(PathError::IssuerNotFound);
-        };
-        checks.push(SignatureCheck {
-            algorithm: child.signature_algorithm,
-            issuer_spki: issuer.spki.raw,
-            signature: child.signature,
-            tbs: child.tbs,
-        });
-    }
-    Ok(Path {
-        anchor,
-        chain,
-        checks,
-    })
+    search.walk(&mut chain)?;
+    mem::take(&mut search.found)
+        .into_iter()
+        .map(|(links, anchor)| search.path(links, anchor))
+        .collect()
 }
 
 #[cfg(kani)]
@@ -445,6 +471,7 @@ mod proofs {
             budget: SEARCH_BUDGET,
             candidates: &[certificate(first), certificate(second)],
             eligible: Vec::new(),
+            found: Vec::new(),
             leaf: &issuer,
             leaf_usage: LeafUsage::Any,
             roots: &[],

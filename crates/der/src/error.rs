@@ -58,6 +58,7 @@ pub enum Reason {
     TruncatedValue,
     UnexpectedEndOfContent,
     UnexpectedTag,
+    UnsortedSet,
 }
 
 impl Reason {
@@ -102,6 +103,7 @@ impl Reason {
             Self::TruncatedValue => "Truncated value",
             Self::UnexpectedEndOfContent => "Unexpected end-of-content",
             Self::UnexpectedTag => "Unexpected ASN.1 tag",
+            Self::UnsortedSet => "SET OF elements are not in DER order",
         }
     }
 
@@ -143,7 +145,8 @@ impl Reason {
             | Self::TruncatedLength
             | Self::TruncatedTag
             | Self::TruncatedValue
-            | Self::UnexpectedEndOfContent => ErrorCode::Decode,
+            | Self::UnexpectedEndOfContent
+            | Self::UnsortedSet => ErrorCode::Decode,
         }
     }
 }

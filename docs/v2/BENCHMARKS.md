@@ -25,7 +25,7 @@ bun tooling/bench/run-conformance.ts --fetch --suite all
 
 ## 1. `C2SP/x509-limbo` — RFC 5280 Path Validation (9,807 cases)
 
-Runner: `crates/x509/examples/limbo.rs` exercising `Certificate::parse`, `path::build_with_usage_millis`, `CertificateList::parse`, and the crate's supported algorithm/key & CRL scope checks.
+Runner: `crates/x509/examples/limbo.rs` exercising `Certificate::parse`, `path::paths`, `CertificateList::parse`, and the crate's supported algorithm/key & CRL scope checks.
 
 ### Results by Namespace (After Fixes)
 

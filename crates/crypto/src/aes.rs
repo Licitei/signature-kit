@@ -53,9 +53,9 @@ pub fn aes_cbc(data: &mut [u8], key: &[u8], iv: [u8; BLOCK], direction: Directio
     if !data.len().is_multiple_of(BLOCK) {
         return None;
     }
-    let mut keys = expand_key(key)?;
-    let outcome = cbc(data, &keys, iv, direction);
-    wipe(keys.as_flattened_mut());
+    let mut words = expand_key(key)?;
+    let outcome = cbc(data, words.as_flattened().as_chunks().0, iv, direction);
+    wipe(words.as_flattened_mut());
     outcome
 }
 
@@ -147,7 +147,7 @@ fn encrypt_block(state: &mut [u8; BLOCK], keys: &[[u8; BLOCK]]) -> Option<()> {
     Some(())
 }
 
-fn expand_key(key: &[u8]) -> Option<Vec<[u8; BLOCK]>> {
+fn expand_key(key: &[u8]) -> Option<Vec<[u8; 4]>> {
     let (period, count) = match key.len() {
         16 => (4_usize, 44_usize),
         24 => (6, 52),
@@ -171,9 +171,7 @@ fn expand_key(key: &[u8]) -> Option<Vec<[u8; BLOCK]>> {
         xor(&mut word, words.get(index.saturating_sub(period))?);
         words.push(word);
     }
-    let keys = words.as_flattened().as_chunks::<BLOCK>().0.to_vec();
-    wipe(words.as_flattened_mut());
-    Some(keys)
+    Some(words)
 }
 
 fn mix_columns(state: &mut [u8; BLOCK], direction: Direction) {

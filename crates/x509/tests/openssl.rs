@@ -11,13 +11,11 @@ mod tests {
 
     use signature_kit_crypto::hash::Hash;
     use signature_kit_der as _;
-    use signature_kit_x509::path::{
-        LeafUsage, Link, Path, PathError, SignatureCheck, build_with_usage_millis,
-    };
+    use signature_kit_x509::path::{LeafUsage, Link, Path, PathError, SignatureCheck, paths};
     use signature_kit_x509::{
-        BasicConstraints, BrazilianIdentity, CertStatus, Certificate, CertificateList, Curve,
-        GeneralName, HolderKind, Info, KeyUsageBit, PublicKey, ResponderId, SignatureAlgorithm,
-        basic_ocsp_evidence, ecdsa_signature_to_raw,
+        BasicConstraints, CertStatus, Certificate, CertificateList, Curve, GeneralName, HolderKind,
+        Info, KeyUsageBit, PublicKey, ResponderId, SignatureAlgorithm, basic_ocsp_evidence,
+        ecdsa_signature_to_raw,
     };
 
     const AT: i64 = 1_893_456_000;
@@ -141,6 +139,14 @@ authorityKeyIdentifier=keyid
             Self { path }
         }
 
+        fn read(&self, name: &str) -> Vec<u8> {
+            fs::read(self.path.join(name)).unwrap()
+        }
+
+        fn run(&self, args: &[&str]) {
+            drop(self.capture(args));
+        }
+
         fn succeeds(&self, args: &[&str]) -> bool {
             Command::new("openssl")
                 .args(args)
@@ -149,14 +155,6 @@ authorityKeyIdentifier=keyid
                 .unwrap()
                 .status
                 .success()
-        }
-
-        fn read(&self, name: &str) -> Vec<u8> {
-            fs::read(self.path.join(name)).unwrap()
-        }
-
-        fn run(&self, args: &[&str]) {
-            drop(self.capture(args));
         }
 
         fn write(&self, name: &str, contents: &[u8]) {
@@ -322,7 +320,14 @@ authorityKeyIdentifier=keyid
         roots: &[Certificate<'data>],
         at: i64,
     ) -> Result<Path<'data>, PathError> {
-        build_with_usage_millis(leaf, candidates, roots, at * 1_000, LeafUsage::Any)
+        paths(
+            leaf,
+            candidates,
+            roots,
+            at.saturating_mul(1_000),
+            LeafUsage::Any,
+        )
+        .map(|mut found| found.swap_remove(0))
     }
 
     fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -571,7 +576,7 @@ authorityKeyIdentifier=keyid
                 "CPF=12345678901, CNPJ=12345678000190, email=person@example.test, DNS=example.test, URI=https://example.test/id, 192.0.2.1, 2001:db8::5, 1.2.3.4.5, CN=Alt Directory"
             )
         );
-        let identity = BrazilianIdentity::parse(&pki.leaf).unwrap();
+        let identity = Info::parse(&pki.leaf).unwrap().identity;
         assert_eq!(identity.holder_kind, HolderKind::ECnpj);
         assert_eq!(identity.cpf.as_deref(), Some("12345678901"));
         assert_eq!(identity.cnpj.as_deref(), Some("12345678000190"));

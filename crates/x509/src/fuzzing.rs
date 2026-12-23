@@ -3,9 +3,9 @@ use signature_kit_crypto::hash::Hash;
 use crate::algorithm::{Curve, PublicKey, ecdsa_signature_to_raw};
 use crate::certificate::Certificate;
 use crate::crl::CertificateList;
-use crate::info::{BrazilianIdentity, Info};
+use crate::info::Info;
 use crate::ocsp::{BasicOcspResponse, OcspResponse, SingleResponse, basic_ocsp_evidence};
-use crate::path::{LeafUsage, build_with_usage_millis};
+use crate::path::{LeafUsage, paths};
 
 #[inline]
 pub fn revocation(data: &[u8]) {
@@ -31,7 +31,6 @@ pub fn revocation(data: &[u8]) {
 #[inline]
 pub fn x509(data: &[u8]) {
     drop(Info::parse(data));
-    drop(BrazilianIdentity::parse(data));
     let Ok(certificate) = Certificate::parse(data) else {
         return;
     };
@@ -55,20 +54,8 @@ pub fn x509(data: &[u8]) {
     ] {
         let at_millis = at.saturating_mul(1_000);
         for usage in [LeafUsage::DocumentSigning, LeafUsage::TimeStamping] {
-            drop(build_with_usage_millis(
-                &certificate,
-                &[],
-                &roots,
-                at_millis,
-                usage,
-            ));
-            drop(build_with_usage_millis(
-                &certificate,
-                &roots,
-                &[],
-                at_millis,
-                usage,
-            ));
+            drop(paths(&certificate, &[], &roots, at_millis, usage));
+            drop(paths(&certificate, &roots, &[], at_millis, usage));
         }
     }
 }

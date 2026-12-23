@@ -4,9 +4,7 @@ use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Form, Mode, Tag, Writer};
 
 use super::*;
-use crate::path::{
-    LeafUsage, Link, MAX_CANDIDATES, MAX_LENGTH, Path, PathError, build_with_usage_millis,
-};
+use crate::path::{LeafUsage, Link, MAX_CANDIDATES, MAX_LENGTH, Path, PathError, paths};
 
 const COSIGN_ECNPJ: &[u8] = include_bytes!("../tests/fixtures/cosign-ecnpj.der");
 const COSIGN_ECPF: &[u8] = include_bytes!("../tests/fixtures/cosign-ecpf.der");
@@ -100,7 +98,7 @@ fn build_millis<'data>(
     roots: &[Certificate<'data>],
     at_millis: i64,
 ) -> Result<Path<'data>, PathError> {
-    build_with_usage_millis(leaf, candidates, roots, at_millis, LeafUsage::Any)
+    paths(leaf, candidates, roots, at_millis, LeafUsage::Any).map(|mut found| found.swap_remove(0))
 }
 
 fn concat(parts: &[&[u8]]) -> Vec<u8> {
@@ -445,7 +443,7 @@ fn info_and_identity_match_the_typescript_outputs() {
         assert_eq!(info.subject_alt_name.as_deref(), case.subject_alt_name);
         assert_eq!(info.validity.not_before, case.not_before);
         assert_eq!(info.validity.not_after, case.not_after);
-        let identity = BrazilianIdentity::parse(case.bytes).unwrap();
+        let identity = info.identity;
         assert_eq!(identity.holder_kind, case.holder);
         assert_eq!(identity.cpf.as_deref(), case.cpf);
         assert_eq!(identity.cnpj.as_deref(), case.cnpj);
@@ -795,6 +793,33 @@ fn info_renders_subject_alternative_names_like_typescript() {
 }
 
 #[test]
+fn rejects_conflicting_icp_brasil_identifiers() {
+    let read = |values: &[(&[u8], &[u8])]| {
+        let entries: Vec<Vec<u8>> = values
+            .iter()
+            .map(|(oid, text)| context(0, &[&tlv(0x06, oid), &context(0, &[&tlv(0x0c, text)])]))
+            .collect();
+        let names = tlv(0x30, &entries.concat());
+        let san = sequence(&[&tlv(0x06, &oids::SUBJECT_ALT_NAME), &tlv(0x04, &names)]);
+        Info::parse(&with_extensions(COSIGN_ECPF, &[&san])).map(|info| info.identity.cpf)
+    };
+    let first: (&[u8], &[u8]) = (&oids::ICP_BRASIL_CPF, b"0101199011111111111");
+    let second: (&[u8], &[u8]) = (&oids::ICP_BRASIL_CPF, b"0101199022222222222");
+    let unreadable: (&[u8], &[u8]) = (&oids::ICP_BRASIL_CPF, b"unreadable");
+    assert_eq!(read(&[first]).unwrap().as_deref(), Some("11111111111"));
+    assert_eq!(
+        read(&[first, first]).unwrap().as_deref(),
+        Some("11111111111")
+    );
+    for pair in [[first, second], [second, first], [first, unreadable]] {
+        assert_eq!(
+            read(&pair).unwrap_err().reason,
+            "Conflicting ICP-Brasil identifiers in subjectAltName."
+        );
+    }
+}
+
+#[test]
 fn identity_reproduces_typescript_regexes() {
     let leaf = |text: &[u8], oid: &[u8]| {
         let names = sequence(&[&context(
@@ -802,7 +827,9 @@ fn identity_reproduces_typescript_regexes() {
             &[&tlv(0x06, oid), &context(0, &[&tlv(0x0c, text)])],
         )]);
         let san = sequence(&[&tlv(0x06, &oids::SUBJECT_ALT_NAME), &tlv(0x04, &names)]);
-        BrazilianIdentity::parse(&with_extensions(COSIGN_ECPF, &[&san])).unwrap()
+        Info::parse(&with_extensions(COSIGN_ECPF, &[&san]))
+            .unwrap()
+            .identity
     };
     assert_eq!(
         leaf(b"12345678901", &oids::ICP_BRASIL_CPF).cpf.as_deref(),
@@ -846,15 +873,6 @@ fn identity_reproduces_typescript_regexes() {
         Some("12345678901")
     );
     assert_eq!(leaf(b"x", &[0x2a, 0x03]).holder_kind, HolderKind::Other);
-    assert!(
-        BrazilianIdentity::parse(&[0x30, 0x80, 0x00, 0x00])
-            .err()
-            .is_some()
-    );
-    assert_eq!(
-        BrazilianIdentity::parse(&[0x05, 0x00]).unwrap().holder_kind,
-        HolderKind::Other
-    );
 }
 
 #[test]
@@ -1245,7 +1263,7 @@ fn parses_general_names_and_extension_values() {
     let section_bytes = sequence(&[&aia]);
     let section = Extensions::parse(der::parse(&section_bytes, Mode::Der).unwrap()).unwrap();
     assert_eq!(section.all.len(), 1);
-    assert!(!section.all.iter().any(|extension| extension.critical));
+    assert!(!section.all.iter().any(|entry| entry.critical));
 }
 
 #[test]
@@ -1288,7 +1306,7 @@ fn classifies_signature_algorithms_and_keys() {
             salt_len: 20
         }
     );
-    let sha256 = sequence(&[&tlv(0x06, &oids::SHA256), &null]);
+    let sha256 = sequence(&[&tlv(0x06, Hash::Sha256.oid()), &null]);
     let pss = sequence(&[
         &tlv(0x06, &oids::RSA_PSS),
         &sequence(&[
@@ -1704,7 +1722,7 @@ fn parses_the_revocation_fixtures() {
             ca.key_hash(Hash::Sha1).as_bytes()
         );
         assert_eq!(single.cert_id.serial.bytes(), signer.serial.bytes());
-        assert_eq!(single.cert_id.hash_algorithm.oid, oids::SHA1);
+        assert_eq!(single.cert_id.hash_algorithm.oid, *Hash::Sha1.oid());
         assert_eq!(single.extensions.len(), 0);
         fuzzing::revocation(bytes);
     }
@@ -1824,7 +1842,7 @@ fn builds_synthetic_revocation_structures() {
     ]);
     assert!(CertificateList::parse(&trailing).err().is_some());
     let cert_id = sequence(&[
-        &sequence(&[&tlv(0x06, &oids::SHA256)]),
+        &sequence(&[&tlv(0x06, Hash::Sha256.oid())]),
         &tlv(0x04, &[1]),
         &tlv(0x04, &[2]),
         &tlv(0x02, &[3]),
@@ -2218,7 +2236,7 @@ fn path_enforces_leaf_document_signing_key_usage() {
     let encipherment_only_bytes = with_extensions(VALIDATION_SIGNER, &[&key_usage_ext(&[5, 0x20])]);
     let encipherment_only = Certificate::parse(&encipherment_only_bytes).unwrap();
     assert_eq!(
-        build_with_usage_millis(
+        paths(
             &encipherment_only,
             &[],
             slice::from_ref(&ca),
@@ -2232,29 +2250,29 @@ fn path_enforces_leaf_document_signing_key_usage() {
         with_extensions(VALIDATION_SIGNER, &[&key_usage_ext(&[6, 0x40])]);
     let content_commitment = Certificate::parse(&content_commitment_bytes).unwrap();
     assert_eq!(
-        build_with_usage_millis(
+        paths(
             &content_commitment,
             &[],
             slice::from_ref(&ca),
             VALIDATION_AT.saturating_mul(1_000),
             LeafUsage::DocumentSigning,
         )
-        .unwrap()
-        .chain,
+        .unwrap()[0]
+            .chain,
         [Link::Leaf, Link::Root(0)]
     );
     let no_key_usage_bytes = with_extensions(VALIDATION_SIGNER, &[]);
     let no_key_usage = Certificate::parse(&no_key_usage_bytes).unwrap();
     assert_eq!(
-        build_with_usage_millis(
+        paths(
             &no_key_usage,
             &[],
             slice::from_ref(&ca),
             VALIDATION_AT.saturating_mul(1_000),
             LeafUsage::DocumentSigning,
         )
-        .unwrap()
-        .chain,
+        .unwrap()[0]
+            .chain,
         [Link::Leaf, Link::Root(0)]
     );
 }
@@ -2454,7 +2472,7 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn path_verdict(found: Result<Path<'_>, PathError>) -> &'static str {
+fn path_verdict(found: &Result<Vec<Path<'_>>, PathError>) -> &'static str {
     match found {
         Ok(_) => "ok",
         Err(error) => error.code(),
@@ -2465,7 +2483,7 @@ fn key_verdict(bytes: &[u8]) -> String {
     let found = SubjectPublicKeyInfo::parse(der::parse(bytes, Mode::Der).unwrap());
     match found.map(|info| info.key) {
         Ok(PublicKey::Rsa { modulus_bits }) => format!("rsa:{modulus_bits}"),
-        Ok(PublicKey::Ec { curve }) => format!("ec:{}", curve.coordinate_len() * 8),
+        Ok(PublicKey::Ec { curve }) => format!("ec:{}", curve.coordinate_len().saturating_mul(8)),
         Ok(PublicKey::Unsupported) => "unsupported".to_owned(),
         Err(error) => error.code.as_str().to_owned(),
     }
@@ -2502,7 +2520,7 @@ fn pki_manifest_verdicts() {
                 } else {
                     LeafUsage::DocumentSigning
                 };
-                path_verdict(build_with_usage_millis(
+                path_verdict(&paths(
                     &load(leaf)[0],
                     &load(candidates),
                     &load(roots),
@@ -2511,13 +2529,32 @@ fn pki_manifest_verdicts() {
                 ))
                 .to_owned()
             }
+            ["alternatives", _, leaf, candidates, roots, _] => {
+                let names: Vec<&str> = candidates.split(',').collect();
+                paths(
+                    &load(leaf)[0],
+                    &load(candidates),
+                    &load(roots),
+                    at.saturating_mul(1_000),
+                    LeafUsage::DocumentSigning,
+                )
+                .unwrap()
+                .iter()
+                .flat_map(|path| &path.chain)
+                .filter_map(|link| match link {
+                    Link::Candidate(index) => Some(names[*index]),
+                    Link::Leaf | Link::Root(_) => None,
+                })
+                .collect::<Vec<&str>>()
+                .join(",")
+            }
             ["key", _, bytes, _] => key_verdict(&unhex(bytes)),
             _ => continue,
         };
-        let expected = if fields[0] == "path" {
-            fields[6]
-        } else {
-            fields[3]
+        let expected = match fields[0] {
+            "path" => fields[6],
+            "alternatives" => fields[5],
+            _ => fields[3],
         };
         if found != expected {
             mismatches.push(format!("{} {} -> {found}", fields[0], fields[1]));

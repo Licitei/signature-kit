@@ -1,7 +1,7 @@
 use alloc::borrow::Cow;
 
 use signature_kit_crypto::kdf::MAX_KDF_ITERATIONS;
-use signature_kit_der::{Class, Form, Mode, Reader, Tlv, integer, parse};
+use signature_kit_der::{Class, Form, Reader, Tag, Tlv, integer, null};
 
 use crate::error::Error;
 
@@ -24,6 +24,15 @@ pub(crate) fn children(tlv: Tlv<'_>) -> Result<Vec<Tlv<'_>>, Error> {
         nodes.push(node);
     }
     Ok(nodes)
+}
+
+pub(crate) fn digest_parameters(fields: &[Tlv<'_>]) -> Result<(), Error> {
+    match fields.get(1) {
+        Some(&parameters) if null(parameters).is_err() => Err(Error::corrupted(
+            "PKCS#12 digest algorithm has unexpected parameters.",
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn element<'data>(
@@ -81,15 +90,28 @@ pub(crate) fn octet_string(tlv: Tlv<'_>) -> Result<Cow<'_, [u8]>, Error> {
     implicit_octets(tlv)
 }
 
+pub(crate) fn sequence(tlv: Tlv<'_>, max_fields: usize) -> Result<Vec<Tlv<'_>>, Error> {
+    let fields = sequence_of(tlv)?;
+    if fields.len() > max_fields {
+        return Err(Error::corrupted("Unexpected trailing PKCS#12 fields."));
+    }
+    Ok(fields)
+}
+
+pub(crate) fn sequence_of(tlv: Tlv<'_>) -> Result<Vec<Tlv<'_>>, Error> {
+    if tlv.tag() != Tag::SEQUENCE {
+        return Err(Error::corrupted("Expected a PKCS#12 SEQUENCE."));
+    }
+    children(tlv)
+}
+
 pub(crate) fn unwrap_context(tlv: Tlv<'_>) -> Result<Tlv<'_>, Error> {
-    if !is(tlv, Class::Context, 0) {
-        return Err(Error::corrupted("Expected a context-specific [0] element."));
+    if tlv.tag() == Tag::context(0, Form::Constructed)
+        && let [only] = children(tlv)?.as_slice()
+    {
+        return Ok(*only);
     }
-    if tlv.form() == Form::Primitive {
-        return Ok(parse(tlv.content(), Mode::Ber)?);
-    }
-    Ok(match children(tlv)?.as_slice() {
-        [only] => *only,
-        _ => tlv,
-    })
+    Err(Error::corrupted(
+        "Expected one element in a context-specific [0] wrapper.",
+    ))
 }

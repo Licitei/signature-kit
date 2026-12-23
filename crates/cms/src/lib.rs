@@ -17,18 +17,18 @@ mod signed_data;
 mod tests;
 mod timestamp;
 
-pub use algorithm::{HashAlgorithm, SignatureAlgorithm};
+pub use algorithm::SignatureAlgorithm;
 pub use attributes::{
     Attribute, EssCertificateHash, Revocation, SignaturePolicy, SignedAttributes,
     SigningCertificate, single_value,
 };
 pub use builder::{
-    DetachedRequest, DetachedTemplate, ICP_BRASIL_AD_RB_V11, Policy, attach_signature_timestamp,
-    build_detached, finish, matches_template,
+    DetachedRequest, DetachedTemplate, Policy, attach_signature_timestamp, build_detached, finish,
 };
 pub use error::{Error, ErrorCode};
 pub use signed_data::{
-    OtherRevocation, SignedData, SignerIdentifier, SignerInfo, parse_signed_data, unpad,
+    IssuerSerial, OtherRevocation, SignedData, SignerIdentifier, SignerInfo, parse_signed_data,
+    unpad,
 };
 pub use timestamp::{
     Accuracy, TimestampExtension, TimestampRequest, TimestampResponse, TstInfo,

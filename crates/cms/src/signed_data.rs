@@ -1,7 +1,9 @@
 use alloc::borrow::Cow;
 
+use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{
-    Form, Integer, Mode, Oid, Reader, Reason, Tag, Tlv, Writer, integer, octets, oid, parse_prefix,
+    Form, Integer, Mode, Oid, Reader, Reason, Tag, Tlv, Writer, algorithm_identifier, integer,
+    null, octets, oid, parse, parse_prefix,
 };
 
 use crate::attributes::{Attribute, Revocation, SignedAttributes};
@@ -11,15 +13,19 @@ use crate::oids::{OCSP_BASIC, SIGNED_DATA};
 const CONTENT_INFO: &str = "Failed to parse the CMS ContentInfo.";
 const SIGNED_DATA_REASON: &str = "Failed to parse the CMS SignedData.";
 
-type DerResult<T> = Result<T, signature_kit_der::Error>;
+pub(crate) type DerResult<T> = Result<T, signature_kit_der::Error>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct IssuerSerial<'data> {
+    pub issuer: &'data [u8],
+    pub serial: Integer<'data>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SignerIdentifier<'data> {
-    IssuerAndSerial {
-        issuer: &'data [u8],
-        serial: Integer<'data>,
-    },
+    IssuerAndSerial(IssuerSerial<'data>),
     SubjectKeyIdentifier(Cow<'data, [u8]>),
 }
 
@@ -70,24 +76,10 @@ impl<'data> SignedData<'data> {
             crls: self.crls.clone(),
             ocsps,
         };
-        if let Some(signer) = self.signer_infos.first() {
+        for signer in &self.signer_infos {
             signer.revocation_archival(&mut revocation);
         }
         revocation
-    }
-
-    /// # Errors
-    ///
-    /// Returns a decode error unless the `SignedData` holds exactly one `SignerInfo`.
-    #[inline]
-    pub const fn single_signer(&self) -> Result<&SignerInfo<'data>, Error> {
-        match self.signer_infos.as_slice() {
-            [signer] => Ok(signer),
-            _ => Err(Error::new(
-                ErrorCode::Decode,
-                "CMS SignedData must contain exactly one SignerInfo.",
-            )),
-        }
     }
 }
 
@@ -184,9 +176,12 @@ pub(crate) fn sequence(tlv: Tlv<'_>) -> DerResult<Reader<'_>> {
     }
 }
 
-fn algorithm_oid(tlv: Tlv<'_>) -> DerResult<Oid<'_>> {
-    let mut fields = sequence(tlv)?;
-    der_oid(expect(&mut fields, Tag::OID)?)
+pub(crate) fn digest_algorithm(tlv: Tlv<'_>) -> DerResult<Oid<'_>> {
+    let (kind, parameters) = algorithm_identifier(tlv)?;
+    if Hash::from_oid(kind.as_bytes()).is_some() {
+        parameters.map_or(Ok(()), null)?;
+    }
+    Ok(kind)
 }
 
 fn attributes(tlv: Tlv<'_>) -> DerResult<Vec<Attribute<'_>>> {
@@ -258,7 +253,7 @@ fn signed_data(tlv: Tlv<'_>) -> DerResult<SignedData<'_>> {
     let mut digests = children(expect(&mut fields, Tag::SET)?)?;
     let mut digest_algorithms = Vec::new();
     while let Some(digest) = next_child(&mut digests)? {
-        digest_algorithms.push(algorithm_oid(digest)?);
+        digest_algorithms.push(digest_algorithm(digest)?);
     }
     let mut encapsulated = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
     let content_type = der_oid(expect(&mut encapsulated, Tag::OID)?)?;
@@ -298,10 +293,25 @@ fn signed_data(tlv: Tlv<'_>) -> DerResult<SignedData<'_>> {
 }
 
 fn signed_attributes(tlv: Tlv<'_>) -> DerResult<SignedAttributes<'_>> {
+    let found = attributes(tlv)?;
+    let mut entries = children(parse(tlv.raw(), Mode::Der)?)?;
+    let mut previous = next_child(&mut entries)?.ok_or(Reason::MissingElement)?;
+    while let Some(entry) = next_child(&mut entries)? {
+        if previous.raw() > entry.raw() {
+            return Err(Reason::UnsortedSet.into());
+        }
+        previous = entry;
+    }
+    if !found
+        .iter()
+        .all(|attribute| attribute.values.is_sorted_by_key(|value| value.raw()))
+    {
+        return Err(Reason::UnsortedSet.into());
+    }
     let mut writer = Writer::new();
     writer.primitive(Tag::SET, tlv.content());
     Ok(SignedAttributes {
-        attributes: attributes(tlv)?,
+        attributes: found,
         der: writer.finish(),
         raw: tlv.raw(),
     })
@@ -313,7 +323,10 @@ fn signer_identifier(tlv: Tlv<'_>) -> DerResult<SignerIdentifier<'_>> {
         let issuer = expect(&mut fields, Tag::SEQUENCE)?.raw();
         let serial = der_integer(expect(&mut fields, Tag::INTEGER)?)?;
         fields.finish()?;
-        return Ok(SignerIdentifier::IssuerAndSerial { issuer, serial });
+        return Ok(SignerIdentifier::IssuerAndSerial(IssuerSerial {
+            issuer,
+            serial,
+        }));
     }
     if tlv.tag() == Tag::context(0, Form::Primitive)
         || tlv.tag() == Tag::context(0, Form::Constructed)
@@ -327,15 +340,13 @@ fn signer_info(tlv: Tlv<'_>) -> DerResult<SignerInfo<'_>> {
     let mut fields = sequence(tlv)?;
     let version = der_integer(expect(&mut fields, Tag::INTEGER)?)?.to_u64()?;
     let sid = signer_identifier(next_child(&mut fields)?.ok_or(Reason::MissingElement)?)?;
-    let digest_algorithm = algorithm_oid(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let digest = digest_algorithm(expect(&mut fields, Tag::SEQUENCE)?)?;
     let signed = match optional(&mut fields, Tag::context(0, Form::Constructed))? {
         Some(set) => Some(signed_attributes(set)?),
         None => None,
     };
-    let mut algorithm = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
-    let signature_algorithm = der_oid(expect(&mut algorithm, Tag::OID)?)?;
-    let signature_parameters = next_child(&mut algorithm)?.map(Tlv::raw);
-    algorithm.finish()?;
+    let (signature_algorithm, parameters) =
+        algorithm_identifier(expect(&mut fields, Tag::SEQUENCE)?)?;
     let signature = der_octets(expect(&mut fields, Tag::OCTET_STRING)?)?;
     let unsigned_attributes = match optional(&mut fields, Tag::context(1, Form::Constructed))? {
         Some(set) => attributes(set)?,
@@ -343,11 +354,11 @@ fn signer_info(tlv: Tlv<'_>) -> DerResult<SignerInfo<'_>> {
     };
     fields.finish()?;
     Ok(SignerInfo {
-        digest_algorithm,
+        digest_algorithm: digest,
         sid,
         signature,
         signature_algorithm,
-        signature_parameters,
+        signature_parameters: parameters.map(Tlv::raw),
         signed_attributes: signed,
         unsigned_attributes,
         version,

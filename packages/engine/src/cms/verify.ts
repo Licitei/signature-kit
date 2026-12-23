@@ -5,7 +5,7 @@ import { A1Hash } from "../a1-certificate.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import { evaluateRevocation } from "../validation/revocation.js";
-import { Codecs, verifySignatureCheck } from "../wasm/codecs.js";
+import { Codecs, verifiedPath, verifySignatureCheck } from "../wasm/codecs.js";
 import type { CodecsService, SignatureCheck, SignerReport } from "../wasm/codecs.js";
 import {
   VerifyDetachedSignedDataEvidenceInputSchema,
@@ -206,15 +206,13 @@ export const verifySignedData = Effect.fn(function* (
     "signature_kit.cms.trusted_root_count": roots.length,
     "signature_kit.cms.chain_checked": checkChain,
   });
-  const path = signer.path;
-  const chainValid =
-    signer.ess !== "unbound" &&
-    path.kind === "valid" &&
-    signer.certificate !== undefined &&
-    (yield* Effect.forEach(path.checks, (check) => verifyCheck(signature, check))).every(Boolean);
+  const path =
+    signer.ess === "unbound" || signer.certificate === undefined
+      ? undefined
+      : yield* verifiedPath(signature, signer.path).pipe(Effect.mapError(unverifiable));
   const revocation = { ocsp: [...report.revocation.ocsp], crls: [...report.revocation.crls] };
   const linkStatuses =
-    checkRevocation && chainValid && path.kind === "valid"
+    checkRevocation && path !== undefined
       ? yield* Effect.forEach(path.chain.slice(0, -1), (certificate, index) =>
           Effect.gen(function* () {
             const issuer = path.chain[index + 1];
@@ -240,7 +238,7 @@ export const verifySignedData = Effect.fn(function* (
   const outcome = yield* signatureOutcome(services, signer, valid.content, detached);
   const result: CmsVerifyResult = {
     valid: outcome === "valid",
-    chainValid: chainValid && revocationStatus !== "revoked",
+    chainValid: path !== undefined && revocationStatus !== "revoked",
     revocationStatus,
     signerSerialNumber: signer.serialNumber,
   };
@@ -252,12 +250,12 @@ export const verifySignedData = Effect.fn(function* (
   return {
     result,
     revocation,
-    certificatePath: chainValid && path.kind === "valid" ? path.chain : [],
+    certificatePath: path?.chain ?? [],
     claimedSigningTime: signer.signingTime,
     timestampTokens: signer.timestampTokens,
     signatureValue: signer.signature,
     outcome,
-    pathFailure: path.kind === "failed" ? path.reason : undefined,
+    pathFailure: signer.path.kind === "failed" ? signer.path.reason : undefined,
     signerReport: signer,
     cmsCertificates: report.certificates,
   };

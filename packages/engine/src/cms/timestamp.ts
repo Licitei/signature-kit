@@ -1,9 +1,10 @@
 import { Bytes, Clock, Effect, Match, Result, Schema } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
+import type { CryptoError } from "effect/crypto";
 import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
-import { Codecs, verifySignatureCheck } from "../wasm/codecs.js";
-import type { CodecsService, SignatureCheck, SignedDataReport } from "../wasm/codecs.js";
+import { Codecs, verifiedPath, verifySignatureCheck } from "../wasm/codecs.js";
+import type { CodecsService, SignedDataReport } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue, TimeoutMillisSchema } from "./config.js";
 import { EvidenceFetcher } from "../validation/evidence-fetcher.js";
 import * as Traced from "../tracing.js";
@@ -82,26 +83,22 @@ const validateTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
   if (signer.ess === "missing") {
     return yield* timestampError("TSA timestamp token is missing required signed attributes.");
   }
-  const verify = (check: SignatureCheck) =>
-    verifySignatureCheck(signature, check).pipe(
-      Effect.mapError(
-        (error) =>
-          new CmsError({
-            code:
-              error.reason._tag === "Unsupported"
-                ? CmsErrorCodeValue.unsupportedAlgorithm
-                : CmsErrorCodeValue.verifyError,
-            reason: `TSA timestamp token signature could not be verified: ${error.message}`,
-            operation: CmsOperationValue.timestamp,
-          }),
-      ),
-    );
+  const unverifiable = (error: CryptoError.CryptoError) =>
+    new CmsError({
+      code:
+        error.reason._tag === "Unsupported"
+          ? CmsErrorCodeValue.unsupportedAlgorithm
+          : CmsErrorCodeValue.verifyError,
+      reason: `TSA timestamp token signature could not be verified: ${error.message}`,
+      operation: CmsOperationValue.timestamp,
+    });
   const check = signer.check;
-  const signed = check !== undefined && signer.contentDigest === "match" && (yield* verify(check));
-  const path = signer.path;
-  const chained =
-    path.kind === "valid" && (yield* Effect.forEach(path.checks, verify)).every(Boolean);
-  if (!signed || !chained) {
+  const signed =
+    check !== undefined &&
+    signer.contentDigest === "match" &&
+    (yield* verifySignatureCheck(signature, check).pipe(Effect.mapError(unverifiable)));
+  const path = yield* verifiedPath(signature, signer.path).pipe(Effect.mapError(unverifiable));
+  if (!signed || path === undefined) {
     return yield* timestampError("TSA timestamp token signature or certificate chain is invalid.");
   }
   if (!signer.timestampAuthority) {
@@ -114,6 +111,7 @@ const validateTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
       "TSA signing-certificate attribute does not bind the signer certificate.",
     );
   }
+  return path.chain;
 });
 
 type TimestampDigest = (hash: HashAlgorithm) => Effect.Effect<Uint8Array, CmsError>;
@@ -145,9 +143,8 @@ export const verifyTimestampTokenImprint = /*#__PURE__*/ Effect.fn(function* (
   if (!Bytes.Equivalence(imprint, info.hashedMessage)) {
     return yield* timestampError("TSA timestamp message imprint does not match the request.");
   }
-  yield* validateTimestampToken(signature, report);
-  const path = report.signer?.path;
-  return { genTime: info.genTime, path: path?.kind === "valid" ? path.chain : [] };
+  const path = yield* validateTimestampToken(signature, report);
+  return { genTime: info.genTime, path };
 });
 
 export const readTimestamp = /*#__PURE__*/ Effect.fn(function* (

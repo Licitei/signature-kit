@@ -8,6 +8,7 @@ import {
   Option,
   RcRef,
   Redacted,
+  Result,
   Schema,
   Semaphore,
 } from "effect";
@@ -549,12 +550,18 @@ export const CertificationPathFailure = Schema.Literals([
 ]);
 export type CertificationPathFailure = (typeof CertificationPathFailure)["Type"];
 
+export const CandidatePathSchema = Schema.Struct({
+  chain: Schema.Array(Schema.Uint8Array),
+  checks: Schema.Array(SignatureCheckSchema),
+});
+export type CandidatePath = typeof CandidatePathSchema.Type;
+
 export const CertificationPathSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("notEvaluated") }),
   Schema.Struct({
     kind: Schema.Literal("valid"),
-    chain: Schema.Array(Schema.Uint8Array),
-    checks: Schema.Array(SignatureCheckSchema),
+    ...CandidatePathSchema.fields,
+    alternatives: Schema.Array(CandidatePathSchema),
   }),
   Schema.Struct({ kind: Schema.Literal("failed"), reason: CertificationPathFailure }),
 ]);
@@ -700,9 +707,13 @@ const readCheck = (read: Reader): SignatureCheck => {
 const readPath = (read: Reader): CertificationPath => {
   const kind = read.u32();
   if (kind === PATH_VALID) {
-    const chain = read.list(read.bytes);
-    const checks = read.list(() => readCheck(read), CHECK_MINIMUM);
-    return { kind: "valid", chain, checks };
+    const [first, ...alternatives] = read.list(() => {
+      const chain = read.list(read.bytes);
+      return { chain, checks: read.list(() => readCheck(read), CHECK_MINIMUM) };
+    }, 8);
+    if (first !== undefined) return { kind: "valid", ...first, alternatives };
+    read.invalid("The codecs result has no certification path.");
+    return { kind: "notEvaluated" };
   }
   if (kind === PATH_FAILED) {
     return { kind: "failed", reason: read.named(CertificationPathFailure.literals) };
@@ -1166,3 +1177,20 @@ export const verifySignatureCheck = (
   data: Uint8Array | undefined = check.data,
 ): Effect.Effect<boolean, EffectCryptoError.CryptoError> =>
   data === undefined ? Effect.succeed(false) : verifyWith(signature, check, data);
+
+export const verifiedPath = Effect.fnUntraced(function* (
+  signature: Signature.Signature["Service"],
+  path: CertificationPath,
+) {
+  if (path.kind !== "valid") return undefined;
+  const faults: Array<EffectCryptoError.CryptoError> = [];
+  for (const candidate of [path, ...path.alternatives]) {
+    const outcome = yield* Effect.forEach(candidate.checks, (check) =>
+      verifySignatureCheck(signature, check),
+    ).pipe(Effect.result);
+    if (Result.isFailure(outcome)) faults.push(outcome.failure);
+    else if (outcome.success.every(Boolean)) return candidate;
+  }
+  const [fault] = faults;
+  return fault === undefined ? undefined : yield* fault;
+});

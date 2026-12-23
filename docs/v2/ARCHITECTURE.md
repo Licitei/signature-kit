@@ -122,6 +122,63 @@ Delivery order is fixed:
   reported as verified. Each signature also reports its DocMDP/FieldMDP outcome,
   verified time evidence and PAdES level (`B-B`, `B-T`, `B-LT`, `B-LTA`).
 
+## Certificate and evidence rules
+
+`crates/{der,crypto,x509,cms,pkcs12}` decide these; the manifests under each
+crate's `tests/fixtures` list every accepted and rejected case with the OpenSSL
+verdict next to ours.
+
+- **DER or BER is chosen by the container.** Certificates, their extensions and
+  signed attributes are DER and any other encoding is rejected. CMS containers,
+  `TSTInfo`, CRLs, OCSP responses and PKCS#12 files are read as BER, and signatures
+  always cover the received bytes.
+  - `INTEGER` with redundant leading octets (X.690 §8.3.2): rejected in DER. In BER
+    the value is read and the padding dropped, because it cannot name another
+    number.
+  - `BIT STRING` with segments of another type (X.690 §8.6.4.1): rejected in both.
+    Constructed strings are rejected in DER (§10.2), also with an implicit tag.
+  - `GeneralizedTime` with trailing fractional zeros (X.690 §11.7.3): rejected in
+    DER, accepted in `TSTInfo` and OCSP responses. Certificates and CRLs allow no
+    fraction at all (RFC 5280 §4.1.2.5.2).
+- **Integers and names compare by value.** A padded serial number still names the
+  same certificate. Distinguished names use the RFC 5280 §7.1 rules.
+- **Critical extensions** that path building does not process reject the
+  certificate (RFC 5280 §4.2). `CertificatePolicies` is processed with an
+  any-policy initial set. `NameConstraints` stays unsupported and rejects.
+- **Extended key usage** limits the signer whether or not it is critical (RFC 5280
+  §4.2.1.12). A document signer without the extension is accepted. With it, one of
+  `emailProtection`, `clientAuth`, document signing (RFC 9336, Microsoft, Adobe) or
+  `anyExtendedKeyUsage` must be listed; the first two are what DOC-ICP-04 defines
+  for ICP-Brasil person certificates. A `serverAuth`-only certificate does not
+  build a document signing path.
+- **Path building returns up to 32 candidate paths.** Rust matches names, key
+  identifiers and constraints, TypeScript checks signatures and keeps the first
+  path that verifies, so a decoy intermediate with the same name cannot hide the
+  real one.
+- **Evidence without `nextUpdate`** counts for seven days after `thisUpdate`
+  (RFC 6960 §2.4 and §3.2, RFC 5280 §5.1.2.5). Evidence issued after the
+  validation time stays usable.
+- **Signed attributes must be DER** (RFC 5652 §5.3), including `SET OF` order. The
+  signature covers the received bytes with the `[0]` tag replaced by `SET OF`
+  (§5.4), never a re-encoding. Content and signature must use one digest algorithm
+  (RFC 8933 §3.1). When `ESSCertIDv2.issuerSerial` is present it must name the
+  signer (RFC 5035 §5.4.1.1).
+- **PKCS#12 work is bounded before it runs**: at most 1,000,000 iterations per
+  derivation and 6,000,000 hash compressions per file. Current OpenSSL, NSS, GnuTLS
+  and Java exports use at most 600,000 iterations per derivation, three times.
+- **Secrets.** Passwords, derived keys, hash states and decrypted keys are zeroed in
+  the WASM memory after use, and the engine zeroes the entire memory of the private
+  instance that opened the file. `packages/engine/__tests__/wasm/pkcs12-residue.test.ts`
+  scans the built module. Copies held by the JavaScript heap are outside this
+  guarantee.
+- **Timing.** AES, 3DES and RC2 in `crates/crypto` use lookup tables, so their memory
+  access depends on the key. They run on the user's own device, on a PFX or an
+  encrypted PDF that the user opened with its password, and give no remote party a
+  decryption oracle. An attacker who can sample the CPU cache during that window from another
+  process or a cross-origin page in the same process is not covered. Do not reuse
+  them for a service that decrypts attacker-chosen data. Signing keys never use this
+  code: they live in WebCrypto as non-extractable keys.
+
 ## Runtime
 
 - Web Worker is the reference runtime; Node runs the same engine for tests.

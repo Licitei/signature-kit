@@ -14,9 +14,9 @@ use crate::node::children;
 use crate::oid::{
     AES_128_CBC, AES_192_CBC, AES_256_CBC, CERT_BAG, DATA, DES_EDE3_CBC, ENCRYPTED_DATA, HMAC_SHA1,
     HMAC_SHA256, HMAC_SHA384, HMAC_SHA512, LOCAL_KEY_ID, PBE_SHA_2DES, PBE_SHA_3DES,
-    PBE_SHA_RC2_40, PBE_SHA_RC2_128, PBES2, PBKDF2, SHA1, SHA256, SHA384, SHA512, SHROUDED_KEY_BAG,
-    X509_CERTIFICATE,
+    PBE_SHA_RC2_40, PBE_SHA_RC2_128, PBES2, PBKDF2, SHROUDED_KEY_BAG, X509_CERTIFICATE,
 };
+use crate::pfx::open_with_budget;
 use crate::pkcs8::validate;
 use crate::{MacMetadata, Opened, Password, open};
 
@@ -30,7 +30,7 @@ const LACUNA: [&[u8]; 4] = [
     include_bytes!("../../../packages/engine/__tests__/certificates/fixtures/lacuna-turing.pfx"),
     include_bytes!("../../../packages/engine/__tests__/certificates/fixtures/lacuna-wayne.pfx"),
 ];
-const LIMIT: u64 = 10_000_000;
+const LIMIT: u64 = 1_000_000;
 const PBES2_DOTTED: &str = "1.2.840.113549.1.5.13";
 const SALT: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 const IV: [u8; 16] = [
@@ -358,10 +358,10 @@ fn oid_constants_match_their_dotted_names() {
         (&PBE_SHA_RC2_128, "1.2.840.113549.1.12.1.5"),
         (&PBE_SHA_RC2_40, "1.2.840.113549.1.12.1.6"),
         (&PBKDF2, "1.2.840.113549.1.5.12"),
-        (&SHA1, "1.3.14.3.2.26"),
-        (&SHA256, "2.16.840.1.101.3.4.2.1"),
-        (&SHA384, "2.16.840.1.101.3.4.2.2"),
-        (&SHA512, "2.16.840.1.101.3.4.2.3"),
+        (Hash::Sha1.oid(), "1.3.14.3.2.26"),
+        (Hash::Sha256.oid(), "2.16.840.1.101.3.4.2.1"),
+        (Hash::Sha384.oid(), "2.16.840.1.101.3.4.2.2"),
+        (Hash::Sha512.oid(), "2.16.840.1.101.3.4.2.3"),
         (&SHROUDED_KEY_BAG, "1.2.840.113549.1.12.10.1.2"),
         (&X509_CERTIFICATE, "1.2.840.113549.1.9.22.1"),
     ];
@@ -383,20 +383,17 @@ fn error_catalog_matches_the_typescript_literals() {
         (ErrorCode::NoCertificate, "crypto.NO_CERTIFICATE"),
         (ErrorCode::NoPrivateKey, "crypto.NO_PRIVATE_KEY"),
         (ErrorCode::CorruptedFile, "crypto.CORRUPTED_FILE"),
-        (ErrorCode::CipherError, "crypto.CIPHER_ERROR"),
     ];
-    for (index, (code, text)) in codes.into_iter().enumerate() {
+    for (code, text) in codes {
         assert_eq!(code.as_str(), text);
-        assert_eq!(usize::try_from(code.ordinal()).unwrap(), index);
     }
     let operations = [
         (Operation::Decode, "pkcs12.decode"),
         (Operation::Mac, "pkcs12.mac"),
         (Operation::Decrypt, "pkcs12.decrypt"),
     ];
-    for (index, (operation, text)) in operations.into_iter().enumerate() {
+    for (operation, text) in operations {
         assert_eq!(operation.as_str(), text);
-        assert_eq!(usize::try_from(operation.ordinal()).unwrap(), index);
     }
 }
 
@@ -485,8 +482,10 @@ fn rejects_pbkdf2_iteration_counts_above_the_kdf_limit_before_hashing() {
 #[test]
 fn rejects_supported_pbkdf2_work_that_exceeds_the_total_per_file_budget() {
     let malicious = with_pbkdf2(SIGNING, LIMIT, Prf::Sha1);
+    let budget = KdfBudget::new(LIMIT.saturating_mul(4).saturating_sub(1));
     let started = Instant::now();
-    let error = coded(&malicious, &changeit(), ErrorCode::CorruptedFile);
+    let error = open_with_budget(&malicious, &changeit(), budget).unwrap_err();
+    assert_eq!(error.code, ErrorCode::CorruptedFile);
     assert!(started.elapsed() < Duration::from_secs(1));
     assert!(error.reason.contains("KDF work budget"), "{}", error.reason);
 }
@@ -527,7 +526,11 @@ fn rejects_a_non_data_auth_safe() {
 
 #[test]
 fn accepts_sha1_macs_and_rejects_unknown_mac_oids_before_verification() {
-    assert_code(&mac_only_pfx(&SHA1), &changeit(), ErrorCode::NoCertificate);
+    assert_code(
+        &mac_only_pfx(Hash::Sha1.oid()),
+        &changeit(),
+        ErrorCode::NoCertificate,
+    );
     let bogus = encoded("1.2.3.4.5.6.7.8");
     assert_code(
         &mac_only_pfx(&bogus),
@@ -728,6 +731,28 @@ fn to_indefinite(tlv: Tlv<'_>) -> Vec<u8> {
     }
     bytes.extend([0, 0]);
     bytes
+}
+
+#[test]
+fn strictness_manifest() {
+    let manifest = include_str!("../tests/fixtures/strictness.manifest");
+    let mut mismatches = Vec::new();
+    for row in manifest.lines().filter(|row| row.starts_with("case ")) {
+        let fields: Vec<&str> = row.split(' ').collect();
+        let pfx: Vec<u8> = fields[3]
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        let found = match open(&pfx, &password(fields[2])) {
+            Ok(_) => "ok",
+            Err(error) => error.code.as_str(),
+        };
+        if found != fields[4] {
+            mismatches.push(format!("{} -> {found}", fields[1]));
+        }
+    }
+    assert_eq!(mismatches, Vec::<String>::new());
 }
 
 #[test]

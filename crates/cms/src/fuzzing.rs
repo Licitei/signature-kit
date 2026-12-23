@@ -1,18 +1,12 @@
-use crate::algorithm::HashAlgorithm;
-use crate::builder::{
-    DetachedRequest, ICP_BRASIL_AD_RB_V11, Policy, build_detached, finish, matches_template,
-};
+use signature_kit_crypto::hash::Hash;
+
+use crate::builder::{DetachedRequest, Policy, build_detached, finish};
 use crate::signed_data::{SignedData, parse_signed_data, unpad};
 use crate::timestamp::{
     parse_timestamp_response, parse_timestamp_token, parse_tst_info, timestamp_request,
 };
 
-const HASHES: [HashAlgorithm; 4] = [
-    HashAlgorithm::Sha1,
-    HashAlgorithm::Sha256,
-    HashAlgorithm::Sha384,
-    HashAlgorithm::Sha512,
-];
+const HASHES: [Hash; 4] = [Hash::Sha1, Hash::Sha256, Hash::Sha384, Hash::Sha512];
 
 #[inline]
 #[must_use]
@@ -21,7 +15,6 @@ pub fn cms(data: &[u8]) -> usize {
     if let Ok(signed) = parse_signed_data(data) {
         seen = seen.saturating_add(inspect(&signed, data));
     }
-    seen = seen.saturating_add(matches_template(data, data).map_or(0, usize::from));
     seen = seen.saturating_add(finish(data, &[]).map_or(0, |cms| cms.len()));
     seen.saturating_add(build(data))
 }
@@ -51,7 +44,7 @@ pub fn timestamp(data: &[u8]) -> usize {
     let hash = HASHES
         .get(usize::from(selector & 3))
         .copied()
-        .unwrap_or(HashAlgorithm::Sha256);
+        .unwrap_or(Hash::Sha256);
     let random = rest.first_chunk::<16>().copied().unwrap_or_default();
     let imprint = rest.get(16..).unwrap_or_default();
     if let Ok(request) = timestamp_request(hash, imprint, random) {
@@ -73,7 +66,7 @@ fn build(data: &[u8]) -> usize {
     let hash = HASHES
         .get(usize::from(selector & 3))
         .copied()
-        .unwrap_or(HashAlgorithm::Sha256);
+        .unwrap_or(Hash::Sha256);
     let custom = Policy::new("2.16.76.1.7.1.11.1.2", hash, digest, "http://example.test");
     let mut request = DetachedRequest::new(
         certificate,
@@ -88,9 +81,6 @@ fn build(data: &[u8]) -> usize {
         *data.first_chunk::<8>().unwrap_or(&[0; 8]),
     ));
     if selector & 4 != 0 {
-        request = request.with_policy(ICP_BRASIL_AD_RB_V11);
-    }
-    if selector & 8 != 0 {
         request = request.with_policy(custom);
     }
     let Ok(built) = build_detached(&request) else {
@@ -98,16 +88,12 @@ fn build(data: &[u8]) -> usize {
     };
     let signature = vec![0xa5; usize::from(selector)];
     let finished = finish(&built.template, &signature).unwrap_or_default();
-    let matched = matches_template(&built.template, &finished).unwrap_or_default();
-    parse_signed_data(&finished)
-        .map_or(0, |signed| inspect(&signed, &built.template))
-        .saturating_add(usize::from(matched))
+    parse_signed_data(&finished).map_or(0, |signed| inspect(&signed, &built.template))
 }
 
 fn inspect(signed: &SignedData<'_>, certificate: &[u8]) -> usize {
     let revocation = signed.embedded_revocation();
     let mut seen = revocation.crls.len().saturating_add(revocation.ocsps.len());
-    seen = seen.saturating_add(usize::from(signed.single_signer().is_ok()));
     for signer in &signed.signer_infos {
         seen = seen.saturating_add(signer.timestamp_tokens().len());
         seen = seen.saturating_add(usize::from(signer.signing_time().is_some()));

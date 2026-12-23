@@ -35,6 +35,14 @@ impl Hash {
 
     #[inline]
     #[must_use]
+    pub fn from_oid(encoded: &[u8]) -> Option<Self> {
+        [Self::Sha1, Self::Sha256, Self::Sha384, Self::Sha512]
+            .into_iter()
+            .find(|candidate| candidate.oid() == encoded)
+    }
+
+    #[inline]
+    #[must_use]
     pub fn iterate(self, digest: &Digest, count: u64) -> Digest {
         let mut next = digest.clone();
         let output = next.bytes.get_mut(..self.output_len()).unwrap_or_default();
@@ -50,6 +58,17 @@ impl Hash {
         }
         next.len = self.output_len();
         next
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn oid(self) -> &'static [u8] {
+        match self {
+            Self::Sha1 => &[0x2b, 0x0e, 0x03, 0x02, 0x1a],
+            Self::Sha256 => &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01],
+            Self::Sha384 => &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02],
+            Self::Sha512 => &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03],
+        }
     }
 
     #[inline]

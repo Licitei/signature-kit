@@ -1,6 +1,8 @@
 use core::fmt;
 use core::hint::black_box;
 
+const WIPED_STACK_LEN: usize = 16 * 1024;
+
 #[non_exhaustive]
 pub struct SecretBytes {
     bytes: Vec<u8>,
@@ -15,10 +17,6 @@ impl SecretBytes {
 
     pub(crate) fn expose_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
-    }
-
-    pub(crate) fn extend(&mut self, bytes: &[u8]) {
-        self.bytes.extend_from_slice(bytes);
     }
 
     pub(crate) const fn from_vec(bytes: Vec<u8>) -> Self {
@@ -81,6 +79,15 @@ where
 {
     values.fill(T::default());
     let _: &[T] = black_box(&*values);
+}
+
+/// Overwrites the stack below the caller, where returned frames leave copies of
+/// moved keys, hash states and message schedules. Call it from a frame that
+/// holds no secrets, after the work that used them.
+#[inline(never)]
+pub fn wipe_stack() {
+    let mut frames = [0_u8; WIPED_STACK_LEN];
+    wipe(&mut frames);
 }
 
 #[cfg(test)]

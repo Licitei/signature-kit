@@ -11,6 +11,9 @@ use crate::codec_report::signature_check;
 use crate::codecs::{Fail, Input, Output};
 
 const CERTIFICATE_MISMATCH: &str = "certificateMismatch";
+/// RFC 6960 §2.4 and §3.2: without `nextUpdate` newer information is always available, so
+/// `thisUpdate` itself must be sufficiently recent.
+const MAX_OPEN_ENDED_AGE: i64 = 7 * 86_400;
 const MALFORMED: &str = "malformedEvidence";
 const OUTSIDE_VALIDITY: &str = "outsideValidity";
 const REASON: &str = "The revocation evidence was rejected.";
@@ -45,10 +48,11 @@ const fn within(at: i64, start: i64, end: Option<i64>) -> bool {
 }
 
 const fn covers(at: i64, start: i64, end: Option<i64>) -> bool {
-    match end {
-        Some(last) if last < start => false,
-        _ => at <= millis(start) || within(at, start, end),
-    }
+    let last = match end {
+        Some(last) => last,
+        None => start.saturating_add(MAX_OPEN_ENDED_AGE),
+    };
+    start <= last && (at <= millis(start) || within(at, start, Some(last)))
 }
 
 fn subject(input: &[u8]) -> Result<(&[u8], Subject<'_>), Fail> {
@@ -692,16 +696,15 @@ mod tests {
             Ok(out) => out.payload(),
             Err(fail) => return fail.code().to_owned(),
         };
-        let word =
-            |at: usize| u32::from_le_bytes(payload.get(at..at + 4).unwrap().try_into().unwrap());
-        let verdict = match word(payload.len() - 20) {
+        let word = |bytes: &[u8]| u32::from_le_bytes(*bytes.first_chunk().unwrap());
+        let verdict = match word(payload.last_chunk::<20>().unwrap()) {
             VERDICT_GOOD => "good",
             VERDICT_REVOKED => "revoked",
             VERDICT_UNKNOWN => "unknown",
             _ => "error",
         };
         if kind == "ocsp" {
-            format!("{verdict}:{}", word(0))
+            format!("{verdict}:{}", word(&payload))
         } else {
             verdict.to_owned()
         }

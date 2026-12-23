@@ -1,16 +1,16 @@
 use alloc::borrow::Cow;
 
+use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{
     BitString, Form, Integer, Mode, Oid, Reason, Tag, Tlv, Writer, bit_string, boolean,
     generalized_time, parse_prefix, string,
 };
 
-use crate::algorithm::HashAlgorithm;
 use crate::error::{Error, ErrorCode};
 use crate::oids::TST_INFO;
 use crate::signed_data::{
-    SignedData, children, der_integer, der_octets, der_oid, expect, next_child, optional,
-    parse_content_info, sequence,
+    SignedData, children, der_integer, der_octets, der_oid, digest_algorithm, expect, next_child,
+    optional, parse_content_info, sequence,
 };
 
 const RESPONSE: &str = "Failed to parse the TSA response.";
@@ -153,7 +153,7 @@ pub fn parse_tst_info(bytes: &[u8]) -> Result<TstInfo<'_>, Error> {
 ///
 /// Returns a timestamp error when `imprint` does not have the output length of `hash`.
 pub fn timestamp_request(
-    hash: HashAlgorithm,
+    hash: Hash,
     imprint: &[u8],
     random: [u8; 16],
 ) -> Result<TimestampRequest, Error> {
@@ -167,10 +167,9 @@ pub fn timestamp_request(
     if let Some(first) = bytes.first_mut() {
         *first &= 0x7f;
     }
-    let nonce = match bytes {
-        [0, second, ..] if second < 0x80 => bytes.get(1..).unwrap_or_default(),
-        _ => bytes.as_slice(),
-    };
+    let mut writer = Writer::new();
+    writer.integer_bytes(&bytes);
+    let nonce = writer.finish();
     let mut alg = Writer::new();
     alg.oid(hash.oid());
     let mut message = Writer::new();
@@ -179,13 +178,13 @@ pub fn timestamp_request(
     let mut req = Writer::new();
     req.integer_u64(1);
     req.primitive(Tag::SEQUENCE, &message.finish());
-    req.primitive(Tag::INTEGER, nonce);
+    req.raw(&nonce);
     req.primitive(Tag::BOOLEAN, &[0xff]);
     let mut out = Writer::new();
     out.primitive(Tag::SEQUENCE, &req.finish());
     Ok(TimestampRequest {
         der: out.finish(),
-        nonce: nonce.to_vec(),
+        nonce: nonce.get(2..).unwrap_or_default().to_vec(),
     })
 }
 
@@ -259,8 +258,7 @@ fn tst_info(tlv: Tlv<'_>) -> DerResult<TstInfo<'_>> {
     let version = der_integer(expect(&mut fields, Tag::INTEGER)?)?.to_u64()?;
     let policy = der_oid(expect(&mut fields, Tag::OID)?)?;
     let mut imprint = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
-    let mut algorithm = sequence(expect(&mut imprint, Tag::SEQUENCE)?)?;
-    let hash_algorithm = der_oid(expect(&mut algorithm, Tag::OID)?)?;
+    let hash_algorithm = digest_algorithm(expect(&mut imprint, Tag::SEQUENCE)?)?;
     let hashed_message = der_octets(expect(&mut imprint, Tag::OCTET_STRING)?)?;
     imprint.finish()?;
     let serial = der_integer(expect(&mut fields, Tag::INTEGER)?)?;

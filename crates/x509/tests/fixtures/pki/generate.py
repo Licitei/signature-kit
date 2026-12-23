@@ -184,7 +184,10 @@ path("eku-critical-any", "ok", SIGN, purposes("2.5.29.37.0", critical=True))
 path("eku-critical-server", "signingKeyUsageMissing", SIGN, purposes(SERVER, critical=True))
 path("eku-critical-stamping", "signingKeyUsageMissing", SIGN, purposes(STAMPING, critical=True))
 path("eku-critical-ocsp", "signingKeyUsageMissing", SIGN, purposes(OCSP_SIGNING, critical=True))
-path("eku-server", "ok", SIGN, purposes(SERVER))
+path("eku-server", "signingKeyUsageMissing", SIGN, purposes(SERVER))
+path("eku-stamping", "signingKeyUsageMissing", SIGN, purposes(STAMPING))
+path("eku-server-and-client", "ok", SIGN, purposes(SERVER, CLIENT))
+path("eku-any", "ok", SIGN, purposes("2.5.29.37.0"))
 path("stamping-critical", "ok", usage(0xC0), purposes(STAMPING, critical=True), usage_name="timestamp")
 path("stamping-server", "signingKeyUsageMissing", usage(0xC0), purposes(SERVER, critical=True), usage_name="timestamp")
 path("usage-encipherment-only", "signingKeyUsageMissing", usage(0x20))
@@ -193,6 +196,7 @@ path("usage-empty", "signingKeyUsageMissing", usage(0))
 for label, expected, extra in [
     ("middle-eku-email", "ok", purposes(EMAIL, critical=True)),
     ("middle-eku-server", "unsupportedExtension", purposes(SERVER, critical=True)),
+    ("middle-eku-server-optional", "ok", purposes(SERVER)),
 ]:
     add(label, certificate(MIDDLE_NAME, MIDDLE_KEY, ROOT_NAME, ROOT_KEY, 3, [*CA, extra]))
     path("under-" + label, expected, SIGN, candidates=(label,))
@@ -246,6 +250,20 @@ path("dn-invalid-same", "ok", SIGN, issuer=INVALID, candidates=("invalid-text",)
 path("dn-invalid-other", "issuerNotFound", SIGN,
      issuer=seq(tlv(0x31, seq(oid("2.5.4.3"), tlv(12, b"F05 \xfe CA")))), candidates=("invalid-text",))
 
+FORGED_KEY = key(16)
+
+
+def alternatives(label, expected, candidates):
+    CASES.append(["alternatives", label, "no-eku", ",".join(candidates), "root", expected])
+
+
+FORGED = add("forged", certificate(MIDDLE_NAME, FORGED_KEY, ROOT_NAME, FORGED_KEY, 1, ISSUER))
+EXPIRED = add("expired", certificate(MIDDLE_NAME, FORGED_KEY, ROOT_NAME, FORGED_KEY, 7, ISSUER, AT - DAY))
+alternatives("one-issuer", "middle", (MIDDLE,))
+alternatives("forged-first", "forged,middle", (FORGED, MIDDLE))
+alternatives("forged-last", "middle,forged", (MIDDLE, FORGED))
+alternatives("forged-expired", "middle", (EXPIRED, MIDDLE))
+
 SIGNER = leaf("signer", SIGN)
 FOLDED = leaf("signer-folded", SIGN, issuer=common("f05 issuing ca"))
 
@@ -257,7 +275,7 @@ def entry(serial, *extensions):
 def crl(label, expected, entries=(), version=integer(1), issuer=MIDDLE_NAME, private=MIDDLE_KEY,
         extensions=(), start=AT - DAY, end=AT + DAY, signer=SIGNER, authority=MIDDLE):
     tbs = seq(
-        version, seq(oid(ECDSA_SHA256)), issuer, moment(start), moment(end),
+        version, seq(oid(ECDSA_SHA256)), issuer, moment(start), moment(end) if end else b"",
         seq(*entries) if entries else b"",
         tlv(0xA0, seq(*extensions)) if extensions else b"",
     )
@@ -280,6 +298,9 @@ crl("crl-explicit-v1", "malformedEvidence", version=integer(0))
 crl("crl-v3", "malformedEvidence", version=integer(2))
 crl("crl-empty-issuer", "malformedEvidence", issuer=seq())
 crl("crl-inverted-interval", "outsideValidity", start=AT + DAY, end=AT - DAY)
+crl("crl-open-ended", "good", start=AT - 6 * DAY, end=None)
+crl("crl-open-ended-stale", "outsideValidity", start=AT - 8 * DAY, end=None)
+crl("crl-open-ended-later", "good", start=AT + 30 * DAY, end=None)
 crl("crl-issuer-case", "good", issuer=common("f05 issuing ca"))
 crl("crl-signer-issuer-case", "revoked", [entry(integer(5))], signer=FOLDED)
 crl("crl-other-issuer", "certificateMismatch", issuer=ROOT_NAME)
@@ -305,7 +326,7 @@ def ocsp(label, expected, serial=integer(5), version=b"", parameters=tlv(5), sta
         tlv(4, key_hash(MIDDLE_KEY)),
         serial,
     )
-    single = seq(identity, status, general(start), tlv(0xA0, general(end)))
+    single = seq(identity, status, general(start), tlv(0xA0, general(end)) if end else b"")
     by = responder_name or (RESPONDER_NAME if delegate else MIDDLE_NAME)
     data = seq(version, tlv(0xA1, by), general(produced), seq(single))
     private = RESPONDER_KEY if delegate else MIDDLE_KEY
@@ -325,6 +346,9 @@ ocsp("ocsp-foreign-parameters", "certificateMismatch", parameters=integer(1))
 ocsp("ocsp-explicit-v1", "good:1", version=tlv(0xA0, integer(0)))
 ocsp("ocsp-v2", "malformedEvidence", version=tlv(0xA0, integer(1)))
 ocsp("ocsp-inverted-interval", "outsideValidity", start=AT + 3600, end=AT - 3600)
+ocsp("ocsp-open-ended", "good:1", start=AT - 6 * DAY, end=None)
+ocsp("ocsp-open-ended-stale", "outsideValidity", start=AT - 8 * DAY, end=None)
+ocsp("ocsp-open-ended-later", "good:1", start=AT + 30 * DAY, end=None, produced=AT + 31 * DAY)
 ocsp("ocsp-responder-name-case", "good:1", responder_name=common("f05 issuing ca"))
 ocsp("ocsp-other-responder", "good:0", responder_name=ROOT_NAME)
 ocsp("ocsp-delegated", "good:1", delegate=responder(extensions=[NOCHECK]))

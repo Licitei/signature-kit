@@ -40,6 +40,7 @@ pub enum HolderKind {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub struct Info<'data> {
+    pub identity: BrazilianIdentity,
     pub issuer: NameSummary,
     pub public_key_der: &'data [u8],
     pub serial_number: String,
@@ -61,101 +62,32 @@ pub struct NameSummary {
 }
 
 impl BrazilianIdentity {
-    /// # Errors
-    ///
-    /// Returns `X509_PARSE_FAILED` with the ASN.1 code when the certificate, an extension OID or the
-    /// subjectAltName value cannot be decoded.
-    #[inline]
-    pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
-        let certificate = der::parse(bytes, Mode::Der)?;
-        let tbs = if Tag::SEQUENCE.matches(certificate) {
-            children(certificate)?.first().copied()
-        } else {
-            None
-        };
-        let wrapper = match tbs {
-            Some(node) if Tag::SEQUENCE.matches(node) => children(node)?
-                .into_iter()
-                .find(|child| child.class() == Class::Context && child.number() == 3),
-            Some(_) | None => None,
-        };
-        let extensions = match wrapper {
-            Some(node) if node.form() == Form::Constructed => children(node)?.first().copied(),
-            Some(_) | None => None,
-        };
-        let mut identity = Self {
-            cnpj: None,
-            cpf: None,
-            holder_kind: HolderKind::Other,
-        };
-        let mut person = false;
-        let mut company = false;
-        let entries = match extensions {
-            Some(node) if Tag::SEQUENCE.matches(node) => children(node)?,
-            Some(_) | None => Vec::new(),
-        };
-        for extension in entries {
-            if !Tag::SEQUENCE.matches(extension) {
-                continue;
-            }
-            let parts = children(extension)?;
-            let (Some(oid), Some(value)) = (parts.first(), parts.last()) else {
+    fn from_alternative_names(names: &[Tlv<'_>]) -> Result<Self, Error> {
+        let mut company = Vec::new();
+        let mut person = Vec::new();
+        for name in names {
+            let Some((id, text)) = other_name_value(*name)? else {
                 continue;
             };
-            if !is_universal_primitive(*oid, 6) || universal_oid(*oid)? != oids::SUBJECT_ALT_NAME {
-                continue;
+            if id == oids::ICP_BRASIL_CNPJ {
+                hold(&mut company, cnpj(&text))?;
             }
-            if !is_universal_primitive(*value, 4) {
-                continue;
-            }
-            let names = der::parse(value.content(), Mode::Der)?;
-            if !Tag::SEQUENCE.matches(names) {
-                continue;
-            }
-            for name in children(names)? {
-                if name.form() != Form::Constructed
-                    || name.class() != Class::Context
-                    || name.number() != 0
-                {
-                    continue;
-                }
-                let members = children(name)?;
-                let (Some(type_id), Some(other)) = (members.first(), members.get(1)) else {
-                    continue;
-                };
-                if !is_universal_primitive(*type_id, 6)
-                    || other.form() != Form::Constructed
-                    || other.class() != Class::Context
-                    || other.number() != 0
-                {
-                    continue;
-                }
-                let id = universal_oid(*type_id)?;
-                let Some(inner) = children(*other)?.first().copied() else {
-                    continue;
-                };
-                if inner.form() != Form::Primitive || inner.class() != Class::Universal {
-                    continue;
-                }
-                let text = utf8_text(inner.content());
-                if id == oids::ICP_BRASIL_CNPJ {
-                    company = true;
-                    identity.cnpj = cnpj(&text);
-                }
-                if id == oids::ICP_BRASIL_CPF {
-                    person = true;
-                    identity.cpf = cpf(&text);
-                }
+            if id == oids::ICP_BRASIL_CPF {
+                hold(&mut person, cpf(&text))?;
             }
         }
-        identity.holder_kind = if company {
+        let holder_kind = if !company.is_empty() {
             HolderKind::ECnpj
-        } else if person {
+        } else if !person.is_empty() {
             HolderKind::ECpf
         } else {
             HolderKind::Other
         };
-        Ok(identity)
+        Ok(Self {
+            cnpj: company.pop().flatten(),
+            cpf: person.pop().flatten(),
+            holder_kind,
+        })
     }
 }
 
@@ -225,16 +157,20 @@ impl<'data> Info<'data> {
         if !Tag::SEQUENCE.matches(*spki_node) {
             return Err(Error::x509("Missing SubjectPublicKeyInfo."));
         }
-        let mut subject_alt_name = None;
+        let mut names = None;
         for node in extensions {
             if node.class() == Class::Context && node.number() == 3 {
-                subject_alt_name = subject_alt_name_text(*node)?;
+                names = alternative_names(*node)?;
             }
         }
+        let subject_alt_name = names.as_deref().map(alternative_names_text).transpose()?;
+        let identity =
+            BrazilianIdentity::from_alternative_names(names.as_deref().unwrap_or_default())?;
         if serial_number.is_empty() {
             return Err(Error::x509("Invalid parsed X.509 certificate."));
         }
         Ok(Self {
+            identity,
             issuer: summary(&issuer),
             public_key_der: spki_node.raw(),
             serial_number,
@@ -243,6 +179,46 @@ impl<'data> Info<'data> {
             validity,
         })
     }
+}
+
+fn alternative_names(wrapper: Tlv<'_>) -> Result<Option<Vec<Tlv<'_>>>, Error> {
+    if wrapper.form() != Form::Constructed {
+        return Ok(None);
+    }
+    let Some(list) = children(wrapper)?.first().copied() else {
+        return Ok(None);
+    };
+    if !Tag::SEQUENCE.matches(list) {
+        return Ok(None);
+    }
+    for extension in children(list)? {
+        let parts = children(extension)?;
+        let [oid, .., value] = parts.as_slice() else {
+            continue;
+        };
+        if oid.form() != Form::Primitive
+            || universal_oid(*oid)? != oids::SUBJECT_ALT_NAME
+            || !is_universal_primitive(*value, 4)
+        {
+            continue;
+        }
+        let names = der::parse(value.content(), Mode::Der)?;
+        if !Tag::SEQUENCE.matches(names) {
+            return Ok(None);
+        }
+        return children(names).map(Some);
+    }
+    Ok(None)
+}
+
+fn alternative_names_text(names: &[Tlv<'_>]) -> Result<String, Error> {
+    let mut rendered = Vec::new();
+    for name in names {
+        if let Some(text) = general_name_text(*name)? {
+            rendered.push(text);
+        }
+    }
+    Ok(rendered.join(", "))
 }
 
 fn check_version(version: Tlv<'_>) -> Result<(), Error> {
@@ -381,6 +357,16 @@ fn general_name_text(node: Tlv<'_>) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
+fn hold(found: &mut Vec<Option<String>>, value: Option<String>) -> Result<(), Error> {
+    if found.iter().any(|known| *known != value) {
+        return Err(Error::x509(
+            "Conflicting ICP-Brasil identifiers in subjectAltName.",
+        ));
+    }
+    found.push(value);
+    Ok(())
+}
+
 fn icp_label(oid: Oid<'_>) -> Option<&'static str> {
     let (last, prefix) = oid.as_bytes().split_last()?;
     if prefix != oids::ICP_BRASIL_OTHER_NAME {
@@ -473,43 +459,23 @@ fn other_name_text(node: Tlv<'_>) -> Result<Option<String>, Error> {
     Ok(Some([label_text.as_str(), "=", shown.as_str()].concat()))
 }
 
-fn subject_alt_name_text(wrapper: Tlv<'_>) -> Result<Option<String>, Error> {
-    if wrapper.form() != Form::Constructed {
+fn other_name_value(name: Tlv<'_>) -> Result<Option<(Oid<'_>, String)>, Error> {
+    let explicit = Tag::context(0, Form::Constructed);
+    if name.tag() != explicit {
         return Ok(None);
     }
-    let Some(list) = children(wrapper)?.first().copied() else {
+    let members = children(name)?;
+    let (Some(type_id), Some(other)) = (members.first(), members.get(1)) else {
         return Ok(None);
     };
-    if list.form() != Form::Constructed {
+    if !is_universal_primitive(*type_id, 6) || other.tag() != explicit {
         return Ok(None);
     }
-    for extension in children(list)? {
-        if extension.form() != Form::Constructed {
-            continue;
-        }
-        let parts = children(extension)?;
-        let (Some(oid), Some(value)) = (parts.first(), parts.last()) else {
-            continue;
-        };
-        if parts.len() < 2 || oid.form() != Form::Primitive {
-            continue;
-        }
-        if universal_oid(*oid)? != oids::SUBJECT_ALT_NAME || value.form() != Form::Primitive {
-            continue;
-        }
-        let names = der::parse(value.content(), Mode::Der)?;
-        if names.form() != Form::Constructed {
-            return Ok(None);
-        }
-        let mut rendered = Vec::new();
-        for name in children(names)? {
-            if let Some(text) = general_name_text(name)? {
-                rendered.push(text);
-            }
-        }
-        return Ok(Some(rendered.join(", ")));
-    }
-    Ok(None)
+    let id = universal_oid(*type_id)?;
+    Ok(children(*other)?
+        .first()
+        .filter(|inner| inner.form() == Form::Primitive && inner.class() == Class::Universal)
+        .map(|inner| (id, utf8_text(inner.content()))))
 }
 
 fn summary(fields: &Fields) -> NameSummary {

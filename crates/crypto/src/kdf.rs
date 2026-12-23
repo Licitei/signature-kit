@@ -5,8 +5,13 @@ use crate::secret::{SecretBytes, wipe};
 use crate::sha2::sha256_hmac_iterate;
 
 pub const MAX_DERIVED_KEY_LEN: usize = 1024;
-pub const MAX_KDF_ITERATIONS: u64 = 10_000_000;
-pub const MAX_KDF_WORK: u64 = 10_000_000;
+pub const MAX_KDF_ITERATIONS: u64 = 1_000_000;
+/// Hash compressions one PKCS#12 file may cost, enough for the MAC, certificate
+/// and key derivations of files written with [`MAX_KDF_ITERATIONS`].
+pub const MAX_KDF_WORK: u64 = 6_000_000;
+
+const PBKDF2_COMPRESSIONS: u64 = 2;
+const PKCS12_COMPRESSIONS: u64 = 1;
 
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -15,7 +20,13 @@ pub struct KdfBudget {
 }
 
 impl KdfBudget {
-    fn consume(&mut self, iterations: u64, key_len: usize, hash: Hash) -> Result<(), Error> {
+    fn consume(
+        &mut self,
+        iterations: u64,
+        compressions: u64,
+        key_len: usize,
+        hash: Hash,
+    ) -> Result<(), Error> {
         if iterations == 0 || iterations > MAX_KDF_ITERATIONS {
             return Err(Error::new(
                 ErrorCode::CorruptedFile,
@@ -30,7 +41,8 @@ impl KdfBudget {
         }
         let blocks = u64::try_from(key_len.div_ceil(hash.output_len())).unwrap_or(u64::MAX);
         let work = iterations
-            .checked_mul(blocks)
+            .checked_mul(compressions)
+            .and_then(|work| work.checked_mul(blocks))
             .filter(|&work| work <= self.remaining)
             .ok_or(Error::new(
                 ErrorCode::CorruptedFile,
@@ -91,9 +103,12 @@ pub fn bmp_password(password: &str) -> SecretBytes {
     SecretBytes::from_vec(bytes)
 }
 
-fn repeat_to_multiple(data: &[u8], block: usize) -> Vec<u8> {
-    let len = data.len().div_ceil(block).saturating_mul(block);
-    data.iter().copied().cycle().take(len).collect()
+const fn padded_len(data: &[u8], block: usize) -> usize {
+    data.len().div_ceil(block).saturating_mul(block)
+}
+
+fn repeat(data: &[u8], len: usize) -> impl Iterator<Item = u8> {
+    data.iter().copied().cycle().take(len)
 }
 
 /// # Errors
@@ -110,14 +125,12 @@ pub fn pbkdf2(
     key_len: usize,
     budget: &mut KdfBudget,
 ) -> Result<SecretBytes, Error> {
-    budget.consume(iterations, key_len, hash)?;
+    budget.consume(iterations, PBKDF2_COMPRESSIONS, key_len, hash)?;
     let prf = Hmac::new(hash, password);
     let mut states = prf.sha256_states();
-    let mut output = SecretBytes::from_vec(Vec::with_capacity(key_len));
+    let mut output = SecretBytes::from_vec(vec![0; key_len]);
     let mut block = [0_u8; MAX_OUTPUT_LEN];
-    let mut index = 0_u32;
-    while output.len() < key_len {
-        index = index.wrapping_add(1);
+    for (index, chunk) in (1_u32..).zip(output.expose_mut().chunks_mut(hash.output_len())) {
         let mut chain = prf.compute(&[salt, &index.to_be_bytes()]);
         for (slot, &byte) in block.iter_mut().zip(chain.as_bytes()) {
             *slot = byte;
@@ -132,8 +145,9 @@ pub fn pbkdf2(
                 }
             }
         }
-        let take = key_len.saturating_sub(output.len()).min(hash.output_len());
-        output.extend(block.get(..take).unwrap_or_default());
+        for (slot, &byte) in chunk.iter_mut().zip(&block) {
+            *slot = byte;
+        }
     }
     if let Some((inner, outer)) = &mut states {
         wipe(inner);
@@ -158,28 +172,28 @@ pub fn pkcs12_kdf(
     key_len: usize,
     budget: &mut KdfBudget,
 ) -> Result<SecretBytes, Error> {
-    budget.consume(iterations, key_len, hash)?;
+    budget.consume(iterations, PKCS12_COMPRESSIONS, key_len, hash)?;
     let block_len = hash.block_len();
     let diversifier = vec![purpose.id(); block_len];
-    let mut input = repeat_to_multiple(salt, block_len);
-    let mut password = repeat_to_multiple(bmp_password, block_len);
-    input.append(&mut password);
-    wipe(&mut password);
-    let mut output = SecretBytes::from_vec(Vec::with_capacity(key_len));
+    let salt_len = padded_len(salt, block_len);
+    let password_len = padded_len(bmp_password, block_len);
+    let mut input = Vec::with_capacity(salt_len.saturating_add(password_len));
+    input.extend(repeat(salt, salt_len));
+    input.extend(repeat(bmp_password, password_len));
+    let mut addend = vec![0; block_len];
+    let mut output = SecretBytes::from_vec(vec![0; key_len]);
     let mut hasher = Hasher::new(hash);
-    loop {
+    for block in output.expose_mut().chunks_mut(hash.output_len()) {
         hasher.update(&diversifier);
         hasher.update(&input);
         let first = hasher.finish();
         let digest = hash.iterate(&first, iterations.saturating_sub(1));
-        let take = key_len
-            .saturating_sub(output.len())
-            .min(digest.as_bytes().len());
-        output.extend(digest.as_bytes().get(..take).unwrap_or_default());
-        if output.len() >= key_len {
-            break;
+        for (slot, &byte) in block.iter_mut().zip(digest.as_bytes()) {
+            *slot = byte;
         }
-        let mut addend = repeat_to_multiple(digest.as_bytes(), block_len);
+        for (slot, byte) in addend.iter_mut().zip(repeat(digest.as_bytes(), block_len)) {
+            *slot = byte;
+        }
         for chunk in input.chunks_exact_mut(block_len) {
             let mut carry = 1_u16;
             for (byte, &add) in chunk.iter_mut().rev().zip(addend.iter().rev()) {
@@ -191,8 +205,8 @@ pub fn pkcs12_kdf(
                 carry = u16::from(high);
             }
         }
-        wipe(&mut addend);
     }
+    wipe(&mut addend);
     wipe(&mut input);
     Ok(output)
 }
@@ -356,9 +370,16 @@ mod tests {
         );
         assert_eq!(key.unwrap().len(), 24);
         assert_eq!(budget.remaining(), 1_000);
-        let exhausted = pbkdf2(Hash::Sha256, b"pw", b"salt", 1_001, 16, &mut budget).unwrap_err();
+        let exhausted = pbkdf2(Hash::Sha256, b"pw", b"salt", 501, 16, &mut budget).unwrap_err();
         assert_eq!(exhausted.code(), ErrorCode::CorruptedFile);
         assert_eq!(budget.remaining(), 1_000);
+        assert_eq!(
+            pbkdf2(Hash::Sha256, b"pw", b"salt", 500, 16, &mut budget)
+                .unwrap()
+                .len(),
+            16
+        );
+        assert_eq!(budget.remaining(), 0);
         assert_eq!(KdfBudget::default().remaining(), MAX_KDF_WORK);
     }
 
@@ -383,6 +404,23 @@ mod tests {
         }
         let error = pbkdf2(Hash::Sha1, b"pw", b"salt", 1, 4096, &mut budget).unwrap_err();
         assert_eq!(error.code(), ErrorCode::CorruptedFile);
+    }
+
+    #[test]
+    fn empty_outputs_run_no_iterations() {
+        let mut budget = KdfBudget::new(0);
+        for purpose in [Pkcs12Purpose::Iv, Pkcs12Purpose::Key, Pkcs12Purpose::Mac] {
+            let key = pkcs12_kdf(
+                Hash::Sha1,
+                &[0, 0],
+                b"salt",
+                MAX_KDF_ITERATIONS,
+                purpose,
+                0,
+                &mut budget,
+            );
+            assert!(key.unwrap().is_empty());
+        }
     }
 
     #[test]

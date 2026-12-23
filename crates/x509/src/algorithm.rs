@@ -60,7 +60,7 @@ impl<'data> AlgorithmIdentifier<'data> {
     #[inline]
     #[must_use]
     pub fn hash(&self) -> Option<Hash> {
-        digest(self.oid).filter(|_| {
+        Hash::from_oid(self.oid.as_bytes()).filter(|_| {
             self.parameters
                 .is_none_or(|parameters| der::null(parameters).is_ok())
         })
@@ -74,10 +74,7 @@ impl<'data> AlgorithmIdentifier<'data> {
         if !Tag::SEQUENCE.matches(tlv) {
             return Err(Error::x509("AlgorithmIdentifier is not a SEQUENCE"));
         }
-        let mut fields = Reader::children(tlv)?;
-        let oid = der::oid(fields.expect(Tag::OID)?)?;
-        let parameters = fields.next()?;
-        fields.finish()?;
+        let (oid, parameters) = der::algorithm_identifier(tlv)?;
         Ok(Self {
             oid,
             parameters,
@@ -218,18 +215,6 @@ pub(crate) fn aligned_bits(tlv: Tlv<'_>) -> Result<&[u8], Error> {
     Ok(tlv.content().get(1..).unwrap_or_default())
 }
 
-fn digest(oid: Oid<'_>) -> Option<Hash> {
-    [
-        (oids::SHA1.as_slice(), Hash::Sha1),
-        (&oids::SHA256, Hash::Sha256),
-        (&oids::SHA384, Hash::Sha384),
-        (&oids::SHA512, Hash::Sha512),
-    ]
-    .iter()
-    .find(|(encoded, _)| oid == **encoded)
-    .map(|(_, hash)| *hash)
-}
-
 fn explicit(tlv: Tlv<'_>) -> Result<Tlv<'_>, Error> {
     let mut inner = Reader::children(tlv)?;
     let value = inner
@@ -305,10 +290,11 @@ fn public_key(algorithm: &AlgorithmIdentifier<'_>, key_bits: &[u8]) -> Result<Pu
         if !odd(modulus) || !odd(exponent) || exponent.bytes() == [1] {
             return Ok(PublicKey::Unsupported);
         }
-        let magnitude = modulus
-            .bytes()
-            .strip_prefix(&[0])
-            .unwrap_or(modulus.bytes());
+        let magnitude = if let [0, unsigned @ ..] = modulus.bytes() {
+            unsigned
+        } else {
+            modulus.bytes()
+        };
         let leading = magnitude.first().map_or(0, |byte| byte.leading_zeros());
         let bytes = u32::try_from(magnitude.len())
             .map_err(|_overflow| Error::x509("RSA modulus is too large"))?;

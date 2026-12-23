@@ -1,10 +1,13 @@
 use signature_kit_crypto::kdf::{KdfBudget, bmp_password};
-use signature_kit_crypto::secret::SecretBytes;
-use signature_kit_der::{Class, Mode, Tlv, integer, oid, parse};
+use signature_kit_crypto::secret::{SecretBytes, wipe_stack};
+use signature_kit_der::{Class, Mode, Tag, Tlv, integer, oid, parse};
 
 use crate::error::{Error, ErrorCode, Operation};
 use crate::mac;
-use crate::node::{children, element, implicit_octets, is_primitive, octet_string, unwrap_context};
+use crate::node::{
+    children, element, implicit_octets, is_primitive, octet_string, sequence, sequence_of,
+    unwrap_context,
+};
 use crate::oid::{
     CERT_BAG, DATA, ENCRYPTED_DATA, LOCAL_KEY_ID, SHROUDED_KEY_BAG, X509_CERTIFICATE,
 };
@@ -28,7 +31,7 @@ struct Entry {
 }
 
 fn certificate(bag: Tlv<'_>) -> Result<Option<Vec<u8>>, Error> {
-    let fields = children(bag)?;
+    let fields = sequence(bag, 2)?;
     if oid(element(&fields, 0, "Missing certId.")?)? != X509_CERTIFICATE {
         return Ok(None);
     }
@@ -42,7 +45,7 @@ fn content_info(
     bags: &mut Bags,
     metadata: &mut Metadata,
 ) -> Result<(), Error> {
-    let fields = children(info)?;
+    let fields = sequence(info, 2)?;
     let id = oid(element(&fields, 0, "Missing ContentInfo OID.")?)?;
     if id == DATA {
         let content = unwrap_context(element(&fields, 1, "Missing SafeContents.")?)?;
@@ -61,9 +64,16 @@ fn encrypted_data(
     credentials: &mut Credentials<'_>,
     metadata: &mut Metadata,
 ) -> Result<SecretBytes, Error> {
-    let fields = children(node)?;
-    let info = children(element(&fields, 1, "Missing EncryptedContentInfo.")?)?;
-    let algorithm = children(element(&info, 1, "Missing AlgorithmIdentifier.")?)?;
+    let fields = sequence(node, 2)?;
+    let encrypted_version = integer(element(&fields, 0, "Missing EncryptedData version.")?)?;
+    if encrypted_version.to_u64().ok() != Some(0) {
+        return Err(Error::corrupted("Unsupported EncryptedData version."));
+    }
+    let info = sequence(element(&fields, 1, "Missing EncryptedContentInfo.")?, 3)?;
+    if oid(element(&info, 0, "Missing encrypted content type.")?)? != DATA {
+        return Err(Error::corrupted("Expected data in EncryptedContentInfo."));
+    }
+    let algorithm = sequence(element(&info, 1, "Missing AlgorithmIdentifier.")?, 2)?;
     let algorithm_oid = oid(element(&algorithm, 0, "Missing algorithm OID.")?)?;
     let parameters = element(&algorithm, 1, "Missing algorithm parameters.")?;
     let content = element(&info, 2, "Missing encrypted content.")?;
@@ -80,17 +90,17 @@ fn local_key_id(fields: &[Tlv<'_>]) -> Result<Option<Vec<u8>>, Error> {
         return Ok(None);
     };
     let mut found = None;
-    for attribute in children(attributes)
-        .map_err(|_error| Error::corrupted("PKCS#12 bag attributes are not constructed."))?
-    {
-        let Ok(parts) = children(attribute) else {
-            continue;
-        };
+    if attributes.tag() != Tag::SET {
+        return Err(Error::corrupted("PKCS#12 bag attributes are not a SET."));
+    }
+    for attribute in children(attributes)? {
+        let parts = sequence(attribute, 2)?;
         if oid(element(&parts, 0, "Missing attrId.")?)? != LOCAL_KEY_ID {
             continue;
         }
         let values = parts
             .get(1)
+            .filter(|values| values.tag() == Tag::SET)
             .and_then(|&values| children(values).ok())
             .filter(|values| values.len() == 1)
             .ok_or(Error::corrupted(
@@ -115,9 +125,12 @@ fn local_key_id(fields: &[Tlv<'_>]) -> Result<Option<Vec<u8>>, Error> {
 /// exhausted by hostile iteration counts).
 #[inline]
 pub fn open(pfx: &[u8], password: &Password) -> Result<Opened, Error> {
-    open_with_budget(pfx, password, KdfBudget::default())
+    let opened = open_with_budget(pfx, password, KdfBudget::default());
+    wipe_stack();
+    opened
 }
 
+#[inline(never)]
 pub(crate) fn open_with_budget(
     pfx: &[u8],
     password: &Password,
@@ -129,9 +142,9 @@ pub(crate) fn open_with_budget(
         utf8: password.as_str().as_bytes(),
     };
     let mut metadata = Metadata::default();
-    let fields = children(parse(pfx, Mode::Ber)?)?;
+    let fields = sequence(parse(pfx, Mode::Ber)?, 3)?;
     version(element(&fields, 0, "Missing PFX version.")?)?;
-    let auth_safe = children(element(&fields, 1, "Missing authSafe ContentInfo.")?)?;
+    let auth_safe = sequence(element(&fields, 1, "Missing authSafe ContentInfo.")?, 2)?;
     if oid(element(&auth_safe, 0, "Missing authSafe OID.")?)? != DATA {
         return Err(Error::new(
             ErrorCode::InvalidFormat,
@@ -145,7 +158,7 @@ pub(crate) fn open_with_budget(
         metadata.mac = Some(mac::verify(mac_data, &data, &mut credentials)?);
     }
     let mut bags = Bags::default();
-    for info in children(parse(&data, Mode::Ber)?)? {
+    for info in sequence_of(parse(&data, Mode::Ber)?)? {
         content_info(info, &mut credentials, &mut bags, &mut metadata)?;
     }
     let (key_index, certificate_index) = select(&bags)?;
@@ -177,8 +190,8 @@ fn private_key(
     credentials: &mut Credentials<'_>,
     metadata: &mut Metadata,
 ) -> Result<SecretBytes, Error> {
-    let fields = children(parse(data, Mode::Ber)?)?;
-    let algorithm = children(element(&fields, 0, "Missing AlgorithmIdentifier.")?)?;
+    let fields = sequence(parse(data, Mode::Ber)?, 2)?;
+    let algorithm = sequence(element(&fields, 0, "Missing AlgorithmIdentifier.")?, 2)?;
     let algorithm_oid = oid(element(&algorithm, 0, "Missing algorithm OID.")?)?;
     let parameters = element(&algorithm, 1, "Missing algorithm parameters.")?;
     let ciphertext = octet_string(element(&fields, 1, "Missing encrypted key.")?)?;
@@ -196,8 +209,8 @@ fn private_key(
 }
 
 fn safe_bags(data: &[u8], bags: &mut Bags) -> Result<(), Error> {
-    for bag in children(parse(data, Mode::Ber)?)? {
-        let fields = children(bag)?;
+    for bag in sequence_of(parse(data, Mode::Ber)?)? {
+        let fields = sequence(bag, 3)?;
         let id = oid(element(&fields, 0, "Missing bagId.")?)?;
         let value = unwrap_context(element(&fields, 1, "Missing bagValue.")?)?;
         let local_key_id = local_key_id(&fields)?;

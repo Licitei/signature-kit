@@ -4,16 +4,14 @@ use signature_kit_crypto::hash::Hash;
 use signature_kit_crypto::kdf::{KdfBudget, Pkcs12Purpose, pbkdf2, pkcs12_kdf};
 use signature_kit_crypto::rc2::rc2_cbc_decrypt;
 use signature_kit_crypto::secret::{SecretBytes, wipe};
-use signature_kit_der::{Class, Form, Oid, Tlv, oid};
+use signature_kit_der::{Oid, Tag, Tlv, integer, oid};
 
 use crate::error::Error;
-use crate::node::{children, element, is, iterations, octet_string};
+use crate::node::{digest_parameters, element, iterations, octet_string, sequence, sequence_of};
 use crate::oid::{
     AES_128_CBC, AES_192_CBC, AES_256_CBC, DES_EDE3_CBC, PBE_SHA_2DES, PBE_SHA_3DES,
     PBE_SHA_RC2_40, PBE_SHA_RC2_128, PBES2, PBKDF2, hmac_hash, lookup,
 };
-
-const SEQUENCE: u32 = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Cipher {
@@ -160,7 +158,7 @@ pub(crate) fn decrypt(
         ],
     )
     .ok_or(Error::unsupported("Unsupported PBE algorithm."))?;
-    let fields = children(parameters)?;
+    let fields = sequence(parameters, 2)?;
     let salt = octet_string(element(&fields, 0, "Missing PBE salt.")?)?;
     let count = iterations(
         element(&fields, 1, "Missing PBE iterations.")?,
@@ -194,28 +192,37 @@ fn pbes2(
     parameters: Tlv<'_>,
     ciphertext: &[u8],
 ) -> Result<SecretBytes, Error> {
-    let fields = children(parameters)?;
-    let kdf = children(element(&fields, 0, "Missing PBES2 KeyDerivationFunc.")?)?;
-    let scheme = children(element(&fields, 1, "Missing PBES2 EncryptionScheme.")?)?;
+    let fields = sequence(parameters, 2)?;
+    let kdf = sequence(element(&fields, 0, "Missing PBES2 KeyDerivationFunc.")?, 2)?;
+    let scheme = sequence(element(&fields, 1, "Missing PBES2 EncryptionScheme.")?, 2)?;
     if oid(element(&kdf, 0, "Missing PBES2 KDF OID.")?)? != PBKDF2 {
         return Err(Error::unsupported(
             "Unsupported PBES2 key derivation function.",
         ));
     }
-    let params = children(element(&kdf, 1, "Missing PBKDF2 parameters.")?)?;
+    let params = sequence_of(element(&kdf, 1, "Missing PBKDF2 parameters.")?)?;
     let salt = octet_string(element(&params, 0, "Missing PBKDF2 salt.")?)?;
     let count = iterations(
         element(&params, 1, "Missing PBKDF2 iterations.")?,
         "Unreasonable PBKDF2 iteration count.",
     )?;
-    let mut prf = Hash::Sha1;
-    for &param in params.iter().skip(2) {
-        if is(param, Class::Universal, SEQUENCE) && param.form() == Form::Constructed {
-            let prf_fields = children(param)?;
-            prf = hmac_hash(oid(element(&prf_fields, 0, "Missing PBKDF2 PRF OID.")?)?)
+    let (key_len, prf_identifier) = match params.get(2..).unwrap_or_default() {
+        [] => (None, None),
+        [length] if length.tag() == Tag::INTEGER => (Some(*length), None),
+        [identifier] => (None, Some(*identifier)),
+        [length, identifier] if length.tag() == Tag::INTEGER => (Some(*length), Some(*identifier)),
+        _ => return Err(Error::corrupted("Unexpected PBKDF2 parameters.")),
+    };
+    let prf = match prf_identifier {
+        Some(identifier) => {
+            let prf_fields = sequence(identifier, 2)?;
+            let hash = hmac_hash(oid(element(&prf_fields, 0, "Missing PBKDF2 PRF OID.")?)?)
                 .ok_or(Error::unsupported("Unsupported PBKDF2 PRF."))?;
+            digest_parameters(&prf_fields)?;
+            hash
         }
-    }
+        None => Hash::Sha1,
+    };
     let cipher_oid = oid(element(&scheme, 0, "Missing PBES2 encryption OID.")?)?;
     let iv = octet_string(element(&scheme, 1, "Missing PBES2 encryption IV.")?)?;
     let cipher = lookup(
@@ -228,6 +235,13 @@ fn pbes2(
         ],
     )
     .ok_or(Error::unsupported("Unsupported PBES2 encryption scheme."))?;
+    if let Some(length) = key_len
+        && integer(length)?.to_u64().ok() != u64::try_from(cipher.key_len()).ok()
+    {
+        return Err(Error::corrupted(
+            "PBKDF2 key length does not match the cipher.",
+        ));
+    }
     if iv.len() != cipher.block_len() {
         return Err(Error::corrupted(cipher.invalid_iv()));
     }

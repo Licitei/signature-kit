@@ -1,6 +1,6 @@
 use core::fmt;
 
-use crate::decode::Tlv;
+use crate::decode::{Reader, Tag, Tlv};
 use crate::error::{Error, Reason};
 use crate::value::primitive_content;
 
@@ -80,6 +80,22 @@ impl<const N: usize> PartialEq<[u8; N]> for Oid<'_> {
 #[inline]
 pub fn oid(tlv: Tlv<'_>) -> Result<Oid<'_>, Error> {
     Oid::new(primitive_content(tlv, 6)?)
+}
+
+/// Reads `SEQUENCE { algorithm OBJECT IDENTIFIER, parameters ANY OPTIONAL }` (RFC 5280 section 4.1.1.2).
+///
+/// # Errors
+///
+/// Returns a structure error for another shape and an OID error for an invalid identifier.
+pub fn algorithm_identifier(tlv: Tlv<'_>) -> Result<(Oid<'_>, Option<Tlv<'_>>), Error> {
+    if !Tag::SEQUENCE.matches(tlv) {
+        return Err(Error::new(Reason::UnexpectedTag));
+    }
+    let mut fields = Reader::children(tlv)?;
+    let algorithm = oid(fields.expect(Tag::OID)?)?;
+    let parameters = fields.next()?;
+    fields.finish()?;
+    Ok((algorithm, parameters))
 }
 
 pub(crate) fn encode_oid(dotted: &str) -> Result<Vec<u8>, Error> {

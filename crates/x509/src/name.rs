@@ -25,7 +25,8 @@ pub struct Attribute<'data> {
 #[non_exhaustive]
 pub struct Name<'data> {
     pub attributes: Vec<Attribute<'data>>,
-    pub(crate) canonical: Vec<u8>,
+    /// The normalized form that [`Name::matches`] compares.
+    pub canonical: Vec<u8>,
     pub raw: &'data [u8],
 }
 
@@ -153,18 +154,36 @@ impl Fields {
     }
 }
 
+fn folded(text: &str) -> Vec<u8> {
+    let mut found = Vec::new();
+    let mut spaced = false;
+    for byte in text.bytes() {
+        if byte.is_ascii_whitespace() {
+            spaced = !found.is_empty();
+        } else {
+            if spaced {
+                found.push(b' ');
+            }
+            spaced = false;
+            found.push(byte.to_ascii_lowercase());
+        }
+    }
+    found
+}
+
 fn write_canonical(writer: &mut Writer, attribute: &Attribute<'_>) {
     let value = attribute.value;
     let textual = value.class() == Class::Universal
         && value.form() == Form::Primitive
         && matches!(value.number(), 12 | 19 | 20 | 22 | 26 | 28 | 30)
-        && !attribute.text.contains(char::REPLACEMENT_CHARACTER);
+        && attribute
+            .text
+            .chars()
+            .all(|found| found != char::REPLACEMENT_CHARACTER);
     writer.sequence(|pair| {
         pair.oid(attribute.oid.as_bytes());
         if textual {
-            let words: Vec<&str> = attribute.text.split_ascii_whitespace().collect();
-            let folded = words.join(" ").to_ascii_lowercase();
-            pair.primitive(Tag::UTF8_STRING, folded.as_bytes());
+            pair.primitive(Tag::UTF8_STRING, &folded(&attribute.text));
         } else {
             pair.raw(value.raw());
         }
