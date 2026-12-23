@@ -1,7 +1,8 @@
-use alloc::collections::VecDeque;
 use alloc::rc::Rc;
-use std::collections::{HashMap, HashSet};
+use core::mem;
+use std::collections::HashSet;
 
+use crate::cmap::CMap;
 use crate::deflate::zlib_compress;
 use crate::display::{Matrix, multiply};
 use crate::document::{Document, Page, Transient};
@@ -11,23 +12,84 @@ use crate::font::{Font, Glyph};
 use crate::font_tables::encode_win_ansi_char;
 use crate::image::{ImageContext, ImageInput, Pixels as DecodedPixels, decode_image, image_filter};
 use crate::inspection::{Limits, visual_frame};
-use crate::num::{f64_to_usize, sort_total, usize_to_f64, widen};
+use crate::num::{f64_to_usize, usize_to_f64, widen};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::photo::jpeg_pixels;
 use crate::photo_encode::encode_jpeg;
+use crate::redact_path::{Step, exclude, path_bounds, same_numbers};
 use crate::revision::contains_signature;
 use crate::syntax::{ContentLexer, Operand};
-use crate::text::{matrix_from, op, rows, spans, tail_numbers, transformed_bounds};
+use crate::text::{op, rows, spans, tail_numbers, transformed_bounds};
 use crate::write::{
     Body, Changes, Packing, collect_refs, push_name, push_unsigned, rewrite, serialize,
 };
 
+const ALTERNATE_IMAGE_KEYS: [&[u8]; 3] = [b"SMask", b"Mask", b"Alternates"];
+const ANNOTATION_CONTENT_KEYS: [&[u8]; 11] = [
+    b"A",
+    b"AA",
+    b"AF",
+    b"AP",
+    b"FS",
+    b"MK",
+    b"Movie",
+    b"RichMediaContent",
+    b"Sound",
+    b"3DD",
+    b"PA",
+];
 const BOLD_ASCENT: f64 = 0.962;
 const BOLD_DESCENT: f64 = 0.227;
+const CATEGORIES: [&[u8]; 7] = [
+    b"ColorSpace",
+    b"ExtGState",
+    b"Font",
+    b"Pattern",
+    b"Properties",
+    b"Shading",
+    b"XObject",
+];
+const COLOR_SPACE: u8 = 0;
 const DEFAULT_ASCENT: f64 = 0.945;
 const DEFAULT_DESCENT: f64 = 0.224;
+const EVERYWHERE: [f64; 4] = [-1e9, -1e9, 1e9, 1e9];
+const EXT_G_STATE: u8 = 1;
+const FIELD_KEYS: [&[u8]; 19] = [
+    b"BS",
+    b"Border",
+    b"DA",
+    b"F",
+    b"FT",
+    b"Ff",
+    b"H",
+    b"Kids",
+    b"MaxLen",
+    b"OC",
+    b"P",
+    b"Parent",
+    b"Q",
+    b"Rect",
+    b"StructParent",
+    b"Subtype",
+    b"T",
+    b"Type",
+    b"C",
+];
+const FONT: u8 = 2;
+const FORM_KEYS: [&[u8]; 9] = [
+    b"BBox",
+    b"FormType",
+    b"Group",
+    b"Matrix",
+    b"OC",
+    b"StructParent",
+    b"StructParents",
+    b"Subtype",
+    b"Type",
+];
 const FULL_IMAGE_DROP_COVERAGE: f64 = 0.98;
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+const IMAGE_KEYS: [&[u8]; 5] = [b"Intent", b"Interpolate", b"Matte", b"OC", b"StructParent"];
 const MAX_FORM_DEPTH: usize = 24;
 const MAX_NAME_TRIES: usize = 10_000;
 const MAX_OPERANDS: usize = 4_096;
@@ -35,15 +97,30 @@ const MIN_SCALE: f64 = 1e-9;
 const OP_BDC: u32 = op(b"BDC");
 const OP_BMC: u32 = op(b"BMC");
 const OP_BT: u32 = op(b"BT");
+const OP_CLIP: u32 = op(b"W");
+const OP_CLIP_EVEN_ODD: u32 = op(b"W*");
+const OP_CLOSE: u32 = op(b"h");
 const OP_CM: u32 = op(b"cm");
+const OP_CURVE: u32 = op(b"c");
+const OP_CURVE_FROM: u32 = op(b"v");
+const OP_CURVE_TO: u32 = op(b"y");
 const OP_DO: u32 = op(b"Do");
+const OP_DP: u32 = op(b"DP");
 const OP_DQUOTE: u32 = op(b"\"");
 const OP_EMC: u32 = op(b"EMC");
 const OP_END_IMAGE: u32 = op(b"EI");
+const OP_FILL_SPACE: u32 = op(b"cs");
+const OP_GLYPH_BOX: u32 = op(b"d1");
+const OP_GLYPH_WIDTH: u32 = op(b"d0");
 const OP_GS: u32 = op(b"gs");
+const OP_LINE: u32 = op(b"l");
+const OP_MOVE: u32 = op(b"m");
 const OP_QUOTE: u32 = op(b"'");
+const OP_RECT: u32 = op(b"re");
 const OP_RESTORE: u32 = op(b"Q");
 const OP_SAVE: u32 = op(b"q");
+const OP_SHADE: u32 = op(b"sh");
+const OP_STROKE_SPACE: u32 = op(b"CS");
 const OP_TC: u32 = op(b"Tc");
 const OP_TD: u32 = op(b"Td");
 const OP_TD_LEADING: u32 = op(b"TD");
@@ -56,6 +133,46 @@ const OP_TS: u32 = op(b"Ts");
 const OP_TSTAR: u32 = op(b"T*");
 const OP_TW: u32 = op(b"Tw");
 const OP_TZ: u32 = op(b"Tz");
+const PAGE_KEYS: [&[u8]; 18] = [
+    b"AA",
+    b"Annots",
+    b"ArtBox",
+    b"B",
+    b"BleedBox",
+    b"BoxColorInfo",
+    b"CropBox",
+    b"Dur",
+    b"Group",
+    b"MediaBox",
+    b"Parent",
+    b"Rotate",
+    b"StructParents",
+    b"Tabs",
+    b"Trans",
+    b"TrimBox",
+    b"Type",
+    b"UserUnit",
+];
+const PATTERN: u8 = 3;
+const PROPERTIES: u8 = 4;
+const PROPERTY_KEYS: [&[u8]; 4] = [b"Lang", b"MCID", b"Subtype", b"Type"];
+const SHADING: u8 = 5;
+const SHARED_KEYS: [&[u8]; 9] = [
+    b"ColorSpace",
+    b"ExtGState",
+    b"Fields",
+    b"Font",
+    b"Group",
+    b"Parent",
+    b"Pattern",
+    b"Properties",
+    b"Shading",
+];
+const STRUCTURE_KEYS: [&[u8]; 10] = [
+    b"C", b"ID", b"K", b"Lang", b"NS", b"P", b"Pg", b"R", b"S", b"Type",
+];
+const XMP_IMAGE_NAMESPACE: &[u8] = b"/xap/1.0/g/img/";
+const X_OBJECT: u8 = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageRedaction {
@@ -97,17 +214,40 @@ struct FontEntry {
     ascent: f64,
     descent: f64,
     font: Font,
+    type3: Option<Type3>,
+}
+
+struct Type3 {
+    glyphs: Vec<Type3Glyph>,
+    matrix: Matrix,
+    resources: Option<Rc<Object>>,
+}
+
+struct Type3Glyph {
+    bounds: Option<[f64; 4]>,
+    code: u32,
+    procedure: ObjRef,
+}
+
+#[derive(Clone, Copy)]
+enum Paint {
+    Opaque,
+    Plain,
+    Tiling(ObjRef),
 }
 
 #[derive(Clone)]
 struct GState {
     char_space: f64,
+    clip: [f64; 4],
     ctm: Matrix,
+    fill: Paint,
     font: Option<Rc<FontEntry>>,
     leading: f64,
     rise: f64,
     scale: f64,
     size: f64,
+    stroke: Paint,
     word_space: f64,
 }
 
@@ -115,12 +255,15 @@ impl GState {
     const fn initial() -> Self {
         Self {
             char_space: 0.0,
+            clip: EVERYWHERE,
             ctm: IDENTITY,
+            fill: Paint::Plain,
             font: None,
             leading: 0.0,
             rise: 0.0,
             scale: 1.0,
             size: 0.0,
+            stroke: Paint::Plain,
             word_space: 0.0,
         }
     }
@@ -133,6 +276,11 @@ struct TextMatrices {
 }
 
 impl TextMatrices {
+    const START: Self = Self {
+        tlm: IDENTITY,
+        tm: IDENTITY,
+    };
+
     fn line_move(&mut self, tx: f64, ty: f64) {
         self.tlm = multiply(&[1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, tx, ty], &self.tlm);
         self.tm = self.tlm;
@@ -144,12 +292,69 @@ impl TextMatrices {
     }
 }
 
+#[derive(Default)]
 struct MarkedFrame {
     had_redaction: bool,
-    has_actual_text: bool,
-    mcid: Option<i64>,
+    named: Option<(Vec<u8>, Object)>,
     out: Vec<u8>,
+    prefix: Vec<u8>,
+    properties: Option<Dict>,
     tag: Vec<u8>,
+}
+
+#[derive(Default)]
+struct PendingPath {
+    clip: Option<Vec<u8>>,
+    ctm: Matrix,
+    current: [f64; 2],
+    start: [f64; 2],
+    steps: Vec<Step>,
+}
+
+impl PendingPath {
+    fn push(&mut self, code: u32, operands: &[Operand<'_>], ctm: &Matrix) {
+        let step = match code {
+            OP_CLOSE => {
+                self.current = self.start;
+                (!self.steps.is_empty()).then_some(Step::Close)
+            }
+            OP_RECT => tail_numbers::<4, _>(operands).map(|rect| {
+                self.start = [rect[0], rect[1]];
+                self.current = self.start;
+                Step::Rect(rect)
+            }),
+            OP_MOVE | OP_LINE => tail_numbers::<2, _>(operands).map(|point| {
+                self.current = point;
+                if code == OP_LINE && !self.steps.is_empty() {
+                    Step::Line(point)
+                } else {
+                    self.start = point;
+                    Step::Move(point)
+                }
+            }),
+            _ => {
+                let controls = if code == OP_CURVE {
+                    tail_numbers::<6, _>(operands)
+                } else {
+                    tail_numbers::<4, _>(operands).map(|[x1, y1, x2, y2]| {
+                        if code == OP_CURVE_FROM {
+                            [self.current[0], self.current[1], x1, y1, x2, y2]
+                        } else {
+                            [x1, y1, x2, y2, x2, y2]
+                        }
+                    })
+                };
+                controls.map(|curve| {
+                    self.current = [curve[4], curve[5]];
+                    Step::Curve(curve)
+                })
+            }
+        };
+        if self.steps.is_empty() {
+            self.ctm = *ctm;
+        }
+        self.steps.extend(step);
+    }
 }
 
 struct Allocator {
@@ -175,80 +380,143 @@ impl Allocator {
     }
 }
 
-struct RewriteOutcome {
+#[derive(Default)]
+struct Ledger {
+    painted: HashSet<u32>,
+    properties: Vec<Dict>,
+    tainted: HashSet<u32>,
+}
+
+struct Rewritten {
     bytes: Vec<u8>,
     changed: bool,
-    updated_resources: Option<Dict>,
+    scope: Scope,
 }
 
-struct ScopeResources {
-    added_xobjects: Vec<(Vec<u8>, ObjRef)>,
-    fonts: HashMap<Vec<u8>, Option<Rc<FontEntry>>>,
-    kept_xobjects: HashSet<Vec<u8>>,
-    removed_xobjects: HashSet<Vec<u8>>,
-    resources: Rc<Object>,
-    xobject_counter: usize,
+struct Scope {
+    added: Vec<(u8, Vec<u8>, Object)>,
+    chain: Vec<Rc<Object>>,
+    counter: usize,
+    fonts: Vec<(Vec<u8>, Option<Rc<FontEntry>>)>,
+    used: HashSet<Vec<u8>>,
 }
 
-impl ScopeResources {
-    fn finalize(&self, document: &Document<'_>) -> Option<Dict> {
-        let pruned: Vec<&Vec<u8>> = self
-            .removed_xobjects
-            .iter()
-            .filter(|name| !self.kept_xobjects.contains(*name))
-            .collect();
-        if self.added_xobjects.is_empty() && pruned.is_empty() {
-            return None;
-        }
-        let mut resources = self.resources.as_dict().cloned().unwrap_or_default();
-        let mut xobjects = resources
-            .get(b"XObject")
-            .and_then(|value| document.follow(value).ok())
-            .and_then(|resolved| resolved.as_dict().cloned())
-            .unwrap_or_default();
-        for name in pruned {
-            xobjects
-                .entries
-                .retain(|(key, _)| key.as_slice() != name.as_slice());
-        }
-        for (name, reference) in &self.added_xobjects {
-            xobjects.insert(name, Object::Ref(*reference));
-        }
-        resources.insert(b"XObject", Object::Dict(xobjects));
-        Some(resources)
-    }
-
-    fn new(resources: Rc<Object>) -> Self {
-        Self {
-            added_xobjects: Vec::new(),
-            fonts: HashMap::new(),
-            kept_xobjects: HashSet::new(),
-            removed_xobjects: HashSet::new(),
-            resources,
-            xobject_counter: 0,
-        }
-    }
-
-    fn unique_xobject_name(&mut self, document: &Document<'_>, prefix: &str) -> Outcome<Vec<u8>> {
-        let existing = self
-            .resources
-            .as_dict()
-            .and_then(|dict| dict.get(b"XObject"))
-            .and_then(|value| document.follow(value).ok());
-        let existing_dict = existing.as_deref().and_then(Object::as_dict);
+impl Scope {
+    fn add(
+        &mut self,
+        document: &Document<'_>,
+        tag: u8,
+        prefix: &str,
+        value: Object,
+    ) -> Outcome<Vec<u8>> {
         for _ in 0..MAX_NAME_TRIES {
-            let candidate = format!("{prefix}{}", self.xobject_counter).into_bytes();
-            self.xobject_counter = self.xobject_counter.saturating_add(1);
-            let in_existing = existing_dict.is_some_and(|dict| dict.get(&candidate).is_some());
-            let in_added = self
-                .added_xobjects
-                .iter()
-                .any(|(name, _)| name == &candidate);
-            if !in_existing && !in_added {
+            let candidate = format!("{prefix}{}", self.counter).into_bytes();
+            self.counter = self.counter.saturating_add(1);
+            if self.lookup(document, tag, &candidate)?.is_none() {
+                self.added.push((tag, candidate.clone(), value));
                 return Ok(candidate);
             }
         }
-        Err(Failure::limit("unable to allocate unique XObject name"))
+        Err(Failure::limit("unable to allocate unique resource name"))
+    }
+
+    fn adopt(&mut self, document: &Document<'_>, inner: Self) -> Outcome<()> {
+        let own = inner.chain.len().saturating_sub(self.chain.len());
+        let sources = inner.chain.get(..own).unwrap_or_default();
+        let inherited = inner
+            .used
+            .into_iter()
+            .filter_map(|key| {
+                let (tag, name) = key.split_first()?;
+                match find_entry(document, sources, *tag, name) {
+                    Ok(Some(_)) => None,
+                    Ok(None) => Some(Ok(key)),
+                    Err(failure) => Some(Err(failure)),
+                }
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        self.used.extend(inherited);
+        Ok(())
+    }
+
+    fn finish(&self, document: &Document<'_>) -> Outcome<Dict> {
+        let mut resources = Dict::default();
+        for (tag, key) in (0_u8..).zip(CATEGORIES) {
+            let mut kept = Dict::default();
+            for (rank, source) in self.chain.iter().enumerate() {
+                let Some(entries) = category(document, source, tag)? else {
+                    continue;
+                };
+                for (name, value) in entries.as_dict().into_iter().flat_map(|dict| &dict.entries) {
+                    if (self.used.contains(&used_key(tag, name))
+                        || (rank == 0 && tag == COLOR_SPACE && name.starts_with(b"Default")))
+                        && kept.get(name).is_none()
+                    {
+                        kept.entries.push((name.clone(), value.clone()));
+                    }
+                }
+            }
+            for (added_tag, name, value) in &self.added {
+                if *added_tag == tag {
+                    kept.insert(name, value.clone());
+                }
+            }
+            if !kept.entries.is_empty() {
+                resources.insert(key, Object::Dict(kept));
+            }
+        }
+        Ok(resources)
+    }
+
+    fn invoke(
+        &mut self,
+        document: &Document<'_>,
+        tag: u8,
+        prefix: &str,
+        value: Object,
+        operator: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Outcome<()> {
+        let name = self.add(document, tag, prefix, value)?;
+        push_name(out, &name);
+        out.extend_from_slice(operator);
+        Ok(())
+    }
+
+    fn lookup(&self, document: &Document<'_>, tag: u8, name: &[u8]) -> Outcome<Option<Object>> {
+        find_entry(document, &self.chain, tag, name)
+    }
+
+    fn mark(&mut self, tag: u8, name: &[u8]) {
+        let _: bool = self.used.insert(used_key(tag, name));
+    }
+
+    fn mark_operand(&mut self, tag: u8, operands: &[Operand<'_>]) {
+        if let Some(name) = operands.last().and_then(Operand::as_name) {
+            self.mark(tag, name);
+        }
+    }
+
+    fn new(chain: Vec<Rc<Object>>) -> Self {
+        Self {
+            added: Vec::new(),
+            chain,
+            counter: 0,
+            fonts: Vec::new(),
+            used: HashSet::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Clear,
+    Covered,
+}
+
+impl From<bool> for Coverage {
+    fn from(hit: bool) -> Self {
+        if hit { Self::Covered } else { Self::Clear }
     }
 }
 
@@ -281,87 +549,665 @@ struct DecodedImage {
     channels: usize,
     encode_as_jpeg: bool,
     height: u32,
-    preserved_smask: Option<Object>,
     samples: Vec<u8>,
     width: u32,
 }
 
-struct PageRedactionOutcome {
-    image_ops: u64,
-    redacted_annots: HashSet<u32>,
-    redacted_mcids: HashSet<i64>,
-    text_ops: u64,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageRole {
+    Alpha,
+    Color,
+    Stencil,
 }
 
-#[derive(Clone, Copy)]
-struct StructWalkResult {
+#[derive(Clone, Copy, Default)]
+struct StructWalk {
     affected: bool,
-    has_mcid_or_objr: bool,
-    has_page_anchor: bool,
+    has_content: bool,
+    has_page: bool,
+}
+
+struct RedactedPage {
+    mcids: HashSet<u32>,
+    number: u32,
+    targets: Vec<[f64; 4]>,
 }
 
 struct PageContext<'call, 'data> {
-    allocator: &'call mut Allocator,
-    changes: &'call mut Changes,
+    affected: HashSet<u32>,
+    allocator: Allocator,
+    changes: Changes,
     document: &'call Document<'data>,
-    fill_color: [f64; 3],
-    label: Option<&'call [u8]>,
-    label_font: &'call mut Option<ObjRef>,
+    fields: HashSet<u32>,
+    image_ops: u64,
+    label_font: Option<ObjRef>,
+    ledger: Ledger,
     limits: &'call Limits,
+    redacted: Vec<RedactedPage>,
+    strip_metadata: bool,
+    structure: HashSet<u32>,
+    text_ops: u64,
 }
 
+impl<'data> PageContext<'_, 'data> {
+    fn body(&self, reference: ObjRef) -> Outcome<Option<Body>> {
+        if let Some(existing) = self.changes.get(reference.number) {
+            return Ok(Some(existing.clone()));
+        }
+        let loaded = self.document.load(reference)?;
+        Ok((!matches!(*loaded, Object::Null)).then(|| dict_body((*loaded).clone())))
+    }
+
+    fn drop_embedded_thumbnails(&self, catalog: &mut Dict) -> Outcome<()> {
+        let Some(entry) = catalog.get(b"Metadata") else {
+            return Ok(());
+        };
+        let packet = self.document.follow_transient(entry)?;
+        let keeps = packet.as_stream().is_none_or(|stream| {
+            self.document.stream_data(stream).is_ok_and(|mut data| {
+                data.retain(|byte| *byte != 0);
+                !data
+                    .windows(XMP_IMAGE_NAMESPACE.len())
+                    .any(|window| window == XMP_IMAGE_NAMESPACE)
+            })
+        });
+        if !keeps {
+            drop_key(catalog, b"Metadata");
+        }
+        Ok(())
+    }
+
+    fn edit<T, F>(&mut self, node: &mut Object, action: F) -> Outcome<Option<T>>
+    where
+        F: FnOnce(&mut Self, &mut Object) -> Outcome<T>,
+    {
+        let Some(reference) = node.as_reference() else {
+            return action(self, node).map(Some);
+        };
+        let Some(mut body) = self.body(reference)? else {
+            return Ok(None);
+        };
+        let original = body.object.clone();
+        let outcome = action(self, &mut body.object)?;
+        if body.object != original {
+            self.changes.insert(reference.number, body);
+        }
+        Ok(Some(outcome))
+    }
+
+    fn is_dead(&self, value: &Object) -> bool {
+        value.as_reference().is_some_and(|reference| {
+            self.ledger.tainted.contains(&reference.number)
+                && !self.ledger.painted.contains(&reference.number)
+        })
+    }
+
+    fn is_redacted_content(&self, page: Option<u32>, id: i64) -> bool {
+        u32::try_from(id).is_ok_and(|own| {
+            self.redacted.iter().any(|record| {
+                page.is_none_or(|number| record.number == number) && record.mcids.contains(&own)
+            })
+        })
+    }
+
+    fn is_redacted_page(&self, number: u32) -> bool {
+        self.redacted.iter().any(|record| record.number == number)
+    }
+
+    fn page_content(&mut self, page: &Page) -> Outcome<Vec<u8>> {
+        let mut content = Vec::new();
+        for part in page_parts(self.document, page)? {
+            self.ledger
+                .tainted
+                .extend(part.as_reference().map(|reference| reference.number));
+            append_part(self.document, &part, self.limits, &mut content)?;
+        }
+        Ok(content)
+    }
+
+    fn redact_annotations(&mut self, page_dict: &mut Dict, targets: &[[f64; 4]]) -> Outcome<()> {
+        let Some(entry) = page_dict.get(b"Annots") else {
+            return Ok(());
+        };
+        let resolved = self.document.follow(entry)?;
+        let mut items: Vec<(Option<u32>, Object, Dict, bool)> = Vec::new();
+        for item in resolved.as_array().unwrap_or_default() {
+            let annotation = self.document.follow(item)?;
+            let Some(dict) = annotation.as_dict() else {
+                continue;
+            };
+            let bounds = match dict.get(b"Rect") {
+                Some(rect) => self.document.rect(rect)?,
+                None => None,
+            };
+            let hit = bounds.is_none_or(|rect| {
+                rect.iter().any(|value| !value.is_finite())
+                    || targets.iter().any(|target| rect_intersects(rect, *target))
+            });
+            items.push((
+                item.as_reference().map(|reference| reference.number),
+                item.clone(),
+                dict.clone(),
+                hit,
+            ));
+        }
+        loop {
+            let related: HashSet<u32> = items
+                .iter()
+                .filter(|(_, _, _, hit)| *hit)
+                .flat_map(|(number, _, dict, _)| {
+                    let popup = dict.get(b"Popup").and_then(Object::as_reference);
+                    number
+                        .iter()
+                        .copied()
+                        .chain(popup.map(|reference| reference.number))
+                })
+                .collect();
+            let mut grew = false;
+            for (number, _, dict, hit) in &mut items {
+                if !*hit
+                    && (number.is_some_and(|own| related.contains(&own))
+                        || [&b"IRT"[..], b"Parent"].iter().any(|key| {
+                            dict.get(key)
+                                .and_then(Object::as_reference)
+                                .is_some_and(|parent| related.contains(&parent.number))
+                        }) && name_entry(self.document, dict, b"Subtype")? != b"Widget")
+                {
+                    *hit = true;
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let mut kept = Vec::new();
+        for (number, mut item, dict, hit) in items {
+            if !hit {
+                kept.push(item);
+                continue;
+            }
+            self.affected.extend(number);
+            self.ledger.tainted.extend(reachable(
+                self.document,
+                contents_of(&dict),
+                FormContents::Include,
+            )?);
+            if name_entry(self.document, &dict, b"Subtype")? == b"Widget" {
+                let _: Option<()> = self.edit(&mut item, |_, node| {
+                    if let Some(widget) = node.as_dict_mut() {
+                        keep_only(widget, &FIELD_KEYS);
+                    }
+                    Ok(())
+                })?;
+                kept.push(item);
+                self.redact_parent_fields(dict.get(b"Parent"))?;
+            } else {
+                self.ledger.tainted.extend(number);
+            }
+        }
+        page_dict.insert(b"Annots", Object::Array(kept));
+        Ok(())
+    }
+
+    fn redact_catalog(&mut self) -> Outcome<()> {
+        let trailer = self.document.trailer();
+        let Some(mut root) = trailer.get(b"Root").cloned() else {
+            return Ok(());
+        };
+        let _: Option<()> = self.edit(&mut root, |context, node| {
+            let Some(catalog) = node.as_dict_mut() else {
+                return Ok(());
+            };
+            context.drop_embedded_thumbnails(catalog)?;
+            if let Some(form) = entry_mut(catalog, b"AcroForm") {
+                let _: Option<()> = context.edit(form, |inner, object| {
+                    let Some(settings) = object.as_dict_mut() else {
+                        return Ok(());
+                    };
+                    drop_key(settings, b"XFA");
+                    if let Some(fields) = entry_mut(settings, b"Fields") {
+                        let _: bool = inner.redact_fields(fields)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            if let Some(structure) = entry_mut(catalog, b"StructTreeRoot") {
+                let _: Option<()> = context.edit(structure, |inner, object| {
+                    if let Some(kids) = object.as_dict_mut().and_then(|dict| entry_mut(dict, b"K"))
+                    {
+                        let _: StructWalk = inner.redact_structure(kids, None)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn redact_fields(&mut self, node: &mut Object) -> Outcome<bool> {
+        let number = node.as_reference().map(|reference| reference.number);
+        if let Some(own) = number
+            && !self.fields.insert(own)
+        {
+            return Ok(self.affected.contains(&own));
+        }
+        let affected = self
+            .edit(node, |context, object| {
+                if let Object::Array(items) = object {
+                    let mut any = false;
+                    for item in items {
+                        any |= context.redact_fields(item)?;
+                    }
+                    return Ok(any);
+                }
+                let Some(field) = object.as_dict_mut() else {
+                    return Ok(false);
+                };
+                let mut affected = number.is_some_and(|own| context.affected.contains(&own))
+                    || context.widget_is_hit(field)?;
+                if let Some(kids) = entry_mut(field, b"Kids") {
+                    affected |= context.redact_fields(kids)?;
+                }
+                if affected {
+                    context.ledger.tainted.extend(reachable(
+                        context.document,
+                        contents_of(field),
+                        FormContents::Include,
+                    )?);
+                    keep_only(field, &FIELD_KEYS);
+                }
+                Ok(affected)
+            })?
+            .unwrap_or(false);
+        if affected {
+            self.affected.extend(number);
+        }
+        Ok(affected)
+    }
+
+    fn redact_page(
+        &mut self,
+        page: &Page,
+        targets: &[[f64; 4]],
+        request: &RedactionRequest,
+        label: Option<&[u8]>,
+    ) -> Outcome<()> {
+        let page_ref = page
+            .obj_ref
+            .ok_or_else(|| Failure::invalid("page is missing an indirect reference"))?;
+        let data = self.page_content(page)?;
+        let mut matrices = TextMatrices::START;
+        let mut rewriter = self.rewriter(targets);
+        let mut rewritten = rewriter.rewrite_stream(
+            &data,
+            vec![Rc::clone(&page.resources)],
+            &mut GState::initial(),
+            &mut matrices,
+            0,
+        )?;
+        let counts = (rewriter.redacted_text_ops, rewriter.redacted_image_ops);
+        let mcids = rewriter.redacted_mcids;
+        self.text_ops = self.text_ops.saturating_add(counts.0);
+        self.image_ops = self.image_ops.saturating_add(counts.1);
+        self.redacted.push(RedactedPage {
+            mcids,
+            number: page_ref.number,
+            targets: targets.to_vec(),
+        });
+        let painted_boxes = visible_boxes(targets, page.info.crop_box);
+        let label_font_name = if label.is_some() && !painted_boxes.is_empty() {
+            let font_ref = if let Some(existing) = self.label_font {
+                existing
+            } else {
+                let reserved = self.allocator.reserve()?;
+                self.changes.insert(
+                    reserved.number,
+                    dict_body(Object::Dict(helvetica_font_dict())),
+                );
+                self.label_font = Some(reserved);
+                reserved
+            };
+            Some(
+                rewritten
+                    .scope
+                    .add(self.document, FONT, "SKRedF", Object::Ref(font_ref))?,
+            )
+        } else {
+            None
+        };
+        let mut content = Vec::with_capacity(rewritten.bytes.len().saturating_add(256));
+        if !rewritten.bytes.is_empty() {
+            content.extend_from_slice(b"q\n");
+            content.extend_from_slice(&rewritten.bytes);
+            content.extend_from_slice(b"Q\n");
+        }
+        append_redaction_boxes(
+            &mut content,
+            &painted_boxes,
+            page,
+            request.fill_color,
+            label,
+            label_font_name.as_deref(),
+        );
+        let content_ref = self.allocator.reserve()?;
+        self.changes
+            .insert(content_ref.number, flate_body(Dict::default(), &content));
+        let mut page_dict = page.dict.clone();
+        keep_only(&mut page_dict, &PAGE_KEYS);
+        self.redact_annotations(&mut page_dict, targets)?;
+        page_dict.insert(b"Contents", Object::Ref(content_ref));
+        page_dict.insert(
+            b"Resources",
+            Object::Dict(rewritten.scope.finish(self.document)?),
+        );
+        self.changes
+            .insert(page_ref.number, dict_body(Object::Dict(page_dict)));
+        Ok(())
+    }
+
+    fn redact_parent_fields(&mut self, parent: Option<&Object>) -> Outcome<()> {
+        let mut next = parent.and_then(Object::as_reference);
+        while let Some(reference) = next.take() {
+            if !self.affected.insert(reference.number) {
+                break;
+            }
+            let mut node = Object::Ref(reference);
+            next = self
+                .edit(&mut node, |context, object| {
+                    let Some(field) = object.as_dict_mut() else {
+                        return Ok(None);
+                    };
+                    if field.get(b"MediaBox").is_some() || field.get(b"Resources").is_some() {
+                        return Ok(None);
+                    }
+                    context.ledger.tainted.extend(reachable(
+                        context.document,
+                        contents_of(field),
+                        FormContents::Include,
+                    )?);
+                    keep_only(field, &FIELD_KEYS);
+                    Ok(field.get(b"Parent").and_then(Object::as_reference))
+                })?
+                .flatten();
+        }
+        Ok(())
+    }
+
+    fn redact_structure(&mut self, node: &mut Object, page: Option<u32>) -> Outcome<StructWalk> {
+        if let Some(reference) = node.as_reference() {
+            if !self.structure.insert(reference.number) {
+                return Ok(StructWalk {
+                    has_page: page.is_some(),
+                    ..StructWalk::default()
+                });
+            }
+            return Ok(self
+                .edit(node, |context, object| {
+                    context.redact_structure(object, page)
+                })?
+                .unwrap_or_default());
+        }
+        let mut result = StructWalk {
+            has_page: page.is_some(),
+            ..StructWalk::default()
+        };
+        match node {
+            Object::Integer(id) => {
+                result.affected = self.is_redacted_content(page, *id);
+                result.has_content = true;
+            }
+            Object::Array(items) => {
+                for item in items {
+                    let child = self.redact_structure(item, page)?;
+                    result.affected |= child.affected;
+                    result.has_content |= child.has_content;
+                    result.has_page |= child.has_page;
+                }
+            }
+            Object::Dict(dict) => {
+                let own = dict
+                    .get(b"Pg")
+                    .and_then(Object::as_reference)
+                    .map(|reference| reference.number)
+                    .or(page);
+                result.has_page = own.is_some();
+                let number_of = |key: &[u8]| {
+                    dict.get(key)
+                        .and_then(Object::as_reference)
+                        .map(|reference| reference.number)
+                };
+                if let Some(id) = dict.get(b"MCID").and_then(Object::as_integer) {
+                    result.affected = self.is_redacted_content(own, id)
+                        || number_of(b"Stm")
+                            .is_some_and(|stream| self.ledger.tainted.contains(&stream));
+                    result.has_content = true;
+                    return Ok(result);
+                }
+                if let Some(target) = number_of(b"Obj") {
+                    result.affected =
+                        self.affected.contains(&target) || self.ledger.tainted.contains(&target);
+                    result.has_content = true;
+                    return Ok(result);
+                }
+                if let Some(kids) = entry_mut(dict, b"K") {
+                    let child = self.redact_structure(kids, own)?;
+                    result.affected = child.affected;
+                    result.has_content = child.has_content;
+                    result.has_page |= child.has_page;
+                }
+                if !result.has_content
+                    && (own.is_some_and(|number| self.is_redacted_page(number)) || !result.has_page)
+                {
+                    result.affected = true;
+                }
+                if result.affected {
+                    keep_only(dict, &STRUCTURE_KEYS);
+                }
+            }
+            Object::Bool(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Ref(_)
+            | Object::Stream(_)
+            | Object::String(_) => {}
+        }
+        Ok(result)
+    }
+
+    fn rewriter<'page>(&'page mut self, targets: &'page [[f64; 4]]) -> Rewriter<'page, 'data> {
+        Rewriter {
+            active: Vec::new(),
+            allocator: &mut self.allocator,
+            budget: self.limits.max_decoded_stream_bytes,
+            changes: &mut self.changes,
+            document: self.document,
+            ledger: &mut self.ledger,
+            limits: self.limits,
+            max_depth: self.limits.max_nesting.min(MAX_FORM_DEPTH),
+            redacted_image_ops: 0,
+            redacted_mcids: HashSet::new(),
+            redacted_text_ops: 0,
+            targets,
+        }
+    }
+
+    fn spare_page(&mut self, page: &Page, clean: &mut HashSet<u32>) -> Outcome<()> {
+        let rewritten = page
+            .obj_ref
+            .is_some_and(|reference| self.is_redacted_page(reference.number));
+        let annotations = match page.obj_ref.and_then(|own| self.changes.get(own.number)) {
+            Some(body) if rewritten => body.object.as_dict().and_then(|dict| dict.get(b"Annots")),
+            _ => page.dict.get(b"Annots"),
+        }
+        .cloned()
+        .unwrap_or(Object::Null);
+        let mut roots = vec![annotations.clone()];
+        let parts = page_parts(self.document, page)?;
+        if !rewritten {
+            roots.extend_from_slice(&parts);
+            roots.push((*page.resources).clone());
+        }
+        if !self.touches_tainted(&roots, clean)? {
+            return Ok(());
+        }
+        let mut data = Vec::new();
+        if !rewritten {
+            for part in &parts {
+                self.ledger
+                    .painted
+                    .extend(part.as_reference().map(|reference| reference.number));
+                append_part(self.document, part, self.limits, &mut data)?;
+            }
+        }
+        let mut matrices = TextMatrices::START;
+        let mut rewriter = self.rewriter(&[]);
+        drop(rewriter.rewrite_stream(
+            &data,
+            vec![Rc::clone(&page.resources)],
+            &mut GState::initial(),
+            &mut matrices,
+            0,
+        )?);
+        rewriter.spare_annotations(&annotations)
+    }
+
+    fn sweep(&mut self) -> Outcome<()> {
+        let trailer = self.document.trailer();
+        let mut queue: Vec<ObjRef> = Vec::new();
+        for key in [&b"Root"[..], b"Info"] {
+            let Some(reference) = trailer.get(key).and_then(Object::as_reference) else {
+                continue;
+            };
+            if key == b"Info" && self.strip_metadata {
+                self.changes
+                    .insert(reference.number, dict_body(Object::Null));
+            }
+            queue.push(reference);
+        }
+        let mut visited: HashSet<u32> = HashSet::new();
+        while let Some(reference) = queue.pop() {
+            if !visited.insert(reference.number) {
+                continue;
+            }
+            let Some(mut body) = self.body(reference)? else {
+                continue;
+            };
+            let mut changed = !self.redacted.is_empty()
+                && !self.structure.contains(&reference.number)
+                && scrub_detached_element(&mut body.object);
+            changed |= self.sweep_object(&mut body.object);
+            collect_refs(&body.object, &mut queue);
+            if changed {
+                self.changes.insert(reference.number, body);
+            }
+        }
+        Ok(())
+    }
+
+    fn sweep_object(&self, object: &mut Object) -> bool {
+        if let Object::Array(items) = object {
+            let mut changed = false;
+            let mut index = 0_usize;
+            while let Some(item) = items.get_mut(index) {
+                if self.is_dead(item) {
+                    changed = true;
+                    *item = Object::Null;
+                    if let Some(before) = index.checked_sub(1)
+                        && items
+                            .get(before)
+                            .is_some_and(|key| key.as_string().is_some())
+                    {
+                        drop(items.drain(before..=index));
+                        index = before;
+                        continue;
+                    }
+                } else {
+                    changed |= self.sweep_object(item);
+                }
+                index = index.saturating_add(1);
+            }
+            return changed;
+        }
+        let Some(dict) = object.as_dict_mut() else {
+            return false;
+        };
+        let before = dict.entries.len();
+        if !self.redacted.is_empty() {
+            drop_repeated_keys(dict);
+        }
+        if self.ledger.properties.contains(dict) {
+            keep_only(dict, &PROPERTY_KEYS);
+        }
+        dict.entries.retain(|(key, value)| {
+            !(self.is_dead(value)
+                || (key == b"PieceInfo" && !self.redacted.is_empty())
+                || (key == b"Metadata" && self.strip_metadata))
+        });
+        let mut changed = dict.entries.len() != before;
+        for (_, value) in &mut dict.entries {
+            changed |= self.sweep_object(value);
+        }
+        changed
+    }
+
+    fn touches_tainted(&self, roots: &[Object], clean: &mut HashSet<u32>) -> Outcome<bool> {
+        let mut queue = Vec::new();
+        for root in roots {
+            collect_refs(root, &mut queue);
+        }
+        let mut visited: HashSet<u32> = HashSet::new();
+        while let Some(reference) = queue.pop() {
+            if self.ledger.tainted.contains(&reference.number) {
+                return Ok(true);
+            }
+            if clean.contains(&reference.number) || !visited.insert(reference.number) {
+                continue;
+            }
+            let object = self.document.load_transient(reference)?;
+            if !object.as_dict().is_some_and(is_document_node) {
+                collect_refs(&object, &mut queue);
+            }
+        }
+        clean.extend(visited);
+        Ok(false)
+    }
+
+    fn widget_is_hit(&self, field: &Dict) -> Outcome<bool> {
+        let Some(rect) = field.get(b"Rect") else {
+            return Ok(false);
+        };
+        let Some(bounds) = self.document.rect(rect)? else {
+            return Ok(false);
+        };
+        let page = field.get(b"P").and_then(Object::as_reference);
+        Ok(self.redacted.iter().any(|record| {
+            page.is_none_or(|own| own.number == record.number)
+                && record
+                    .targets
+                    .iter()
+                    .any(|target| rect_intersects(bounds, *target))
+        }))
+    }
+}
 struct Rewriter<'doc, 'data> {
     active: Vec<ObjRef>,
     allocator: &'doc mut Allocator,
     budget: usize,
     changes: &'doc mut Changes,
     document: &'doc Document<'data>,
+    ledger: &'doc mut Ledger,
     limits: &'doc Limits,
     max_depth: usize,
     redacted_image_ops: u64,
-    redacted_mcids: HashSet<i64>,
+    redacted_mcids: HashSet<u32>,
     redacted_text_ops: u64,
     targets: &'doc [[f64; 4]],
 }
 
 impl Rewriter<'_, '_> {
-    fn apply_ext_gstate(
-        &self,
-        operands: &[Operand<'_>],
-        scope: &mut ScopeResources,
-        state: &mut GState,
-    ) {
-        let Some(key) = operands.last().and_then(Operand::as_name) else {
-            return;
-        };
-        let Some(ext_obj) = scope
-            .resources
-            .as_dict()
-            .and_then(|dict| dict.get(b"ExtGState"))
-            .and_then(|value| self.document.follow(value).ok())
-        else {
-            return;
-        };
-        let Some(entry) = ext_obj.as_dict().and_then(|dict| dict.get(key)) else {
-            return;
-        };
-        let Ok(resolved) = self.document.follow(entry) else {
-            return;
-        };
-        let Some(gs) = resolved.as_dict() else {
-            return;
-        };
-        if let Some(Object::Array(items)) = gs.get(b"Font") {
-            let name = items
-                .len()
-                .checked_sub(2)
-                .and_then(|index| items.get(index))
-                .and_then(Object::as_name);
-            let size = items.last().and_then(Object::as_number);
-            self.set_font(name, size, scope, state);
-        }
-    }
-
     fn descriptor_metrics(&self, descriptor: &Object) -> Option<(f64, f64)> {
         let resolved = self.document.follow_transient(descriptor).ok()?;
         let dict = resolved.as_dict()?;
@@ -378,343 +1224,429 @@ impl Rewriter<'_, '_> {
     fn emit_single_string(
         &mut self,
         op_call: &TextOp<'_, '_>,
+        scope: &mut Scope,
         state: &GState,
         matrices: &mut TextMatrices,
         bytes: &[u8],
         spacing: Option<[f64; 2]>,
         advance: LineAdvance,
+        depth: usize,
         out: &mut Vec<u8>,
-    ) -> bool {
-        match self.evaluate_string(state, matrices, bytes) {
-            StringAction::Keep => {
-                write_operator(out, op_call.operands, op_call.op_name);
-                false
-            }
-            StringAction::StripAll { step_x, step_y } => {
-                self.redacted_text_ops = self.redacted_text_ops.saturating_add(1);
-                emit_line_prefix(out, spacing, advance);
-                emit_text_advance(out, state, step_x, step_y);
-                true
-            }
-            StringAction::Replace(segments) => {
-                self.redacted_text_ops = self.redacted_text_ops.saturating_add(1);
-                emit_line_prefix(out, spacing, advance);
-                emit_segments_as_tj_array(out, state, &segments);
-                true
-            }
+    ) -> Outcome<bool> {
+        let action = self.evaluate_string(scope, state, matrices, bytes, depth)?;
+        if matches!(action, StringAction::Keep) {
+            write_operator(out, op_call.operands, op_call.op_name);
+            return Ok(false);
         }
+        self.redacted_text_ops = self.redacted_text_ops.saturating_add(1);
+        emit_line_prefix(out, spacing, advance);
+        let mut items = Vec::new();
+        let _modified = push_action(&mut items, state, bytes, action);
+        emit_tj_items(out, &items);
+        Ok(true)
+    }
+
+    fn encoding_is_known(&self, encoding: Option<&Object>, depth: usize) -> Outcome<bool> {
+        let Some(entry) = encoding else {
+            return Ok(false);
+        };
+        let resolved = self.document.follow_transient(entry)?;
+        if let Some(name) = resolved.as_name() {
+            return Ok(CMap::predefined(name).is_some());
+        }
+        let Some(stream) = resolved.as_stream().filter(|_| depth < MAX_FORM_DEPTH) else {
+            return Ok(false);
+        };
+        let data = self.document.stream_data(stream)?;
+        if let Some(parent) = stream.dict.get(b"UseCMap") {
+            return self.encoding_is_known(Some(parent), depth.saturating_add(1));
+        }
+        Ok(CMap::parse(&data, self.limits)
+            .parent
+            .is_none_or(|name| CMap::predefined(&name).is_some()))
+    }
+
+    fn end_frame(
+        &mut self,
+        marked: &mut Vec<MarkedFrame>,
+        scope: &mut Scope,
+        root: &mut Vec<u8>,
+    ) -> bool {
+        let Some(frame) = marked.pop() else {
+            return false;
+        };
+        let out = match marked.last_mut() {
+            Some(outer) => {
+                outer.had_redaction |= frame.had_redaction;
+                &mut outer.out
+            }
+            None => root,
+        };
+        if frame.had_redaction {
+            self.redacted_mcids.extend(
+                frame
+                    .properties
+                    .as_ref()
+                    .and_then(|dict| dict.get(b"MCID"))
+                    .and_then(Object::as_integer)
+                    .and_then(|id| u32::try_from(id).ok()),
+            );
+        }
+        self.write_properties(&frame, scope, out);
+        out.extend_from_slice(&frame.out);
+        out.extend_from_slice(b"EMC\n");
+        frame.had_redaction
     }
 
     fn evaluate_string(
-        &self,
+        &mut self,
+        scope: &mut Scope,
         state: &GState,
         matrices: &mut TextMatrices,
         bytes: &[u8],
-    ) -> StringAction {
+        depth: usize,
+    ) -> Outcome<StringAction> {
+        if bytes.is_empty() {
+            return Ok(StringAction::Keep);
+        }
         let Some(entry) = state.font.as_ref() else {
-            let origin = apply_point(&multiply(&matrices.tm, &state.ctm), 0.0, 0.0);
-            let hit = self
-                .targets
-                .iter()
-                .any(|target| rect_intersects([origin.0, origin.1, origin.0, origin.1], *target));
-            return if hit {
-                StringAction::StripAll {
-                    step_x: 0.0,
-                    step_y: 0.0,
-                }
+            self.settle_paint(state.fill, Coverage::Clear, scope, depth)?;
+            return if self.targets.is_empty() {
+                Ok(StringAction::Keep)
             } else {
-                StringAction::Keep
+                Err(uninspectable("text uses a font that cannot be measured"))
             };
         };
         let mut glyphs: Vec<Glyph> = Vec::new();
-        let mut decoded = String::new();
-        entry.font.decode(bytes, &mut glyphs, &mut decoded);
-        let (hits, pen_x, pen_y) =
-            measure_glyph_hits(entry, state, matrices, &glyphs, self.targets);
+        entry.font.decode_codes(bytes, &mut glyphs);
+        let lengths = entry
+            .font
+            .code_lengths(bytes)
+            .filter(|lengths| lengths.len() == glyphs.len())
+            .ok_or_else(|| uninspectable("text uses a character map that cannot be measured"))?;
+        let (hits, pen_x, pen_y) = self.measure_glyph_hits(entry, state, matrices, &glyphs)?;
         matrices.translate(pen_x, pen_y);
-        classify_string_hits(bytes, &hits, pen_x, pen_y)
+        let any_hit = hits.iter().any(|&(hit, _, _)| hit);
+        for paint in [state.fill, state.stroke] {
+            self.settle_paint(paint, any_hit.into(), scope, depth)?;
+        }
+        if let Some(type3) = &entry.type3 {
+            for (glyph, &(hit, _, _)) in glyphs.iter().zip(&hits) {
+                self.settle_glyph(type3, glyph.code, hit.into(), scope, depth)?;
+            }
+        }
+        Ok(classify_string_hits(bytes, &lengths, &hits, pen_x, pen_y))
+    }
+
+    fn finish_path(
+        &mut self,
+        name: &[u8],
+        path: PendingPath,
+        scope: &mut Scope,
+        state: &mut GState,
+        depth: usize,
+        out: &mut Vec<u8>,
+    ) -> Outcome<bool> {
+        if path.steps.is_empty() {
+            if let Some(clip) = &path.clip {
+                write_operator(out, &[], clip);
+            }
+            write_operator(out, &[], name);
+            return Ok(false);
+        }
+        let bounds = path_bounds(&state.ctm, &path.steps);
+        let hit = self.hits(intersection(bounds, state.clip))?;
+        if hit && !same_numbers(&path.ctm, &state.ctm) {
+            return Err(Failure::invalid(
+                "content stream transforms an unfinished path",
+            ));
+        }
+        let (fills, strokes) = match name {
+            b"n" => (false, false),
+            b"S" | b"s" => (false, true),
+            b"F" | b"f" | b"f*" => (true, false),
+            _ => (true, true),
+        };
+        if fills {
+            self.settle_paint(state.fill, hit.into(), scope, depth)?;
+        }
+        if strokes {
+            self.settle_paint(
+                state.stroke,
+                (!self.targets.is_empty()).into(),
+                scope,
+                depth,
+            )?;
+        }
+        let mut steps = path.steps;
+        let mut changed = false;
+        for target in self.targets {
+            if let Some(remaining) = rect_intersects(bounds, *target)
+                .then(|| exclude(&state.ctm, &steps, *target))
+                .flatten()
+            {
+                steps = remaining;
+                changed = true;
+            }
+        }
+        if path.clip.is_some() {
+            state.clip = intersection(state.clip, bounds);
+            if steps.is_empty() {
+                steps.push(Step::Rect([0.0_f64; 4]));
+            }
+        }
+        if !steps.is_empty() {
+            write_steps(out, &steps);
+            if let Some(clip) = &path.clip {
+                write_operator(out, &[], clip);
+            }
+            write_operator(out, &[], name);
+        }
+        Ok(changed)
     }
 
     fn handle_do(
         &mut self,
         operands: &[Operand<'_>],
-        scope: &mut ScopeResources,
+        scope: &mut Scope,
         state: &GState,
         matrices: &TextMatrices,
         depth: usize,
         out: &mut Vec<u8>,
     ) -> Outcome<bool> {
         let Some(name) = operands.last().and_then(Operand::as_name) else {
-            write_operator(out, operands, b"Do");
             return Ok(false);
         };
-        let Some(entry) = scope
-            .resources
-            .as_dict()
-            .and_then(|dict| dict.get(b"XObject"))
-            .and_then(|value| self.document.follow(value).ok())
-            .and_then(|xobjects| xobjects.as_dict().and_then(|dict| dict.get(name)).cloned())
-        else {
-            write_operator(out, operands, b"Do");
+        let Some(entry) = scope.lookup(self.document, X_OBJECT, name)? else {
             return Ok(false);
         };
-        let Ok(Some(subtype)) = self.document.stream_subtype(&entry) else {
-            write_operator(out, operands, b"Do");
+        let resolved = self.document.follow_transient(&entry)?;
+        let Object::Stream(stream) = &*resolved else {
             return Ok(false);
         };
-        if subtype == b"Image" {
+        let subtype = name_entry(self.document, &stream.dict, b"Subtype")?;
+        let replacement = if subtype == b"Image" {
             let bounds = transformed_bounds(&state.ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64);
-            let hitting: Vec<[f64; 4]> = self
-                .targets
-                .iter()
-                .copied()
-                .filter(|target| rect_intersects(bounds, *target))
-                .collect();
-            if hitting.is_empty() {
-                let _: bool = scope.kept_xobjects.insert(name.to_vec());
+            let hit = self.hits(bounds)?;
+            self.settle_stencil(&stream.dict, hit.into(), scope, state, depth)?;
+            let owned = image_objects(self.document, &entry, &stream.dict)?;
+            if hit {
+                self.ledger.tainted.extend(owned);
+                self.redacted_image_ops = self.redacted_image_ops.saturating_add(1);
+                let raw = self.document.stream_data(stream);
+                Some(self.redact_image(&stream.dict, raw, &state.ctm)?)
+            } else {
+                self.ledger.painted.extend(owned);
+                None
+            }
+        } else if subtype == b"Form" {
+            match self.nested(
+                stream,
+                entry.as_reference(),
+                &scope.chain,
+                state.clone(),
+                *matrices,
+                depth,
+            )? {
+                Some(rewritten) => self
+                    .settle_form(stream, &entry, rewritten, scope)?
+                    .map(Some),
+                None => Some(None),
+            }
+        } else if self.targets.is_empty() {
+            None
+        } else {
+            return Err(uninspectable("page paints an unknown kind of XObject"));
+        };
+        match replacement {
+            None => {
+                scope.mark(X_OBJECT, name);
                 write_operator(out, operands, b"Do");
-                return Ok(false);
             }
-            self.redacted_image_ops = self.redacted_image_ops.saturating_add(1);
-            if let Some(new_ref) = self.redact_image_xobject(&entry, &state.ctm, &hitting)? {
-                let new_name = scope.unique_xobject_name(self.document, "SKRedImg")?;
-                scope.added_xobjects.push((new_name.clone(), new_ref));
-                let _: bool = scope.removed_xobjects.insert(name.to_vec());
-                push_name(out, &new_name);
-                out.extend_from_slice(b" Do\n");
-                return Ok(true);
+            Some(Some(reference)) => {
+                let prefix = if subtype == b"Image" {
+                    "SKRedImg"
+                } else {
+                    "SKRedForm"
+                };
+                let value = Object::Ref(reference);
+                scope.invoke(self.document, X_OBJECT, prefix, value, b" Do\n", out)?;
             }
-            let _: bool = scope.removed_xobjects.insert(name.to_vec());
-            return Ok(true);
+            Some(None) => {}
         }
-        if subtype != b"Form" || depth >= self.max_depth {
-            let _: bool = scope.kept_xobjects.insert(name.to_vec());
-            write_operator(out, operands, b"Do");
-            return Ok(false);
-        }
-        self.handle_form_xobject(name, &entry, operands, scope, state, matrices, depth, out)
+        Ok(replacement.is_some())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "form recursion carries the enclosing scope, state, matrices, depth, and output stream"
-    )]
-    fn handle_form_xobject(
+    fn handle_graphics_state(
         &mut self,
-        name: &[u8],
-        entry: &Object,
         operands: &[Operand<'_>],
-        scope: &mut ScopeResources,
-        state: &GState,
-        matrices: &TextMatrices,
+        scope: &mut Scope,
+        state: &mut GState,
         depth: usize,
         out: &mut Vec<u8>,
     ) -> Outcome<bool> {
-        let reference = entry.as_reference();
-        if let Some(form_ref) = reference
-            && self.active.contains(&form_ref)
-        {
-            let _: bool = scope.kept_xobjects.insert(name.to_vec());
-            write_operator(out, operands, b"Do");
-            return Ok(false);
-        }
-        let Ok(resolved) = self.document.follow_transient(entry) else {
-            let _: bool = scope.kept_xobjects.insert(name.to_vec());
-            write_operator(out, operands, b"Do");
+        let Some(name) = operands.last().and_then(Operand::as_name) else {
             return Ok(false);
         };
-        let Object::Stream(stream) = &*resolved else {
-            let _: bool = scope.kept_xobjects.insert(name.to_vec());
-            write_operator(out, operands, b"Do");
+        let Some(entry) = scope.lookup(self.document, EXT_G_STATE, name)? else {
             return Ok(false);
         };
-        let data = match self.document.stream_data(stream) {
-            Ok(data) => data,
-            Err(failure) if failure.code == FailureCode::LimitExceeded => return Err(failure),
-            Err(_) => {
-                let _: bool = scope.kept_xobjects.insert(name.to_vec());
-                write_operator(out, operands, b"Do");
-                return Ok(false);
+        let resolved = self.document.follow(&entry)?;
+        let Some(settings) = resolved.as_dict() else {
+            return Ok(false);
+        };
+        if let Some(font) = settings.get(b"Font") {
+            let pair = self.document.follow(font)?;
+            state.font = None;
+            if let Some([face, size]) = pair.as_array()
+                && let Some(number) = self.document.follow(size)?.as_number()
+            {
+                state.font = self.load_font(face)?;
+                state.size = number;
             }
+        }
+        let mask = match settings.get(b"SMask") {
+            Some(value) => self.document.follow(value)?,
+            None => Rc::new(Object::Null),
         };
-        let form_matrix = matrix_from(stream.dict.get(b"Matrix")).unwrap_or(IDENTITY);
-        let form_resources = stream
-            .dict
-            .get(b"Resources")
-            .and_then(|value| self.document.follow(value).ok())
-            .filter(|resolved_res| resolved_res.as_dict().is_some())
-            .unwrap_or_else(|| Rc::clone(&scope.resources));
-        let mut inner_state = state.clone();
-        inner_state.ctm = multiply(&form_matrix, &state.ctm);
-        let mut inner_matrices = *matrices;
-        if let Some(form_ref) = reference {
-            self.active.push(form_ref);
+        if let Object::Dict(mask_dict) = &*mask {
+            let group = mask_dict.get(b"G").cloned().unwrap_or(Object::Null);
+            let group_object = self.document.follow_transient(&group)?;
+            let Object::Stream(stream) = &*group_object else {
+                return Err(uninspectable("soft mask has no readable group"));
+            };
+            let mut inner = GState::initial();
+            inner.ctm = state.ctm;
+            let replacement = match self.nested(
+                stream,
+                group.as_reference(),
+                &scope.chain,
+                inner,
+                TextMatrices::START,
+                depth,
+            )? {
+                Some(rewritten) => self.settle_form(stream, &group, rewritten, scope)?,
+                None => return Ok(true),
+            };
+            if let Some(reference) = replacement {
+                let mut new_mask = mask_dict.clone();
+                new_mask.insert(b"G", Object::Ref(reference));
+                let mut new_settings = settings.clone();
+                new_settings.insert(b"SMask", Object::Dict(new_mask));
+                let value = Object::Dict(new_settings);
+                scope.invoke(self.document, EXT_G_STATE, "SKRedG", value, b" gs\n", out)?;
+                return Ok(true);
+            }
         }
-        let outcome = self.rewrite_stream(
-            &data,
-            form_resources,
-            &mut inner_state,
-            &mut inner_matrices,
-            depth.saturating_add(1),
-        );
-        if reference.is_some() {
-            let _: Option<ObjRef> = self.active.pop();
-        }
-        let rewritten = outcome?;
-        if !rewritten.changed {
-            let _: bool = scope.kept_xobjects.insert(name.to_vec());
-            write_operator(out, operands, b"Do");
-            return Ok(false);
-        }
-        let new_ref = self.allocator.reserve()?;
-        let new_body = build_form_body(&stream.dict, &rewritten);
-        self.changes.insert(new_ref.number, new_body);
-        let new_name = scope.unique_xobject_name(self.document, "SKRedForm")?;
-        scope.added_xobjects.push((new_name.clone(), new_ref));
-        let _: bool = scope.removed_xobjects.insert(name.to_vec());
-        push_name(out, &new_name);
-        out.extend_from_slice(b" Do\n");
-        Ok(true)
+        scope.mark(EXT_G_STATE, name);
+        write_operator(out, operands, b"gs");
+        Ok(false)
     }
 
     fn handle_inline_image(
         &mut self,
         dict: &Dict,
         raw_image: &[u8],
-        scope: &mut ScopeResources,
+        scope: &mut Scope,
         state: &GState,
+        depth: usize,
         out: &mut Vec<u8>,
     ) -> Outcome<bool> {
         let bounds = transformed_bounds(&state.ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64);
-        let hitting: Vec<[f64; 4]> = self
-            .targets
-            .iter()
-            .copied()
-            .filter(|target| rect_intersects(bounds, *target))
-            .collect();
-        if hitting.is_empty() {
+        let hit = self.hits(bounds)?;
+        let mut normalized = normalize_inline_image_dict(dict);
+        self.settle_stencil(&normalized, hit.into(), scope, state, depth)?;
+        let space = normalized
+            .get(b"ColorSpace")
+            .and_then(Object::as_name)
+            .map(<[u8]>::to_vec);
+        if !hit {
+            if let Some(name) = space {
+                scope.mark(COLOR_SPACE, &name);
+            }
             write_inline_image(out, dict, raw_image);
             return Ok(false);
         }
-        self.redacted_image_ops = self.redacted_image_ops.saturating_add(1);
-        if let Some(inverse) = invert_matrix(&state.ctm)
-            && !(is_axis_aligned_or_quarter_turn(&state.ctm)
-                && unit_square_coverage(&inverse, &hitting) >= FULL_IMAGE_DROP_COVERAGE)
+        if let Some(name) = space
+            && let Some(found) = scope.lookup(self.document, COLOR_SPACE, &name)?
         {
-            let normalized = normalize_inline_image_dict(dict);
-            let decoded_raw = decode_stream(
-                &normalized,
-                raw_image,
-                self.limits.max_decoded_stream_bytes,
-                None,
-            );
-            if let Ok(image_bytes) = decoded_raw
-                && let Some(new_ref) = self.redact_decoded_image(
-                    &normalized,
-                    &image_bytes,
-                    &state.ctm,
-                    &inverse,
-                    &hitting,
-                )?
-            {
-                let new_name = scope.unique_xobject_name(self.document, "SKRedImg")?;
-                scope.added_xobjects.push((new_name.clone(), new_ref));
-                push_name(out, &new_name);
-                out.extend_from_slice(b" Do\n");
-            }
+            normalized.insert(b"ColorSpace", found);
+        }
+        self.redacted_image_ops = self.redacted_image_ops.saturating_add(1);
+        let decoded = decode_stream(
+            &normalized,
+            raw_image,
+            self.limits.max_decoded_stream_bytes,
+            None,
+        );
+        if let Some(reference) = self.redact_image(&normalized, decoded, &state.ctm)? {
+            let value = Object::Ref(reference);
+            scope.invoke(self.document, X_OBJECT, "SKRedImg", value, b" Do\n", out)?;
         }
         Ok(true)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "text operators carry the scope, state, matrices, depth, and output stream"
+    )]
     fn handle_text_op(
         &mut self,
         op_call: &TextOp<'_, '_>,
+        scope: &mut Scope,
         state: &mut GState,
         matrices: &mut TextMatrices,
+        depth: usize,
         scratch: &mut Vec<u8>,
         out: &mut Vec<u8>,
-    ) -> bool {
+    ) -> Outcome<bool> {
         let operands = op_call.operands;
-        match op_call.code {
-            OP_TJ => {
-                let Some(bytes) = operands.last().and_then(|last| last.string(scratch)) else {
-                    write_operator(out, operands, op_call.op_name);
-                    return false;
-                };
-                self.emit_single_string(
-                    op_call,
-                    state,
-                    matrices,
-                    bytes,
-                    None,
-                    LineAdvance::Same,
-                    out,
-                )
-            }
-            OP_QUOTE => {
-                matrices.line_move(0.0, -state.leading);
-                let Some(bytes) = operands.last().and_then(|last| last.string(scratch)) else {
-                    write_operator(out, operands, op_call.op_name);
-                    return false;
-                };
-                self.emit_single_string(
-                    op_call,
-                    state,
-                    matrices,
-                    bytes,
-                    None,
-                    LineAdvance::Next,
-                    out,
-                )
-            }
-            OP_DQUOTE => {
-                let spacing = operands
+        if op_call.code == OP_TJ_ARRAY {
+            let Some(Operand::Array(items)) = operands.last() else {
+                return Ok(false);
+            };
+            return self.handle_tj_array(items, scope, state, matrices, depth, scratch, out);
+        }
+        let mut spacing = None;
+        let mut advance = LineAdvance::Same;
+        if op_call.code != OP_TJ {
+            advance = LineAdvance::Next;
+            if op_call.code == OP_DQUOTE {
+                spacing = operands
                     .len()
                     .checked_sub(3)
                     .and_then(|start| operands.get(start..start.saturating_add(2)))
                     .and_then(tail_numbers::<2, _>);
-                if let Some([word, character]) = spacing {
-                    state.word_space = word;
-                    state.char_space = character;
-                }
-                matrices.line_move(0.0, -state.leading);
-                let Some(bytes) = operands.last().and_then(|last| last.string(scratch)) else {
-                    write_operator(out, operands, op_call.op_name);
-                    return false;
-                };
-                self.emit_single_string(
-                    op_call,
-                    state,
-                    matrices,
-                    bytes,
-                    spacing,
-                    LineAdvance::Next,
-                    out,
-                )
             }
-            OP_TJ_ARRAY => {
-                let Some(Operand::Array(items)) = operands.last() else {
-                    write_operator(out, operands, op_call.op_name);
-                    return false;
-                };
-                self.handle_tj_array(operands, items, state, matrices, scratch, out)
+            if let Some([word, character]) = spacing {
+                state.word_space = word;
+                state.char_space = character;
             }
-            _ => {
-                write_operator(out, operands, op_call.op_name);
-                false
-            }
+            matrices.line_move(0.0, -state.leading);
         }
+        let Some(bytes) = operands.last().and_then(|last| last.string(scratch)) else {
+            emit_line_prefix(out, spacing, advance);
+            return Ok(false);
+        };
+        self.emit_single_string(
+            op_call, scope, state, matrices, bytes, spacing, advance, depth, out,
+        )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "array text carries the scope, state, matrices, depth, and output stream"
+    )]
     fn handle_tj_array(
         &mut self,
-        operands: &[Operand<'_>],
         items: &[Operand<'_>],
+        scope: &mut Scope,
         state: &GState,
         matrices: &mut TextMatrices,
+        depth: usize,
         scratch: &mut Vec<u8>,
         out: &mut Vec<u8>,
-    ) -> bool {
+    ) -> Outcome<bool> {
         let vertical = state
             .font
             .as_ref()
@@ -723,30 +1655,8 @@ impl Rewriter<'_, '_> {
         let mut modified = false;
         for item in items {
             if let Some(bytes) = item.string(scratch) {
-                let owned = bytes.to_vec();
-                match self.evaluate_string(state, matrices, &owned) {
-                    StringAction::Keep => rebuilt.push(TjItem::Bytes(owned)),
-                    StringAction::StripAll { step_x, step_y } => {
-                        modified = true;
-                        if let Some(adjustment) = advance_to_tj_number(state, step_x, step_y) {
-                            push_tj_number(&mut rebuilt, adjustment);
-                        }
-                    }
-                    StringAction::Replace(segments) => {
-                        modified = true;
-                        for segment in segments {
-                            if segment.kept {
-                                if !segment.bytes.is_empty() {
-                                    rebuilt.push(TjItem::Bytes(segment.bytes));
-                                }
-                            } else if let Some(adjustment) =
-                                advance_to_tj_number(state, segment.step_x, segment.step_y)
-                            {
-                                push_tj_number(&mut rebuilt, adjustment);
-                            }
-                        }
-                    }
-                }
+                let action = self.evaluate_string(scope, state, matrices, bytes, depth)?;
+                modified |= push_action(&mut rebuilt, state, bytes, action);
             } else if let Some(amount) = item.as_number() {
                 let shift = -amount / 1_000.0_f64 * state.size;
                 if vertical {
@@ -757,51 +1667,382 @@ impl Rewriter<'_, '_> {
                 push_tj_number(&mut rebuilt, amount);
             }
         }
-        if !modified {
-            write_operator(out, operands, b"TJ");
-            return false;
+        if modified {
+            self.redacted_text_ops = self.redacted_text_ops.saturating_add(1);
         }
-        self.redacted_text_ops = self.redacted_text_ops.saturating_add(1);
         emit_tj_items(out, &rebuilt);
-        true
+        Ok(modified)
     }
 
-    fn load_font(&self, object: &Object) -> Option<Rc<FontEntry>> {
-        let resolved = self.document.follow_transient(object).ok()?;
-        let dict = resolved.as_dict()?;
-        let font = Font::load(&Transient(self.document), dict, self.limits).ok()?;
+    fn hits(&self, bounds: [f64; 4]) -> Outcome<bool> {
+        if self.targets.is_empty() {
+            return Ok(false);
+        }
+        if bounds.iter().any(|value| !value.is_finite()) {
+            return Err(Failure::invalid("content position is out of range"));
+        }
+        Ok(bounds[0] <= bounds[2]
+            && bounds[1] <= bounds[3]
+            && self
+                .targets
+                .iter()
+                .any(|target| rect_intersects(bounds, *target)))
+    }
+
+    fn insert_image(
+        &mut self,
+        source: &Dict,
+        image: &DecodedImage,
+        mask: Option<ObjRef>,
+    ) -> Outcome<ObjRef> {
+        let jpeg = image
+            .encode_as_jpeg
+            .then(|| {
+                encode_jpeg(
+                    &image.samples,
+                    image.channels,
+                    [image.width, image.height],
+                    92,
+                )
+                .ok()
+            })
+            .flatten();
+        let (filter, encoded) = jpeg.map_or_else(
+            || (&b"FlateDecode"[..], zlib_compress(&image.samples)),
+            |bytes| (&b"DCTDecode"[..], bytes),
+        );
+        let space: &[u8] = if image.channels == 1 {
+            b"DeviceGray"
+        } else {
+            b"DeviceRGB"
+        };
+        let mut dict = Dict::default();
+        for (key, name) in [
+            (&b"Type"[..], &b"XObject"[..]),
+            (b"Subtype", b"Image"),
+            (b"ColorSpace", space),
+            (b"Filter", filter),
+        ] {
+            dict.insert(key, Object::Name(name.to_vec()));
+        }
+        dict.insert(b"Width", Object::Integer(i64::from(image.width)));
+        dict.insert(b"Height", Object::Integer(i64::from(image.height)));
+        dict.insert(b"BitsPerComponent", Object::Integer(8));
+        for key in IMAGE_KEYS {
+            if let Some(value) = source.get(key) {
+                dict.insert(key, value.clone());
+            }
+        }
+        if let Some(reference) = mask {
+            dict.insert(b"SMask", Object::Ref(reference));
+        }
+        let reference = self.allocator.reserve()?;
+        self.changes
+            .insert(reference.number, stream_body(dict, encoded));
+        Ok(reference)
+    }
+
+    fn load_font(&self, object: &Object) -> Outcome<Option<Rc<FontEntry>>> {
+        let resolved = self.document.follow_transient(object)?;
+        let Some(dict) = resolved.as_dict() else {
+            return Ok(None);
+        };
+        let subtype = name_entry(self.document, dict, b"Subtype")?;
+        let is_type3 = subtype == b"Type3";
+        if (self.targets.is_empty() && !is_type3)
+            || (subtype == b"Type0" && !self.encoding_is_known(dict.get(b"Encoding"), 0)?)
+        {
+            return Ok(None);
+        }
+        let font = match Font::load(&Transient(self.document), dict, self.limits) {
+            Ok(font) => font,
+            Err(failure) if failure.code == FailureCode::LimitExceeded => return Err(failure),
+            Err(_) => return Ok(None),
+        };
+        let type3 = if is_type3 {
+            Some(self.load_type3(dict, &font)?)
+        } else {
+            None
+        };
         let (ascent, descent) = self.vertical_metrics(dict);
-        Some(Rc::new(FontEntry {
+        Ok(Some(Rc::new(FontEntry {
             ascent,
             descent,
             font,
-        }))
+            type3,
+        })))
     }
 
-    fn lookup_font(&self, scope: &mut ScopeResources, name: &[u8]) -> Option<Rc<FontEntry>> {
-        if let Some(cached) = scope.fonts.get(name) {
-            return cached.clone();
+    fn load_type3(&self, dict: &Dict, font: &Font) -> Outcome<Type3> {
+        let declared = match dict.get(b"FontBBox") {
+            Some(value) => self.document.rect(value)?,
+            None => None,
         }
-        let loaded = scope
-            .resources
-            .as_dict()
-            .and_then(|dict| dict.get(b"Font"))
-            .and_then(|value| self.document.follow(value).ok())
-            .and_then(|resolved| resolved.as_dict().and_then(|dict| dict.get(name)).cloned())
-            .and_then(|entry| self.load_font(&entry));
-        drop(scope.fonts.insert(name.to_vec(), loaded.clone()));
-        loaded
+        .filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0);
+        let procedures = match dict.get(b"CharProcs") {
+            Some(value) => self.document.follow(value)?,
+            None => Rc::new(Object::Null),
+        };
+        let mut glyphs = Vec::new();
+        for code in 0..=255_u32 {
+            let Some(procedure) = font
+                .render_name(code)
+                .and_then(|name| procedures.as_dict()?.get(name)?.as_reference())
+            else {
+                continue;
+            };
+            let object = self.document.follow_transient(&Object::Ref(procedure))?;
+            let Some(stream) = object.as_stream() else {
+                continue;
+            };
+            glyphs.push(Type3Glyph {
+                bounds: glyph_box(&content_data(self.document, stream)?)?.or(declared),
+                code,
+                procedure,
+            });
+        }
+        Ok(Type3 {
+            glyphs,
+            matrix: matrix_entry(self.document, dict, b"FontMatrix")?,
+            resources: own_resources(self.document, dict)?,
+        })
     }
 
-    fn redact_decoded_image(
+    fn lookup_font(&self, scope: &mut Scope, name: &[u8]) -> Outcome<Option<Rc<FontEntry>>> {
+        if let Some((_, cached)) = scope.fonts.iter().find(|(key, _)| key.as_slice() == name) {
+            return Ok(cached.clone());
+        }
+        let loaded = match scope.lookup(self.document, FONT, name)? {
+            Some(entry) => self.load_font(&entry)?,
+            None => None,
+        };
+        scope.fonts.push((name.to_vec(), loaded.clone()));
+        Ok(loaded)
+    }
+
+    fn measure_glyph_hits(
+        &self,
+        entry: &FontEntry,
+        state: &GState,
+        matrices: &TextMatrices,
+        glyphs: &[Glyph],
+    ) -> Outcome<GlyphHits> {
+        let mapping = multiply(&matrices.tm, &state.ctm);
+        let [a, b, c, d, _, _] = mapping;
+        let vertical = entry.font.is_vertical();
+        let line = rows(
+            &[a, b, c, d, 0.0_f64, 0.0_f64],
+            state.rise - entry.descent * state.size,
+            state.rise + entry.ascent * state.size,
+        );
+        let mut pen_x = 0.0_f64;
+        let mut pen_y = 0.0_f64;
+        let mut hits: Vec<(bool, f64, f64)> = Vec::with_capacity(glyphs.len());
+        for glyph in glyphs {
+            let spacing = state.char_space
+                + if glyph.is_word_space {
+                    state.word_space
+                } else {
+                    0.0_f64
+                };
+            let (bounds, step_x, step_y);
+            if vertical {
+                let metrics = entry.font.vertical_metrics(glyph.code);
+                let span = metrics.advance * state.size;
+                let em = state.size.abs() * state.scale;
+                let x0 = pen_x - metrics.origin_x * em;
+                let y1 = pen_y + state.rise;
+                bounds = spans(
+                    &mapping,
+                    x0,
+                    x0 + glyph.advance * em,
+                    rows(&mapping, y1 - span, y1),
+                );
+                step_x = 0.0_f64;
+                step_y = -span + spacing;
+            } else {
+                let width = glyph.advance * state.size * state.scale;
+                bounds = spans(&mapping, pen_x, pen_x + width, line);
+                step_x = width + spacing * state.scale;
+                step_y = 0.0_f64;
+            }
+            let mut hit = self.hits(bounds)?;
+            if let Some(type3) = &entry.type3
+                && !self.targets.is_empty()
+                && let Some(drawn) = type3.glyphs.iter().find(|drawn| drawn.code == glyph.code)
+            {
+                let [x0, y0, x1, y1] = drawn
+                    .bounds
+                    .ok_or_else(|| uninspectable("Type 3 glyph does not declare its bounds"))?;
+                let placement = multiply(
+                    &type3.matrix,
+                    &multiply(
+                        &[
+                            state.size * state.scale,
+                            0.0_f64,
+                            0.0_f64,
+                            state.size,
+                            pen_x,
+                            pen_y + state.rise,
+                        ],
+                        &mapping,
+                    ),
+                );
+                hit |= self.hits(transformed_bounds(&placement, x0, y0, x1, y1))?;
+            }
+            hits.push((hit, step_x, step_y));
+            pen_x += step_x;
+            pen_y += step_y;
+        }
+        Ok((hits, pen_x, pen_y))
+    }
+
+    fn nested(
+        &mut self,
+        stream: &Stream,
+        reference: Option<ObjRef>,
+        chain: &[Rc<Object>],
+        mut state: GState,
+        mut matrices: TextMatrices,
+        depth: usize,
+    ) -> Outcome<Option<Rewritten>> {
+        if reference.is_some_and(|form| self.active.contains(&form)) {
+            return Ok(None);
+        }
+        if depth >= self.max_depth {
+            return Err(Failure::limit("form XObjects nest too deeply to redact"));
+        }
+        let data = content_data(self.document, stream)?;
+        state.ctm = multiply(
+            &matrix_entry(self.document, &stream.dict, b"Matrix")?,
+            &state.ctm,
+        );
+        if let Some(value) = stream.dict.get(b"BBox")
+            && let Some([x0, y0, x1, y1]) = self.document.rect(value)?
+        {
+            state.clip = intersection(state.clip, transformed_bounds(&state.ctm, x0, y0, x1, y1));
+        }
+        let resources: Vec<Rc<Object>> = own_resources(self.document, &stream.dict)?
+            .into_iter()
+            .chain(chain.iter().cloned())
+            .collect();
+        self.active.extend(reference);
+        let outcome = self.rewrite_stream(
+            &data,
+            resources,
+            &mut state,
+            &mut matrices,
+            depth.saturating_add(1),
+        );
+        if reference.is_some() {
+            let _: Option<ObjRef> = self.active.pop();
+        }
+        outcome.map(Some)
+    }
+
+    fn open_frame(
+        &self,
+        name: &[u8],
+        operands: &[Operand<'_>],
+        scope: &Scope,
+    ) -> Outcome<MarkedFrame> {
+        let mut frame = MarkedFrame::default();
+        write_operator(&mut frame.prefix, operands, name);
+        if let [.., tag, properties] = operands {
+            frame.tag = tag.as_name().unwrap_or(b"Span").to_vec();
+            frame.properties = properties.as_dict().cloned();
+            if let Some(key) = properties.as_name()
+                && let Some(entry) = scope.lookup(self.document, PROPERTIES, key)?
+            {
+                frame.properties = self.document.follow(&entry)?.as_dict().cloned();
+                frame.named = Some((key.to_vec(), entry));
+            }
+        }
+        Ok(frame)
+    }
+
+    fn redact_image(
         &mut self,
         dict: &Dict,
-        raw: &[u8],
+        raw: Outcome<Vec<u8>>,
+        ctm: &Matrix,
+    ) -> Outcome<Option<ObjRef>> {
+        let Some(inverse) = invert_matrix(ctm) else {
+            return Ok(None);
+        };
+        if is_axis_aligned_or_quarter_turn(ctm)
+            && self.targets.iter().any(|&target| {
+                target_unit_bounds(&inverse, target).is_some_and(|[u0, v0, u1, v1]| {
+                    (u1 - u0) * (v1 - v0) >= FULL_IMAGE_DROP_COVERAGE
+                })
+            })
+        {
+            return Ok(None);
+        }
+        let mut color = dict.clone();
+        let mut separate = None;
+        for (key, role) in [
+            (&b"Mask"[..], ImageRole::Stencil),
+            (b"SMask", ImageRole::Alpha),
+        ] {
+            if let Some(value) = dict.get(key)
+                && let Some(stream) = self.document.follow_transient(value)?.as_stream()
+            {
+                drop_key(&mut color, key);
+                separate = Some((stream.clone(), role));
+            }
+        }
+        let Some(mut decoded) = self.redact_plane(&color, raw, ctm, &inverse, ImageRole::Color)?
+        else {
+            return Ok(None);
+        };
+        let mut mask = None;
+        if let Some((stream, role)) = separate {
+            let data = self.document.stream_data(&stream);
+            let Some(plane) = self.redact_plane(&stream.dict, data, ctm, &inverse, role)? else {
+                return Ok(None);
+            };
+            mask = Some(self.insert_image(&stream.dict, &plane, None)?);
+        } else if decoded.channels == 4 {
+            let alpha = take_channel(&decoded.samples, 3);
+            if alpha.iter().any(|value| *value < 255) {
+                let plane = DecodedImage {
+                    channels: 1,
+                    encode_as_jpeg: false,
+                    samples: alpha,
+                    ..decoded
+                };
+                mask = Some(self.insert_image(&Dict::default(), &plane, None)?);
+            }
+        }
+        if decoded.channels == 4 {
+            decoded.channels = 3;
+            decoded.samples = decoded
+                .samples
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&[red, green, blue, _]| [red, green, blue])
+                .collect();
+        }
+        drop_key(&mut color, b"Matte");
+        self.insert_image(&color, &decoded, mask).map(Some)
+    }
+
+    fn redact_plane(
+        &self,
+        dict: &Dict,
+        raw: Outcome<Vec<u8>>,
         ctm: &Matrix,
         inverse: &Matrix,
-        hitting: &[[f64; 4]],
-    ) -> Outcome<Option<ObjRef>> {
-        let Some(mut decoded) = decode_image_for_redaction(self.document, dict, raw, self.limits)
+        role: ImageRole,
+    ) -> Outcome<Option<DecodedImage>> {
+        let data = match raw {
+            Ok(data) => data,
+            Err(failure) if failure.code == FailureCode::LimitExceeded => return Err(failure),
+            Err(_) => return Ok(None),
+        };
+        let Some(mut decoded) = decode_image_for_redaction(self.document, dict, &data, self.limits)
         else {
             return Ok(None);
         };
@@ -812,322 +2053,399 @@ impl Rewriter<'_, '_> {
             decoded.channels,
             ctm,
             inverse,
-            hitting,
+            self.targets,
         );
         if redacted_fraction >= FULL_IMAGE_DROP_COVERAGE {
             return Ok(None);
         }
-        let img_width = decoded.width;
-        let img_height = decoded.height;
-        let encode_as_jpeg = decoded.encode_as_jpeg;
-        let preserved_smask = decoded.preserved_smask;
-        let (color_channels, color_samples, smask_samples) =
-            split_redacted_alpha(decoded.channels, decoded.samples);
-        let smask_ref = if let Some(alpha_plane) = smask_samples {
-            let reference = self.allocator.reserve()?;
-            let compressed = zlib_compress(&alpha_plane);
-            let mut smask_dict = Dict::default();
-            smask_dict.insert(b"Type", Object::Name(b"XObject".to_vec()));
-            smask_dict.insert(b"Subtype", Object::Name(b"Image".to_vec()));
-            smask_dict.insert(b"Width", Object::Integer(i64::from(img_width)));
-            smask_dict.insert(b"Height", Object::Integer(i64::from(img_height)));
-            smask_dict.insert(b"BitsPerComponent", Object::Integer(8));
-            smask_dict.insert(b"ColorSpace", Object::Name(b"DeviceGray".to_vec()));
-            smask_dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
-            smask_dict.insert(
-                b"Length",
-                Object::Integer(i64::try_from(compressed.len()).unwrap_or(i64::MAX)),
-            );
-            self.changes.insert(
-                reference.number,
-                Body {
-                    data: Some(compressed),
-                    generation: 0,
-                    object: Object::Stream(Stream {
-                        data: 0..0,
-                        decrypted: None,
-                        dict: smask_dict,
-                    }),
-                },
-            );
-            Some(reference)
-        } else {
-            None
-        };
-
-        let (encoded, filter_name): (Vec<u8>, &[u8]) = if encode_as_jpeg {
-            encode_jpeg(&color_samples, color_channels, [img_width, img_height], 92).map_or_else(
-                |_| (zlib_compress(&color_samples), b"FlateDecode".as_slice()),
-                |jpeg| (jpeg, b"DCTDecode".as_slice()),
-            )
-        } else {
-            (zlib_compress(&color_samples), b"FlateDecode".as_slice())
-        };
-
-        let mut new_dict = Dict::default();
-        new_dict.insert(b"Type", Object::Name(b"XObject".to_vec()));
-        new_dict.insert(b"Subtype", Object::Name(b"Image".to_vec()));
-        new_dict.insert(b"Width", Object::Integer(i64::from(img_width)));
-        new_dict.insert(b"Height", Object::Integer(i64::from(img_height)));
-        new_dict.insert(b"BitsPerComponent", Object::Integer(8));
-        new_dict.insert(
-            b"ColorSpace",
-            Object::Name(if color_channels == 1 {
-                b"DeviceGray".to_vec()
-            } else {
-                b"DeviceRGB".to_vec()
-            }),
-        );
-        if let Some(reference) = smask_ref {
-            new_dict.insert(b"SMask", Object::Ref(reference));
-        } else if let Some(existing_smask) = preserved_smask {
-            new_dict.insert(b"SMask", existing_smask);
+        if role != ImageRole::Color && decoded.channels != 1 {
+            if decoded.channels != 4 {
+                return Ok(None);
+            }
+            let channel = if role == ImageRole::Stencil { 3 } else { 0 };
+            decoded.samples = take_channel(&decoded.samples, channel);
+            decoded.channels = 1;
         }
-        new_dict.insert(b"Filter", Object::Name(filter_name.to_vec()));
-        new_dict.insert(
-            b"Length",
-            Object::Integer(i64::try_from(encoded.len()).unwrap_or(i64::MAX)),
-        );
-        let new_ref = self.allocator.reserve()?;
-        self.changes.insert(
-            new_ref.number,
-            Body {
-                data: Some(encoded),
-                generation: 0,
-                object: Object::Stream(Stream {
-                    data: 0..0,
-                    decrypted: None,
-                    dict: new_dict,
-                }),
-            },
-        );
-        Ok(Some(new_ref))
+        Ok(Some(decoded))
     }
 
-    fn redact_image_xobject(
-        &mut self,
-        entry: &Object,
-        ctm: &Matrix,
-        hitting: &[[f64; 4]],
-    ) -> Outcome<Option<ObjRef>> {
-        let Some(inverse) = invert_matrix(ctm) else {
-            return Ok(None);
+    fn resolve_paint(&self, operands: &[Operand<'_>], scope: &mut Scope) -> Outcome<Paint> {
+        let Some(name) = operands.last().and_then(Operand::as_name) else {
+            return Ok(Paint::Plain);
         };
-        if is_axis_aligned_or_quarter_turn(ctm)
-            && unit_square_coverage(&inverse, hitting) >= FULL_IMAGE_DROP_COVERAGE
+        scope.mark(PATTERN, name);
+        let Some(entry) = scope.lookup(self.document, PATTERN, name)? else {
+            return Ok(Paint::Plain);
+        };
+        let resolved = self.document.follow_transient(&entry)?;
+        if resolved.as_stream().is_some()
+            && let Some(reference) = entry.as_reference()
         {
-            return Ok(None);
+            return Ok(Paint::Tiling(reference));
         }
-        let Ok(resolved) = self.document.follow_transient(entry) else {
-            return Ok(None);
-        };
-        let Object::Stream(stream) = &*resolved else {
-            return Ok(None);
-        };
-        let raw = match self.document.stream_data(stream) {
-            Ok(data) => data,
-            Err(failure) if failure.code == FailureCode::LimitExceeded => return Err(failure),
-            Err(_) => return Ok(None),
-        };
-        self.redact_decoded_image(&stream.dict, &raw, ctm, &inverse, hitting)
+        let shading = resolved.as_dict().and_then(|dict| dict.get(b"Shading"));
+        self.shading_paint(shading)
     }
 
     fn rewrite_stream(
         &mut self,
         data: &[u8],
-        resources: Rc<Object>,
+        chain: Vec<Rc<Object>>,
         state: &mut GState,
         matrices: &mut TextMatrices,
         depth: usize,
-    ) -> Outcome<RewriteOutcome> {
+    ) -> Outcome<Rewritten> {
         self.budget = self
             .budget
             .checked_sub(data.len())
             .ok_or_else(|| Failure::limit("content streams exceed limit"))?;
-        let mut scope = ScopeResources::new(resources);
+        let mut scope = Scope::new(chain);
         let max_stack = self.limits.max_nesting.saturating_mul(4);
         let mut stack: Vec<GState> = Vec::new();
-        let mut overflow = 0_usize;
         let mut operands: Vec<Operand<'_>> = Vec::new();
         let mut scratch: Vec<u8> = Vec::new();
         let mut root_out: Vec<u8> = Vec::with_capacity(data.len());
         let mut marked: Vec<MarkedFrame> = Vec::new();
+        let mut path = PendingPath::default();
         let mut changed = false;
         let mut lexer = ContentLexer::new(data);
         while let Some(step) = lexer.operator(&mut operands, MAX_OPERANDS) {
             let name = step?;
             let code = op(name);
-            match code {
-                OP_END_IMAGE => {
-                    if let Some((dict, raw_image)) = lexer.take_inline_image() {
-                        let did_change = {
-                            let target_out = active_out(&mut marked, &mut root_out);
-                            self.handle_inline_image(
-                                &dict, raw_image, &mut scope, state, target_out,
-                            )?
-                        };
-                        if did_change {
-                            changed = true;
-                            mark_redacted(&mut marked);
-                        }
+            let frames = marked.len();
+            let out = marked
+                .last_mut()
+                .map_or(&mut root_out, |frame| &mut frame.out);
+            let did_change = match code {
+                OP_END_IMAGE => match lexer.take_inline_image() {
+                    Some((dict, raw_image)) => {
+                        self.handle_inline_image(&dict, raw_image, &mut scope, state, depth, out)?
                     }
-                }
+                    None => false,
+                },
                 OP_SAVE => {
                     if stack.len() >= max_stack {
-                        overflow = overflow.saturating_add(1);
-                    } else {
-                        stack.push(state.clone());
+                        return Err(Failure::limit("graphics states nest too deeply to redact"));
                     }
-                    write_operator(active_out(&mut marked, &mut root_out), &operands, name);
+                    stack.push(state.clone());
+                    out.extend_from_slice(b"q\n");
+                    false
                 }
                 OP_RESTORE => {
-                    if overflow > 0 {
-                        overflow = overflow.saturating_sub(1);
-                    } else if let Some(previous) = stack.pop() {
+                    if let Some(previous) = stack.pop() {
                         *state = previous;
+                        out.extend_from_slice(b"Q\n");
                     }
-                    write_operator(active_out(&mut marked, &mut root_out), &operands, name);
+                    false
                 }
-                OP_BDC | OP_BMC | OP_EMC => {
-                    handle_marked_op(
-                        code,
-                        name,
-                        &operands,
-                        max_stack,
-                        &mut marked,
-                        &mut self.redacted_mcids,
-                        &mut root_out,
-                    );
-                }
-                OP_DO => {
-                    let did_change = {
-                        let target_out = active_out(&mut marked, &mut root_out);
-                        self.handle_do(&operands, &mut scope, state, matrices, depth, target_out)?
-                    };
-                    if did_change {
-                        changed = true;
-                        mark_redacted(&mut marked);
+                OP_BDC | OP_BMC | OP_DP => {
+                    if frames >= max_stack {
+                        return Err(Failure::limit("marked content nests too deeply to redact"));
                     }
+                    let mut frame = self.open_frame(name, &operands, &scope)?;
+                    if code == OP_DP {
+                        frame.had_redaction = !self.targets.is_empty();
+                        self.write_properties(&frame, &mut scope, out);
+                    } else {
+                        marked.push(frame);
+                    }
+                    false
                 }
+                OP_EMC => self.end_frame(&mut marked, &mut scope, &mut root_out),
+                OP_DO => self.handle_do(&operands, &mut scope, state, matrices, depth, out)?,
+                OP_GS => self.handle_graphics_state(&operands, &mut scope, state, depth, out)?,
                 OP_TJ | OP_TJ_ARRAY | OP_QUOTE | OP_DQUOTE => {
                     let op_call = TextOp {
                         code,
                         op_name: name,
                         operands: &operands,
                     };
-                    let did_change = {
-                        let target_out = active_out(&mut marked, &mut root_out);
-                        self.handle_text_op(&op_call, state, matrices, &mut scratch, target_out)
-                    };
-                    if did_change {
-                        changed = true;
-                        mark_redacted(&mut marked);
-                    }
+                    self.handle_text_op(
+                        &op_call,
+                        &mut scope,
+                        state,
+                        matrices,
+                        depth,
+                        &mut scratch,
+                        out,
+                    )?
+                }
+                OP_MOVE | OP_LINE | OP_CURVE | OP_CURVE_FROM | OP_CURVE_TO | OP_CLOSE | OP_RECT => {
+                    path.push(code, &operands, &state.ctm);
+                    false
+                }
+                OP_CLIP | OP_CLIP_EVEN_ODD => {
+                    path.clip = Some(name.to_vec());
+                    false
+                }
+                _ if matches!(
+                    name,
+                    b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n"
+                ) =>
+                {
+                    self.finish_path(name, mem::take(&mut path), &mut scope, state, depth, out)?
                 }
                 _ => {
-                    self.update_state(code, &operands, &mut scope, state, matrices);
-                    write_operator(active_out(&mut marked, &mut root_out), &operands, name);
+                    self.update_state(name, &operands, &mut scope, state, matrices)?;
+                    write_operator(out, &operands, name);
+                    false
+                }
+            };
+            if did_change {
+                changed = true;
+                if let Some(frame) = marked.last_mut() {
+                    frame.had_redaction = true;
                 }
             }
         }
-        flush_unclosed_marked(marked, &mut self.redacted_mcids, &mut root_out);
-        let updated_resources = scope.finalize(self.document);
-        Ok(RewriteOutcome {
+        while !marked.is_empty() {
+            let _: bool = self.end_frame(&mut marked, &mut scope, &mut root_out);
+        }
+        for _ in &stack {
+            root_out.extend_from_slice(b"Q\n");
+        }
+        Ok(Rewritten {
             bytes: root_out,
             changed,
-            updated_resources,
+            scope,
         })
     }
 
-    fn set_font(
-        &self,
-        name: Option<&[u8]>,
-        size: Option<f64>,
-        scope: &mut ScopeResources,
-        state: &mut GState,
-    ) {
-        let (Some(name_next), Some(size_next)) = (name, size) else {
-            return;
+    fn settle_form(
+        &mut self,
+        stream: &Stream,
+        entry: &Object,
+        rewritten: Rewritten,
+        scope: &mut Scope,
+    ) -> Outcome<Option<ObjRef>> {
+        let number = entry.as_reference().map(|reference| reference.number);
+        if !rewritten.changed || self.targets.is_empty() {
+            self.ledger.painted.extend(number);
+            scope.adopt(self.document, rewritten.scope)?;
+            return Ok(None);
+        }
+        self.ledger.tainted.extend(number);
+        let mut dict = stream.dict.clone();
+        keep_only(&mut dict, &FORM_KEYS);
+        dict.insert(
+            b"Resources",
+            Object::Dict(rewritten.scope.finish(self.document)?),
+        );
+        let reference = self.allocator.reserve()?;
+        self.changes
+            .insert(reference.number, flate_body(dict, &rewritten.bytes));
+        Ok(Some(reference))
+    }
+
+    fn settle_glyph(
+        &mut self,
+        type3: &Type3,
+        code: u32,
+        coverage: Coverage,
+        scope: &mut Scope,
+        depth: usize,
+    ) -> Outcome<()> {
+        let Some(glyph) = type3.glyphs.iter().find(|glyph| glyph.code == code) else {
+            return Ok(());
         };
-        state.size = size_next;
-        state.font = self.lookup_font(scope, name_next);
+        let seen = if coverage == Coverage::Covered {
+            &self.ledger.tainted
+        } else {
+            &self.ledger.painted
+        };
+        if type3.resources.is_some() && seen.contains(&glyph.procedure.number) {
+            return Ok(());
+        }
+        let chain: Vec<Rc<Object>> = type3
+            .resources
+            .iter()
+            .chain(&scope.chain)
+            .cloned()
+            .collect();
+        let targets: &[[f64; 4]] = if coverage == Coverage::Covered {
+            &[EVERYWHERE]
+        } else {
+            &[]
+        };
+        self.visit(glyph.procedure, targets, &chain, scope, depth)
+    }
+
+    fn settle_paint(
+        &mut self,
+        paint: Paint,
+        coverage: Coverage,
+        scope: &mut Scope,
+        depth: usize,
+    ) -> Outcome<()> {
+        match paint {
+            Paint::Plain => Ok(()),
+            Paint::Tiling(reference) if coverage == Coverage::Clear => {
+                if self.ledger.painted.contains(&reference.number) {
+                    return Ok(());
+                }
+                let chain = scope.chain.clone();
+                self.visit(reference, &[], &chain, scope, depth)
+            }
+            Paint::Opaque if coverage == Coverage::Clear => Ok(()),
+            Paint::Opaque | Paint::Tiling(_) => Err(uninspectable(
+                "a pattern or mesh paints inside a redaction rectangle",
+            )),
+        }
+    }
+
+    fn settle_stencil(
+        &mut self,
+        dict: &Dict,
+        coverage: Coverage,
+        scope: &mut Scope,
+        state: &GState,
+        depth: usize,
+    ) -> Outcome<()> {
+        if is_stencil(self.document, dict)? {
+            self.settle_paint(state.fill, coverage, scope, depth)?;
+        }
+        Ok(())
+    }
+
+    fn shading_paint(&self, entry: Option<&Object>) -> Outcome<Paint> {
+        let Some(value) = entry else {
+            return Ok(Paint::Opaque);
+        };
+        let shading = self.document.follow_transient(value)?;
+        let kind = match shading.as_dict().and_then(|dict| dict.get(b"ShadingType")) {
+            Some(number) => self.document.follow_transient(number)?.as_integer(),
+            None => None,
+        };
+        Ok(if matches!(kind, Some(2 | 3)) {
+            Paint::Plain
+        } else {
+            Paint::Opaque
+        })
+    }
+
+    fn spare_annotations(&mut self, annotations: &Object) -> Outcome<()> {
+        let resolved = self.document.follow(annotations)?;
+        for item in resolved.as_array().unwrap_or_default() {
+            self.ledger
+                .painted
+                .extend(item.as_reference().map(|reference| reference.number));
+            let annotation = self.document.follow(item)?;
+            let Some(dict) = annotation.as_dict() else {
+                continue;
+            };
+            for number in reachable(self.document, contents_of(dict), FormContents::Skip)? {
+                let reference = ObjRef {
+                    number,
+                    generation: 0,
+                };
+                let object = self.document.follow_transient(&Object::Ref(reference))?;
+                if object
+                    .as_stream()
+                    .is_some_and(|stream| stream.dict.get(b"BBox").is_some())
+                {
+                    let mut scope = Scope::new(Vec::new());
+                    self.visit(reference, &[], &[], &mut scope, 0)?;
+                } else {
+                    let _: bool = self.ledger.painted.insert(number);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn update_color(
+        &self,
+        name: &[u8],
+        operands: &[Operand<'_>],
+        scope: &mut Scope,
+        state: &mut GState,
+    ) -> Outcome<()> {
+        let paint = match name {
+            b"cs" | b"CS" => {
+                scope.mark_operand(COLOR_SPACE, operands);
+                Paint::Plain
+            }
+            b"scn" | b"SCN" => self.resolve_paint(operands, scope)?,
+            _ => Paint::Plain,
+        };
+        if name.first().is_some_and(u8::is_ascii_uppercase) {
+            state.stroke = paint;
+        } else {
+            state.fill = paint;
+        }
+        Ok(())
     }
 
     fn update_state(
-        &self,
-        code: u32,
+        &mut self,
+        name: &[u8],
         operands: &[Operand<'_>],
-        scope: &mut ScopeResources,
+        scope: &mut Scope,
         state: &mut GState,
         matrices: &mut TextMatrices,
-    ) {
-        match code {
-            OP_CM => {
+    ) -> Outcome<()> {
+        let number = tail_numbers::<1, _>(operands).map(|[value]| value);
+        match (op(name), number) {
+            (OP_CM, _) => {
                 if let Some(matrix) = tail_numbers::<6, _>(operands) {
                     state.ctm = multiply(&matrix, &state.ctm);
                 }
             }
-            OP_BT => {
-                matrices.tm = IDENTITY;
-                matrices.tlm = IDENTITY;
-            }
-            OP_TC => {
-                if let Some([value]) = tail_numbers::<1, _>(operands) {
-                    state.char_space = value;
+            (OP_BT, _) => *matrices = TextMatrices::START,
+            (OP_TC, Some(value)) => state.char_space = value,
+            (OP_TW, Some(value)) => state.word_space = value,
+            (OP_TZ, Some(value)) => state.scale = value / 100.0_f64,
+            (OP_TL, Some(value)) => state.leading = value,
+            (OP_TS, Some(value)) => state.rise = value,
+            (OP_TF, _) => {
+                state.font = None;
+                if let [.., Operand::Name(font), size] = operands
+                    && let Some(value) = size.as_number()
+                {
+                    scope.mark(FONT, font);
+                    state.size = value;
+                    state.font = self.lookup_font(scope, font)?;
                 }
             }
-            OP_TW => {
-                if let Some([value]) = tail_numbers::<1, _>(operands) {
-                    state.word_space = value;
-                }
-            }
-            OP_TZ => {
-                if let Some([value]) = tail_numbers::<1, _>(operands) {
-                    state.scale = value / 100.0_f64;
-                }
-            }
-            OP_TL => {
-                if let Some([value]) = tail_numbers::<1, _>(operands) {
-                    state.leading = value;
-                }
-            }
-            OP_TS => {
-                if let Some([value]) = tail_numbers::<1, _>(operands) {
-                    state.rise = value;
-                }
-            }
-            OP_TF => {
-                let name = operands
-                    .len()
-                    .checked_sub(2)
-                    .and_then(|index| operands.get(index))
-                    .and_then(Operand::as_name);
-                let size = operands.last().and_then(Operand::as_number);
-                self.set_font(name, size, scope, state);
-            }
-            OP_GS => self.apply_ext_gstate(operands, scope, state),
-            OP_TD => {
+            (OP_TD | OP_TD_LEADING, _) => {
                 if let Some([tx, ty]) = tail_numbers::<2, _>(operands) {
+                    if op(name) == OP_TD_LEADING {
+                        state.leading = -ty;
+                    }
                     matrices.line_move(tx, ty);
                 }
             }
-            OP_TD_LEADING => {
-                if let Some([tx, ty]) = tail_numbers::<2, _>(operands) {
-                    state.leading = -ty;
-                    matrices.line_move(tx, ty);
-                }
-            }
-            OP_TM => {
+            (OP_TM, _) => {
                 if let Some(matrix) = tail_numbers::<6, _>(operands) {
                     matrices.tm = matrix;
                     matrices.tlm = matrix;
                 }
             }
-            OP_TSTAR => {
-                matrices.line_move(0.0, -state.leading);
+            (OP_TSTAR, _) => matrices.line_move(0.0, -state.leading),
+            (OP_SHADE, _) => {
+                scope.mark_operand(SHADING, operands);
+                let entry = match operands.last().and_then(Operand::as_name) {
+                    Some(shading) => scope.lookup(self.document, SHADING, shading)?,
+                    None => None,
+                };
+                if entry.is_some() && self.hits(state.clip)? {
+                    let paint = self.shading_paint(entry.as_ref())?;
+                    self.settle_paint(paint, Coverage::Covered, scope, 0)?;
+                }
             }
-            _ => {}
+            (OP_FILL_SPACE | OP_STROKE_SPACE, _) => {
+                self.update_color(name, operands, scope, state)?;
+            }
+            _ => {
+                if matches!(
+                    name,
+                    b"g" | b"rg" | b"k" | b"sc" | b"scn" | b"G" | b"RG" | b"K" | b"SC" | b"SCN"
+                ) {
+                    self.update_color(name, operands, scope, state)?;
+                }
+            }
         }
+        Ok(())
     }
 
     fn vertical_metrics(&self, font: &Dict) -> (f64, f64) {
@@ -1162,11 +2480,95 @@ impl Rewriter<'_, '_> {
             (DEFAULT_ASCENT, DEFAULT_DESCENT)
         }
     }
+
+    fn visit(
+        &mut self,
+        reference: ObjRef,
+        targets: &'static [[f64; 4]],
+        chain: &[Rc<Object>],
+        scope: &mut Scope,
+        depth: usize,
+    ) -> Outcome<()> {
+        let keeps = targets.is_empty();
+        let ledger = if keeps {
+            &mut self.ledger.painted
+        } else {
+            &mut self.ledger.tainted
+        };
+        let _: bool = ledger.insert(reference.number);
+        let object = self.document.follow_transient(&Object::Ref(reference))?;
+        let Some(stream) = object.as_stream() else {
+            return Ok(());
+        };
+        let outer = mem::replace(&mut self.targets, targets);
+        let counts = (self.redacted_image_ops, self.redacted_text_ops);
+        let outcome = self.nested(
+            stream,
+            Some(reference),
+            chain,
+            GState::initial(),
+            TextMatrices::START,
+            depth,
+        );
+        self.targets = outer;
+        (self.redacted_image_ops, self.redacted_text_ops) = counts;
+        if let Some(rewritten) = outcome?
+            && keeps
+        {
+            scope.adopt(self.document, rewritten.scope)?;
+        }
+        Ok(())
+    }
+
+    fn write_properties(&mut self, frame: &MarkedFrame, scope: &mut Scope, out: &mut Vec<u8>) {
+        if frame.had_redaction
+            && let Some(properties) = &frame.properties
+            && !is_optional_content(properties)
+        {
+            let mut kept = properties.clone();
+            keep_only(&mut kept, &PROPERTY_KEYS);
+            kept.entries.retain(|(_, value)| !value.is_ref());
+            if kept != *properties {
+                if let Some((_, entry)) = &frame.named {
+                    match entry.as_reference() {
+                        Some(reference) => {
+                            let _: bool = self.ledger.tainted.insert(reference.number);
+                        }
+                        None => self.ledger.properties.push(properties.clone()),
+                    }
+                }
+                push_name(out, &frame.tag);
+                out.push(b' ');
+                serialize(out, &Object::Dict(kept), &Object::Ref);
+                out.extend_from_slice(if frame.prefix.ends_with(b"DP\n") {
+                    b" DP\n"
+                } else {
+                    b" BDC\n"
+                });
+                return;
+            }
+        }
+        if let Some((name, entry)) = &frame.named {
+            scope.mark(PROPERTIES, name);
+            self.ledger
+                .painted
+                .extend(entry.as_reference().map(|reference| reference.number));
+        }
+        out.extend_from_slice(&frame.prefix);
+    }
 }
+
+type GlyphHits = (Vec<(bool, f64, f64)>, f64, f64);
 
 enum TjItem {
     Bytes(Vec<u8>),
     Number(f64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormContents {
+    Include,
+    Skip,
 }
 
 #[must_use = "the redacted PDF report is the result of the operation"]
@@ -1191,80 +2593,51 @@ pub fn redact(
     }
     let pages = document.pages()?;
     let grouped = group_targets(&request.targets, pages.len())?;
-    let mut allocator = Allocator::new(&document);
-    let mut changes = Changes::default();
-    let label_bytes = request
+    let label = request
         .label
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(encode_winansi);
-    let mut label_font: Option<ObjRef> = None;
-    let mut redacted_text_ops = 0_u64;
-    let mut redacted_image_ops = 0_u64;
+    let mut context = PageContext {
+        affected: HashSet::new(),
+        allocator: Allocator::new(&document),
+        changes: Changes::default(),
+        document: &document,
+        fields: HashSet::new(),
+        image_ops: 0,
+        label_font: None,
+        ledger: Ledger::default(),
+        limits,
+        redacted: Vec::new(),
+        strip_metadata: request.strip_metadata,
+        structure: HashSet::new(),
+        text_ops: 0,
+    };
     let mut redacted_pages = 0_u64;
-    let mut targets_by_page_ref: HashMap<u32, Vec<[f64; 4]>> = HashMap::new();
-    let mut redacted_mcids_by_page: HashMap<u32, HashSet<i64>> = HashMap::new();
-    let mut redacted_annots: HashSet<u32> = HashSet::new();
-
-    for (page_index, page) in pages.iter().enumerate() {
-        let Some(targets) = grouped.get(&page_index) else {
-            continue;
-        };
-        if targets.is_empty() {
-            continue;
+    for (page, targets) in pages.iter().zip(&grouped) {
+        if !targets.is_empty() {
+            redacted_pages = redacted_pages.saturating_add(1);
+            context.redact_page(page, targets, request, label.as_deref())?;
         }
-        redacted_pages = redacted_pages.saturating_add(1);
-        let mut ctx = PageContext {
-            allocator: &mut allocator,
-            changes: &mut changes,
-            document: &document,
-            fill_color: request.fill_color,
-            label: label_bytes.as_deref(),
-            label_font: &mut label_font,
-            limits,
-        };
-        let outcome = redact_page(&mut ctx, page, targets)?;
-        redacted_text_ops = redacted_text_ops.saturating_add(outcome.text_ops);
-        redacted_image_ops = redacted_image_ops.saturating_add(outcome.image_ops);
-        if let Some(page_ref) = page.obj_ref {
-            drop(targets_by_page_ref.insert(page_ref.number, targets.clone()));
-            drop(redacted_mcids_by_page.insert(page_ref.number, outcome.redacted_mcids));
-        }
-        redacted_annots.extend(outcome.redacted_annots);
     }
-
     if redacted_pages > 0 {
-        scrub_acroform_fields(
-            &document,
-            &targets_by_page_ref,
-            &redacted_annots,
-            &mut changes,
-        )?;
-        scrub_struct_tree_actual_text(
-            &document,
-            &targets_by_page_ref,
-            &redacted_mcids_by_page,
-            &redacted_annots,
-            &mut changes,
-        )?;
+        context.redact_catalog()?;
+        let mut clean = HashSet::new();
+        for page in &pages {
+            context.spare_page(page, &mut clean)?;
+        }
     }
-
-    if request.strip_metadata {
-        strip_document_metadata(&document, &mut changes)?;
+    if redacted_pages > 0 || request.strip_metadata {
+        context.sweep()?;
     }
-
-    let output = rewrite(&document, &changes, Packing::Classic)?;
+    let output = rewrite(&document, &context.changes, Packing::Classic)?;
     Ok(RedactionReport {
         bytes: output,
-        redacted_image_ops,
+        redacted_image_ops: context.image_ops,
         redacted_pages,
-        redacted_text_ops,
+        redacted_text_ops: context.text_ops,
     })
-}
-
-fn active_out<'buf>(marked: &'buf mut [MarkedFrame], root: &'buf mut Vec<u8>) -> &'buf mut Vec<u8> {
-    marked.last_mut().map_or(root, |frame| &mut frame.out)
 }
 
 fn advance_to_tj_number(state: &GState, step_x: f64, step_y: f64) -> Option<f64> {
@@ -1283,6 +2656,23 @@ fn advance_to_tj_number(state: &GState, step_x: f64, step_y: f64) -> Option<f64>
     let distance = if vertical { step_y } else { step_x };
     let adjustment = -distance * 1_000.0_f64 / denom;
     (adjustment.is_finite() && adjustment.abs() > 1e-6_f64).then_some(adjustment)
+}
+
+fn append_part(
+    document: &Document<'_>,
+    part: &Object,
+    limits: &Limits,
+    content: &mut Vec<u8>,
+) -> Outcome<()> {
+    let resolved = document.follow_transient(part)?;
+    if let Some(stream) = resolved.as_stream() {
+        content.extend_from_slice(&content_data(document, stream)?);
+        content.push(b'\n');
+        if content.len() > limits.max_decoded_stream_bytes {
+            return Err(Failure::limit("content streams exceed limit"));
+        }
+    }
+    Ok(())
 }
 
 fn append_redaction_boxes(
@@ -1372,52 +2762,12 @@ fn apply_point(matrix: &Matrix, x: f64, y: f64) -> (f64, f64) {
     (x * a + y * c + e, x * b + y * d + f)
 }
 
-fn attach_font(
-    document: &Document<'_>,
-    resources: &mut Dict,
-    font_ref: ObjRef,
-) -> Outcome<Vec<u8>> {
-    let mut fonts = resources
-        .get(b"Font")
-        .and_then(|value| document.follow(value).ok())
-        .and_then(|resolved| resolved.as_dict().cloned())
-        .unwrap_or_default();
-    for suffix in 0..MAX_NAME_TRIES {
-        let candidate = format!("SKRedF{suffix}").into_bytes();
-        if fonts.get(&candidate).is_none() {
-            fonts.insert(&candidate, Object::Ref(font_ref));
-            resources.insert(b"Font", Object::Dict(fonts));
-            return Ok(candidate);
-        }
-    }
-    Err(Failure::limit(
-        "unable to allocate unique redaction font name",
-    ))
-}
-
-fn build_form_body(original: &Dict, rewritten: &RewriteOutcome) -> Body {
-    let mut new_dict = original.clone();
-    new_dict
-        .entries
-        .retain(|(key, _)| !matches!(key.as_slice(), b"Filter" | b"DecodeParms" | b"Length"));
-    if let Some(updated_res) = &rewritten.updated_resources {
-        new_dict.insert(b"Resources", Object::Dict(updated_res.clone()));
-    }
-    let compressed = zlib_compress(&rewritten.bytes);
-    new_dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
-    new_dict.insert(
-        b"Length",
-        Object::Integer(i64::try_from(compressed.len()).unwrap_or(i64::MAX)),
-    );
-    Body {
-        data: Some(compressed),
-        generation: 0,
-        object: Object::Stream(Stream {
-            data: 0..0,
-            decrypted: None,
-            dict: new_dict,
-        }),
-    }
+fn category(document: &Document<'_>, source: &Object, tag: u8) -> Outcome<Option<Rc<Object>>> {
+    CATEGORIES
+        .get(usize::from(tag))
+        .and_then(|key| source.as_dict()?.get(key))
+        .map(|entries| document.follow(entries))
+        .transpose()
 }
 
 fn clamp_rect(rect: [f64; 4], bounds: [f64; 4]) -> Option<[f64; 4]> {
@@ -1430,59 +2780,74 @@ fn clamp_rect(rect: [f64; 4], bounds: [f64; 4]) -> Option<[f64; 4]> {
 
 fn classify_string_hits(
     bytes: &[u8],
+    lengths: &[usize],
     hits: &[(bool, f64, f64)],
     pen_x: f64,
     pen_y: f64,
 ) -> StringAction {
-    let any_hit = hits.iter().any(|&(hit, _, _)| hit);
-    if !any_hit {
+    if !hits.iter().any(|&(hit, _, _)| hit) {
         return StringAction::Keep;
     }
-    let any_kept = hits.iter().any(|&(hit, _, _)| !hit);
-    if !any_kept {
-        return StringAction::StripAll {
-            step_x: pen_x,
-            step_y: pen_y,
-        };
-    }
-    let stride = if bytes.len() == hits.len() {
-        Some(1_usize)
-    } else if !hits.is_empty() && bytes.len() == hits.len().saturating_mul(2) {
-        Some(2_usize)
-    } else {
-        None
-    };
-    let Some(unit) = stride else {
-        return StringAction::StripAll {
-            step_x: pen_x,
-            step_y: pen_y,
-        };
-    };
     let mut segments: Vec<TextSegment> = Vec::new();
-    for (index, &(hit, step_x, step_y)) in hits.iter().enumerate() {
-        let kept = !hit;
-        let start = index.saturating_mul(unit);
-        let slice = bytes
-            .get(start..start.saturating_add(unit))
-            .unwrap_or_default();
+    let mut rest = bytes;
+    for (&(hit, step_x, step_y), length) in hits.iter().zip(lengths) {
+        let (code, after) = rest.split_at(rest.len().min(*length));
+        rest = after;
+        let kept = if hit { &[][..] } else { code };
         if let Some(last) = segments.last_mut()
-            && last.kept == kept
+            && last.kept != hit
         {
-            if kept {
-                last.bytes.extend_from_slice(slice);
-            }
+            last.bytes.extend_from_slice(kept);
             last.step_x += step_x;
             last.step_y += step_y;
         } else {
             segments.push(TextSegment {
-                bytes: if kept { slice.to_vec() } else { Vec::new() },
-                kept,
+                bytes: kept.to_vec(),
+                kept: !hit,
                 step_x,
                 step_y,
             });
         }
     }
-    StringAction::Replace(segments)
+    if segments.iter().any(|segment| segment.kept) {
+        StringAction::Replace(segments)
+    } else {
+        StringAction::StripAll {
+            step_x: pen_x,
+            step_y: pen_y,
+        }
+    }
+}
+
+fn content_data(document: &Document<'_>, stream: &Stream) -> Outcome<Vec<u8>> {
+    if image_filter(&Transient(document), &stream.dict).0.is_some() {
+        return Err(uninspectable("content stream uses an image filter"));
+    }
+    document.stream_data(stream)
+}
+
+fn contents_of(dict: &Dict) -> Vec<Object> {
+    ANNOTATION_CONTENT_KEYS
+        .iter()
+        .filter_map(|key| dict.get(key).cloned())
+        .collect()
+}
+
+const fn dict_body(object: Object) -> Body {
+    Body {
+        data: None,
+        generation: 0,
+        object,
+    }
+}
+
+fn drop_repeated_keys(dict: &mut Dict) {
+    let mut seen: HashSet<Vec<u8>> = HashSet::with_capacity(dict.entries.len());
+    dict.entries.retain(|(key, _)| seen.insert(key.clone()));
+}
+
+fn drop_key(dict: &mut Dict, name: &[u8]) {
+    dict.entries.retain(|(key, _)| key.as_slice() != name);
 }
 
 fn emit_line_prefix(out: &mut Vec<u8>, spacing: Option<[f64; 2]>, advance: LineAdvance) {
@@ -1494,29 +2859,6 @@ fn emit_line_prefix(out: &mut Vec<u8>, spacing: Option<[f64; 2]>, advance: LineA
     }
     if matches!(advance, LineAdvance::Next) {
         out.extend_from_slice(b"T*\n");
-    }
-}
-
-fn emit_segments_as_tj_array(out: &mut Vec<u8>, state: &GState, segments: &[TextSegment]) {
-    let mut items: Vec<TjItem> = Vec::new();
-    for segment in segments {
-        if segment.kept {
-            if !segment.bytes.is_empty() {
-                items.push(TjItem::Bytes(segment.bytes.clone()));
-            }
-        } else if let Some(adjustment) = advance_to_tj_number(state, segment.step_x, segment.step_y)
-        {
-            push_tj_number(&mut items, adjustment);
-        }
-    }
-    emit_tj_items(out, &items);
-}
-
-fn emit_text_advance(out: &mut Vec<u8>, state: &GState, step_x: f64, step_y: f64) {
-    if let Some(adjustment) = advance_to_tj_number(state, step_x, step_y) {
-        out.push(b'[');
-        write_real(out, adjustment);
-        out.extend_from_slice(b"] TJ\n");
     }
 }
 
@@ -1543,40 +2885,56 @@ fn encode_winansi(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn flush_unclosed_marked(
-    marked: Vec<MarkedFrame>,
-    redacted_mcids: &mut HashSet<i64>,
-    root_out: &mut Vec<u8>,
-) {
-    for frame in marked {
-        if frame.had_redaction
-            && let Some(mcid) = frame.mcid
-        {
-            let _: bool = redacted_mcids.insert(mcid);
-        }
-        if frame.has_actual_text && frame.had_redaction {
-            push_name(root_out, &frame.tag);
-            root_out.extend_from_slice(b" << >> BDC\n");
-            if let Some(body) = strip_first_line(&frame.out) {
-                root_out.extend_from_slice(body);
-            }
-        } else {
-            root_out.extend_from_slice(&frame.out);
-        }
-    }
+fn entry_mut<'dict>(dict: &'dict mut Dict, name: &[u8]) -> Option<&'dict mut Object> {
+    dict.entries
+        .iter_mut()
+        .find_map(|(key, value)| (key.as_slice() == name).then_some(value))
 }
 
-fn group_targets(
-    targets: &[PageRedaction],
-    page_count: usize,
-) -> Outcome<HashMap<usize, Vec<[f64; 4]>>> {
-    let mut grouped: HashMap<usize, Vec<[f64; 4]>> = HashMap::new();
-    for target in targets {
-        let index = widen(target.page_index);
-        if index >= page_count {
-            return Err(Failure::page_out_of_range());
+fn find_entry(
+    document: &Document<'_>,
+    chain: &[Rc<Object>],
+    tag: u8,
+    name: &[u8],
+) -> Outcome<Option<Object>> {
+    for source in chain {
+        if let Some(entries) = category(document, source, tag)?
+            && let Some(value) = entries.as_dict().and_then(|dict| dict.get(name))
+        {
+            return Ok(Some(value.clone()));
         }
-        let slot = grouped.entry(index).or_default();
+    }
+    Ok(None)
+}
+
+fn flate_body(mut dict: Dict, bytes: &[u8]) -> Body {
+    dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
+    stream_body(dict, zlib_compress(bytes))
+}
+
+fn glyph_box(data: &[u8]) -> Outcome<Option<[f64; 4]>> {
+    let mut lexer = ContentLexer::new(data);
+    let mut operands = Vec::new();
+    while let Some(step) = lexer.operator(&mut operands, MAX_OPERANDS) {
+        match op(step?) {
+            OP_GLYPH_BOX => {
+                return Ok(tail_numbers::<4, _>(&operands)
+                    .map(normalize_rect)
+                    .filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0));
+            }
+            OP_GLYPH_WIDTH => return Ok(None),
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+fn group_targets(targets: &[PageRedaction], page_count: usize) -> Outcome<Vec<Vec<[f64; 4]>>> {
+    let mut grouped = vec![Vec::new(); page_count];
+    for target in targets {
+        let slot = grouped
+            .get_mut(widen(target.page_index))
+            .ok_or_else(Failure::page_out_of_range)?;
         for &rect in &target.rects {
             if rect.iter().any(|value| !value.is_finite()) {
                 return Err(Failure::request(
@@ -1595,91 +2953,6 @@ fn group_targets(
     Ok(grouped)
 }
 
-fn handle_marked_op(
-    code: u32,
-    name: &[u8],
-    operands: &[Operand<'_>],
-    max_stack: usize,
-    marked: &mut Vec<MarkedFrame>,
-    redacted_mcids: &mut HashSet<i64>,
-    root_out: &mut Vec<u8>,
-) {
-    match code {
-        OP_BDC => {
-            let props = operands.last().and_then(Operand::as_dict);
-            let has_actual = props.and_then(|dict| dict.get(b"ActualText")).is_some();
-            let mcid = props
-                .and_then(|dict| dict.get(b"MCID"))
-                .and_then(Object::as_integer);
-            if marked.len() < max_stack {
-                let tag = if has_actual {
-                    operands
-                        .first()
-                        .and_then(Operand::as_name)
-                        .unwrap_or(b"Span")
-                        .to_vec()
-                } else {
-                    Vec::new()
-                };
-                let mut prefix = Vec::new();
-                write_operator(&mut prefix, operands, name);
-                marked.push(MarkedFrame {
-                    had_redaction: false,
-                    has_actual_text: has_actual,
-                    mcid,
-                    out: prefix,
-                    tag,
-                });
-            } else {
-                write_operator(active_out(marked, root_out), operands, name);
-            }
-        }
-        OP_BMC => {
-            if marked.len() < max_stack {
-                let mut prefix = Vec::new();
-                write_operator(&mut prefix, operands, name);
-                marked.push(MarkedFrame {
-                    had_redaction: false,
-                    has_actual_text: false,
-                    mcid: None,
-                    out: prefix,
-                    tag: Vec::new(),
-                });
-            } else {
-                write_operator(active_out(marked, root_out), operands, name);
-            }
-        }
-        OP_EMC => {
-            if let Some(frame) = marked.pop() {
-                if frame.had_redaction
-                    && let Some(mcid) = frame.mcid
-                {
-                    let _: bool = redacted_mcids.insert(mcid);
-                }
-                let parent = active_out(marked, root_out);
-                if frame.has_actual_text && frame.had_redaction {
-                    push_name(parent, &frame.tag);
-                    parent.extend_from_slice(b" << >> BDC\n");
-                    if let Some(body) = strip_first_line(&frame.out) {
-                        parent.extend_from_slice(body);
-                    }
-                    parent.extend_from_slice(b"EMC\n");
-                    mark_redacted(marked);
-                } else {
-                    parent.extend_from_slice(&frame.out);
-                    parent.extend_from_slice(b"EMC\n");
-                    if frame.had_redaction {
-                        mark_redacted(marked);
-                    }
-                }
-            } else {
-                write_operator(root_out, operands, name);
-            }
-        }
-        _ => write_operator(active_out(marked, root_out), operands, name),
-    }
-}
-
 fn helvetica_font_dict() -> Dict {
     let mut dict = Dict::default();
     dict.insert(b"Type", Object::Name(b"Font".to_vec()));
@@ -1689,66 +2962,128 @@ fn helvetica_font_dict() -> Dict {
     dict
 }
 
-const fn mark_redacted(marked: &mut [MarkedFrame]) {
-    if let Some(frame) = marked.last_mut() {
-        frame.had_redaction = true;
+fn image_objects(document: &Document<'_>, entry: &Object, dict: &Dict) -> Outcome<Vec<u32>> {
+    let mut found = Vec::new();
+    collect_refs(entry, &mut found);
+    for key in ALTERNATE_IMAGE_KEYS {
+        if let Some(value) = dict.get(key) {
+            collect_refs(value, &mut found);
+            collect_refs(&*document.follow_transient(value)?, &mut found);
+        }
+    }
+    let mut numbers = Vec::new();
+    for reference in found {
+        let object = document.follow_transient(&Object::Ref(reference))?;
+        let is_image = object.as_stream().is_some_and(|stream| {
+            stream.dict.get(b"Width").is_some() && stream.dict.get(b"Height").is_some()
+        });
+        if is_image {
+            numbers.push(reference.number);
+        } else if let Some(alternate) = object.as_dict() {
+            let mut inner = Vec::new();
+            for (_, value) in &alternate.entries {
+                collect_refs(value, &mut inner);
+            }
+            numbers.extend(inner.iter().map(|nested| nested.number));
+        }
+    }
+    Ok(numbers)
+}
+
+fn integer_entry(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Option<u32> {
+    let value = dict.get(key)?;
+    let resolved = document.follow_transient(value).ok()?;
+    u32::try_from(resolved.as_integer()?).ok()
+}
+
+const fn intersection(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ]
+}
+
+fn invert_matrix(matrix: &Matrix) -> Option<Matrix> {
+    let [a, b, c, d, e, f] = *matrix;
+    let det = a * d - b * c;
+    if !det.is_finite() || det.abs() <= MIN_SCALE {
+        return None;
+    }
+    Some([
+        d / det,
+        -b / det,
+        -c / det,
+        a / det,
+        (c * f - d * e) / det,
+        (b * e - a * f) / det,
+    ])
+}
+
+fn is_axis_aligned_or_quarter_turn(matrix: &Matrix) -> bool {
+    let [a, b, c, d, _, _] = *matrix;
+    (b.abs() <= MIN_SCALE && c.abs() <= MIN_SCALE) || (a.abs() <= MIN_SCALE && d.abs() <= MIN_SCALE)
+}
+
+fn is_document_node(dict: &Dict) -> bool {
+    matches!(
+        dict.get(b"Type").and_then(Object::as_name),
+        Some(b"Page" | b"Pages" | b"Catalog" | b"StructTreeRoot" | b"StructElem")
+    )
+}
+
+fn is_optional_content(dict: &Dict) -> bool {
+    matches!(
+        dict.get(b"Type").and_then(Object::as_name),
+        Some(b"OCG" | b"OCMD")
+    )
+}
+
+fn is_stencil(document: &Document<'_>, dict: &Dict) -> Outcome<bool> {
+    match dict.get(b"ImageMask") {
+        Some(value) => Ok(matches!(
+            *document.follow_transient(value)?,
+            Object::Bool(true)
+        )),
+        None => Ok(false),
     }
 }
 
-fn measure_glyph_hits(
-    entry: &FontEntry,
-    state: &GState,
-    matrices: &TextMatrices,
-    glyphs: &[Glyph],
-    targets: &[[f64; 4]],
-) -> (Vec<(bool, f64, f64)>, f64, f64) {
-    let mapping = multiply(&matrices.tm, &state.ctm);
-    let [a, b, c, d, _, _] = mapping;
-    let vertical = entry.font.is_vertical();
-    let line = rows(
-        &[a, b, c, d, 0.0_f64, 0.0_f64],
-        state.rise - entry.descent * state.size,
-        state.rise + entry.ascent * state.size,
-    );
-    let mut pen_x = 0.0_f64;
-    let mut pen_y = 0.0_f64;
-    let mut hits: Vec<(bool, f64, f64)> = Vec::with_capacity(glyphs.len());
-    for glyph in glyphs {
-        let spacing = state.char_space
-            + if glyph.is_word_space {
-                state.word_space
-            } else {
-                0.0_f64
-            };
-        let (bounds, step_x, step_y);
-        if vertical {
-            let metrics = entry.font.vertical_metrics(glyph.code);
-            let span = metrics.advance * state.size;
-            let em = state.size.abs() * state.scale;
-            let x0 = pen_x - metrics.origin_x * em;
-            let y1 = pen_y + state.rise;
-            bounds = spans(
-                &mapping,
-                x0,
-                x0 + glyph.advance * em,
-                rows(&mapping, y1 - span, y1),
-            );
-            step_x = 0.0_f64;
-            step_y = -span + spacing;
-        } else {
-            let width = glyph.advance * state.size * state.scale;
-            bounds = spans(&mapping, pen_x, pen_x + width, line);
-            step_x = width + spacing * state.scale;
-            step_y = 0.0_f64;
-        }
-        let hit = targets
-            .iter()
-            .any(|target| rect_intersects(bounds, *target));
-        hits.push((hit, step_x, step_y));
-        pen_x += step_x;
-        pen_y += step_y;
+fn keep_only(dict: &mut Dict, keys: &[&[u8]]) {
+    drop_repeated_keys(dict);
+    dict.entries
+        .retain(|(key, _)| keys.contains(&key.as_slice()));
+}
+
+fn matrix_entry(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Outcome<Matrix> {
+    let Some(entry) = dict.get(key) else {
+        return Ok(IDENTITY);
+    };
+    let resolved = document.follow_transient(entry)?;
+    if matches!(*resolved, Object::Null) {
+        return Ok(IDENTITY);
     }
-    (hits, pen_x, pen_y)
+    let mut values: Vec<f64> = Vec::with_capacity(6);
+    for item in resolved.as_array().unwrap_or_default() {
+        values.extend(document.follow_transient(item)?.as_number());
+    }
+    values
+        .first_chunk::<6>()
+        .copied()
+        .filter(|matrix| matrix.iter().all(|value| value.is_finite()))
+        .ok_or_else(|| Failure::invalid("PDF content has a malformed matrix"))
+}
+
+fn name_entry(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Outcome<Vec<u8>> {
+    Ok(match dict.get(key) {
+        Some(value) => document
+            .follow_transient(value)?
+            .as_name()
+            .unwrap_or_default()
+            .to_vec(),
+        None => Vec::new(),
+    })
 }
 
 const fn normalize_rect(rect: [f64; 4]) -> [f64; 4] {
@@ -1758,6 +3093,59 @@ const fn normalize_rect(rect: [f64; 4]) -> [f64; 4] {
         rect[0].max(rect[2]),
         rect[1].max(rect[3]),
     ]
+}
+
+fn own_resources(document: &Document<'_>, dict: &Dict) -> Outcome<Option<Rc<Object>>> {
+    let Some(entry) = dict.get(b"Resources") else {
+        return Ok(None);
+    };
+    let resolved = document.follow(entry)?;
+    if matches!(*resolved, Object::Null) {
+        return Ok(None);
+    }
+    if matches!(*resolved, Object::Dict(_)) {
+        return Ok(Some(resolved));
+    }
+    Err(Failure::invalid("PDF resources are not a dictionary"))
+}
+
+fn page_parts(document: &Document<'_>, page: &Page) -> Outcome<Vec<Object>> {
+    let Some(entry) = page.dict.get(b"Contents") else {
+        return Ok(Vec::new());
+    };
+    let resolved = document.follow_transient(entry)?;
+    Ok(resolved
+        .as_array()
+        .map_or_else(|| vec![entry.clone()], <[Object]>::to_vec))
+}
+
+fn push_action(
+    items: &mut Vec<TjItem>,
+    state: &GState,
+    bytes: &[u8],
+    action: StringAction,
+) -> bool {
+    let segments = match action {
+        StringAction::Keep => {
+            items.push(TjItem::Bytes(bytes.to_vec()));
+            return false;
+        }
+        StringAction::Replace(segments) => segments,
+        StringAction::StripAll { step_x, step_y } => vec![TextSegment {
+            bytes: Vec::new(),
+            kept: false,
+            step_x,
+            step_y,
+        }],
+    };
+    for segment in segments {
+        if segment.kept {
+            items.push(TjItem::Bytes(segment.bytes));
+        } else if let Some(gap) = advance_to_tj_number(state, segment.step_x, segment.step_y) {
+            push_tj_number(items, gap);
+        }
+    }
+    true
 }
 
 fn push_tj_number(items: &mut Vec<TjItem>, value: f64) {
@@ -1782,29 +3170,91 @@ fn ranges_overlap(a0: f64, a1: f64, b0: f64, b1: f64) -> bool {
     }
 }
 
+fn reachable(
+    document: &Document<'_>,
+    roots: Vec<Object>,
+    forms: FormContents,
+) -> Outcome<Vec<u32>> {
+    let mut visited: HashSet<u32> = HashSet::new();
+    let mut found = Vec::new();
+    let mut queue = roots;
+    while let Some(object) = queue.pop() {
+        let reference = object.as_reference();
+        let value = if let Some(own) = reference {
+            if !visited.insert(own.number) {
+                continue;
+            }
+            (*document.load_transient(own)?).clone()
+        } else {
+            object
+        };
+        if let Some(dict) = value.as_dict() {
+            if is_document_node(dict)
+                || is_optional_content(dict)
+                || (reference.is_some()
+                    && (dict.get(b"Rect").is_some() || dict.get(b"FT").is_some()))
+            {
+                continue;
+            }
+            found.extend(reference.map(|own| own.number));
+            if forms == FormContents::Skip && dict.get(b"BBox").is_some() {
+                continue;
+            }
+            queue.extend(
+                dict.entries
+                    .iter()
+                    .filter(|(key, _)| !SHARED_KEYS.contains(&key.as_slice()))
+                    .map(|(_, entry)| entry.clone()),
+            );
+        } else {
+            found.extend(reference.map(|own| own.number));
+            queue.extend(value.as_array().unwrap_or_default().iter().cloned());
+        }
+    }
+    Ok(found)
+}
+
 fn rect_intersects(a: [f64; 4], b: [f64; 4]) -> bool {
     ranges_overlap(a[0], a[2], b[0], b[2]) && ranges_overlap(a[1], a[3], b[1], b[3])
 }
 
-fn invert_matrix(matrix: &Matrix) -> Option<Matrix> {
-    let [a, b, c, d, e, f] = *matrix;
-    let det = a * d - b * c;
-    if !det.is_finite() || det.abs() <= MIN_SCALE {
-        return None;
+fn scrub_detached_element(object: &mut Object) -> bool {
+    let Object::Dict(dict) = object else {
+        return false;
+    };
+    let is_element = dict.get(b"S").and_then(Object::as_name).is_some()
+        && dict.get(b"P").is_some_and(Object::is_ref)
+        && (dict.get(b"K").is_some() || dict.get(b"Pg").is_some());
+    let before = dict.entries.len();
+    if is_element {
+        keep_only(dict, &STRUCTURE_KEYS);
     }
-    Some([
-        d / det,
-        -b / det,
-        -c / det,
-        a / det,
-        (c * f - d * e) / det,
-        (b * e - a * f) / det,
-    ])
+    dict.entries.len() != before
 }
 
-fn is_axis_aligned_or_quarter_turn(matrix: &Matrix) -> bool {
-    let [a, b, c, d, _, _] = *matrix;
-    (b.abs() <= MIN_SCALE && c.abs() <= MIN_SCALE) || (a.abs() <= MIN_SCALE && d.abs() <= MIN_SCALE)
+fn stream_body(mut dict: Dict, data: Vec<u8>) -> Body {
+    dict.insert(
+        b"Length",
+        Object::Integer(i64::try_from(data.len()).unwrap_or(i64::MAX)),
+    );
+    Body {
+        data: Some(data),
+        generation: 0,
+        object: Object::Stream(Stream {
+            data: 0..0,
+            decrypted: None,
+            dict,
+        }),
+    }
+}
+
+fn take_channel(samples: &[u8], channel: usize) -> Vec<u8> {
+    samples
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter_map(|pixel| pixel.get(channel).copied())
+        .collect()
 }
 
 fn target_unit_bounds(inverse: &Matrix, target: [f64; 4]) -> Option<[f64; 4]> {
@@ -1834,56 +3284,35 @@ fn target_unit_bounds(inverse: &Matrix, target: [f64; 4]) -> Option<[f64; 4]> {
     (cu1 > cu0 && cv1 > cv0).then_some([cu0, cv0, cu1, cv1])
 }
 
-fn unit_square_coverage(inverse: &Matrix, hitting: &[[f64; 4]]) -> f64 {
-    let rects: Vec<[f64; 4]> = hitting
-        .iter()
-        .filter_map(|&target| target_unit_bounds(inverse, target))
-        .collect();
-    let Some(first) = rects.first().copied() else {
-        return 0.0_f64;
-    };
-    if rects.len() == 1 {
-        return ((first[2] - first[0]) * (first[3] - first[1])).clamp(0.0_f64, 1.0_f64);
-    }
-    let mut xs: Vec<f64> = Vec::with_capacity(rects.len().saturating_mul(2));
-    let mut ys: Vec<f64> = Vec::with_capacity(rects.len().saturating_mul(2));
-    for rect in &rects {
-        xs.push(rect[0]);
-        xs.push(rect[2]);
-        ys.push(rect[1]);
-        ys.push(rect[3]);
-    }
-    sort_total(&mut xs, &f64::total_cmp);
-    sort_total(&mut ys, &f64::total_cmp);
-    let mut area = 0.0_f64;
-    for x_pair in xs.windows(2) {
-        let [x0, x1] = *x_pair else { continue };
-        let dx = x1 - x0;
-        if dx <= 0.0_f64 {
-            continue;
-        }
-        let mid_x = f64::midpoint(x0, x1);
-        for y_pair in ys.windows(2) {
-            let [y0, y1] = *y_pair else { continue };
-            let dy = y1 - y0;
-            if dy <= 0.0_f64 {
-                continue;
-            }
-            let mid_y = f64::midpoint(y0, y1);
-            if rects.iter().any(|rect| {
-                mid_x >= rect[0] && mid_x <= rect[2] && mid_y >= rect[1] && mid_y <= rect[3]
-            }) {
-                area += dx * dy;
-            }
-        }
-    }
-    area.clamp(0.0_f64, 1.0_f64)
+#[cold]
+#[inline(never)]
+fn uninspectable(message: &'static str) -> Failure {
+    Failure::new(FailureCode::UnsupportedFeature, message)
 }
 
-fn integer_entry(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Option<u32> {
-    let value = dict.get(key)?;
-    let resolved = document.follow_transient(value).ok()?;
-    u32::try_from(resolved.as_integer()?).ok()
+fn used_key(tag: u8, name: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(name.len().saturating_add(1));
+    key.push(tag);
+    key.extend_from_slice(name);
+    key
+}
+
+fn write_steps(out: &mut Vec<u8>, steps: &[Step]) {
+    for step in steps {
+        let (values, name): (&[f64], &[u8]) = match step {
+            Step::Close => (&[], b"h"),
+            Step::Curve(controls) => (controls, b"c"),
+            Step::Line(point) => (point, b"l"),
+            Step::Move(point) => (point, b"m"),
+            Step::Rect(rect) => (rect, b"re"),
+        };
+        for value in values {
+            write_real(out, *value);
+            out.push(b' ');
+        }
+        out.extend_from_slice(name);
+        out.push(b'\n');
+    }
 }
 
 fn decode_image_for_redaction(
@@ -1924,7 +3353,6 @@ fn decode_image_for_redaction(
             channels,
             encode_as_jpeg: true,
             height,
-            preserved_smask: dict.get(b"SMask").cloned(),
             samples: decoded.samples,
             width,
         });
@@ -1953,7 +3381,6 @@ fn decode_image_for_redaction(
                     channels,
                     encode_as_jpeg: false,
                     height,
-                    preserved_smask: dict.get(b"SMask").cloned(),
                     samples: raw.to_vec(),
                     width,
                 });
@@ -1985,7 +3412,6 @@ fn decode_image_for_redaction(
         channels: 4,
         encode_as_jpeg: false,
         height: raster.height,
-        preserved_smask: None,
         samples: raster.pixels,
         width: raster.width,
     })
@@ -2021,81 +3447,35 @@ fn black_out_image_pixels(
         let row_end = f64_to_usize(((1.0_f64 - v0) * height_f).ceil()).min(img_h);
         for row in row_start..row_end {
             let row_base = row.saturating_mul(img_w);
-            if aligned {
-                for col in col_start..col_end {
-                    let index = row_base.saturating_add(col);
-                    if let Some(slot) = mask.get_mut(index)
-                        && !*slot
-                    {
-                        *slot = true;
-                        count = count.saturating_add(1);
-                    }
-                    let offset = index.saturating_mul(channels);
-                    if let Some(pixel) = samples.get_mut(offset..offset.saturating_add(channels)) {
-                        pixel.fill(0);
-                        if channels == 4
-                            && let Some(alpha) = pixel.get_mut(3)
-                        {
-                            *alpha = 255;
-                        }
-                    }
+            let pv0 = 1.0_f64 - usize_to_f64(row.saturating_add(1)) / height_f;
+            let pv1 = 1.0_f64 - usize_to_f64(row) / height_f;
+            for col in col_start..col_end {
+                let pu0 = usize_to_f64(col) / width_f;
+                let pu1 = usize_to_f64(col.saturating_add(1)) / width_f;
+                if !aligned && !rect_intersects(transformed_bounds(ctm, pu0, pv0, pu1, pv1), target)
+                {
+                    continue;
                 }
-            } else {
-                let pv0 = 1.0_f64 - usize_to_f64(row.saturating_add(1)) / height_f;
-                let pv1 = 1.0_f64 - usize_to_f64(row) / height_f;
-                for col in col_start..col_end {
-                    let pu0 = usize_to_f64(col) / width_f;
-                    let pu1 = usize_to_f64(col.saturating_add(1)) / width_f;
-                    let pixel_box = transformed_bounds(ctm, pu0, pv0, pu1, pv1);
-                    if !rect_intersects(pixel_box, target) {
-                        continue;
-                    }
-                    let index = row_base.saturating_add(col);
-                    if let Some(slot) = mask.get_mut(index)
-                        && !*slot
+                let index = row_base.saturating_add(col);
+                if let Some(slot) = mask.get_mut(index)
+                    && !*slot
+                {
+                    *slot = true;
+                    count = count.saturating_add(1);
+                }
+                let offset = index.saturating_mul(channels);
+                if let Some(pixel) = samples.get_mut(offset..offset.saturating_add(channels)) {
+                    pixel.fill(0);
+                    if channels == 4
+                        && let Some(alpha) = pixel.get_mut(3)
                     {
-                        *slot = true;
-                        count = count.saturating_add(1);
-                    }
-                    let offset = index.saturating_mul(channels);
-                    if let Some(pixel) = samples.get_mut(offset..offset.saturating_add(channels)) {
-                        pixel.fill(0);
-                        if channels == 4
-                            && let Some(alpha) = pixel.get_mut(3)
-                        {
-                            *alpha = 255;
-                        }
+                        *alpha = 255;
                     }
                 }
             }
         }
     }
     usize_to_f64(count) / usize_to_f64(total)
-}
-
-fn split_redacted_alpha(channels: usize, samples: Vec<u8>) -> (usize, Vec<u8>, Option<Vec<u8>>) {
-    if channels != 4 {
-        return (channels, samples, None);
-    }
-    let has_alpha = samples
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|pixel| pixel[3] < 255);
-    let pixel_count = samples.len().div_euclid(4);
-    let mut rgb = Vec::with_capacity(pixel_count.saturating_mul(3));
-    let mut alpha = if has_alpha {
-        Vec::with_capacity(pixel_count)
-    } else {
-        Vec::new()
-    };
-    for pixel in samples.as_chunks::<4>().0 {
-        rgb.extend_from_slice(&[pixel[0], pixel[1], pixel[2]]);
-        if has_alpha {
-            alpha.push(pixel[3]);
-        }
-    }
-    (3, rgb, has_alpha.then_some(alpha))
 }
 
 fn normalize_inline_image_dict(inline: &Dict) -> Dict {
@@ -2134,706 +3514,6 @@ fn normalize_inline_image_dict(inline: &Dict) -> Dict {
         out.insert(expanded_key, expanded_val);
     }
     out
-}
-
-fn scrub_annot_pii_keys(dict: &mut Dict) -> bool {
-    let before = dict.entries.len();
-    dict.entries.retain(|(key, _)| {
-        !matches!(
-            key.as_slice(),
-            b"AP" | b"AS" | b"Contents" | b"DV" | b"Popup" | b"RC" | b"RV" | b"Subj" | b"TU" | b"V"
-        )
-    });
-    dict.entries.len() != before
-}
-
-fn scrub_field_value_keys(dict: &mut Dict) -> bool {
-    let before = dict.entries.len();
-    dict.entries.retain(|(key, _)| {
-        !matches!(
-            key.as_slice(),
-            b"AP" | b"AS" | b"Contents" | b"DV" | b"RC" | b"RV" | b"V"
-        )
-    });
-    dict.entries.len() != before
-}
-
-fn load_or_changed(
-    document: &Document<'_>,
-    changes: &Changes,
-    reference: ObjRef,
-) -> Outcome<Option<Body>> {
-    if let Some(existing) = changes.get(reference.number) {
-        return Ok(Some(existing.clone()));
-    }
-    let loaded = document.load(reference)?;
-    if matches!(*loaded, Object::Null) {
-        return Ok(None);
-    }
-    Ok(Some(Body {
-        data: None,
-        generation: 0,
-        object: (*loaded).clone(),
-    }))
-}
-
-fn scrub_parent_fields(
-    document: &Document<'_>,
-    start_parent: Option<&Object>,
-    changes: &mut Changes,
-) -> Outcome<()> {
-    let mut visited: HashSet<u32> = HashSet::new();
-    let mut next_parent = start_parent.and_then(Object::as_reference);
-    while let Some(parent_ref) = next_parent {
-        if !visited.insert(parent_ref.number) {
-            break;
-        }
-        let Some(mut body) = load_or_changed(document, changes, parent_ref)? else {
-            break;
-        };
-        let Some(parent_dict) = body.object.as_dict_mut() else {
-            break;
-        };
-        if parent_dict.get(b"Type").and_then(Object::as_name) == Some(b"Page") {
-            break;
-        }
-        next_parent = parent_dict.get(b"Parent").and_then(Object::as_reference);
-        if scrub_field_value_keys(parent_dict) {
-            changes.insert(parent_ref.number, body);
-        }
-    }
-    Ok(())
-}
-
-fn scrub_page_annots(
-    document: &Document<'_>,
-    page_dict: &mut Dict,
-    targets: &[[f64; 4]],
-    changes: &mut Changes,
-) -> Outcome<HashSet<u32>> {
-    let mut redacted_annots: HashSet<u32> = HashSet::new();
-    let Some(annots_entry) = page_dict.get(b"Annots").cloned() else {
-        return Ok(redacted_annots);
-    };
-    let resolved = document.follow(&annots_entry)?;
-    let Some(items) = resolved.as_array() else {
-        return Ok(redacted_annots);
-    };
-    let mut updated_items = items.to_vec();
-    let mut array_modified = false;
-    let mut popups_to_scrub: Vec<ObjRef> = Vec::new();
-    for item in &mut updated_items {
-        if let Some(annot_ref) = item.as_reference() {
-            let Some(mut body) = load_or_changed(document, changes, annot_ref)? else {
-                continue;
-            };
-            let Some(dict) = body.object.as_dict_mut() else {
-                continue;
-            };
-            let overlaps = match dict.get(b"Rect") {
-                Some(rect_obj) => document.rect(rect_obj)?.is_some_and(|rect| {
-                    targets.iter().any(|target| rect_intersects(rect, *target))
-                }),
-                None => false,
-            };
-            if !overlaps {
-                continue;
-            }
-            let _: bool = redacted_annots.insert(annot_ref.number);
-            if let Some(popup_ref) = dict.get(b"Popup").and_then(Object::as_reference) {
-                popups_to_scrub.push(popup_ref);
-            }
-            let parent_obj = dict.get(b"Parent").cloned();
-            if scrub_annot_pii_keys(dict) {
-                changes.insert(annot_ref.number, body);
-            }
-            scrub_parent_fields(document, parent_obj.as_ref(), changes)?;
-        } else if let Object::Dict(dict) = item {
-            let overlaps = match dict.get(b"Rect") {
-                Some(rect_obj) => document.rect(rect_obj)?.is_some_and(|rect| {
-                    targets.iter().any(|target| rect_intersects(rect, *target))
-                }),
-                None => false,
-            };
-            if overlaps {
-                if let Some(popup_ref) = dict.get(b"Popup").and_then(Object::as_reference) {
-                    popups_to_scrub.push(popup_ref);
-                }
-                let parent_obj = dict.get(b"Parent").cloned();
-                if scrub_annot_pii_keys(dict) {
-                    array_modified = true;
-                }
-                scrub_parent_fields(document, parent_obj.as_ref(), changes)?;
-            }
-        }
-    }
-    for popup_ref in popups_to_scrub {
-        let _: bool = redacted_annots.insert(popup_ref.number);
-        if let Some(mut body) = load_or_changed(document, changes, popup_ref)?
-            && let Some(dict) = body.object.as_dict_mut()
-            && scrub_annot_pii_keys(dict)
-        {
-            changes.insert(popup_ref.number, body);
-        }
-    }
-    if array_modified {
-        page_dict.insert(b"Annots", Object::Array(updated_items));
-    }
-    Ok(redacted_annots)
-}
-
-fn scrub_acroform_fields(
-    document: &Document<'_>,
-    targets_by_page_ref: &HashMap<u32, Vec<[f64; 4]>>,
-    redacted_annots: &HashSet<u32>,
-    changes: &mut Changes,
-) -> Outcome<()> {
-    let Some(catalog) = document.catalog()? else {
-        return Ok(());
-    };
-    let Some(acroform_entry) = catalog.as_dict().and_then(|dict| dict.get(b"AcroForm")) else {
-        return Ok(());
-    };
-    let acroform = document.follow(acroform_entry)?;
-    let Some(fields_entry) = acroform.as_dict().and_then(|dict| dict.get(b"Fields")) else {
-        return Ok(());
-    };
-    let fields = document.follow(fields_entry)?;
-    let Some(field_items) = fields.as_array() else {
-        return Ok(());
-    };
-    let mut visited: HashSet<u32> = HashSet::new();
-    for item in field_items {
-        let _: bool = scrub_acroform_node(
-            document,
-            item,
-            targets_by_page_ref,
-            redacted_annots,
-            &mut visited,
-            changes,
-        )?;
-    }
-    Ok(())
-}
-
-fn scrub_acroform_node(
-    document: &Document<'_>,
-    node: &Object,
-    targets_by_page_ref: &HashMap<u32, Vec<[f64; 4]>>,
-    redacted_annots: &HashSet<u32>,
-    visited: &mut HashSet<u32>,
-    changes: &mut Changes,
-) -> Outcome<bool> {
-    let Some(field_ref) = node.as_reference() else {
-        return Ok(false);
-    };
-    if !visited.insert(field_ref.number) {
-        return Ok(false);
-    }
-    let Some(body) = load_or_changed(document, changes, field_ref)? else {
-        return Ok(false);
-    };
-    let Some(dict) = body.object.as_dict() else {
-        return Ok(false);
-    };
-    let mut affected = redacted_annots.contains(&field_ref.number);
-    if !affected
-        && let Some(rect_obj) = dict.get(b"Rect")
-        && let Some(rect) = document.rect(rect_obj)?
-    {
-        if let Some(page_ref) = dict.get(b"P").and_then(Object::as_reference) {
-            if let Some(targets) = targets_by_page_ref.get(&page_ref.number)
-                && targets.iter().any(|target| rect_intersects(rect, *target))
-            {
-                affected = true;
-            }
-        } else if targets_by_page_ref.len() == 1
-            && targets_by_page_ref
-                .values()
-                .next()
-                .is_some_and(|targets| targets.iter().any(|target| rect_intersects(rect, *target)))
-        {
-            affected = true;
-        }
-    }
-    let kids = dict.get(b"Kids").cloned();
-    if let Some(kids_obj) = kids {
-        let resolved_kids = document.follow(&kids_obj)?;
-        if let Some(items) = resolved_kids.as_array() {
-            for kid in items {
-                if scrub_acroform_node(
-                    document,
-                    kid,
-                    targets_by_page_ref,
-                    redacted_annots,
-                    visited,
-                    changes,
-                )? {
-                    affected = true;
-                }
-            }
-        }
-    }
-    if affected
-        && let Some(mut fresh) = load_or_changed(document, changes, field_ref)?
-        && let Some(fresh_dict) = fresh.object.as_dict_mut()
-        && scrub_field_value_keys(fresh_dict)
-    {
-        changes.insert(field_ref.number, fresh);
-    }
-    Ok(affected)
-}
-
-fn scrub_struct_tree_actual_text(
-    document: &Document<'_>,
-    targets_by_page_ref: &HashMap<u32, Vec<[f64; 4]>>,
-    redacted_mcids_by_page: &HashMap<u32, HashSet<i64>>,
-    redacted_annots: &HashSet<u32>,
-    changes: &mut Changes,
-) -> Outcome<()> {
-    let Some(catalog) = document.catalog()? else {
-        return Ok(());
-    };
-    let Some(root_entry) = catalog
-        .as_dict()
-        .and_then(|dict| dict.get(b"StructTreeRoot"))
-    else {
-        return Ok(());
-    };
-    let mut visited: HashSet<u32> = HashSet::new();
-    let mut root_clone = root_entry.clone();
-    let _: StructWalkResult = walk_struct_node(
-        document,
-        &mut root_clone,
-        None,
-        targets_by_page_ref,
-        redacted_mcids_by_page,
-        redacted_annots,
-        &mut visited,
-        changes,
-    )?;
-    if !root_entry.is_ref() && root_clone != *root_entry {
-        let trailer = document.trailer();
-        if let Some(catalog_ref) = trailer.get(b"Root").and_then(Object::as_reference)
-            && let Some(mut body) = load_or_changed(document, changes, catalog_ref)?
-            && let Some(dict) = body.object.as_dict_mut()
-        {
-            dict.insert(b"StructTreeRoot", root_clone);
-            changes.insert(catalog_ref.number, body);
-        }
-    }
-    Ok(())
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "structure-tree dict redaction carries inherited page anchors, redacted MCIDs/annots, cycle set, and pending changes"
-)]
-fn walk_struct_dict(
-    document: &Document<'_>,
-    dict: &mut Dict,
-    inherited_page: Option<u32>,
-    targets_by_page_ref: &HashMap<u32, Vec<[f64; 4]>>,
-    redacted_mcids_by_page: &HashMap<u32, HashSet<i64>>,
-    redacted_annots: &HashSet<u32>,
-    visited: &mut HashSet<u32>,
-    changes: &mut Changes,
-) -> Outcome<StructWalkResult> {
-    let own_page = dict
-        .get(b"Pg")
-        .and_then(Object::as_reference)
-        .map(|reference| reference.number);
-    let page_num = own_page.or(inherited_page);
-    let dict_type = dict.get(b"Type").and_then(Object::as_name);
-    if dict_type == Some(b"MCR") {
-        let mcid = dict.get(b"MCID").and_then(Object::as_integer);
-        let affected = match (page_num, mcid) {
-            (Some(pg), Some(id)) => redacted_mcids_by_page
-                .get(&pg)
-                .is_some_and(|mcids| mcids.contains(&id)),
-            (Some(pg), None) => targets_by_page_ref.contains_key(&pg),
-            (None, _) => false,
-        };
-        return Ok(StructWalkResult {
-            affected,
-            has_mcid_or_objr: true,
-            has_page_anchor: page_num.is_some(),
-        });
-    }
-    if dict_type == Some(b"OBJR") {
-        let obj_num = dict
-            .get(b"Obj")
-            .and_then(Object::as_reference)
-            .map(|reference| reference.number);
-        let affected = obj_num.is_some_and(|num| redacted_annots.contains(&num));
-        return Ok(StructWalkResult {
-            affected,
-            has_mcid_or_objr: true,
-            has_page_anchor: page_num.is_some(),
-        });
-    }
-
-    let mut result = StructWalkResult {
-        affected: false,
-        has_mcid_or_objr: false,
-        has_page_anchor: page_num.is_some(),
-    };
-    if let Some((_, kids)) = dict
-        .entries
-        .iter_mut()
-        .find(|(key, _)| key.as_slice() == b"K")
-    {
-        let child = walk_struct_node(
-            document,
-            kids,
-            page_num,
-            targets_by_page_ref,
-            redacted_mcids_by_page,
-            redacted_annots,
-            visited,
-            changes,
-        )?;
-        result.affected |= child.affected;
-        result.has_mcid_or_objr |= child.has_mcid_or_objr;
-        result.has_page_anchor |= child.has_page_anchor;
-    }
-    let on_redacted_page = page_num.is_some_and(|pg| targets_by_page_ref.contains_key(&pg));
-    if !result.has_mcid_or_objr && (on_redacted_page || !result.has_page_anchor) {
-        result.affected = true;
-    }
-    if result.affected {
-        dict.entries
-            .retain(|(key, _)| !matches!(key.as_slice(), b"ActualText" | b"Alt"));
-    }
-    Ok(result)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "structure-tree redaction tracks inherited page anchors, redacted MCIDs/annots, cycle set, and pending changes"
-)]
-fn walk_struct_node(
-    document: &Document<'_>,
-    node: &mut Object,
-    inherited_page: Option<u32>,
-    targets_by_page_ref: &HashMap<u32, Vec<[f64; 4]>>,
-    redacted_mcids_by_page: &HashMap<u32, HashSet<i64>>,
-    redacted_annots: &HashSet<u32>,
-    visited: &mut HashSet<u32>,
-    changes: &mut Changes,
-) -> Outcome<StructWalkResult> {
-    if let Some(obj_ref) = node.as_reference() {
-        if !visited.insert(obj_ref.number) {
-            return Ok(StructWalkResult {
-                affected: false,
-                has_mcid_or_objr: false,
-                has_page_anchor: inherited_page.is_some(),
-            });
-        }
-        let Some(mut body) = load_or_changed(document, changes, obj_ref)? else {
-            return Ok(StructWalkResult {
-                affected: false,
-                has_mcid_or_objr: false,
-                has_page_anchor: inherited_page.is_some(),
-            });
-        };
-        let original = body.object.clone();
-        let outcome = walk_struct_node(
-            document,
-            &mut body.object,
-            inherited_page,
-            targets_by_page_ref,
-            redacted_mcids_by_page,
-            redacted_annots,
-            visited,
-            changes,
-        )?;
-        if body.object != original {
-            changes.insert(obj_ref.number, body);
-        }
-        return Ok(outcome);
-    }
-
-    match node {
-        Object::Integer(mcid) => {
-            let affected = inherited_page.is_some_and(|page_num| {
-                redacted_mcids_by_page
-                    .get(&page_num)
-                    .is_some_and(|mcids| mcids.contains(mcid))
-            });
-            Ok(StructWalkResult {
-                affected,
-                has_mcid_or_objr: true,
-                has_page_anchor: inherited_page.is_some(),
-            })
-        }
-        Object::Array(items) => {
-            let mut combined = StructWalkResult {
-                affected: false,
-                has_mcid_or_objr: false,
-                has_page_anchor: inherited_page.is_some(),
-            };
-            for item in items {
-                let child = walk_struct_node(
-                    document,
-                    item,
-                    inherited_page,
-                    targets_by_page_ref,
-                    redacted_mcids_by_page,
-                    redacted_annots,
-                    visited,
-                    changes,
-                )?;
-                combined.affected |= child.affected;
-                combined.has_mcid_or_objr |= child.has_mcid_or_objr;
-                combined.has_page_anchor |= child.has_page_anchor;
-            }
-            Ok(combined)
-        }
-        Object::Dict(dict) => walk_struct_dict(
-            document,
-            dict,
-            inherited_page,
-            targets_by_page_ref,
-            redacted_mcids_by_page,
-            redacted_annots,
-            visited,
-            changes,
-        ),
-        Object::Bool(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Ref(_)
-        | Object::Stream(_)
-        | Object::String(_) => Ok(StructWalkResult {
-            affected: false,
-            has_mcid_or_objr: false,
-            has_page_anchor: inherited_page.is_some(),
-        }),
-    }
-}
-
-fn redact_page(
-    ctx: &mut PageContext<'_, '_>,
-    page: &Page,
-    targets: &[[f64; 4]],
-) -> Outcome<PageRedactionOutcome> {
-    let page_ref = page
-        .obj_ref
-        .ok_or_else(|| Failure::invalid("page is missing an indirect reference"))?;
-    let raw_content = ctx.document.content(page)?;
-    let mut rewriter = Rewriter {
-        active: Vec::new(),
-        allocator: ctx.allocator,
-        budget: ctx.limits.max_decoded_stream_bytes,
-        changes: ctx.changes,
-        document: ctx.document,
-        limits: ctx.limits,
-        max_depth: ctx.limits.max_nesting.min(MAX_FORM_DEPTH),
-        redacted_image_ops: 0,
-        redacted_mcids: HashSet::new(),
-        redacted_text_ops: 0,
-        targets,
-    };
-    let mut state = GState::initial();
-    let mut matrices = TextMatrices {
-        tm: IDENTITY,
-        tlm: IDENTITY,
-    };
-    let rewritten = rewriter.rewrite_stream(
-        &raw_content,
-        Rc::clone(&page.resources),
-        &mut state,
-        &mut matrices,
-        0,
-    )?;
-    let text_ops = rewriter.redacted_text_ops;
-    let image_ops = rewriter.redacted_image_ops;
-    let redacted_mcids = rewriter.redacted_mcids;
-    let mut page_resources = rewritten
-        .updated_resources
-        .unwrap_or_else(|| page.resources.as_dict().cloned().unwrap_or_default());
-    let painted_boxes = visible_boxes(targets, page.info.crop_box);
-    let label_font_name = if let Some(winansi) = ctx.label
-        && !winansi.is_empty()
-        && !painted_boxes.is_empty()
-    {
-        let font_ref = if let Some(existing) = *ctx.label_font {
-            existing
-        } else {
-            let reserved = ctx.allocator.reserve()?;
-            ctx.changes.insert(
-                reserved.number,
-                Body {
-                    data: None,
-                    generation: 0,
-                    object: Object::Dict(helvetica_font_dict()),
-                },
-            );
-            *ctx.label_font = Some(reserved);
-            reserved
-        };
-        Some(attach_font(ctx.document, &mut page_resources, font_ref)?)
-    } else {
-        None
-    };
-    let mut final_content = Vec::with_capacity(rewritten.bytes.len().saturating_add(256));
-    if !rewritten.bytes.is_empty() {
-        final_content.extend_from_slice(b"q\n");
-        final_content.extend_from_slice(&rewritten.bytes);
-        if !final_content.ends_with(b"\n") {
-            final_content.push(b'\n');
-        }
-        final_content.extend_from_slice(b"Q\n");
-    }
-    append_redaction_boxes(
-        &mut final_content,
-        &painted_boxes,
-        page,
-        ctx.fill_color,
-        ctx.label,
-        label_font_name.as_deref(),
-    );
-    let content_ref = ctx.allocator.reserve()?;
-    let compressed = zlib_compress(&final_content);
-    let mut stream_dict = Dict::default();
-    stream_dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
-    stream_dict.insert(
-        b"Length",
-        Object::Integer(i64::try_from(compressed.len()).unwrap_or(i64::MAX)),
-    );
-    ctx.changes.insert(
-        content_ref.number,
-        Body {
-            data: Some(compressed),
-            generation: 0,
-            object: Object::Stream(Stream {
-                data: 0..0,
-                decrypted: None,
-                dict: stream_dict,
-            }),
-        },
-    );
-    let mut page_dict = page.dict.clone();
-    let redacted_annots = scrub_page_annots(ctx.document, &mut page_dict, targets, ctx.changes)?;
-    page_dict.insert(b"Contents", Object::Ref(content_ref));
-    page_dict.insert(b"Resources", Object::Dict(page_resources));
-    ctx.changes.insert(
-        page_ref.number,
-        Body {
-            data: None,
-            generation: 0,
-            object: Object::Dict(page_dict),
-        },
-    );
-    Ok(PageRedactionOutcome {
-        image_ops,
-        redacted_annots,
-        redacted_mcids,
-        text_ops,
-    })
-}
-
-fn strip_document_metadata(document: &Document<'_>, changes: &mut Changes) -> Outcome<()> {
-    let trailer = document.trailer();
-    if let Some(info_ref) = trailer.get(b"Info").and_then(Object::as_reference) {
-        changes.insert(
-            info_ref.number,
-            Body {
-                data: None,
-                generation: 0,
-                object: Object::Null,
-            },
-        );
-    }
-    let Some(root) = trailer.get(b"Root").and_then(Object::as_reference) else {
-        return Ok(());
-    };
-    let mut visited: HashSet<u32> = HashSet::new();
-    let mut queue: VecDeque<ObjRef> = VecDeque::from([root]);
-    while let Some(reference) = queue.pop_front() {
-        if !visited.insert(reference.number) {
-            continue;
-        }
-        let body = if let Some(existing) = changes.get(reference.number) {
-            existing.clone()
-        } else {
-            let loaded = document.load(reference)?;
-            if matches!(*loaded, Object::Null) {
-                continue;
-            }
-            Body {
-                data: None,
-                generation: 0,
-                object: (*loaded).clone(),
-            }
-        };
-        let mut updated = body.object.clone();
-        let removed = strip_metadata_entry(&mut updated);
-        let mut refs = Vec::new();
-        collect_refs(&updated, &mut refs);
-        for next in refs {
-            queue.push_back(next);
-        }
-        if removed {
-            changes.insert(
-                reference.number,
-                Body {
-                    data: body.data,
-                    generation: body.generation,
-                    object: updated,
-                },
-            );
-        }
-    }
-    Ok(())
-}
-
-fn strip_first_line(bytes: &[u8]) -> Option<&[u8]> {
-    let newline = bytes.iter().position(|&byte| byte == b'\n')?;
-    bytes.get(newline.saturating_add(1)..)
-}
-
-fn strip_metadata_entry(object: &mut Object) -> bool {
-    match object {
-        Object::Dict(dict) => {
-            let before = dict.entries.len();
-            dict.entries
-                .retain(|(key, _)| key.as_slice() != b"Metadata");
-            let mut changed = dict.entries.len() != before;
-            for (_, value) in &mut dict.entries {
-                changed |= strip_metadata_entry(value);
-            }
-            changed
-        }
-        Object::Stream(stream) => {
-            let before = stream.dict.entries.len();
-            stream
-                .dict
-                .entries
-                .retain(|(key, _)| key.as_slice() != b"Metadata");
-            let mut changed = stream.dict.entries.len() != before;
-            for (_, value) in &mut stream.dict.entries {
-                changed |= strip_metadata_entry(value);
-            }
-            changed
-        }
-        Object::Array(items) => {
-            let mut changed = false;
-            for item in items {
-                changed |= strip_metadata_entry(item);
-            }
-            changed
-        }
-        Object::Bool(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Ref(_)
-        | Object::String(_) => false,
-    }
 }
 
 fn validate_color(color: [f64; 3]) -> Outcome<()> {

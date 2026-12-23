@@ -148,6 +148,25 @@ struct VerticalCidMetrics {
 }
 
 impl Font {
+    #[cfg(feature = "tools")]
+    pub(crate) fn code_lengths(&self, bytes: &[u8]) -> Option<Vec<usize>> {
+        let FontKind::Composite(composite) = &self.inner else {
+            return Some(vec![1; bytes.len()]);
+        };
+        let mut lengths = Vec::new();
+        let mut offset = 0_usize;
+        while let Some((code, consumed)) = composite.cmap.read(bytes, offset) {
+            if composite.cmap.cid(code, consumed).is_none()
+                && !composite.horizontal.entries.is_empty()
+            {
+                return None;
+            }
+            offset = offset.saturating_add(consumed);
+            lengths.push(consumed);
+        }
+        Some(lengths)
+    }
+
     pub(crate) fn decode(&self, bytes: &[u8], glyphs: &mut Vec<Glyph>, text: &mut String) {
         match &self.inner {
             FontKind::Simple(simple) => simple.decode(bytes, glyphs, text),

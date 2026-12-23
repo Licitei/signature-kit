@@ -1,0 +1,73 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Metadata 11 0 R /PieceInfo << /App << /LastModified (D:2026) /Private 7 0 R >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1  >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >>  >> /PieceInfo << /App << /LastModified (D:2026) /Private 6 0 R >> >> /Metadata 8 0 R /AF [9 0 R] >>
+endobj
+5 0 obj
+<<  /Length 100 >>
+stream
+BT /F1 12 Tf 1 0 0 1 72 700 Tm (PageSecret) Tj ET
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<<  /Length 15 >>
+stream
+PagePieceSecret
+endstream
+endobj
+7 0 obj
+<<  /Length 18 >>
+stream
+CatalogPieceSecret
+endstream
+endobj
+8 0 obj
+<< /Type /Metadata /Subtype /XML /Length 20 >>
+stream
+<x>PageXmpSecret</x>
+endstream
+endobj
+9 0 obj
+<< /Type /Filespec /F (a.txt) /EF << /F 10 0 R >> >>
+endobj
+10 0 obj
+<< /Type /EmbeddedFile /Length 12 >>
+stream
+PageAfSecret
+endstream
+endobj
+11 0 obj
+<< /Type /Metadata /Subtype /XML /Length 89 >>
+stream
+<x xmlns:g="http://ns.adobe.com/xap/1.0/g/img/"><g:image>XmpThumbnailSecret</g:image></x>
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000009 00000 n 
+0000000141 00000 n 
+0000000199 00000 n 
+0000000296 00000 n 
+0000000517 00000 n 
+0000000669 00000 n 
+0000000735 00000 n 
+0000000804 00000 n 
+0000000904 00000 n 
+0000000972 00000 n 
+0000001055 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+1225
+%%EOF

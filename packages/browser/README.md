@@ -493,6 +493,12 @@ worker also exposes `mergePdfs`, `redactPdf`, `sanitizePdf`, `decryptPdf` and
 `optimizePdfToTarget`. Each writes a new revision. Pass a Redacted password to
 `decryptPdf` and release output handles after use.
 
+`redactPdf` fails with `pdfTransformFailed` when the engine cannot prove that the
+content under a target is gone. `pdfCode` holds the reason:
+`pdfCore.UNSUPPORTED_FEATURE`, `pdfCore.LIMIT_EXCEEDED` or `pdfCore.INVALID_PDF`.
+Treat it as "not redacted" and keep the original private. The engine README lists
+[what redaction removes and what it leaves](../engine/README.md#redacting-pdfs).
+
 ```ts
 import SigningWorker from "@signature-kit/browser/signing-worker?worker";
 import { localClientLayer } from "@signature-kit/browser/client";

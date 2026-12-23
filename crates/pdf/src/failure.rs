@@ -57,6 +57,8 @@ pub struct Failure {
 }
 
 impl Failure {
+    #[cold]
+    #[inline(never)]
     pub fn invalid<R>(reason: R) -> Self
     where
         R: Into<String>,
@@ -64,6 +66,8 @@ impl Failure {
         Self::new(FailureCode::InvalidPdf, reason)
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn limit<R>(reason: R) -> Self
     where
         R: Into<String>,
@@ -71,6 +75,8 @@ impl Failure {
         Self::new(FailureCode::LimitExceeded, reason)
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn memory<R>(reason: R) -> Self
     where
         R: Into<String>,
@@ -78,6 +84,8 @@ impl Failure {
         Self::new(FailureCode::MemoryExhausted, reason)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn new<R>(code: FailureCode, reason: R) -> Self
     where
         R: Into<String>,
@@ -88,10 +96,14 @@ impl Failure {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn page_out_of_range() -> Self {
         Self::new(FailureCode::PageOutOfRange, "page index out of range")
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn request<R>(reason: R) -> Self
     where
         R: Into<String>,

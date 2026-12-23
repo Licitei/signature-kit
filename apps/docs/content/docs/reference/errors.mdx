@@ -99,7 +99,7 @@ const rows = Effect.gen(function* () {
 | `digestFailed` | Não foi possível calcular o resumo do documento. |
 | `pdfInspectFailed` | Não foi possível ler a geometria das páginas. |
 | `pdfOptimizeFailed` | Não foi possível otimizar o PDF. |
-| `pdfTransformFailed` | Não foi possível transformar as páginas. |
+| `pdfTransformFailed` | Não foi possível transformar as páginas. Vale também para `redactPdf`; o motivo vem em `pdfCode`. |
 | `pdfSplitFailed` | Não foi possível dividir o PDF. |
 | `pdfComposeFailed` | Não foi possível compor o PDF. |
 | `pdfRenderFailed` | Não foi possível renderizar a página. |
@@ -178,7 +178,7 @@ const rows = Effect.gen(function* () {
 | `pdfCore.INVALID_PDF` | Documento PDF inválido. |
 | `pdfCore.ENCRYPTED_PDF` | O PDF exige senha de abertura, ou a operação não processa PDFs criptografados. |
 | `pdfCore.LIMIT_EXCEEDED` | O documento passa de um limite de processamento. Na validação, falha com erro técnico em vez de gerar relatório `invalid`. |
-| `pdfCore.UNSUPPORTED_FEATURE` | O documento usa um recurso não suportado. |
+| `pdfCore.UNSUPPORTED_FEATURE` | O documento usa um recurso não suportado. Na redação de conteúdo (`redactPdf`), a página tem conteúdo que o motor não consegue inspecionar, como uma fonte sem métricas, um formulário que não decodifica ou um padrão de ladrilhos sobre a área: nada é gravado e o original continua com os dados. |
 | `pdfCore.INVALID_OPTIONS` | Opções inválidas, incluindo operações de edição malformadas. |
 | `pdfCore.PAINT_FAILED` | Não foi possível desenhar a página: canvas, decodificação de imagem ou codificação da saída. |
 | `pdfCore.RANGE_READ_FAILED` | Não foi possível ler um intervalo de bytes da fonte. |

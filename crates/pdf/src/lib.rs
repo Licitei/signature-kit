@@ -56,6 +56,8 @@ pub mod photo_encode;
 pub mod png;
 #[cfg(feature = "tools")]
 pub mod redact;
+#[cfg(feature = "tools")]
+mod redact_path;
 pub mod render;
 mod resample;
 pub mod revision;
@@ -72,6 +74,8 @@ pub mod write;
 
 #[cfg(test)]
 mod fixture_corpus;
+#[cfg(all(test, feature = "tools"))]
+mod redaction_corpus;
 #[cfg(test)]
 mod test_pdf;
 

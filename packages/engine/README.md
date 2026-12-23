@@ -867,6 +867,31 @@ const optimized = Effect.gen(function* () {
 
 The result is `{ bytes, stats }`. Stats include input/output bytes, object and stream counts, recompressed byte totals, duplicate byte totals, image byte totals, and per-category sanitize counters. Signed PDFs fail with `pdfCore.SIGNED_PDF` because a full rewrite invalidates signatures; pass `invalidateSignatures: true` to permit that rewrite. Encrypted PDFs fail with `pdfCore.ENCRYPTED_PDF` rather than being corrupted.
 
+## Redacting PDFs
+
+`core.redact(pdf, request)` and `PdfEngine.redact` (worker RPC `PdfRedact`, client `redactPdf`) remove the content under each target rectangle, paint `fillColor` over it and rewrite the file. The output holds one revision: earlier incremental updates and unreachable objects are not copied.
+
+When the call succeeds, nothing painted under a target is left in the output bytes: page text, vector outlines, image samples with their soft masks, explicit masks and alternates, inline images, Form XObjects, soft-mask groups, Type 3 glyph procedures, hidden optional content, `/ActualText`, `/Alt`, `/E`, structure elements, the page thumbnail, and annotations with their actions, attachments, replies and popups. Rebuilt pages and forms list only the resources their content still uses. An object that another page or a kept annotation also shows stays there, because that place is outside the target.
+
+The call fails instead of returning a partly redacted file when it cannot establish that:
+
+| Code                          | Cause on a targeted page                                                                                                                                                                                                |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pdfCore.UNSUPPORTED_FEATURE` | text in a font or character map that cannot be measured, content behind a filter that cannot be decoded, an unknown kind of XObject, or a tiling pattern or mesh shading painted inside a target or stroked on the page |
+| `pdfCore.LIMIT_EXCEEDED`      | forms, graphics states or marked content nested too deeply, or decoded content over the stream limit                                                                                                                    |
+| `pdfCore.INVALID_PDF`         | a malformed matrix, resource dictionary or content stream                                                                                                                                                               |
+
+`PdfEngine.redact` and `redactPdf` report these as `LocalError` with code `pdfTransformFailed` and the core code in `pdfCode`. No revision is written.
+
+Where a smaller edit could leave data behind, redaction removes more than the rectangle covers:
+
+- An annotation that touches a target, or has no valid `/Rect`, is removed with its replies and popup. A form widget stays as an empty field: its value, default, options, tooltip, caption, actions and appearance go, on the widget and its parent fields.
+- `/AcroForm /XFA` and every `/PieceInfo` are removed from the document. A redacted page also loses its `/Thumb`, `/Metadata` and `/AF`. Catalog XMP is removed when it embeds thumbnails or cannot be decoded.
+- Structure elements that contain redacted content, and their ancestors, keep only their role, position and language.
+- An image that cannot be decoded, or whose mask cannot, is removed whole. Vector outlines lose every point inside the target, so a shape that enters it is cut along the rectangle.
+
+Redaction works on positions, so it does not look for the same words elsewhere. Outline titles, named destinations, document attachments, JavaScript, field names, and document information or XMP (unless `stripMetadata: true`) are not changed. Remaining text keeps its position, so the width of a removed run can be measured. Embedded fonts keep their glyph subset, and ink that a glyph draws outside its advance and line height, or a stroke outside its path, is covered but not measured. Flat colors and axial or radial gradients under a target stay under the painted box.
+
 ## Rendering
 
 `renderPages` turns pages into compact display lists; the browser painter draws them with Canvas 2D, so JPEG decoding and anti-aliased rasterization stay in the browser and the wasm module stays small.

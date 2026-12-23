@@ -1,0 +1,53 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 9 0 R] >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1  >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >>  >> /Annots [6 0 R 7 0 R 9 0 R]  >>
+endobj
+5 0 obj
+<<  /Length 50 >>
+stream
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Ch /T (choice) /V (ValueSecret) /I [0] /TU (TooltipSecret) /Opt [(OptionSecret) (OtherSecret)] /A << /S /URI /URI (WidgetActionSecret) >> /AA << /K << /S /JavaScript /JS (FormatSecret) >> >> /Rect [70 695 280 725] /P 4 0 R >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (button) /MK << /CA (CaptionSecret) /RC (RolloverSecret) /I 8 0 R >> /Rect [70 695 280 725] /P 4 0 R >>
+endobj
+8 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> /Length 50 >>
+stream
+BT /F1 12 Tf 1 0 0 1 72 700 Tm (IconSecret) Tj ET
+
+endstream
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (city) /V (PublicCity) /Rect [70 100 280 120] /P 4 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000102 00000 n 
+0000000160 00000 n 
+0000000257 00000 n 
+0000000413 00000 n 
+0000000514 00000 n 
+0000000793 00000 n 
+0000000967 00000 n 
+0000001156 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+1273
+%%EOF
