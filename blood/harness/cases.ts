@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { constants, deflateRawSync, deflateSync } from "node:zlib";
 
-import { concat, i64, text, u32 } from "./module.mts";
-import type { ModuleName } from "./module.mts";
-import type { Random } from "./random.mts";
+import { concat, i64, text, u32 } from "./module.ts";
+import type { ModuleName } from "./module.ts";
+import type { Random } from "./random.ts";
 
 export type Case = {
   readonly label: string;
@@ -99,13 +99,13 @@ const flateCases = (random: Random, rounds: number): ReadonlyArray<Case> => {
       })),
     ),
     ...packed.flatMap(({ label, length, raw, zlib }) =>
-      [UNLIMITED, length, Math.max(0, length - 1), 1 + (length >> 1)].flatMap((limit) => [
-        ...inflating.map((operation) => ({
+      [UNLIMITED, length, Math.max(0, length - 1), 1 + (length >> 1)].flatMap((limit) =>
+        inflating.map((operation) => ({
           label: `${label} limit ${limit}`,
           operation,
           request: flateRequest(limit, operation === flateOps.inflateRaw ? raw : zlib),
         })),
-      ]),
+      ),
     ),
     ...streams.flatMap(({ bytes, label }) =>
       inflating.map((operation) => ({
@@ -289,9 +289,9 @@ const derContent = (random: Random, tag: number): Uint8Array => {
       Uint8Array.of(0x88, 0x37, 0x81, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f),
       random.bytes(random.below(12)),
     ]);
-  if (tag === 0x03)
-    return concat(Uint8Array.of(random.below(10)), random.bytes(random.below(6)));
-  if (tag === 0x1e) return random.pick([Uint8Array.of(0, 65), Uint8Array.of(0xd8, 0), Uint8Array.of(1)]);
+  if (tag === 0x03) return concat(Uint8Array.of(random.below(10)), random.bytes(random.below(6)));
+  if (tag === 0x1e)
+    return random.pick([Uint8Array.of(0, 65), Uint8Array.of(0xd8, 0), Uint8Array.of(1)]);
   return random.pick([
     encoder.encode("Licitação"),
     encoder.encode("ABC 123"),
@@ -300,8 +300,8 @@ const derContent = (random: Random, tag: number): Uint8Array => {
 };
 
 const primitiveTags = [
-  0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0c, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x1a, 0x1b, 0x1c, 0x1e,
-  0x80, 0x81,
+  0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0c, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x1a, 0x1b, 0x1c,
+  0x1e, 0x80, 0x81,
 ];
 
 const derValue = (random: Random, depth: number): Uint8Array => {
@@ -341,7 +341,22 @@ const derCases = (random: Random, rounds: number): ReadonlyArray<Case> => {
         ),
       new Uint8Array(0),
     );
-  const oids = ["1.2.840.113549", "2.999.1", "0.39", "0.40", "3.1", "1", "", "1..2", "1.2.", "2.18446744073709551615", "2.18446744073709551616", "01.2", "1.02", "a.b"];
+  const oids = [
+    "1.2.840.113549",
+    "2.999.1",
+    "0.39",
+    "0.40",
+    "3.1",
+    "1",
+    "",
+    "1..2",
+    "1.2.",
+    "2.18446744073709551615",
+    "2.18446744073709551616",
+    "01.2",
+    "1.02",
+    "a.b",
+  ];
   return [
     ...fixtures.flatMap(({ bytes, label }) =>
       reading.flatMap((operation) =>
@@ -419,7 +434,11 @@ const malformedCases = (random: Random, rounds: number): ReadonlyArray<Case> =>
 
 const byModule = { flate: flateCases, der: derCases, csv: csvCases, probe: () => [] };
 
-export const casesOf = (module: ModuleName, random: Random, rounds: number): ReadonlyArray<Case> => [
+export const casesOf = (
+  module: ModuleName,
+  random: Random,
+  rounds: number,
+): ReadonlyArray<Case> => [
   ...byModule[module](random, rounds),
   ...malformedCases(random, rounds >> 3),
 ];

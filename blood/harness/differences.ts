@@ -1,9 +1,9 @@
 import { inflateRawSync, inflateSync } from "node:zlib";
 
-import { flateOps, flateRequest } from "./cases.mts";
-import type { Case } from "./cases.mts";
-import { openEngine } from "./module.mts";
-import type { Answer, Level, ModuleName } from "./module.mts";
+import { flateOps, flateRequest } from "./cases.ts";
+import type { Case } from "./cases.ts";
+import { openEngine } from "./module.ts";
+import type { Answer, Level, ModuleName } from "./module.ts";
 
 /**
  * Where Blood follows the standard and the Rust oracle does not. zlib is the judge: each vector
@@ -70,7 +70,9 @@ export const verifyDifferences = (level: Level) => {
       : [`difference ${id}: zlib ${expected}, blood ${ours}, rust ${theirs}`];
   });
   wrong.forEach((line) => console.log(line));
-  console.log(`intentional differences: ${differences.length - wrong.length} of ${differences.length} hold`);
+  console.log(
+    `intentional differences: ${differences.length - wrong.length} of ${differences.length} hold`,
+  );
   return wrong.length;
 };
 

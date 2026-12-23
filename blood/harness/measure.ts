@@ -11,10 +11,10 @@ import {
   flateOps,
   flateRequest,
   openCsv,
-} from "./cases.mts";
-import { call, compile, concat, instantiate, modulePath, text, u32 } from "./module.mts";
-import type { Engine, Level, ModuleName } from "./module.mts";
-import { makeRandom } from "./random.mts";
+} from "./cases.ts";
+import { call, compile, concat, instantiate, modulePath, text, u32 } from "./module.ts";
+import type { Engine, Level, ModuleName } from "./module.ts";
+import { makeRandom } from "./random.ts";
 
 const engines: ReadonlyArray<Engine> = ["blood", "rust"];
 const modules: ReadonlyArray<ModuleName> = ["flate", "der", "csv"];
@@ -39,7 +39,9 @@ const spread = (s: ReturnType<typeof summarize>) =>
   `${format(s.median)} (${format(s.low)}..${format(s.high)})`;
 
 const reportSizes = () => {
-  console.log(`\n| ${level} module | engine | raw | gzip | brotli |\n| --- | --- | ---: | ---: | ---: |`);
+  console.log(
+    `\n| ${level} module | engine | raw | gzip | brotli |\n| --- | --- | ---: | ---: | ---: |`,
+  );
   modules.forEach((module) =>
     engines.forEach((engine) => {
       const bytes = readFileSync(modulePath(level, module, engine));
@@ -56,13 +58,18 @@ const reportStartup = () => {
   console.log(`\n| ${level} module | engine | compile ms | instantiate ms | first memory KiB |`);
   console.log("| --- | --- | ---: | ---: | ---: |");
   modules.forEach((module) => {
-    const samples = engines.map((engine) => ({
-      engine,
-      bytes: readFileSync(modulePath(level, module, engine)),
-      compiled: compile(modulePath(level, module, engine)),
-      compileMs: [] as Array<number>,
-      instantiateMs: [] as Array<number>,
-    }));
+    const samples = engines.map((engine) => {
+      const compileMs: Array<number> = [];
+      const instantiateMs: Array<number> = [];
+      const path = modulePath(level, module, engine);
+      return {
+        engine,
+        bytes: readFileSync(path),
+        compiled: compile(path),
+        compileMs,
+        instantiateMs,
+      };
+    });
     Array.from({ length: 101 }, (_, round) =>
       (round % 2 === 0 ? samples : samples.toReversed()).forEach((sample) => {
         const start = performance.now();
@@ -172,7 +179,8 @@ const reportThroughput = () => {
           calls.count += 1;
         }
         const perSample = Math.max(1, Math.ceil((calls.count * sampleMs) / 250));
-        return { once, peak, perSample, rates: [] as Array<number> };
+        const rates: Array<number> = [];
+        return { once, peak, perSample, rates };
       });
       Array.from({ length: rounds }, (_, round) =>
         (round % 2 === 0 ? runs : runs.toReversed()).forEach((run) => {

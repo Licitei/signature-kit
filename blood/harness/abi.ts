@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { constants, deflateRawSync } from "node:zlib";
 
-import { casesOf, flateOps, flateRequest } from "./cases.mts";
-import { call, compile, concat, instantiate, modulePath, u32 } from "./module.mts";
-import type { Answer, Engine, ModuleExports, ModuleName } from "./module.mts";
-import { makeRandom } from "./random.mts";
+import { casesOf, flateOps, flateRequest } from "./cases.ts";
+import { call, compile, concat, instantiate, modulePath, u32 } from "./module.ts";
+import type { Answer, Engine, ModuleExports, ModuleName } from "./module.ts";
+import { makeRandom } from "./random.ts";
 
 const probe = { echo: 1, overflow: 2, outOfBounds: 3, exhaust: 4, recurse: 5 } as const;
 /** The first word of the record behind `__blood_last_trap_ptr`. */

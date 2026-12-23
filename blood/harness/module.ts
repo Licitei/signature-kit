@@ -9,6 +9,7 @@ export type ModuleExports = {
   readonly memory: WebAssembly.Memory;
   readonly sk_alloc: (length: number) => number;
   readonly sk_free: (pointer: number, length: number) => void;
+  readonly __wasm_call_ctors?: () => void;
   readonly __blood_last_trap_ptr?: () => number;
   readonly sk_call: (operation: number, pointer: number, length: number) => number;
 };
@@ -26,11 +27,15 @@ export const modulePath = (level: Level, module: ModuleName, engine: Engine) =>
 
 export const compile = (path: string) => new WebAssembly.Module(readFileSync(path));
 
+const isModule = (exports: WebAssembly.Exports): exports is WebAssembly.Exports & ModuleExports =>
+  exports["memory"] instanceof WebAssembly.Memory &&
+  ["sk_alloc", "sk_free", "sk_call"].every((name) => typeof exports[name] === "function");
+
 export const instantiate = (compiled: WebAssembly.Module): ModuleExports => {
   const { exports } = new WebAssembly.Instance(compiled, {});
-  const start = exports["__wasm_call_ctors"];
-  if (typeof start === "function") start();
-  return exports as ModuleExports;
+  if (!isModule(exports)) throw new Error("the module does not export the ABI");
+  exports.__wasm_call_ctors?.();
+  return exports;
 };
 
 const readCodes = (payload: Uint8Array): ReadonlyArray<string> => {

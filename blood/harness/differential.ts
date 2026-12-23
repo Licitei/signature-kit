@@ -1,9 +1,9 @@
-import { casesOf } from "./cases.mts";
-import type { Case } from "./cases.mts";
-import { explain, verifyDifferences } from "./differences.mts";
-import { openEngine } from "./module.mts";
-import type { Answer, Level, ModuleName } from "./module.mts";
-import { makeRandom } from "./random.mts";
+import { casesOf } from "./cases.ts";
+import type { Case } from "./cases.ts";
+import { explain, verifyDifferences } from "./differences.ts";
+import { openEngine } from "./module.ts";
+import type { Answer, Level, ModuleName } from "./module.ts";
+import { makeRandom } from "./random.ts";
 
 const [levelName = "speed", rounds = "20000", seed = "1", only] = process.argv.slice(2);
 const level: Level = levelName === "size" ? "size" : "speed";
@@ -18,7 +18,11 @@ const describe = (answer: Answer) => {
 
 const same = (a: Answer, b: Answer) => {
   if (a.kind === "ok" && b.kind === "ok") return Buffer.compare(a.payload, b.payload) === 0;
-  return a.kind === "failed" && b.kind === "failed" && a.codes.every((code, index) => code === b.codes[index]);
+  return (
+    a.kind === "failed" &&
+    b.kind === "failed" &&
+    a.codes.every((code, index) => code === b.codes[index])
+  );
 };
 
 const compare = (module: ModuleName) => {
