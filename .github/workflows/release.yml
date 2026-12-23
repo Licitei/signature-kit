@@ -2,58 +2,32 @@ name: Release
 
 on:
   workflow_dispatch:
-    inputs:
-      full_checks:
-        description: Re-run the full checks workflow before publishing (off by default because release PRs already pass Checks).
-        type: boolean
-        default: false
 
 concurrency:
   group: release-main
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  actions: read
-  id-token: write
-  pull-requests: write
+permissions: {}
 
 jobs:
-  validate:
-    if: ${{ inputs.full_checks }}
-    uses: ./.github/workflows/checks.yml
-
-  release:
-    needs: validate
-    if: >-
-      !cancelled() &&
-      (needs.validate.result == 'success' || needs.validate.result == 'skipped') &&
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main'
+  plan:
+    name: Check the publish plan
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up workspace
         uses: ./.github/actions/setup
         with:
-          wasm: "true"
-          registry-url: https://registry.npmjs.org
-
-      - name: Build packages
-        run: bun run build
-
-      - name: Run static and type checks
-        if: ${{ !inputs.full_checks }}
-        run: bun run check:ts
-
-      - name: Pack, lint and import the public npm tarballs
-        if: ${{ !inputs.full_checks }}
-        run: bun run pack:npm
+          fresh: "true"
 
       - name: Check publish plan
         run: bun run release check-publish
@@ -64,6 +38,46 @@ jobs:
         run: bun run release publish --dry-run
         env:
           GITHUB_TOKEN: ${{ github.token }}
+
+  validate:
+    name: Build and check
+    needs: plan
+    uses: ./.github/workflows/checks.yml
+    with:
+      release: true
+      performance: true
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+
+  publish:
+    name: Publish to npm
+    needs: [plan, validate]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up workspace
+        uses: ./.github/actions/setup
+        with:
+          fresh: "true"
+          registry-url: https://registry.npmjs.org
+
+      - name: Unpack the checked package builds
+        uses: ./.github/actions/package-builds
+        with:
+          sha256: ${{ needs.validate.outputs.dist-sha256 }}
 
       - name: Publish packages
         run: bun run release publish
