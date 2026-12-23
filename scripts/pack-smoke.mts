@@ -7,8 +7,8 @@ import { Effect, Schema } from "effect";
 
 const root = resolve(import.meta.dirname, "..");
 const packages = ["engine", "browser"];
-const publint = "publint@0.3.25";
-const attw = "@arethetypeswrong/cli@0.18.5";
+const publint = join(root, "node_modules/.bin/publint");
+const attw = join(root, "node_modules/.bin/attw");
 
 const Manifest = Schema.Struct({
   name: Schema.String,
@@ -260,7 +260,7 @@ const program = Effect.gen(function* () {
       Effect.orDie,
     );
     assert.equal(manifest.dependencies?.["effect"], undefined, `${manifest.name} bundles effect`);
-    yield* run("bunx", [publint, "--strict", "--pack", "bun"], cwd);
+    yield* run(publint, ["--strict", "--pack", "bun"], cwd);
     const before = new Set(yield* Effect.promise(() => readdir(tarballs)));
     yield* run("bun", ["pm", "pack", "--destination", tarballs, "--quiet"], cwd);
     const tarball = (yield* Effect.promise(() => readdir(tarballs))).find(
@@ -270,9 +270,8 @@ const program = Effect.gen(function* () {
     const keys = Object.keys(manifest.exports);
     const assets = keys.filter((key) => key.endsWith(".wasm"));
     yield* run(
-      "bunx",
+      attw,
       [
-        attw,
         join(tarballs, tarball),
         "--profile",
         "esm-only",

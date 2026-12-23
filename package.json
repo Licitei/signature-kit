@@ -54,6 +54,7 @@
     "prepare": "effect-tsgo patch --no-typescript --oxlint"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.5",
     "@effect/platform-browser": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@effect/tsgo": "0.74.2",
@@ -69,6 +70,7 @@
     "oxlint": "1.95.0",
     "oxlint-tsgolint": "7.0.2009",
     "playwright": "^1.64.1",
+    "publint": "0.3.25",
     "tegami": "1.5.0",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "vite": "8.3.5",

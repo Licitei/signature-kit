@@ -87,10 +87,31 @@ Remove the `temp` dist-tag once the real version is out:
 
 ## 5. Publish from CI
 
-Run the Release workflow on `main` (Actions → Release → Run workflow). By default it
-builds, runs `check:ts` and `pack:npm`, then `release check-publish`,
-`release publish --dry-run`, and `release publish` with OIDC (enable `full_checks` to
-re-run `checks.yml` first). Confirm on npm:
+Run the Release workflow on `main` (Actions → Release → Run workflow). It has no options
+and no way to skip the checks:
+
+1. `plan` runs `release check-publish` and `release publish --dry-run`, and stops the run
+   when no lock is pending.
+2. `validate` runs `checks.yml` on the released commit, performance tests included. Its
+   build job restores no Actions cache (Bun, WASM, Rust or Nx) and runs no dependency
+   install scripts, so the WASM comes from source. The other jobs test those builds. The
+   build job also seals them in `release-dist.tar` and reports the SHA-256 as a job output.
+3. `publish` checks `release-dist.tar` against that SHA-256, unpacks it into a clean
+   checkout and runs `release publish`. It is the only job with `id-token: write` and
+   `contents: write`, and it builds and tests nothing.
+
+If a job fails for a reason outside the code, use "Re-run failed jobs" within a day: the
+sealed builds are kept that long. After that, start a new run.
+
+npm trusts the workflow file name `release.yml`, so keep the publish job in that file.
+Adding a GitHub `environment` to that job is only safe together with the npm settings: if
+the trusted publisher names an environment, both must match.
+
+Actions are pinned to commits, with the version in a comment. To update one, resolve the
+tag in the action's own repository (`gh api repos/OWNER/REPO/commits/TAG --jq .sha`) and
+change both.
+
+Confirm on npm:
 
 ```sh
 npm view @signature-kit/engine dist-tags

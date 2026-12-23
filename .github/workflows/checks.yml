@@ -21,6 +21,14 @@ on:
         description: Run Kani formal proofs
         type: boolean
         default: false
+      release:
+        description: Build the packages without any cache and hand them over as the `release-dist` artifact
+        type: boolean
+        default: false
+    outputs:
+      dist-sha256:
+        description: SHA-256 of the release-dist.tar built when `release` is set
+        value: ${{ jobs.build.outputs.dist-sha256 }}
 
 permissions:
   contents: read
@@ -170,17 +178,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
+    outputs:
+      dist-sha256: ${{ steps.dist.outputs.sha256 }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up workspace
         uses: ./.github/actions/setup
         with:
           wasm: "true"
+          fresh: ${{ inputs.release }}
 
       - name: Restore Nx cache
-        uses: actions/cache@v4
+        if: ${{ !inputs.release }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             .nx/cache
@@ -192,12 +204,28 @@ jobs:
         run: bun run build
 
       - name: Upload package builds
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package-dist
           path: |
             packages/engine/dist
             packages/browser/dist
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Seal the package builds for the release
+        id: dist
+        if: ${{ inputs.release }}
+        run: |
+          tar -cf "$RUNNER_TEMP/release-dist.tar" -C packages engine/dist browser/dist
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/release-dist.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the sealed package builds
+        if: ${{ inputs.release }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-dist
+          path: ${{ runner.temp }}/release-dist.tar
           retention-days: 1
           if-no-files-found: error
 
@@ -210,13 +238,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up workspace
         uses: ./.github/actions/setup
 
       - name: Download package builds
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package-dist
           path: packages
@@ -236,13 +264,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up workspace
         uses: ./.github/actions/setup
 
       - name: Download package builds
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package-dist
           path: packages
@@ -269,7 +297,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up workspace
         uses: ./.github/actions/setup
@@ -278,7 +306,7 @@ jobs:
         uses: ./.github/actions/chromium
 
       - name: Download package builds
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package-dist
           path: packages
@@ -298,7 +326,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up workspace
         uses: ./.github/actions/setup
@@ -317,7 +345,7 @@ jobs:
         uses: ./.github/actions/chromium
 
       - name: Download package builds
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package-dist
           path: packages
@@ -337,7 +365,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up workspace
         uses: ./.github/actions/setup
@@ -346,7 +374,7 @@ jobs:
         uses: ./.github/actions/chromium
 
       - name: Download package builds
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package-dist
           path: packages
@@ -372,7 +400,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up workspace
         uses: ./.github/actions/setup
@@ -381,7 +409,7 @@ jobs:
         run: rustup toolchain install --no-self-update
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: .
 
@@ -406,14 +434,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: stable
 
       - name: Restore Kani
         id: kani-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.kani
