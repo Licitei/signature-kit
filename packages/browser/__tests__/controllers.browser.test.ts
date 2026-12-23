@@ -37,8 +37,6 @@ import {
 } from "@signature-kit/browser";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { localClientLayer } from "@signature-kit/browser/client";
-import { claim } from "../src/page-paint.js";
-import { renderThumbnail } from "../src/thumbnails.js";
 import { lease, observe, runIn, scoped } from "./scoped.js";
 import lockedUrl from "./locked.pdf?url";
 import fontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
@@ -152,7 +150,7 @@ it("retains the locked revision for retries and unlocks it before attaching", as
   expect(host.querySelector("canvas")).toBeTruthy();
 });
 
-it("shares concurrent leases, evicts unpinned URLs and clears the canvas on success and failure", async () => {
+it("shares concurrent leases and evicts unpinned URLs", async () => {
   const events: string[] = [];
   await using runtime = kitRuntime({
     workers: worker,
@@ -208,16 +206,6 @@ it("shares concurrent leases, evicts unpinned URLs and clears the canvas on succ
   await page.release();
   await expect(fetch(page.url)).rejects.toBeDefined();
   await expect(owner.run(warm.acquire(0))).rejects.toMatchObject({ code: "runtimeClosed" });
-  const client = await runtime.runPromise(Effect.service(LocalClient));
-  const revision = await runtime.runPromise(client.openDocument(createPages(1)));
-  const canvas = document.createElement("canvas");
-  const image = await runtime.runPromise(renderThumbnail(canvas, revision, 0, 1));
-  URL.revokeObjectURL(image.url);
-  expect([canvas.width, canvas.height]).toEqual([0, 0]);
-  canvas.width = canvas.height = 100;
-  await expect(runtime.runPromise(renderThumbnail(canvas, revision, 4, 1))).rejects.toBeDefined();
-  expect([canvas.width, canvas.height]).toEqual([0, 0]);
-  await runtime.runPromise(client.releaseDocument(revision.handle));
 });
 
 const blockWorker = (name: string) =>
@@ -308,43 +296,13 @@ it("closes the thumbnail store and ends every cache fiber once the last lease is
   await block(name, 1000);
   const abandoned = await abandon(runtime, supervised(Effect.scoped(cache.acquire(2))));
   expect(Exit.hasInterrupts(abandoned)).toBe(true);
-  expect(live.size).toBeGreaterThan(0);
+  await expect.poll(() => live.size).toBe(0);
   await owner.close();
   expect((await fetch(held.url)).ok).toBe(true);
   await held.release();
   await expect(fetch(held.url)).rejects.toBeDefined();
   await expect.poll(() => live.size).toBe(0);
   await expect(owner.run(cache.acquire(0))).rejects.toMatchObject({ code: "runtimeClosed" });
-});
-
-it("closes the ImageBitmap of a render its caller abandoned when the owner closes", async () => {
-  const name = crypto.randomUUID();
-  await using runtime = blockWorker(name);
-  const client = await runtime.runPromise(Effect.service(LocalClient));
-  const revision = await runtime.runPromise(client.openDocument(createPages(1)));
-  const owner = Scope.makeUnsafe();
-  const bitmaps: ImageBitmap[] = [];
-  await block(name, 800);
-  const abandoned = await abandon(
-    runtime,
-    Effect.scoped(
-      claim(
-        owner,
-        client.renderPage({ handle: revision.handle, pageIndex: 0, scale: 1 }),
-        ({ bitmap }) =>
-          Effect.sync(() => {
-            bitmaps.push(bitmap);
-            bitmap.close();
-          }),
-      ),
-    ),
-  );
-  expect(Exit.hasInterrupts(abandoned)).toBe(true);
-  expect(bitmaps).toHaveLength(0);
-  await runtime.runPromise(Scope.close(owner, Exit.void));
-  expect(bitmaps).toHaveLength(1);
-  expect(bitmaps.map(({ width }) => width)).toEqual([0]);
-  await runtime.runPromise(client.releaseDocument(revision.handle));
 });
 
 it("rejects a non-positive zoom with a schema defect and settles a cancelled render as ready", async () => {

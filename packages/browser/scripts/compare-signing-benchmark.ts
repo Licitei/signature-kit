@@ -10,15 +10,10 @@ const Result = Schema.Struct({
   coldBundled: Schema.optional(Summaries),
   coldPrewarmed: Schema.optional(Summaries),
   coldSigning: Schema.optional(Summaries),
-  coldStages: Summaries,
   warm: Schema.Array(
     Schema.Record(Schema.String, Schema.Union([Summary, Schema.Finite, Schema.String])),
   ),
-  stages: Schema.Array(
-    Schema.Record(Schema.String, Schema.Union([Summary, Schema.Finite, Schema.String])),
-  ),
   batches: Schema.Array(Schema.Record(Schema.String, Schema.Union([Summary, Schema.Finite]))),
-  batchItems: Schema.Array(Schema.Record(Schema.String, Schema.Union([Summary, Schema.Finite]))),
 });
 type Row = Readonly<Record<string, Summary | number | string>>;
 
@@ -80,7 +75,6 @@ await Effect.runPromise(
     const cold = (result: typeof Result.Type): Row => ({
       case: "contract-1p",
       ...result.cold,
-      ...result.coldStages,
     });
     console.info(
       [
@@ -104,14 +98,7 @@ await Effect.runPromise(
           [{ case: "contract-1p", ...after.coldSigning }],
         ),
         table("Warm single signature (page-observed)", "fixture", before.warm, after.warm),
-        table(
-          "Warm single signature stages (worker spans)",
-          "fixture",
-          before.stages,
-          after.stages,
-        ),
         table("Batches", "documents", before.batches, after.batches),
-        table("Batch items (worker spans)", "documents", before.batchItems, after.batchItems),
       ].join("\n\n"),
     );
   }),

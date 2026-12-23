@@ -2,7 +2,6 @@ import { LocalError, type RevisionRef } from "@signature-kit/engine/rpc";
 import { Data, Duration, Effect, Equal, Exit, Option, RcMap, Ref, Schema, Scope } from "effect";
 import { LocalClient } from "./client.js";
 import { paintWith, releaseQuietly } from "./page-paint.js";
-import { clientScope } from "./worker-session.js";
 
 export type Thumbnail = {
   readonly url: string;
@@ -16,6 +15,7 @@ class ThumbnailKey extends Data.Class<{
 }> {}
 type Resident = { readonly key: ThumbnailKey; readonly token: symbol; readonly size: number };
 type Source = { readonly id: number; readonly bytes: Uint8Array | Blob };
+type Sources = { readonly next: number; readonly entries: ReadonlyMap<string | symbol, Source> };
 type Admission = {
   readonly closed: boolean;
   readonly drained: boolean;
@@ -38,13 +38,12 @@ const encode = (canvas: HTMLCanvasElement, type: string) =>
 const renderWith = Effect.fnUntraced(
   function* (
     client: LocalClient["Service"],
-    owner: Scope.Scope,
     canvas: HTMLCanvasElement,
     revision: RevisionRef,
     pageIndex: number,
     scale: number,
   ) {
-    const { width, height } = yield* paintWith(client, owner, canvas, {
+    const { width, height } = yield* paintWith(client, canvas, {
       handle: revision.handle,
       pageIndex,
       scale,
@@ -55,7 +54,7 @@ const renderWith = Effect.fnUntraced(
     );
     return { width, height, url: URL.createObjectURL(blob), size: blob.size };
   },
-  (effect, _client, _owner, canvas) =>
+  (effect, _client, canvas) =>
     Effect.ensuring(
       effect,
       Effect.sync(() => {
@@ -63,16 +62,6 @@ const renderWith = Effect.fnUntraced(
       }),
     ),
 );
-
-export const renderThumbnail = (
-  canvas: HTMLCanvasElement,
-  revision: RevisionRef,
-  pageIndex: number,
-  scale: number,
-) =>
-  LocalClient.use((client) =>
-    renderWith(client, client[clientScope], canvas, revision, pageIndex, scale),
-  );
 
 const ThumbnailSettingsSchema = Schema.Struct({
   maxBytes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
@@ -107,15 +96,17 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
     ThumbnailSettingsSchema,
   )({ maxBytes: settings.maxBytes }).pipe(Effect.orDie);
   const primary = Symbol();
-  const sources = yield* Ref.make<ReadonlyMap<string | symbol, Source>>(new Map());
-  const generation = yield* Ref.make(0);
+  const sources = yield* Ref.make<Sources>({ next: 0, entries: new Map() });
   const resident = yield* Ref.make<ReadonlyArray<Resident>>([]);
   const admission = yield* Ref.make<Admission>({ closed: false, drained: false, leases: 0 });
   const store = yield* Scope.make();
   const closeStore = (idle: boolean) =>
     idle
       ? Effect.andThen(
-          Effect.andThen(Ref.set(sources, new Map()), Ref.set(resident, [])),
+          Effect.andThen(
+            Ref.update(sources, ({ next }) => ({ next, entries: new Map() })),
+            Ref.set(resident, []),
+          ),
           Scope.close(store, Exit.void),
         )
       : Effect.void;
@@ -135,8 +126,8 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
         : Effect.void,
   );
   const sourceBytes = (id: number) =>
-    Effect.map(Ref.get(sources), (current) =>
-      Option.fromNullishOr(Array.from(current.values()).find((source) => source.id === id)),
+    Effect.map(Ref.get(sources), ({ entries }) =>
+      Option.fromNullishOr(Array.from(entries.values()).find((source) => source.id === id)),
     );
   const documents = yield* RcMap.make({
     lookup: Effect.fnUntraced(function* (id: number) {
@@ -154,14 +145,7 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
   const renderOnce = ({ id, pageIndex, scale }: ThumbnailKey) =>
     Effect.scoped(
       Effect.flatMap(document(id), (revision) =>
-        renderWith(
-          client,
-          store,
-          globalThis.document.createElement("canvas"),
-          revision,
-          pageIndex,
-          scale,
-        ),
+        renderWith(client, globalThis.document.createElement("canvas"), revision, pageIndex, scale),
       ),
     );
   const thumbnails = yield* RcMap.make({
@@ -218,19 +202,36 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
       ...entries.filter((entry) => !Equal.equals(entry.key, key)),
       ...entries.filter((entry) => Equal.equals(entry.key, key)),
     ]);
-  const releaseSource = Effect.fnUntraced(function* (name: string | symbol) {
-    const source = (yield* Ref.get(sources)).get(name);
-    if (source === undefined) return;
-    yield* Ref.update(sources, (current) => {
-      const next = new Map(current);
-      next.delete(name);
-      return next;
-    });
+  const drop = Effect.fnUntraced(function* (source: Source | undefined) {
+    if (source === undefined || (yield* Ref.get(admission)).drained) return;
     const keys = Array.from(yield* RcMap.keys(thumbnails)).filter(({ id }) => id === source.id);
     yield* Ref.update(resident, (entries) => entries.filter(({ key }) => key.id !== source.id));
     yield* Effect.forEach(keys, (key) => RcMap.invalidate(thumbnails, key), { discard: true });
     yield* RcMap.invalidate(documents, source.id);
   });
+  const releaseSource = (name: string | symbol) =>
+    Ref.modify(sources, ({ next, entries }): [Source | undefined, Sources] => {
+      const kept = new Map(entries);
+      kept.delete(name);
+      return [entries.get(name), { next, entries: kept }];
+    }).pipe(Effect.flatMap(drop), Effect.uninterruptible);
+  const claimSource = (name: string | symbol, bytes: Uint8Array | Blob) =>
+    Ref.modify(
+      sources,
+      (current): [{ readonly source: Source; readonly replaced?: Source }, Sources] => {
+        const existing = current.entries.get(name);
+        if (existing?.bytes === bytes) return [{ source: existing }, current];
+        const source = { id: current.next, bytes };
+        return [
+          { source, ...(existing === undefined ? {} : { replaced: existing }) },
+          { next: current.next + 1, entries: new Map(current.entries).set(name, source) },
+        ];
+      },
+    ).pipe(
+      Effect.tap(({ replaced }) => drop(replaced)),
+      Effect.map(({ source }) => source),
+      Effect.uninterruptible,
+    );
   const lease = Effect.fn(function* (
     name: string | symbol,
     bytes: Uint8Array | Blob,
@@ -241,16 +242,10 @@ export const createThumbnailCache = Effect.fnUntraced(function* (settings: Thumb
     const { scale = 0.25 } = yield* Schema.decodeUnknownEffect(ThumbnailOptionsSchema)(
       options,
     ).pipe(Effect.orDie);
-    const existing = (yield* Ref.get(sources)).get(name);
-    if (existing !== undefined && existing.bytes !== bytes) yield* releaseSource(name);
-    const source =
-      existing?.bytes === bytes
-        ? existing
-        : { id: yield* Ref.getAndUpdate(generation, (id) => id + 1), bytes };
-    yield* Ref.update(sources, (current) => new Map(current).set(name, source));
+    const source = yield* claimSource(name, bytes);
     const key = new ThumbnailKey({ id: source.id, pageIndex, scale });
     const thumbnail = yield* RcMap.get(thumbnails, key).pipe(
-      Effect.tapError(() => RcMap.invalidate(thumbnails, key)),
+      Effect.onError(() => RcMap.invalidate(thumbnails, key)),
     );
     if ((yield* Ref.get(admission)).closed) {
       yield* RcMap.invalidate(thumbnails, key);

@@ -1,7 +1,7 @@
+import { BitmapDelivery, bitmapDelivery, bitmapProtocolLayer } from "./bitmap-delivery.js";
 import { BROWSER_VERSION } from "./version.js";
 import { makeHandleRouting } from "./handle-routing.js";
 import {
-  clientScope,
   LocalClientOptionsSchema,
   rpcClient,
   rpcUnavailable,
@@ -133,7 +133,6 @@ type ParserMethods = {
 };
 
 export interface LocalClientService extends ParserMethods {
-  readonly [clientScope]: Scope.Scope;
   readonly extractText: (
     bytes: Uint8Array,
     options?: ExtractTextOptions,
@@ -328,12 +327,15 @@ const connectWorker = Effect.fnUntraced(function* (
   ended: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>,
 ) {
   const context = yield* Layer.buildWithScope(
-    RpcClient.layerProtocolWorker({
-      minSize: 0,
-      maxSize: 1,
-      concurrency: 16,
-      timeToLive: Duration.infinity,
-    }).pipe(
+    bitmapProtocolLayer.pipe(
+      Layer.provide(
+        RpcClient.layerProtocolWorker({
+          minSize: 0,
+          maxSize: 1,
+          concurrency: 16,
+          timeToLive: Duration.infinity,
+        }),
+      ),
       Layer.provide(oneShotPlatform(ended)),
       Layer.provide(BrowserWorker.layer(() => worker)),
     ),
@@ -514,46 +516,71 @@ export const localClientLayer = (
       }
 
       const generation = yield* Semaphore.make(1);
-      const holds = yield* Ref.make<{
+      type Holds = {
         readonly preparing: number;
+        readonly instance: string;
         readonly prepared: ReadonlyMap<PreparationId, number>;
-        readonly abandoned: ReadonlySet<PreparationId>;
-      }>({ preparing: 0, prepared: new Map(), abandoned: new Set() });
+        readonly abandoned: ReadonlyMap<PreparationId, Handle>;
+      };
+      const holds = yield* Ref.make<Holds>({
+        preparing: 0,
+        instance: "",
+        prepared: new Map(),
+        abandoned: new Map(),
+      });
+      const hold = (handle: Handle, change: (held: Holds) => Holds) => {
+        const instance = handle.slice(0, handle.indexOf("/"));
+        return Effect.flatMap(signer.owns(handle), (live) =>
+          live
+            ? Ref.update(holds, (held) =>
+                change(
+                  held.instance === instance
+                    ? held
+                    : { ...held, instance, prepared: new Map(), abandoned: new Map() },
+                ),
+              )
+            : Effect.void,
+        );
+      };
       const holdScope = yield* Effect.scope;
       const reconcile = Ref.modify(holds, (held) => {
-        const ready =
-          held.preparing === 0
-            ? [...held.abandoned].filter((preparationId) => !held.prepared.has(preparationId))
-            : [];
+        const kept = ([preparationId]: readonly [PreparationId, Handle]) =>
+          held.preparing > 0 || held.prepared.has(preparationId);
+        const abandoned = [...held.abandoned];
         return [
-          ready,
-          {
-            ...held,
-            abandoned: new Set([...held.abandoned].filter((id) => !ready.includes(id))),
-          },
-        ] as const;
+          abandoned.filter((entry) => !kept(entry)),
+          { ...held, abandoned: new Map(abandoned.filter(kept)) },
+        ];
       }).pipe(
         Effect.flatMap((ready) =>
           settleAll(
-            ready.map((preparationId) =>
-              Effect.ignore(call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId }))),
+            ready.map(([preparationId, handle]) =>
+              Effect.flatMap(signer.owns(handle), (live) =>
+                live
+                  ? Effect.ignore(
+                      call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId }), {
+                        handles: [handle],
+                      }),
+                    )
+                  : Effect.void,
+              ),
             ),
           ),
         ),
         Effect.forkIn(holdScope),
         Effect.asVoid,
       );
-      const abandon = (preparationId: PreparationId) =>
-        Ref.update(holds, (held) => ({
+      const abandon = ({ preparationId, previewRevision: { handle } }: PdfPreparation) =>
+        hold(handle, (held) => ({
           ...held,
-          abandoned: new Set(held.abandoned).add(preparationId),
+          abandoned: new Map(held.abandoned).set(preparationId, handle),
         })).pipe(Effect.andThen(reconcile));
       const releasePreparation = (rpc: Rpc, preparationId: PreparationId) =>
         rpc.PdfRelease({ preparationId }).pipe(
           Effect.tap(() =>
             Ref.update(holds, (held) => {
               const prepared = new Map(held.prepared);
-              const abandoned = new Set(held.abandoned);
+              const abandoned = new Map(held.abandoned);
               prepared.delete(preparationId);
               abandoned.delete(preparationId);
               return { ...held, prepared, abandoned };
@@ -567,11 +594,16 @@ export const localClientLayer = (
         const facts = yield* call(signer, "control", (rpc) =>
           rpc.PdfStampFacts({ session: options.session }),
         );
-        const local = yield* localRevision(tools, revision);
+        const signed = yield* signer.owns(revision.handle);
+        const fields = signed
+          ? yield* call(signer, "sign", (rpc) => rpc.PdfSignatureFields({ revision }), {
+              handles: [revision.handle],
+            })
+          : undefined;
         return yield* tool(
           "PdfResolveStamp",
-          (rpc) => rpc.PdfResolveStamp({ revision: local, options, facts }),
-          { handles: [local.handle] },
+          (rpc) => rpc.PdfResolveStamp({ revision, options, facts, fields }),
+          { handles: signed ? [] : [revision.handle] },
         );
       });
       const openA1 = (input: A1OpenInput, rollback?: Scope.Scope) =>
@@ -586,13 +618,16 @@ export const localClientLayer = (
             a1Failed,
           ),
         );
-      const claimPrepared = (preparationId: PreparationId, delta: number) =>
-        Ref.update(holds, (held) => {
+      const claimPrepared = (
+        { preparationId, previewRevision: { handle } }: PdfPreparation,
+        delta: number,
+      ) =>
+        hold(handle, (held) => {
           const count = (held.prepared.get(preparationId) ?? 0) + delta;
           const prepared = new Map(held.prepared);
           if (count > 0) prepared.set(preparationId, count);
           else prepared.delete(preparationId);
-          const abandoned = new Set(held.abandoned);
+          const abandoned = new Map(held.abandoned);
           if (delta > 0) abandoned.delete(preparationId);
           return { ...held, prepared, abandoned };
         });
@@ -613,18 +648,18 @@ export const localClientLayer = (
             call(signer, "sign", (rpc) => rpc.PdfPrepare({ revision: source, options: resolved }), {
               handles: [source.handle],
               retain: ({ previewRevision }) => [previewRevision.handle],
-              orphan: (rpc, { preparationId, previewRevision }) =>
+              orphan: (rpc, prepared) =>
                 rpc
-                  .DocumentsRelease({ handle: previewRevision.handle })
-                  .pipe(Effect.ensuring(abandon(preparationId))),
+                  .DocumentsRelease({ handle: prepared.previewRevision.handle })
+                  .pipe(Effect.ensuring(abandon(prepared))),
               rollback,
             }).pipe(
-              Effect.tap(({ preparationId }) =>
-                claimPrepared(preparationId, 1).pipe(
+              Effect.tap((prepared) =>
+                claimPrepared(prepared, 1).pipe(
                   Effect.andThen(
                     Scope.addFinalizer(
                       rollback,
-                      claimPrepared(preparationId, -1).pipe(Effect.andThen(reconcile)),
+                      claimPrepared(prepared, -1).pipe(Effect.andThen(reconcile)),
                     ),
                   ),
                   Effect.uninterruptible,
@@ -710,7 +745,6 @@ export const localClientLayer = (
           effect.pipe(Effect.tap((snapshot) => trackBatch(snapshot.batchId, snapshot.items))),
         );
       const client: Omit<LocalClientService, "fitPdf" | "withA1"> = {
-        [clientScope]: yield* Effect.scope,
         instanceId: Effect.map(hello, ({ instanceId }) => instanceId),
         capabilities: Effect.map(hello, ({ capabilities }) => capabilities),
         offscreenCanvas: Effect.map(hello, ({ offscreenCanvas }) => offscreenCanvas),
@@ -863,18 +897,19 @@ export const localClientLayer = (
         exportDocument: (handle) =>
           callOwner(handle, "heavy", (rpc) => rpc.DocumentsExport({ handle })),
         exportZip: (entries, options) =>
-          Effect.forEach(entries, (entry) =>
-            localHandle(tools, entry.handle).pipe(Effect.map((handle) => ({ ...entry, handle }))),
-          ).pipe(
-            Effect.flatMap((local) =>
-              call(
-                tools,
-                "heavy",
-                (rpc) => rpc.DocumentsExportZip({ entries: local, ...options }),
-                { handles: local.map(({ handle }) => handle) },
-              ),
-            ),
-          ),
+          Effect.gen(function* () {
+            const signed = yield* Effect.filter(entries, ({ handle }) => signer.owns(handle));
+            const lane = signed.length * 2 > entries.length ? signer : tools;
+            const local = yield* Effect.forEach(entries, (entry) =>
+              Effect.map(localHandle(lane, entry.handle), (handle) => ({ ...entry, handle })),
+            );
+            return yield* call(
+              lane,
+              "heavy",
+              (rpc) => rpc.DocumentsExportZip({ entries: local, ...options }),
+              { handles: local.map(({ handle }) => handle) },
+            );
+          }),
         zipExtract: (bytes, limits) =>
           observeParser(
             tool("ZipExtract", (rpc) => rpc.ZipExtract({ bytes: transferBytes(bytes), limits })),
@@ -1000,24 +1035,33 @@ export const localClientLayer = (
             ),
           ),
         renderPage: (input) =>
-          observe(
-            "pdf.render",
-            localHandle(tools, input.handle).pipe(
-              Effect.flatMap((handle) =>
-                tool("PdfRenderPage", (rpc) => rpc.PdfRenderPage({ ...input, handle }), {
-                  kind: input.priority === "thumbnail" ? "thumbnail" : "interactive",
-                  handles: [handle],
-                }),
-              ),
+          withRollback(undefined, (rollback) =>
+            observe(
+              "pdf.render",
+              Effect.gen(function* () {
+                const handle = yield* localHandle(tools, input.handle);
+                const delivery = yield* bitmapDelivery(rollback);
+                return yield* tool(
+                  "PdfRenderPage",
+                  (rpc) =>
+                    rpc
+                      .PdfRenderPage({ ...input, handle })
+                      .pipe(Effect.provideService(BitmapDelivery, delivery)),
+                  {
+                    kind: input.priority === "thumbnail" ? "thumbnail" : "interactive",
+                    handles: [handle],
+                  },
+                );
+              }),
+              ({ diagnostics }) => ({
+                type: "pdf.rendered",
+                pageBucket: toPageBucket(input.pageIndex + 1),
+                unsupportedFeatures: [
+                  ...new Set(diagnostics.unsupportedFeatures.map(classifyUnsupportedFeature)),
+                ].slice(0, 32),
+              }),
+              undefined,
             ),
-            ({ diagnostics }) => ({
-              type: "pdf.rendered",
-              pageBucket: toPageBucket(input.pageIndex + 1),
-              unsupportedFeatures: [
-                ...new Set(diagnostics.unsupportedFeatures.map(classifyUnsupportedFeature)),
-              ].slice(0, 32),
-            }),
-            undefined,
           ),
         openA1: (input) => openA1(input),
         readA1: (input) =>

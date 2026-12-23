@@ -34,14 +34,9 @@ import type {
 import { fitScale, workerBitmapLimits } from "./bitmap-limits.js";
 import { LocalClient } from "./client.js";
 
-import {
-  CanvasRect,
-  PdfRect,
-  createPageTransform,
-  transformRectangle,
-} from "./placement-controller.js";
-import { claim, paintPage, paintWith, releaseQuietly } from "./page-paint.js";
-import { clientScope } from "./worker-session.js";
+import { transformRectangle } from "./affine.js";
+import { createPageTransform } from "./placement-controller.js";
+import { paintPage, paintWith, releaseQuietly } from "./page-paint.js";
 type Rectangle = readonly [number, number, number, number];
 
 export { paintPage };
@@ -49,19 +44,15 @@ export {
   CanvasRect,
   PdfRect,
   VisibleRect,
+  canvasToPdfRect,
   createPageTransform,
   createPlacementController,
+  pdfToCanvasRect,
   toSignatureField,
   toVisibleRect,
   type Placement,
 } from "./placement-controller.js";
 export { createThumbnailCache } from "./thumbnails.js";
-
-export const pdfToCanvasRect = (viewport: PdfViewport, rectangle: Rectangle): Rectangle =>
-  createPageTransform(viewport).pdfToCanvas(PdfRect(rectangle));
-
-export const canvasToPdfRect = (viewport: PdfViewport, rectangle: Rectangle): Rectangle =>
-  createPageTransform(viewport).canvasToPdf(CanvasRect(rectangle));
 
 type Page = PdfReadPageResult;
 
@@ -116,7 +107,8 @@ const project = (
   rect: Rectangle,
 ): ViewerRect => {
   if (viewport.matrix === undefined) return pdfToViewer(geometry, viewport, rect);
-  const [x, y, right, bottom] = transformRectangle(rect, viewport.matrix);
+  const { a, b, c, d, e, f } = viewport.matrix;
+  const [x, y, right, bottom] = transformRectangle(rect, [a, b, c, d, e, f]);
   return { x, y, width: right - x, height: bottom - y };
 };
 
@@ -441,7 +433,6 @@ const defaultRatio = () =>
 
 const preparePage = Effect.fnUntraced(function* (
   client: LocalClient["Service"],
-  owner: Scope.Scope,
   measurement: Measurement,
   container: HTMLElement,
   { handle }: RevisionRef,
@@ -486,7 +477,7 @@ const preparePage = Effect.fnUntraced(function* (
     },
     workerBitmapLimits,
   );
-  const viewport = yield* paintWith(client, owner, canvas, {
+  const viewport = yield* paintWith(client, canvas, {
     handle,
     pageIndex,
     scale,
@@ -561,6 +552,22 @@ export class PageMounts extends Context.Service<
   });
 }
 
+const installPage = <A, E>(
+  owner: Scope.Scope,
+  prepare: Effect.Effect<A, E, Scope.Scope>,
+  install: (prepared: A, scope: Scope.Closeable) => Effect.Effect<boolean>,
+): Effect.Effect<A, E> =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(owner);
+      const prepared = yield* Effect.exit(restore(prepare).pipe(Scope.provide(scope)));
+      if (Exit.isSuccess(prepared) && (yield* install(prepared.value, scope)))
+        return prepared.value;
+      yield* Scope.close(scope, Exit.void);
+      return yield* Exit.isFailure(prepared) ? Effect.failCause(prepared.cause) : Effect.interrupt;
+    }),
+  );
+
 export const mountPage = (
   container: HTMLElement,
   revision: RevisionRef,
@@ -571,15 +578,12 @@ export const mountPage = (
     const mounts = yield* PageMounts;
     const owner = yield* Scope.Scope;
     const claim = yield* mounts.claim(container);
-    const { root, mounted } = yield* preparePage(
-      client,
+    const measurement = lazyMeasurement(container.ownerDocument);
+    const { mounted } = yield* installPage(
       owner,
-      lazyMeasurement(container.ownerDocument),
-      container,
-      revision,
-      options,
+      preparePage(client, measurement, container, revision, options),
+      ({ root }) => mounts.install(container, claim, root),
     );
-    if (!(yield* mounts.install(container, claim, root))) return yield* Effect.interrupt;
     return mounted;
   });
 
@@ -648,21 +652,40 @@ type View = Pick<ViewerState, "pageIndex" | "zoom" | "rotation">;
 
 const isLocalError = Schema.is(LocalError);
 
-const latest = <A, E>(
-  handle: FiberHandle.FiberHandle<unknown, unknown>,
-  work: Effect.Effect<A, E>,
-): Effect.Effect<Option.Option<A>, E> =>
-  Effect.uninterruptibleMask((restore) =>
-    Effect.gen(function* () {
-      const fiber = yield* FiberHandle.run(handle, restore(work));
-      const exit = yield* restore(Fiber.await(fiber)).pipe(
-        Effect.onInterrupt(() => Fiber.interrupt(fiber)),
-      );
-      if (Exit.isSuccess(exit)) return Option.some(exit.value);
-      if (Cause.hasInterruptsOnly(exit.cause)) return Option.none<A>();
-      return yield* Effect.failCause(exit.cause);
-    }),
-  );
+const makeLatest = Effect.gen(function* () {
+  const active = yield* FiberHandle.make<unknown, unknown>();
+  const lock = yield* Semaphore.make(1);
+  const replace = <A, E>(next: (stop: Effect.Effect<void>) => Effect.Effect<A, E>) =>
+    lock.withPermits(1)(Effect.uninterruptible(next(FiberHandle.clear(active))));
+  const run = <T, A, E, E2>(
+    begin: (stop: Effect.Effect<void>) => Effect.Effect<T, E2>,
+    work: (target: T) => Effect.Effect<A, E>,
+    abandon: Effect.Effect<void> = Effect.void,
+  ): Effect.Effect<Option.Option<A>, E | E2> =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const fiber = yield* replace((stop) =>
+          Effect.flatMap(begin(stop), (target) => FiberHandle.run(active, restore(work(target)))),
+        );
+        const exit = yield* restore(Fiber.await(fiber)).pipe(
+          Effect.onInterrupt(() =>
+            Effect.andThen(
+              Fiber.interrupt(fiber),
+              lock.withPermits(1)(
+                Effect.suspend(() =>
+                  Option.isNone(FiberHandle.getUnsafe(active)) ? abandon : Effect.void,
+                ),
+              ),
+            ),
+          ),
+        );
+        if (Exit.isSuccess(exit)) return Option.some(exit.value);
+        if (Cause.hasInterruptsOnly(exit.cause)) return Option.none<A>();
+        return yield* Effect.failCause(exit.cause);
+      }),
+    );
+  return { replace, run };
+});
 
 const PositiveSchema = Schema.Finite.check(Schema.isGreaterThan(0));
 const ScaleSchema = Schema.Struct({ zoom: PositiveSchema, devicePixelRatio: PositiveSchema });
@@ -702,8 +725,6 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
   });
   const container = yield* Ref.make(Option.fromNullishOr(settings.container));
   const painting = yield* Ref.make(Option.none<View>());
-  const generation = yield* Ref.make(0);
-  const checks = yield* Ref.make(0);
   const searchOptions = yield* Ref.make<SearchOptions>({});
   const secret = yield* Ref.make(Option.none<Redacted.Redacted<string>>());
   const page = yield* ScopedRef.make(() => Option.none<MountedPage>());
@@ -716,9 +737,9 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
     Effect.sync(() => createMeasurement(typeof document === "undefined" ? undefined : document)),
   );
   const run = yield* FiberSet.makeRuntime<never, void, never>();
-  const paints = yield* FiberHandle.make();
-  const searches = yield* FiberHandle.make();
-  const validations = yield* FiberHandle.make();
+  const paints = yield* makeLatest;
+  const searches = yield* makeLatest;
+  const validations = yield* makeLatest;
   const get = SubscriptionRef.get(state);
   const update = (change: Partial<ViewerState>) =>
     SubscriptionRef.update(state, (current) => ({ ...current, ...change }));
@@ -743,56 +764,65 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
     work: Effect.Effect<RevisionRef, LocalError>,
   ) =>
     Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const scope = yield* Scope.fork(owner);
-        const acquired = yield* Effect.exit(
-          restore(claim(owner, work, (revision) => releaseQuietly(client, revision))).pipe(
-            Scope.provide(scope),
+      Effect.tap(restore(work), (revision) =>
+        ScopedRef.set(
+          ref,
+          Effect.acquireRelease(Effect.succeedSome(revision), () =>
+            releaseQuietly(client, revision),
           ),
-        );
-        if (Exit.isFailure(acquired)) {
-          yield* Scope.close(scope, Exit.void);
-          return yield* Effect.failCause(acquired.cause);
-        }
-        yield* adopt(ref, Option.some(acquired.value), scope);
-        return acquired.value;
-      }),
+        ),
+      ),
     );
   const original = Effect.gen(function* () {
+    if ("revision" in settings) return settings.revision;
     const current = yield* ScopedRef.get(opened);
     if (Option.isSome(current)) return current.value;
-    if ("revision" in settings) return settings.revision;
     return yield* install(opened, client.openDocument(settings.source, { transfer: false }));
-  }).pipe(opening.withPermits(1));
-  const current = Effect.gen(function* () {
-    const decrypted = yield* ScopedRef.get(unlocked);
-    if (Option.isSome(decrypted)) return decrypted.value;
-    const base = yield* original;
-    const password = yield* Ref.get(secret);
-    if (Option.isNone(password)) return base;
-    return yield* install(unlocked, client.decryptPdf(base, password.value));
   });
-  const forget = Effect.fnUntraced(function* (stale: RevisionRef) {
-    if ("revision" in settings) return false;
-    const decrypted = yield* ScopedRef.get(unlocked);
-    const base = yield* ScopedRef.get(opened);
-    const matches = (revision: Option.Option<RevisionRef>) =>
-      Option.isSome(revision) && revision.value.handle === stale.handle;
-    if (!matches(decrypted) && !matches(base)) return false;
-    yield* ScopedRef.set(unlocked, Effect.succeedNone);
-    yield* ScopedRef.set(opened, Effect.succeedNone);
-    return true;
-  });
-  const withCurrent = <A, E>(use: (revision: RevisionRef) => Effect.Effect<A, E>) =>
-    Effect.flatMap(current, (revision) =>
-      use(revision).pipe(
-        Effect.catchIf(
+  const reopening = <A, E>(
+    attempt: Effect.Effect<A, E>,
+    forget: Effect.Effect<void>,
+  ): Effect.Effect<A, E> =>
+    "revision" in settings
+      ? attempt
+      : Effect.catchIf(
+          attempt,
           (error) => isLocalError(error) && error.code === "staleHandle",
-          (error) =>
-            Effect.flatMap(forget(revision), (reopen) =>
-              reopen ? Effect.flatMap(current, use) : Effect.fail(error),
-            ),
+          () => Effect.andThen(forget, attempt),
+        );
+  const current = (given?: Redacted.Redacted<string>) =>
+    Effect.gen(function* () {
+      const decrypted = yield* ScopedRef.get(unlocked);
+      if (Option.isSome(decrypted)) return decrypted.value;
+      const password = given ?? Option.getOrUndefined(yield* Ref.get(secret));
+      if (password === undefined) return yield* original;
+      const revision = yield* reopening(
+        Effect.flatMap(original, (base) => install(unlocked, client.decryptPdf(base, password))),
+        ScopedRef.set(opened, Effect.succeedNone),
+      );
+      yield* Ref.set(secret, Option.some(password));
+      return revision;
+    }).pipe(opening.withPermits(1));
+  const forget = (stale: RevisionRef) =>
+    Effect.gen(function* () {
+      const held = [yield* ScopedRef.get(unlocked), yield* ScopedRef.get(opened)];
+      if (
+        !held.some((revision) => Option.exists(revision, ({ handle }) => handle === stale.handle))
+      )
+        return;
+      yield* ScopedRef.set(unlocked, Effect.succeedNone);
+      yield* ScopedRef.set(opened, Effect.succeedNone);
+    }).pipe(opening.withPermits(1));
+  const withCurrent = <A, E>(
+    use: (revision: RevisionRef) => Effect.Effect<A, E>,
+    password?: Redacted.Redacted<string>,
+  ) =>
+    Effect.flatMap(Ref.make(Option.none<RevisionRef>()), (used) =>
+      reopening(
+        Effect.flatMap(current(password), (revision) =>
+          Effect.andThen(Ref.set(used, Option.some(revision)), use(revision)),
         ),
+        Effect.flatMap(Ref.get(used), Option.match({ onNone: () => Effect.void, onSome: forget })),
       ),
     );
   const highlight = Effect.fnUntraced(function* (pageIndex?: number) {
@@ -806,135 +836,122 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
       activeIndex: active?.pageIndex === (pageIndex ?? currentPage) ? active.index : undefined,
     });
   });
-  const settle = Effect.fnUntraced(function* (ticket: number) {
-    if ((yield* Ref.get(generation)) !== ticket) return;
-    yield* Ref.set(painting, Option.none());
-    yield* SubscriptionRef.update(state, (current) => ({
+  const abandonPaint = Effect.andThen(
+    Ref.set(painting, Option.none()),
+    SubscriptionRef.update(state, (current) => ({
       ...current,
       rendering: false,
       status: idleIfLoading(current),
-    }));
+    })),
+  );
+  const draw = Effect.fnUntraced(function* (target: View, revision: RevisionRef) {
+    const host = yield* Ref.get(container);
+    const known = (yield* get).pageCount;
+    const count = known > 0 ? known : (yield* client.inspectPdf(revision.handle)).pageCount;
+    if (target.pageIndex >= count) return yield* new LocalError({ code: "invalidPageIndex" });
+    const context = yield* measurement;
+    const show = Effect.fnUntraced(function* (next: Option.Option<MountedPage>) {
+      yield* Ref.set(painting, Option.none());
+      yield* highlight(target.pageIndex);
+      yield* update({
+        ...target,
+        pageCount: count,
+        mounted: Option.isSome(next),
+        rendering: false,
+        status: "ready",
+        error: null,
+        diagnostics: Option.isSome(next) ? next.value.diagnostics : null,
+        viewport: Option.isSome(next) ? next.value.viewport : null,
+      });
+    });
+    if (Option.isNone(host))
+      return yield* Effect.uninterruptible(
+        Effect.andThen(ScopedRef.set(page, Effect.succeedNone), show(Option.none())),
+      );
+    yield* installPage(
+      owner,
+      preparePage(client, () => context, host.value, revision, {
+        ...target,
+        devicePixelRatio,
+        onPage: (pageIndex) => {
+          if (pageIndex < count) run(Effect.ignore(goToPage(pageIndex)));
+        },
+      }),
+      ({ root, mounted }, scope) =>
+        Effect.gen(function* () {
+          yield* Effect.sync(() => insertPage(host.value, root));
+          yield* adopt(page, Option.some(mounted), scope);
+          yield* show(Option.some(mounted));
+          return true;
+        }),
+    );
   });
-  const render: (
-    change: Partial<View>,
-    password?: Redacted.Redacted<string>,
-  ) => Effect.Effect<void, LocalError> = Effect.fn(function* (
-    change: Partial<View>,
+  const render = Effect.fn(function* (
+    change: (base: View, pageCount: number) => Partial<View>,
     password?: Redacted.Redacted<string>,
   ) {
-    const snapshot = yield* get;
-    const base = Option.getOrElse(yield* Ref.get(painting), () => snapshot);
-    const target: View = {
-      pageIndex: base.pageIndex,
-      zoom: base.zoom,
-      rotation: base.rotation,
-      ...change,
-    };
-    if (
-      !Number.isInteger(target.pageIndex) ||
-      target.pageIndex < 0 ||
-      (snapshot.pageCount > 0 && target.pageIndex >= snapshot.pageCount)
-    )
-      return yield* new LocalError({ code: "invalidPageIndex" });
-    yield* Schema.decodeUnknownEffect(ScaleSchema)({ zoom: target.zoom, devicePixelRatio }).pipe(
-      Effect.orDie,
-    );
-    const ticket = yield* Ref.updateAndGet(generation, (value) => value + 1);
-    return yield* Effect.gen(function* () {
-      yield* Ref.set(painting, Option.some(target));
-      const host = yield* Ref.get(container);
-      const mounted = yield* ScopedRef.get(page);
-      yield* update({
-        rendering: true,
-        status: "loading",
-        error: null,
-        ...(Option.isNone(mounted) ? { mounted: false, diagnostics: null, viewport: null } : {}),
-      });
-      const draw = Effect.fnUntraced(function* (revision: RevisionRef) {
-        const known = (yield* get).pageCount;
-        const count = known > 0 ? known : (yield* client.inspectPdf(revision.handle)).pageCount;
-        if (target.pageIndex >= count) return yield* new LocalError({ code: "invalidPageIndex" });
-        const context = yield* measurement;
-        const next = yield* Effect.uninterruptibleMask((restore) =>
-          Effect.gen(function* () {
-            const scope = yield* Scope.fork(owner);
-            const prepared = yield* Effect.exit(
-              restore(
-                Option.isNone(host)
-                  ? Effect.succeedNone
-                  : Effect.asSome(
-                      preparePage(client, owner, () => context, host.value, revision, {
-                        ...target,
-                        devicePixelRatio,
-                        onPage: (pageIndex) => {
-                          if (pageIndex < count) run(Effect.ignore(goToPage(pageIndex)));
-                        },
-                      }),
-                    ),
-              ).pipe(Scope.provide(scope)),
-            );
-            if (Exit.isFailure(prepared) || (yield* Ref.get(generation)) !== ticket) {
-              yield* Scope.close(scope, Exit.void);
-              return yield* Exit.isFailure(prepared)
-                ? Effect.failCause(prepared.cause)
-                : Effect.interrupt;
-            }
-            const value = prepared.value;
-            if (Option.isSome(host) && Option.isSome(value))
-              yield* Effect.sync(() => insertPage(host.value, value.value.root));
-            const mountedPage = Option.map(value, ({ mounted }) => mounted);
-            yield* adopt(page, mountedPage, scope);
-            return mountedPage;
-          }),
+    yield* paints.run(
+      Effect.fnUntraced(function* (stop) {
+        const snapshot = yield* get;
+        const { pageCount } = snapshot;
+        const { pageIndex, zoom, rotation } = Option.getOrElse(
+          yield* Ref.get(painting),
+          () => snapshot,
         );
-        yield* Ref.set(painting, Option.none());
-        yield* highlight(target.pageIndex);
+        const base: View = { pageIndex, zoom, rotation };
+        const target: View = { ...base, ...change(base, pageCount) };
+        if (
+          !Number.isInteger(target.pageIndex) ||
+          target.pageIndex < 0 ||
+          (pageCount > 0 && target.pageIndex >= pageCount)
+        )
+          return yield* new LocalError({ code: "invalidPageIndex" });
+        yield* Schema.decodeUnknownEffect(ScaleSchema)({
+          zoom: target.zoom,
+          devicePixelRatio,
+        }).pipe(Effect.orDie);
+        yield* stop;
+        yield* Ref.set(painting, Option.some(target));
+        const mounted = yield* ScopedRef.get(page);
         yield* update({
-          ...target,
-          pageCount: count,
-          mounted: Option.isSome(next),
-          rendering: false,
-          status: "ready",
+          rendering: true,
+          status: "loading",
           error: null,
-          diagnostics: Option.isSome(next) ? next.value.diagnostics : null,
-          viewport: Option.isSome(next) ? next.value.viewport : null,
+          ...(Option.isNone(mounted) ? { mounted: false, diagnostics: null, viewport: null } : {}),
         });
-      });
-      const paint = Effect.gen(function* () {
-        if (password !== undefined && Option.isNone(yield* ScopedRef.get(unlocked))) {
-          const base = yield* original;
-          yield* install(unlocked, client.decryptPdf(base, password));
-          yield* Ref.set(secret, Option.some(password));
-        }
-        return yield* withCurrent(draw);
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.gen(function* () {
-            yield* Ref.set(painting, Option.none());
-            const locked =
-              error.pdfCode === "pdfCore.ENCRYPTED_PDF" ||
-              error.code === "pdfPasswordRequired" ||
-              error.code === "pdfWrongPassword";
-            yield* update({
-              status: locked ? "passwordRequired" : "error",
-              rendering: false,
-              error,
-            });
-            if (!locked || password !== undefined) return yield* error;
-          }),
+        return target;
+      }),
+      (target) =>
+        withCurrent((revision) => draw(target, revision), password).pipe(
+          Effect.catch(
+            Effect.fnUntraced(function* (error) {
+              const locked =
+                error.pdfCode === "pdfCore.ENCRYPTED_PDF" ||
+                error.code === "pdfPasswordRequired" ||
+                error.code === "pdfWrongPassword";
+              yield* Effect.uninterruptible(
+                Effect.andThen(
+                  Ref.set(painting, Option.none()),
+                  update({
+                    status: locked ? "passwordRequired" : "error",
+                    rendering: false,
+                    error,
+                  }),
+                ),
+              );
+              if (!locked || password !== undefined) return yield* error;
+            }),
+          ),
         ),
-      );
-      yield* latest(paints, paint);
-    }).pipe(Effect.onInterrupt(() => settle(ticket)));
-  }, live);
-  const goToPage = (pageIndex: number) => render({ pageIndex });
-  const step = Effect.fn(function* (offset: number) {
-    const snapshot = yield* get;
-    const { pageIndex } = Option.getOrElse(yield* Ref.get(painting), () => snapshot);
-    return yield* goToPage(
-      Math.max(0, Math.min(pageIndex + offset, Math.max(0, snapshot.pageCount - 1))),
+      abandonPaint,
     );
-  });
+  }, live);
+  const goToPage = (pageIndex: number): Effect.Effect<void, LocalError> =>
+    render(() => ({ pageIndex }));
+  const step = (offset: number) =>
+    render(({ pageIndex }, pageCount) => ({
+      pageIndex: Math.max(0, Math.min(pageIndex + offset, Math.max(0, pageCount - 1))),
+    }));
   const select: (index: number) => Effect.Effect<void, LocalError> = Effect.fn(function* (
     index: number,
   ) {
@@ -961,11 +978,13 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
       });
     });
   }, live);
+  const resetSearch = Effect.andThen(
+    update({ query: "", matches: [], activeMatchIndex: -1 }),
+    highlight(),
+  );
   const clearSearch = Effect.gen(function* () {
     if ((yield* get).closed) return;
-    yield* FiberHandle.clear(searches);
-    yield* update({ query: "", matches: [], activeMatchIndex: -1 });
-    yield* highlight();
+    yield* searches.replace((stop) => Effect.andThen(stop, resetSearch));
   });
   const search: (
     input: string,
@@ -977,9 +996,11 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
     const decoded = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(options).pipe(
       Effect.orDie,
     );
-    yield* clearSearch;
     const query = input.trim();
-    if (query.length === 0) return [];
+    if (query.length === 0) {
+      yield* clearSearch;
+      return [];
+    }
     const known = (yield* get).pageCount;
     const scan = withCurrent((revision) =>
       client
@@ -1005,41 +1026,34 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
           ),
         ),
     );
-    const found = yield* latest(
-      searches,
-      scan.pipe(
-        Effect.tap(({ pageCount, matches }) =>
+    const found = yield* searches.run(
+      (stop) => Effect.andThen(stop, resetSearch),
+      () =>
+        Effect.tap(scan, ({ pageCount, matches }) =>
           Effect.andThen(Ref.set(searchOptions, decoded), update({ query, matches, pageCount })),
         ),
-      ),
     );
     if (Option.isNone(found) || (yield* get).matches !== found.value.matches) return [];
     yield* select(decoded.activeIndex ?? 0);
     return found.value.matches;
   }, live);
+  const abandonValidation = SubscriptionRef.update(state, (current) => ({
+    ...current,
+    validation: validationIdleIfLoading(current),
+  }));
   const validate: (
     options?: ValidationOptions,
   ) => Effect.Effect<ValidationReport, LocalError | ValidationError> = Effect.fn(function* (
     options: ValidationOptions = { mode: "offline" },
   ) {
-    const ticket = yield* Ref.updateAndGet(checks, (value) => value + 1);
-    yield* update({ validation: { status: "loading" } });
-    const report = yield* latest(
-      validations,
-      withCurrent((revision) => client.validatePdf(revision, options)).pipe(
-        Effect.tap((report) => update({ validation: { status: "ready", report } })),
-        Effect.tapError((error) => update({ validation: { status: "error", error } })),
-      ),
-    ).pipe(
-      Effect.onInterrupt(() =>
-        Effect.gen(function* () {
-          if ((yield* Ref.get(checks)) !== ticket) return;
-          yield* SubscriptionRef.update(state, (current) => ({
-            ...current,
-            validation: validationIdleIfLoading(current),
-          }));
-        }),
-      ),
+    const report = yield* validations.run(
+      (stop) => Effect.andThen(stop, update({ validation: { status: "loading" } })),
+      () =>
+        withCurrent((revision) => client.validatePdf(revision, options)).pipe(
+          Effect.tap((report) => update({ validation: { status: "ready", report } })),
+          Effect.tapError((error) => update({ validation: { status: "error", error } })),
+        ),
+      abandonValidation,
     );
     if (Option.isNone(report)) return yield* Effect.interrupt;
     return report.value;
@@ -1053,43 +1067,42 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
   }, live);
   const detach = Effect.gen(function* () {
     if ((yield* get).closed) return;
-    yield* Ref.set(container, Option.none());
-    yield* Ref.set(painting, Option.none());
-    yield* Ref.update(generation, (value) => value + 1);
-    yield* Effect.forEach([paints, searches, validations], FiberHandle.clear, { discard: true });
-    yield* ScopedRef.set(page, Effect.succeedNone);
-    yield* SubscriptionRef.update(state, (current) => ({
-      ...current,
-      mounted: false,
-      rendering: false,
-      diagnostics: null,
-      viewport: null,
-      status: idleIfLoading(current),
-      validation: validationIdleIfLoading(current),
-    }));
+    yield* paints.replace(
+      Effect.fnUntraced(function* (stop) {
+        yield* stop;
+        yield* Ref.set(container, Option.none());
+        yield* ScopedRef.set(page, Effect.succeedNone);
+        yield* abandonPaint;
+        yield* update({ mounted: false, diagnostics: null, viewport: null });
+      }),
+    );
+    yield* searches.replace((stop) => stop);
+    yield* validations.replace((stop) => Effect.andThen(stop, abandonValidation));
   });
   const attach = Effect.fn(function* (element: HTMLElement) {
-    const previous = yield* Ref.get(container);
-    if (Option.isNone(previous) || previous.value !== element) {
-      yield* Ref.update(generation, (value) => value + 1);
-      yield* ScopedRef.set(page, Effect.succeedNone);
-      yield* Ref.set(container, Option.some(element));
-    }
-    return yield* render({});
+    yield* paints.replace(
+      Effect.fnUntraced(function* (stop) {
+        if (Option.contains(yield* Ref.get(container), element)) return;
+        yield* stop;
+        yield* ScopedRef.set(page, Effect.succeedNone);
+        yield* Ref.set(container, Option.some(element));
+      }),
+    );
+    return yield* render(() => ({}));
   }, live);
   return {
     state: get,
     changes: SubscriptionRef.changes(state).pipe(Stream.takeUntil(({ closed }) => closed)),
-    open: render({}),
+    open: render(() => ({})),
     unlock: (password) =>
-      render({}, typeof password === "string" ? Redacted.make(password) : password),
+      render(() => ({}), typeof password === "string" ? Redacted.make(password) : password),
     attach,
     detach,
     goToPage,
     nextPage: step(1),
     prevPage: step(-1),
-    setZoom: (value) => render({ zoom: value }),
-    setRotation: (value) => render({ rotation: value }),
+    setZoom: (value) => render(() => ({ zoom: value })),
+    setRotation: (value) => render(() => ({ rotation: value })),
     search,
     clearSearch,
     nextMatch: Effect.flatMap(get, ({ activeMatchIndex }) => select(activeMatchIndex + 1)),
@@ -1120,7 +1133,7 @@ export const paintThumbnail = Effect.fn(function* (
     client.openDocument(source, { transfer: false }),
     (opened) => releaseQuietly(client, opened),
   );
-  return yield* paintWith(client, client[clientScope], canvas, {
+  return yield* paintWith(client, canvas, {
     handle: revision.handle,
     pageIndex,
     scale,

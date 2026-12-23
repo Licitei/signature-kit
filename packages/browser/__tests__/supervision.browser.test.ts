@@ -324,7 +324,7 @@ it("spawns a fresh worker after a worker that never completes its handshake", as
         return worker;
       },
       {
-        timeouts: { control: Duration.millis(1500) },
+        timeouts: { control: Duration.seconds(4) },
       },
     ),
   );
@@ -711,13 +711,16 @@ const scriptedSigner = (name: string) => () =>
 const signerScript = (name: string) => {
   const channel = new BroadcastChannel(name);
   onTestFinished(() => channel.close());
-  const confirming: Array<unknown> = [];
-  channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
-    if (data === "confirming") confirming.push(data);
-  });
+  const received: Array<unknown> = [];
+  channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => received.push(data));
   return {
-    arrived: (count: number) => expect.poll(() => confirming.length).toBe(count),
-    answer: () => channel.postMessage("answer"),
+    received,
+    arrived: (count: number, request = "confirming") =>
+      expect
+        .poll(() => received.filter((data) => data === request).length, { timeout: 8000 })
+        .toBe(count),
+    answer: (request = "confirming") => channel.postMessage(`answer ${request}`),
+    crash: () => channel.postMessage("crash"),
   };
 };
 const repeatedPreparation = PreparationId.make("a".repeat(64));
@@ -774,6 +777,74 @@ it("does not retain a receipt again when a concurrent confirmation answers after
   script.answer();
   expect((await second).signedRevision.handle).toBe(receipt.signedRevision.handle);
   await expect.poll(() => lifecycle, { timeout: 5000 }).toContain("worker.disposed");
+  expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
+}, 20000);
+
+const preparations = async () => {
+  const name = crypto.randomUUID();
+  const lifecycle: string[] = [];
+  const runtime = ManagedRuntime.make(
+    observed(
+      localClientLayer(() => {
+        const worker = scriptedSigner(name)();
+        worker.addEventListener("error", (event) => event.preventDefault());
+        return worker;
+      }),
+      { lifecycle: ({ type }) => lifecycle.push(type) },
+    ),
+  );
+  onTestFinished(() => runtime.dispose());
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const script = signerScript(name);
+  const prepare = (signal?: AbortSignal) =>
+    Effect.gen(function* () {
+      const pending = yield* Effect.forkChild(client.confirmPdf(repeatedPreparation));
+      yield* Effect.promise(() =>
+        expect.poll(() => script.received.at(-1), { timeout: 8000 }).toBe("confirming"),
+      );
+      script.answer();
+      const { signedRevision } = yield* Fiber.join(pending);
+      return yield* client.preparePdf(signedRevision, {
+        session: { sessionId: crypto.randomUUID(), generation: 1 },
+        field: { kind: "existing", name: "Approval" },
+        appearance: { kind: "none" },
+        policy: "cades",
+      });
+    }).pipe((effect) => runtime.runPromiseExit(effect, { signal }));
+  return { lifecycle, prepare, script };
+};
+
+it("releases an abandoned preparation whose id a dead worker generation also prepared", async () => {
+  const { lifecycle, prepare, script } = await preparations();
+  const first = prepare();
+  await script.arrived(1, "preparing");
+  script.answer("preparing");
+  expect(Exit.isSuccess(await first)).toBe(true);
+  script.crash();
+  await expect.poll(() => lifecycle).toContain("worker.disposed");
+  const controller = new AbortController();
+  const second = prepare(controller.signal);
+  await script.arrived(2, "preparing");
+  controller.abort();
+  expect(Exit.hasInterrupts(await second)).toBe(true);
+  script.answer("preparing");
+  await script.arrived(1, "released");
+}, 20000);
+
+it("does not respawn a crashed worker to release a preparation that died with it", async () => {
+  const { lifecycle, prepare, script } = await preparations();
+  const controller = new AbortController();
+  const abandoned = prepare(controller.signal);
+  await script.arrived(1, "preparing");
+  const pending = prepare();
+  await script.arrived(2, "preparing");
+  controller.abort();
+  expect(Exit.hasInterrupts(await abandoned)).toBe(true);
+  script.answer("preparing");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  script.crash();
+  expect(Exit.isFailure(await pending)).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 300));
   expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
 }, 20000);
 

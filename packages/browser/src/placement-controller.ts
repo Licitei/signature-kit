@@ -22,9 +22,11 @@ import {
 import {
   LocalError,
   type A1SignDocument,
+  type Matrix,
   type PdfNewSignatureFields,
   type PdfViewport,
 } from "@signature-kit/engine/rpc";
+import { deviceScale, invert, multiply, transformRectangle } from "./affine.js";
 
 type Rectangle = readonly [number, number, number, number];
 export type PdfRect = Rectangle & Brand.Brand<"PdfRect">;
@@ -34,39 +36,43 @@ export const PdfRect = Brand.nominal<PdfRect>();
 export const VisibleRect = Brand.nominal<VisibleRect>();
 export const CanvasRect = Brand.nominal<CanvasRect>();
 
-export const transformRectangle = (rectangle: Rectangle, matrix: DOMMatrixReadOnly): Rectangle => {
-  const [x0, y0, x1, y1] = rectangle;
-  const corners = [
-    matrix.transformPoint({ x: x0, y: y0 }),
-    matrix.transformPoint({ x: x0, y: y1 }),
-    matrix.transformPoint({ x: x1, y: y0 }),
-    matrix.transformPoint({ x: x1, y: y1 }),
-  ];
-  const x = corners.map((point) => point.x);
-  const y = corners.map((point) => point.y);
-  return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)];
+const inverseOf = (matrix: Matrix): Matrix => {
+  const inverse = invert(matrix);
+  Schema.asserts(Schema.Array(Schema.Finite), inverse);
+  return inverse;
 };
+
+export const pdfToCanvasRect = (viewport: PdfViewport, rectangle: Rectangle): Rectangle =>
+  transformRectangle(rectangle, viewport.transform);
+
+export const canvasToPdfRect = (viewport: PdfViewport, rectangle: Rectangle): Rectangle =>
+  transformRectangle(rectangle, inverseOf(viewport.transform));
 
 export const createPageTransform = (
   viewport: PdfViewport,
   visible: Pick<PdfViewport, "width" | "height"> = viewport,
 ) => {
-  const canvas = new DOMMatrixReadOnly([...viewport.transform]);
-  const matrix = new DOMMatrixReadOnly()
-    .scale(visible.width / viewport.width, visible.height / viewport.height)
-    .multiply(canvas);
-  const inverse = matrix.inverse();
   Schema.asserts(Schema.Array(Schema.Finite.check(Schema.isGreaterThan(0))), [
     visible.width,
     visible.height,
     viewport.width,
     viewport.height,
   ]);
-  Schema.asserts(Schema.Finite, inverse.a);
+  const canvas = viewport.transform;
+  const matrix = multiply(canvas, [
+    visible.width / viewport.width,
+    0,
+    0,
+    visible.height / viewport.height,
+    0,
+    0,
+  ]);
+  const canvasInverse = inverseOf(canvas);
+  const inverse = inverseOf(matrix);
   return {
-    matrix,
+    matrix: new DOMMatrixReadOnly([...matrix]),
     pdfToCanvas: (rect: PdfRect) => CanvasRect(transformRectangle(rect, canvas)),
-    canvasToPdf: (rect: CanvasRect) => PdfRect(transformRectangle(rect, canvas.inverse())),
+    canvasToPdf: (rect: CanvasRect) => PdfRect(transformRectangle(rect, canvasInverse)),
     pdfToVisible: (rect: PdfRect) => VisibleRect(transformRectangle(rect, matrix)),
     visibleToPdf: (rect: VisibleRect) => PdfRect(transformRectangle(rect, inverse)),
   };
@@ -160,8 +166,7 @@ export const createPlacementController = Effect.fnUntraced(function* ({
   const detach = permit(release);
   yield* Effect.addFinalizer(() => permit(Effect.andThen(Ref.set(closed, true), release)));
   const transform = createPageTransform(viewport);
-  const [a, b, c, d] = viewport.transform;
-  const pointScale = Math.sqrt(Math.abs(a * d - b * c));
+  const pointScale = deviceScale(viewport.transform);
   const { width, height } = viewport;
   const view = { ...page, rotate: viewport.rotation ?? page.rotate };
   const bounds = pageSize(view);

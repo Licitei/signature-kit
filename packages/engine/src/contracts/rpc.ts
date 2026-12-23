@@ -26,6 +26,7 @@ import {
   PdfCorePrepareSignatureRequestSchema,
   PdfCoreRevisionChangesSchema,
   PdfCoreSignatureDictionaryKindSchema,
+  PdfCoreSignatureFieldsSchema,
 } from "../wasm/config.js";
 import {
   PdfCoreMergeOptionsSchema,
@@ -412,6 +413,7 @@ export const ComposeRpcs = RpcGroup.make(
       revision: RevisionRef,
       options: workerPayload(WorkerPrepareOptionsSchema),
       facts: StampFactsSchema,
+      fields: Schema.optional(PdfCoreSignatureFieldsSchema),
     },
     success: workerPayload(PdfPrepareOptionsSchema),
     error: LocalError,

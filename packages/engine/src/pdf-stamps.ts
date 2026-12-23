@@ -904,6 +904,7 @@ export const resolveStampOptions = Effect.fn(
     revision: RevisionRef,
     options: WorkerPrepareOptions,
     facts?: StampFacts,
+    fields?: PdfSignatureFields,
   ): Effect.fn.Return<
     PdfPrepareOptions,
     LocalError | ComposeError,
@@ -929,7 +930,7 @@ export const resolveStampOptions = Effect.fn(
       field.kind === "existing" ||
       field.kind === "auto" ||
       field.kind === "create"
-        ? yield* signatures.fields(revision)
+        ? (fields ?? (yield* signatures.fields(revision)))
         : undefined;
     const existing =
       field.kind === "existing"
@@ -1157,11 +1158,11 @@ export const stampResolverLayerWith = <R>(
       const currentFonts = yield* fonts;
       return Layer.succeed(
         StampResolver,
-        Effect.fn(function* (revision, options, facts) {
+        Effect.fn(function* (revision, options, facts, fields) {
           const core = yield* tools.load.pipe(
             Effect.mapError(LocalError.fromPdfCore("pdfReadFailed")),
           );
-          return yield* resolveStampOptions(signatures, revision, options, facts).pipe(
+          return yield* resolveStampOptions(signatures, revision, options, facts, fields).pipe(
             Effect.provideService(PdfCore, core),
             Effect.provideService(ComposeRuntime, runtime),
             Effect.provideService(FontLibrary, yield* currentFonts),

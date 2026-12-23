@@ -65,7 +65,9 @@ Delivery order is fixed:
   `pdf-stamps`, `pdf-validation-report` and `pdf-letterheads`.
   The view helpers in `pdf-blocks` use its types only. Bundled fonts beyond
   Plex Sans load through the `FontLibrary` service when a document uses them.
-  The tools worker renders configured stamps and rubrics using public signer facts.
+  The tools worker renders configured stamps and rubrics using public signer facts
+  and, for a document the signing worker holds, its signature fields; the PDF is not copied.
+  A ZIP export runs in the worker that holds most of its documents.
   The signing worker receives the resolved appearance and does not load Effect UI.
   The signing worker uses the signing module for badge composition and font
   subsetting. The signing worker compiles the signing module in the background

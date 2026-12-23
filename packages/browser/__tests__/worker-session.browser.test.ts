@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
-import { Deferred, Duration, Effect, Exit, Fiber, Layer, Ref } from "effect";
+import { Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Ref, Scope } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import { PROTOCOL_VERSION } from "@signature-kit/engine/rpc";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
@@ -68,6 +68,52 @@ it("keeps handles retained by a newer generation when an interrupted generation 
   expect(exported.byteLength).toBeGreaterThan(0);
   expect(created).toHaveLength(2);
 }, 20000);
+
+it("does not evict an idle worker while it cleans up an abandoned result", async () => {
+  const outcome = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const evicted = yield* Deferred.make<void>();
+        const cleaned = yield* Deferred.make<boolean>();
+        const session = yield* supervise(
+          "tools",
+          tools,
+          { idleTimeoutMs: 100 },
+          Effect.succeed({}),
+          (worker, ended) =>
+            Effect.gen(function* () {
+              yield* Effect.addFinalizer((exit) =>
+                ended(exit).pipe(Effect.andThen(Deferred.succeed(evicted, undefined))),
+              );
+              const context = yield* Layer.build(
+                RpcClient.layerProtocolWorker({
+                  minSize: 0,
+                  maxSize: 1,
+                  concurrency: 16,
+                  timeToLive: Duration.infinity,
+                }).pipe(Layer.provide(BrowserWorker.layer(() => worker))),
+              );
+              return yield* rpcClient.pipe(Effect.provideContext(context));
+            }),
+        );
+        const rollback = yield* Scope.make();
+        yield* session.call("control", (rpc) => rpc.Hello({ version: PROTOCOL_VERSION }), {
+          rollback,
+          orphan: () =>
+            Deferred.await(evicted).pipe(
+              Effect.timeoutOption("500 millis"),
+              Effect.flatMap((ended) => Deferred.succeed(cleaned, Option.isNone(ended))),
+            ),
+        });
+        yield* Scope.close(rollback, Exit.void);
+        const alive = yield* Deferred.await(cleaned);
+        yield* Deferred.await(evicted).pipe(Effect.timeout("3 seconds"));
+        return alive;
+      }),
+    ),
+  );
+  expect(outcome).toBe(true);
+}, 15000);
 
 const signer = () =>
   new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" });

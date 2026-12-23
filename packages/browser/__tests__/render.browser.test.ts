@@ -161,6 +161,31 @@ const leaseSynthetic = (
   decode: Effect.Effect<Option.Option<PdfCoreImageSource>> = canvasDecode,
 ) => Effect.scoped(cache.acquire(syntheticImage(index), syntheticPixels(index), undefined, decode));
 
+const gradientOps = (code: number, stops: number, stopBytes = 0) => {
+  const header = 1 + 1 + 24 + (code === 21 ? 0 : 24);
+  const ops = new Uint8Array(header + 4 + stopBytes);
+  ops[0] = code;
+  new DataView(ops.buffer).setUint32(header, stops, true);
+  return ops;
+};
+
+const jpegMaskList = async (
+  list: PdfCoreDisplayList,
+  maskWidth: number,
+  maskHeight: number,
+): Promise<PdfCoreDisplayList> => {
+  const ops = new Uint8Array(32);
+  const view = new DataView(ops.buffer);
+  ops.set([20, 2, 255]);
+  for (const [index, value] of [0, 32, 24, 1, maskWidth, maskHeight].entries())
+    view.setUint32(3 + index * 4, value, true);
+  return {
+    ...list,
+    ops: ops.slice(0, 31),
+    blobs: [new Uint8Array(32 * 24 * 4).fill(255), await jpegOf("#ffffff")],
+  };
+};
+
 const NEIGHBOR_OFFSETS = [-1, 0, 1];
 const RGB_CHANNELS = [0, 1, 2];
 
@@ -536,7 +561,13 @@ describe("pdf-core page rendering", () => {
       list.ops.subarray(0, list.ops.byteLength - 6),
       Uint8Array.from([99]),
       Uint8Array.from([4, 255, 255, 255, 127]),
+      Uint8Array.from([14, 255, 255, 255, 127]),
+      gradientOps(21, 0x7fff_ffff),
+      gradientOps(22, 0x7fff_ffff),
+      gradientOps(23, 0x7fff_ffff),
+      gradientOps(21, 2, 8),
     ]) {
+      expect(displayListImageBlobs({ ...list, ops })).toEqual([]);
       const failure = await Effect.runPromise(
         Effect.flip(paintDisplayList(context, { ...list, ops }, new Map())),
       );
@@ -544,6 +575,36 @@ describe("pdf-core page rendering", () => {
       expect(failure.operation).toBe("pdfCore.paint");
     }
     await Effect.runPromise(paintDisplayList(context, list, new Map()));
+  }, 30_000);
+
+  it("masks with the decoded JPEG whatever size the display list declares", async () => {
+    const [list] = await renderList(singlePage("0 0 1 rg 10 10 50 50 re f"));
+    if (list === undefined) return expect.fail("missing display list");
+    const alphas = async (maskWidth: number, maskHeight: number) =>
+      Effect.runPromise(
+        prepareDisplayListImages(await jpegMaskList(list, maskWidth, maskHeight)).pipe(
+          Effect.map((images) => {
+            const source = images.get(0) ?? expect.fail("missing image");
+            const context = new OffscreenCanvas(32, 24).getContext("2d");
+            if (context === null) return expect.fail("2D context unavailable");
+            context.drawImage(source, 0, 0);
+            return Array.from(
+              context.getImageData(0, 0, 32, 1).data.filter((_, at) => at % 4 === 3),
+            );
+          }),
+          Effect.scoped,
+        ),
+      );
+    const declared = await alphas(32, 24);
+    expect(declared[0]).toBeLessThan(40);
+    expect(declared.at(-1)).toBeGreaterThan(215);
+    for (const [width, height] of [
+      [0, 0],
+      [64, 48],
+      [16, 12],
+      [0xffff_ffff, 0xffff_ffff],
+    ] as const)
+      expect(await alphas(width, height)).toEqual(declared);
   }, 30_000);
 
   it("clamps oversized pages to the canvas limits instead of failing", async () => {
@@ -707,6 +768,35 @@ describe("pdf-core page rendering", () => {
     expect(oversize.length).toBeGreaterThanOrEqual(3);
     expect(held.length).toBeGreaterThanOrEqual(3);
   }, 30_000);
+  it("completes a decode whose cache closes while it is in flight", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const owner = yield* Scope.make();
+        const lease = yield* Scope.make();
+        const cache = yield* makeDisplayListImageCache().pipe(Scope.provide(owner));
+        const started = yield* Deferred.make<void>();
+        const gate = yield* Deferred.make<void>();
+        const decode = Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(gate)),
+          Effect.andThen(canvasDecode),
+        );
+        const rendering = yield* cache
+          .acquire(syntheticImage(0), syntheticPixels(0), undefined, decode)
+          .pipe(Scope.provide(lease), Effect.forkChild);
+        yield* Deferred.await(started);
+        const closing = yield* Effect.forkChild(Scope.close(owner, Exit.void), {
+          startImmediately: true,
+        });
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(closing);
+        const image = Option.getOrThrow(yield* Fiber.join(rendering));
+        expect(image.width).toBe(2);
+        yield* Scope.close(lease, Exit.void);
+        expect(image.width).toBe(0);
+      }).pipe(Effect.scoped, Effect.provide(Digest.layerWebCrypto)),
+    );
+  }, 30_000);
+
   it("keeps cache accounting consistent when clear is interrupted", async () => {
     const count = 300;
     const indexes = Array.from({ length: count }, (_, index) => index);
