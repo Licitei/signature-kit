@@ -51,11 +51,11 @@ pub struct OcspResponse<'data> {
     pub status: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ResponderId<'data> {
     ByKey(&'data [u8]),
-    ByName(&'data [u8]),
+    ByName(Name<'data>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,15 +90,18 @@ impl<'data> BasicOcspResponse<'data> {
     /// exactly one RFC 6960 `BasicOCSPResponse`.
     #[inline]
     pub fn parse(bytes: &'data [u8]) -> Result<Self, Error> {
-        parse_basic(bytes).map_err(Error::evidence)
+        der::parse(bytes, Mode::Ber)
+            .map_err(Error::from)
+            .and_then(parse_basic)
+            .map_err(Error::evidence)
     }
 
     #[inline]
     #[must_use]
     pub fn responder_matches(&self, candidate: &Certificate<'_>) -> bool {
-        match self.responder_id {
-            ResponderId::ByName(name) => candidate.subject.raw == name,
-            ResponderId::ByKey(hash) => candidate.key_hash(Hash::Sha1).as_bytes() == hash,
+        match &self.responder_id {
+            ResponderId::ByName(name) => candidate.subject.matches(name),
+            ResponderId::ByKey(hash) => candidate.key_hash(Hash::Sha1).as_bytes() == *hash,
         }
     }
 }
@@ -110,7 +113,7 @@ impl CertId<'_> {
         let Some(hash) = self.hash else {
             return false;
         };
-        self.serial.bytes() == certificate.serial.bytes()
+        self.serial == certificate.serial
             && hash.digest(certificate.issuer.raw).as_bytes() == self.issuer_name_hash
             && issuer.key_hash(hash).as_bytes() == self.issuer_key_hash
     }
@@ -122,7 +125,10 @@ impl<'data> OcspResponse<'data> {
     /// Returns `malformedEvidence` unless `bytes` is exactly one RFC 6960 `OCSPResponse` envelope.
     #[inline]
     pub fn parse(bytes: &'data [u8]) -> Result<Self, Error> {
-        parse_envelope(bytes).map_err(Error::evidence)
+        der::parse(bytes, Mode::Ber)
+            .map_err(Error::from)
+            .and_then(parse_envelope)
+            .map_err(Error::evidence)
     }
 }
 
@@ -145,14 +151,14 @@ pub fn basic_ocsp_evidence(bytes: &[u8]) -> Result<BasicOcspResponse<'_>, Error>
         .and_then(|mut fields| fields.next())
         .map_err(|error| Error::from(error).evidence())?;
     if first.is_some_and(|field| Tag::ENUMERATED.matches(field)) {
-        let envelope = OcspResponse::parse(bytes)?;
+        let envelope = parse_envelope(root).map_err(Error::evidence)?;
         let body = envelope
             .response_bytes
             .filter(|body| envelope.status == 0 && body.response_type == oids::OCSP_BASIC)
             .ok_or(Error::x509("OCSP response is not a successful basic response").evidence())?;
         return BasicOcspResponse::parse(body.response);
     }
-    BasicOcspResponse::parse(bytes)
+    parse_basic(root).map_err(Error::evidence)
 }
 
 fn explicit(tlv: Tlv<'_>) -> Result<Tlv<'_>, Error> {
@@ -168,8 +174,7 @@ fn generalized(tlv: Tlv<'_>) -> Result<i64, Error> {
     Ok(der::generalized_time(tlv)?.seconds)
 }
 
-fn parse_basic(bytes: &[u8]) -> Result<BasicOcspResponse<'_>, Error> {
-    let root = der::parse(bytes, Mode::Ber)?;
+fn parse_basic(root: Tlv<'_>) -> Result<BasicOcspResponse<'_>, Error> {
     if !Tag::SEQUENCE.matches(root) {
         return Err(Error::x509("BasicOCSPResponse is not a SEQUENCE"));
     }
@@ -194,9 +199,12 @@ fn parse_basic(bytes: &[u8]) -> Result<BasicOcspResponse<'_>, Error> {
         Some(wrapper) => der::integer(explicit(wrapper)?)?.to_u64()?,
         None => 0,
     };
+    if version != 0 {
+        return Err(Error::x509("OCSP response version must be v1"));
+    }
     let responder = fields.next()?.ok_or(Error::x509("Missing ResponderID"))?;
     let responder_id = if Tag::context(1, Form::Constructed).matches(responder) {
-        ResponderId::ByName(Name::parse(explicit(responder)?)?.raw)
+        ResponderId::ByName(Name::parse(explicit(responder)?)?)
     } else if Tag::context(2, Form::Constructed).matches(responder) {
         ResponderId::ByKey(octet_content(explicit(responder)?)?)
     } else {
@@ -217,7 +225,7 @@ fn parse_basic(bytes: &[u8]) -> Result<BasicOcspResponse<'_>, Error> {
     Ok(BasicOcspResponse {
         certs,
         produced_at,
-        raw: bytes,
+        raw: root.raw(),
         responder_id,
         response_extensions,
         responses,
@@ -248,8 +256,7 @@ fn parse_cert_id(tlv: Tlv<'_>) -> Result<CertId<'_>, Error> {
     })
 }
 
-fn parse_envelope(bytes: &[u8]) -> Result<OcspResponse<'_>, Error> {
-    let root = der::parse(bytes, Mode::Ber)?;
+fn parse_envelope(root: Tlv<'_>) -> Result<OcspResponse<'_>, Error> {
     if !Tag::SEQUENCE.matches(root) {
         return Err(Error::x509("OCSPResponse is not a SEQUENCE"));
     }
@@ -275,7 +282,7 @@ fn parse_envelope(bytes: &[u8]) -> Result<OcspResponse<'_>, Error> {
     };
     fields.finish()?;
     Ok(OcspResponse {
-        raw: bytes,
+        raw: root.raw(),
         response_bytes,
         status,
     })

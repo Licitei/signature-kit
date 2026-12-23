@@ -181,6 +181,11 @@ impl Output {
         self.optional_bytes(value.map(str::as_bytes));
     }
 
+    #[cfg(test)]
+    pub(crate) fn payload(self) -> Vec<u8> {
+        self.data.payload()
+    }
+
     pub(crate) fn text(&mut self, text: &str) {
         self.bytes(text.as_bytes());
     }

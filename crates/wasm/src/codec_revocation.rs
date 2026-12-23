@@ -57,6 +57,9 @@ fn subject(input: &[u8]) -> Result<(&[u8], Subject<'_>), Fail> {
     let signer = Certificate::parse(fields.bytes()?).map_err(|_error| reject(MALFORMED))?;
     let issuer = Certificate::parse(fields.bytes()?).map_err(|_error| reject(MALFORMED))?;
     let at = fields.i64()?;
+    if !issuer.subject.matches(&signer.issuer) {
+        return Err(reject(CERTIFICATE_MISMATCH));
+    }
     Ok((evidence, Subject { at, issuer, signer }))
 }
 
@@ -156,7 +159,8 @@ pub(crate) fn ocsp(input: &[u8]) -> Result<Output, Fail> {
                     .is_none_or(|usage| usage.contains(KeyUsageBit::DigitalSignature))
                 && (!delegated
                     || (candidate.is_ocsp_signer()
-                        && candidate.issuer.raw == subject.issuer.subject.raw))
+                        && !candidate.extensions.unknown_critical
+                        && candidate.issuer.matches(&subject.issuer.subject)))
         })
         .collect();
     let mut out = Output::new();
@@ -221,7 +225,7 @@ fn crl_scope(list: &CertificateList<'_>, target: &Certificate<'_>) -> bool {
 pub(crate) fn crl(input: &[u8]) -> Result<Output, Fail> {
     let (evidence, subject) = subject(input)?;
     let list = CertificateList::parse(evidence).map_err(|_error| reject(MALFORMED))?;
-    if list.issuer.raw != subject.issuer.subject.raw {
+    if !list.issuer.matches(&subject.issuer.subject) {
         return Err(reject(CERTIFICATE_MISMATCH));
     }
     if !covers(subject.at, list.this_update, list.next_update) {
@@ -312,7 +316,11 @@ mod tests {
     use signature_kit_der::{Form, Mode, Reader, Tag, Writer, parse};
     use signature_kit_x509::{Certificate, oids};
 
-    use super::{OUTSIDE_VALIDITY, UNSUPPORTED_SCOPE, crl, ocsp};
+    use super::{
+        OUTSIDE_VALIDITY, UNSUPPORTED_SCOPE, VERDICT_GOOD, VERDICT_REVOKED, VERDICT_UNKNOWN, crl,
+        ocsp,
+    };
+    use crate::codecs::{Fail, Output};
 
     const CA: &[u8] = include_bytes!("../../../tooling/testing/fixtures/validation/ca.der");
     const SIGNER: &[u8] = include_bytes!("../../../tooling/testing/fixtures/validation/signer.der");
@@ -670,5 +678,79 @@ mod tests {
                 .code(),
             UNSUPPORTED_SCOPE
         );
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        text.as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    fn found(outcome: Result<Output, Fail>, kind: &str) -> String {
+        let payload = match outcome {
+            Ok(out) => out.payload(),
+            Err(fail) => return fail.code().to_owned(),
+        };
+        let word =
+            |at: usize| u32::from_le_bytes(payload.get(at..at + 4).unwrap().try_into().unwrap());
+        let verdict = match word(payload.len() - 20) {
+            VERDICT_GOOD => "good",
+            VERDICT_REVOKED => "revoked",
+            VERDICT_UNKNOWN => "unknown",
+            _ => "error",
+        };
+        if kind == "ocsp" {
+            format!("{verdict}:{}", word(0))
+        } else {
+            verdict.to_owned()
+        }
+    }
+
+    #[test]
+    fn pki_manifest_revocation_verdicts() {
+        let manifest = include_str!("../../x509/tests/fixtures/pki/cases.manifest");
+        let rows: Vec<Vec<&str>> = manifest
+            .lines()
+            .map(|line| line.split(' ').collect())
+            .collect();
+        let certificate = |name: &str| {
+            let row = rows
+                .iter()
+                .find(|row| row[0] == "certificate" && row[1] == name)
+                .unwrap();
+            unhex(row[2])
+        };
+        let at = rows[0][1].parse::<i64>().unwrap() * 1_000;
+        let mut mismatches = Vec::new();
+        for row in &rows {
+            let [
+                kind @ ("crl" | "ocsp"),
+                name,
+                signer,
+                issuer,
+                evidence,
+                expected,
+            ] = row[..]
+            else {
+                continue;
+            };
+            let request = encode_request(
+                &unhex(evidence),
+                &certificate(signer),
+                &certificate(issuer),
+                at,
+            );
+            let outcome = if kind == "crl" {
+                crl(&request)
+            } else {
+                ocsp(&request)
+            };
+            let verdict = found(outcome, kind);
+            if verdict != expected {
+                mismatches.push(format!("{name} -> {verdict}"));
+            }
+        }
+        assert_eq!(mismatches, Vec::<String>::new());
     }
 }

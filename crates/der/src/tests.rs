@@ -1,3 +1,5 @@
+use core::fmt::Write as _;
+
 use super::*;
 use crate::fuzzing::reencode;
 
@@ -491,9 +493,9 @@ fn object_identifiers() {
         failure(oid(der(&[0x06, 0x01, 0x86]))),
         Some(Reason::TruncatedOid)
     );
-    let overflow = [
-        0x06, 0x0b, 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00,
-    ];
+    let mut overflow = vec![0x06, 0x13, 0x84];
+    overflow.extend([0x80_u8; 17]);
+    overflow.push(0x00);
     assert_eq!(failure(oid(der(&overflow))), Some(Reason::OidArcOverflow));
     assert_eq!(
         failure(oid(der(&overflow))).map(Reason::code),
@@ -669,15 +671,18 @@ fn generalized_times_keep_milliseconds() {
     let utc = [
         0x17, 0x0d, 0x32, 0x36, 0x31, 0x32, 0x30, 0x37, 0x31, 0x32, 0x30, 0x30, 0x30, 0x30, 0x5a,
     ];
-    assert_eq!(time(der(&utc)).unwrap(), 1_796_644_800);
+    assert_eq!(utc_time(der(&utc)).unwrap(), 1_796_644_800);
     assert_eq!(
         failure(generalized_time(der(&utc))),
         Some(Reason::UnexpectedTag)
     );
     let general = written(|writer| writer.generalized_time(1_796_644_800, 0).unwrap());
-    assert_eq!(time(der(&general)).unwrap(), 1_796_644_800);
     assert_eq!(
-        failure(time(der(&[0x02, 0x01, 0x00]))),
+        generalized_time(der(&general)).unwrap().seconds,
+        1_796_644_800
+    );
+    assert_eq!(
+        failure(utc_time(der(&[0x02, 0x01, 0x00]))),
         Some(Reason::UnexpectedTag)
     );
 }
@@ -866,7 +871,9 @@ fn der_fixtures_round_trip() {
         "2.16.76.1.7.1.11.1.1"
     );
     assert_eq!(
-        time(info.expect(Tag::GENERALIZED_TIME).unwrap()).unwrap(),
+        generalized_time(info.expect(Tag::GENERALIZED_TIME).unwrap())
+            .unwrap()
+            .seconds,
         1_526_256_000
     );
 }
@@ -886,4 +893,45 @@ fn fuzzing_survives_every_truncation_and_bit_flip() {
             fuzzing::der(&mutated);
         }
     }
+}
+
+fn strictness(reader: &str, tlv: Tlv<'_>) -> Result<String, Error> {
+    let hex = |bytes: &[u8]| {
+        bytes.iter().fold(String::new(), |mut text, byte| {
+            write!(text, "{byte:02x}").unwrap();
+            text
+        })
+    };
+    match reader {
+        "integer" => integer(tlv).map(|value| hex(value.bytes())),
+        "octets" => octets(tlv).map(|value| hex(&value)),
+        "bits" => bit_string(tlv).map(|value| hex(value.bytes())),
+        "time" => generalized_time(tlv).map(|value| format!("{}.{}", value.seconds, value.millis)),
+        _ => oid(tlv).map(|value| value.to_string()),
+    }
+}
+
+#[test]
+fn strictness_vectors() {
+    let mut mismatches = Vec::new();
+    for line in include_str!("../tests/fixtures/strictness.manifest").lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let bytes: Vec<u8> = fields[2]
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        let mode = if fields[1] == "der" {
+            Mode::Der
+        } else {
+            Mode::Ber
+        };
+        let found = parse(&bytes, mode)
+            .and_then(|tlv| strictness(fields[0], tlv))
+            .unwrap_or_else(|error| error.code.as_str().to_owned());
+        if found != fields[3] {
+            mismatches.push(format!("{line} -> {found}"));
+        }
+    }
+    assert_eq!(mismatches, Vec::<String>::new());
 }

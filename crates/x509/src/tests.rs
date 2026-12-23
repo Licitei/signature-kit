@@ -1,12 +1,11 @@
-use core::{iter, mem, slice};
+use core::{iter, mem, slice, str};
 
 use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Form, Mode, Tag, Writer};
 
 use super::*;
 use crate::path::{
-    LeafUsage, Link, MAX_CANDIDATES, MAX_LENGTH, PathError, build, build_millis,
-    build_with_usage_millis,
+    LeafUsage, Link, MAX_CANDIDATES, MAX_LENGTH, Path, PathError, build_with_usage_millis,
 };
 
 const COSIGN_ECNPJ: &[u8] = include_bytes!("../tests/fixtures/cosign-ecnpj.der");
@@ -84,6 +83,24 @@ struct Expected {
 enum SelfIssued {
     No,
     Yes,
+}
+
+fn build<'data>(
+    leaf: &Certificate<'data>,
+    candidates: &[Certificate<'data>],
+    roots: &[Certificate<'data>],
+    at: i64,
+) -> Result<Path<'data>, PathError> {
+    build_millis(leaf, candidates, roots, at.saturating_mul(1_000))
+}
+
+fn build_millis<'data>(
+    leaf: &Certificate<'data>,
+    candidates: &[Certificate<'data>],
+    roots: &[Certificate<'data>],
+    at_millis: i64,
+) -> Result<Path<'data>, PathError> {
+    build_with_usage_millis(leaf, candidates, roots, at_millis, LeafUsage::Any)
 }
 
 fn concat(parts: &[&[u8]]) -> Vec<u8> {
@@ -871,7 +888,7 @@ fn parses_extensions_of_an_icp_brasil_leaf() {
     }
     assert_eq!(usage.bits(), 0xe000);
     assert!(extensions.find(&oids::KEY_USAGE).unwrap().critical);
-    assert!(extensions.has_critical());
+    assert!(extensions.all.iter().any(|extension| extension.critical));
     assert_eq!(
         extensions.authority_key_identifier,
         Some(
@@ -899,7 +916,6 @@ fn parses_extensions_of_an_icp_brasil_leaf() {
             .collect::<Vec<_>>(),
         ["2.16.76.1.2.1.0"]
     );
-    assert_eq!(extensions.icp_brasil_policies().count(), 1);
     assert_eq!(
         extensions.crl_distribution_points,
         [
@@ -1229,7 +1245,7 @@ fn parses_general_names_and_extension_values() {
     let section_bytes = sequence(&[&aia]);
     let section = Extensions::parse(der::parse(&section_bytes, Mode::Der).unwrap()).unwrap();
     assert_eq!(section.all.len(), 1);
-    assert!(!section.has_critical());
+    assert!(!section.all.iter().any(|extension| extension.critical));
 }
 
 #[test]
@@ -1309,19 +1325,30 @@ fn classifies_signature_algorithms_and_keys() {
             .err()
             .is_some()
     );
-    let ec_key = |curve: &[u8]| {
+    let ec_key = |curve: &[u8], width: usize| {
+        let mut point = vec![0x01; width * 2 + 2];
+        point[..2].copy_from_slice(&[0x00, 0x04]);
         let spki = sequence(&[
             &sequence(&[&tlv(0x06, &oids::EC_PUBLIC_KEY), &tlv(0x06, curve)]),
-            &tlv(0x03, &[0x00, 0x04, 0x01]),
+            &tlv(0x03, &point),
         ]);
         SubjectPublicKeyInfo::parse(der::parse(&spki, Mode::Der).unwrap())
             .unwrap()
             .key
     };
-    assert_eq!(ec_key(&oids::P256), PublicKey::Ec { curve: Curve::P256 });
-    assert_eq!(ec_key(&oids::P384), PublicKey::Ec { curve: Curve::P384 });
-    assert_eq!(ec_key(&oids::P521), PublicKey::Ec { curve: Curve::P521 });
-    assert_eq!(ec_key(&[0x2a, 0x03]), PublicKey::Unsupported);
+    assert_eq!(
+        ec_key(&oids::P256, 32),
+        PublicKey::Ec { curve: Curve::P256 }
+    );
+    assert_eq!(
+        ec_key(&oids::P384, 48),
+        PublicKey::Ec { curve: Curve::P384 }
+    );
+    assert_eq!(
+        ec_key(&oids::P521, 66),
+        PublicKey::Ec { curve: Curve::P521 }
+    );
+    assert_eq!(ec_key(&[0x2a, 0x03], 32), PublicKey::Unsupported);
     let malformed_rsa = sequence(&[
         &sequence(&[&tlv(0x06, &oids::RSA_ENCRYPTION), &null]),
         &tlv(0x03, &[0x00, 0x05, 0x00]),
@@ -1614,10 +1641,10 @@ fn parses_the_revocation_fixtures() {
     assert_eq!(entry.extensions.len(), 1);
     assert!(crl.find(tsa.serial).is_none());
     assert!(!crl.is_delta());
-    assert!(!crl.has_critical_extension());
+    assert!(!crl.extensions.iter().any(|extension| extension.critical));
     assert!(!crl.has_critical_entry_extension());
     assert!(!crl.has_certificate_issuer_entries());
-    assert!(!crl.has_issuing_distribution_point());
+    assert_eq!(crl.issuing_distribution_point().unwrap(), None);
     assert_eq!(crl.extensions.len(), 1);
     fuzzing::revocation(VALIDATION_CRL);
     for (bytes, expected, responder) in [
@@ -1646,7 +1673,9 @@ fn parses_the_revocation_fixtures() {
         );
         assert_eq!(basic.version, 0);
         assert_eq!(basic.produced_at, 1_795_633_468);
-        assert_eq!(basic.responder_id, ResponderId::ByName(ca.subject.raw));
+        assert!(
+            matches!(&basic.responder_id, ResponderId::ByName(name) if name.raw == ca.subject.raw)
+        );
         assert!(basic.responder_matches(responder));
         assert!(!basic.responder_matches(&signer));
         assert!(!basic.has_critical_response_extension());
@@ -1668,7 +1697,7 @@ fn parses_the_revocation_fixtures() {
         assert!(!single.cert_id.matches(&signer, &signer));
         assert_eq!(
             single.cert_id.issuer_name_hash,
-            ca.name_hash(Hash::Sha1).as_bytes()
+            Hash::Sha1.digest(ca.subject.raw).as_bytes()
         );
         assert_eq!(
             single.cert_id.issuer_key_hash,
@@ -1759,6 +1788,7 @@ fn builds_synthetic_revocation_structures() {
         &sequence(&[&extension(&oids::CERTIFICATE_ISSUER, true)]),
     ]);
     let tbs = sequence(&[
+        &tlv(0x02, &[0x01]),
         algorithm,
         ca.subject.raw,
         &tlv(0x17, b"260101000000Z"),
@@ -1773,11 +1803,12 @@ fn builds_synthetic_revocation_structures() {
     ]);
     let list = sequence(&[&tbs, algorithm, &tlv(0x03, &[0x00, 0x01])]);
     let parsed = CertificateList::parse(&list).unwrap();
-    assert_eq!(parsed.version, None);
+    assert_eq!(parsed.version, Some(1));
     assert_eq!(parsed.next_update, None);
     assert!(parsed.is_delta());
-    assert!(parsed.has_issuing_distribution_point());
-    assert!(parsed.has_critical_extension());
+    assert_eq!(parsed.extensions.len(), 2);
+    assert!(parsed.extensions[0].critical);
+    assert!(!parsed.extensions[1].critical);
     assert!(parsed.has_critical_entry_extension());
     assert!(parsed.has_certificate_issuer_entries());
     assert_eq!(parsed.revoked.first().unwrap().reason, None);
@@ -2414,4 +2445,84 @@ fn rejects_critical_crl_number_and_p521_coordinate_overflow() {
             .code,
         ErrorCode::X509ParseFailed
     );
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn path_verdict(found: Result<Path<'_>, PathError>) -> &'static str {
+    match found {
+        Ok(_) => "ok",
+        Err(error) => error.code(),
+    }
+}
+
+fn key_verdict(bytes: &[u8]) -> String {
+    let found = SubjectPublicKeyInfo::parse(der::parse(bytes, Mode::Der).unwrap());
+    match found.map(|info| info.key) {
+        Ok(PublicKey::Rsa { modulus_bits }) => format!("rsa:{modulus_bits}"),
+        Ok(PublicKey::Ec { curve }) => format!("ec:{}", curve.coordinate_len() * 8),
+        Ok(PublicKey::Unsupported) => "unsupported".to_owned(),
+        Err(error) => error.code.as_str().to_owned(),
+    }
+}
+
+#[test]
+fn pki_manifest_verdicts() {
+    let mut at = 0_i64;
+    let mut stored: Vec<(&str, Vec<u8>)> = Vec::new();
+    let mut mismatches = Vec::new();
+    for line in include_str!("../tests/fixtures/pki/cases.manifest").lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let load = |names: &str| -> Vec<Certificate<'_>> {
+            names
+                .split(',')
+                .map(|name| {
+                    let (_, bytes) = stored.iter().find(|(known, _)| *known == name).unwrap();
+                    Certificate::parse(bytes).unwrap()
+                })
+                .collect()
+        };
+        let found = match fields.as_slice() {
+            ["at", seconds] => {
+                at = seconds.parse().unwrap();
+                continue;
+            }
+            ["certificate", name, bytes] => {
+                stored.push((*name, unhex(bytes)));
+                continue;
+            }
+            ["path", _, usage, leaf, candidates, roots, _, _] => {
+                let leaf_usage = if *usage == "timestamp" {
+                    LeafUsage::TimeStamping
+                } else {
+                    LeafUsage::DocumentSigning
+                };
+                path_verdict(build_with_usage_millis(
+                    &load(leaf)[0],
+                    &load(candidates),
+                    &load(roots),
+                    at.saturating_mul(1_000),
+                    leaf_usage,
+                ))
+                .to_owned()
+            }
+            ["key", _, bytes, _] => key_verdict(&unhex(bytes)),
+            _ => continue,
+        };
+        let expected = if fields[0] == "path" {
+            fields[6]
+        } else {
+            fields[3]
+        };
+        if found != expected {
+            mismatches.push(format!("{} {} -> {found}", fields[0], fields[1]));
+        }
+    }
+    assert!(at > 0);
+    assert_eq!(mismatches, Vec::<String>::new());
 }

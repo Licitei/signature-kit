@@ -8,8 +8,8 @@ mod tests {
     use std::process::{self, Command};
 
     use signature_kit_der::{
-        Class, Form, Mode, Reader, Reason, Tag, Tlv, Writer, generalized_time, integer, oid, parse,
-        string, time,
+        Class, Form, Mode, Reader, Tag, Tlv, Writer, generalized_time, integer, oid, parse, string,
+        utc_time,
     };
 
     const GENCONF: &str = "asn1 = SEQUENCE:root
@@ -97,6 +97,12 @@ a = INTEGER:1
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn seconds(tlv: Tlv<'_>) -> i64 {
+        utc_time(tlv)
+            .or_else(|_other| generalized_time(tlv).map(|value| value.seconds))
+            .unwrap()
     }
 
     fn epoch(iso: &str) -> i64 {
@@ -219,7 +225,7 @@ a = INTEGER:1
                 "UTCTIME" | "GENERALIZEDTIME" => {
                     assert_eq!(node.tlv.content(), line.value.as_bytes());
                     assert_eq!(
-                        time(node.tlv).unwrap(),
+                        seconds(node.tlv),
                         epoch(&iso_from_asn1(&line.kind, &line.value))
                     );
                 }
@@ -344,7 +350,7 @@ a = INTEGER:1
     }
 
     #[test]
-    fn oids_beyond_sixty_four_bits_are_rejected_but_preserved() {
+    fn uuid_oids_render_like_openssl_and_round_trip() {
         let scratch = Scratch::new("uuid-oid");
         fs::write(
             scratch.file("uuid.cnf"),
@@ -367,7 +373,10 @@ a = INTEGER:1
         );
         let bytes = fs::read(scratch.file("uuid.der")).unwrap();
         let tlv = parse(&bytes, Mode::Der).unwrap();
-        assert_eq!(oid(tlv).unwrap_err().reason, Reason::OidArcOverflow);
+        assert_eq!(
+            oid(tlv).unwrap().to_string(),
+            "2.25.329800735698586629295641978511506172918"
+        );
         assert_eq!(reencoded(&bytes), bytes);
     }
 
@@ -459,8 +468,8 @@ a = INTEGER:1
         let mut validity = Reader::children(tbs.expect(Tag::SEQUENCE).unwrap()).unwrap();
         let not_before = validity.expect(Tag::UTC_TIME).unwrap();
         let not_after = validity.expect(Tag::GENERALIZED_TIME).unwrap();
-        assert_eq!(time(not_before).unwrap(), epoch("2025-01-01 00:00:00"));
-        assert_eq!(time(not_after).unwrap(), epoch("2099-12-31 23:59:59"));
+        assert_eq!(seconds(not_before), epoch("2025-01-01 00:00:00"));
+        assert_eq!(seconds(not_after), epoch("2099-12-31 23:59:59"));
         validity.finish().unwrap();
     }
 }

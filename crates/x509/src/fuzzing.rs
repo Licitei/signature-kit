@@ -5,17 +5,16 @@ use crate::certificate::Certificate;
 use crate::crl::CertificateList;
 use crate::info::{BrazilianIdentity, Info};
 use crate::ocsp::{BasicOcspResponse, OcspResponse, SingleResponse, basic_ocsp_evidence};
-use crate::path::build;
+use crate::path::{LeafUsage, build_with_usage_millis};
 
 #[inline]
 pub fn revocation(data: &[u8]) {
     if let Ok(list) = CertificateList::parse(data) {
         drop((
             list.is_delta(),
-            list.has_critical_extension(),
             list.has_critical_entry_extension(),
             list.has_certificate_issuer_entries(),
-            list.has_issuing_distribution_point(),
+            list.issuing_distribution_point().is_ok(),
             list.revoked.first().map(|entry| list.find(entry.serial)),
             list.issuer.display(),
         ));
@@ -42,8 +41,6 @@ pub fn x509(data: &[u8]) {
         certificate.is_timestamp_authority(),
         certificate.is_ocsp_signer(),
         certificate.key_hash(Hash::Sha1),
-        certificate.name_hash(Hash::Sha256),
-        certificate.extensions.icp_brasil_policies().count(),
     ));
     let curve = match certificate.spki.key {
         PublicKey::Ec { curve } => curve,
@@ -56,8 +53,23 @@ pub fn x509(data: &[u8]) {
         certificate.validity.not_after,
         certificate.validity.not_after.saturating_add(1),
     ] {
-        drop(build(&certificate, &[], &roots, at));
-        drop(build(&certificate, &roots, &[], at));
+        let at_millis = at.saturating_mul(1_000);
+        for usage in [LeafUsage::DocumentSigning, LeafUsage::TimeStamping] {
+            drop(build_with_usage_millis(
+                &certificate,
+                &[],
+                &roots,
+                at_millis,
+                usage,
+            ));
+            drop(build_with_usage_millis(
+                &certificate,
+                &roots,
+                &[],
+                at_millis,
+                usage,
+            ));
+        }
     }
 }
 

@@ -91,7 +91,7 @@ impl Reason {
             Self::NonMinimalLength => "Non-minimal length encoding",
             Self::NonMinimalOid => "Non-minimal VLQ encoding in OID",
             Self::NonMinimalTag => "Non-minimal high-tag encoding",
-            Self::OidArcOverflow => "OID arc exceeds 64 bits",
+            Self::OidArcOverflow => "OID arc exceeds 128 bits",
             Self::TagTooLarge => "Tag number exceeds supported range",
             Self::TimeOutOfRange => "Time outside the encodable range",
             Self::TrailingBytes => "Extra trailing bytes",

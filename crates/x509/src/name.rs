@@ -1,4 +1,4 @@
-use signature_kit_der::{self as der, Oid, Reader, Tag, Tlv};
+use signature_kit_der::{self as der, Class, Form, Oid, Reader, Tag, Tlv, Writer};
 
 use crate::error::Error;
 use crate::oids;
@@ -25,6 +25,7 @@ pub struct Attribute<'data> {
 #[non_exhaustive]
 pub struct Name<'data> {
     pub attributes: Vec<Attribute<'data>>,
+    pub(crate) canonical: Vec<u8>,
     pub raw: &'data [u8],
 }
 
@@ -60,6 +61,14 @@ impl<'data> Name<'data> {
         self.attributes.is_empty()
     }
 
+    /// Compares names under RFC 5280 section 7.1: RDN by RDN, ignoring the string type, ASCII case
+    /// and insignificant spaces. Values that are not valid text only match byte for byte.
+    #[inline]
+    #[must_use]
+    pub fn matches(&self, other: &Name<'_>) -> bool {
+        self.canonical == other.canonical
+    }
+
     /// # Errors
     ///
     /// Returns `X509_PARSE_FAILED` when `tlv` is not a `SEQUENCE OF SET OF AttributeTypeAndValue`.
@@ -69,6 +78,7 @@ impl<'data> Name<'data> {
             return Err(Error::x509("Name is not a SEQUENCE"));
         }
         let mut attributes = Vec::new();
+        let mut canonical = Writer::new();
         let mut rdns = Reader::children(tlv)?;
         while let Some(rdn) = rdns.next()? {
             if !Tag::SET.matches(rdn) {
@@ -78,6 +88,7 @@ impl<'data> Name<'data> {
             if members.is_empty() {
                 return Err(Error::x509("RelativeDistinguishedName is empty"));
             }
+            let start = attributes.len();
             while let Some(member) = members.next()? {
                 if !Tag::SEQUENCE.matches(member) {
                     return Err(Error::x509("AttributeTypeAndValue is not a SEQUENCE"));
@@ -94,9 +105,15 @@ impl<'data> Name<'data> {
                     value,
                 });
             }
+            canonical.set(|set| {
+                for attribute in attributes.get(start..).unwrap_or_default() {
+                    write_canonical(set, attribute);
+                }
+            });
         }
         Ok(Self {
             attributes,
+            canonical: canonical.finish(),
             raw: tlv.raw(),
         })
     }
@@ -134,6 +151,24 @@ impl Fields {
             .map(|(_, value)| value.as_str())
             .filter(|value| !value.is_empty())
     }
+}
+
+fn write_canonical(writer: &mut Writer, attribute: &Attribute<'_>) {
+    let value = attribute.value;
+    let textual = value.class() == Class::Universal
+        && value.form() == Form::Primitive
+        && matches!(value.number(), 12 | 19 | 20 | 22 | 26 | 28 | 30)
+        && !attribute.text.contains(char::REPLACEMENT_CHARACTER);
+    writer.sequence(|pair| {
+        pair.oid(attribute.oid.as_bytes());
+        if textual {
+            let words: Vec<&str> = attribute.text.split_ascii_whitespace().collect();
+            let folded = words.join(" ").to_ascii_lowercase();
+            pair.primitive(Tag::UTF8_STRING, folded.as_bytes());
+        } else {
+            pair.raw(value.raw());
+        }
+    });
 }
 
 pub(crate) fn label(oid: Oid<'_>) -> String {

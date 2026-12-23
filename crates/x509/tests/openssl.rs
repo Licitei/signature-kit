@@ -11,7 +11,9 @@ mod tests {
 
     use signature_kit_crypto::hash::Hash;
     use signature_kit_der as _;
-    use signature_kit_x509::path::{Link, PathError, SignatureCheck, build};
+    use signature_kit_x509::path::{
+        LeafUsage, Link, Path, PathError, SignatureCheck, build_with_usage_millis,
+    };
     use signature_kit_x509::{
         BasicConstraints, BrazilianIdentity, CertStatus, Certificate, CertificateList, Curve,
         GeneralName, HolderKind, Info, KeyUsageBit, PublicKey, ResponderId, SignatureAlgorithm,
@@ -137,6 +139,16 @@ authorityKeyIdentifier=keyid
             ));
             fs::create_dir_all(&path).unwrap();
             Self { path }
+        }
+
+        fn succeeds(&self, args: &[&str]) -> bool {
+            Command::new("openssl")
+                .args(args)
+                .current_dir(&self.path)
+                .output()
+                .unwrap()
+                .status
+                .success()
         }
 
         fn read(&self, name: &str) -> Vec<u8> {
@@ -302,6 +314,15 @@ authorityKeyIdentifier=keyid
             root: der("root"),
             dir,
         }
+    }
+
+    fn build<'data>(
+        leaf: &Certificate<'data>,
+        candidates: &[Certificate<'data>],
+        roots: &[Certificate<'data>],
+        at: i64,
+    ) -> Result<Path<'data>, PathError> {
+        build_with_usage_millis(leaf, candidates, roots, at * 1_000, LeafUsage::Any)
     }
 
     fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -526,7 +547,6 @@ authorityKeyIdentifier=keyid
             .map(ToString::to_string)
             .collect();
         assert_eq!(policies, ["2.16.76.1.2.1.10", "1.2.3.4"]);
-        assert_eq!(extensions.icp_brasil_policies().count(), 1);
         assert_eq!(
             extensions.authority_key_identifier,
             intermediate.extensions.subject_key_identifier
@@ -993,10 +1013,10 @@ authorityKeyIdentifier=keyid
             assert_eq!(single.status, status, "{out}");
             assert!(single.cert_id.matches(certificate, &ca));
             let signer_certificate = if signer == "ca.pem" { &ca } else { &responder };
-            assert_eq!(
-                basic.responder_id,
-                ResponderId::ByName(signer_certificate.subject.raw)
-            );
+            assert!(matches!(
+                &basic.responder_id,
+                ResponderId::ByName(name) if name.raw == signer_certificate.subject.raw
+            ));
             assert!(basic.responder_matches(signer_certificate));
             assert_eq!(basic.certs.first().copied(), Some(signer_certificate.raw));
             verify(
@@ -1020,5 +1040,53 @@ authorityKeyIdentifier=keyid
         assert!(matches!(basic.responder_id, ResponderId::ByKey(_)));
         assert!(basic.responder_matches(&responder));
         assert!(!basic.responder_matches(&ca));
+    }
+
+    #[test]
+    fn pki_manifest_path_verdicts_match_openssl() {
+        let manifest = include_str!("fixtures/pki/cases.manifest");
+        let rows: Vec<Vec<&str>> = manifest
+            .lines()
+            .map(|line| line.split(' ').collect())
+            .collect();
+        let dir = TempDir::new("pki-manifest");
+        let at = rows[0][1];
+        for row in rows.iter().filter(|row| row[0] == "certificate") {
+            let bytes: Vec<u8> = row[2]
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| u8::from_str_radix(str::from_utf8(pair).unwrap(), 16).unwrap())
+                .collect();
+            fs::write(dir.path.join(row[1]), &bytes).unwrap();
+            let pem = format!("{}.pem", row[1]);
+            let _converted = dir.succeeds(&["x509", "-inform", "DER", "-in", row[1], "-out", &pem]);
+        }
+        let mut mismatches = Vec::new();
+        for row in rows.iter().filter(|row| row[0] == "path") {
+            let purpose = if row[2] == "timestamp" {
+                "timestampsign"
+            } else {
+                "smimesign"
+            };
+            let status = dir.succeeds(&[
+                "verify",
+                "-attime",
+                at,
+                "-purpose",
+                purpose,
+                "-no-CApath",
+                "-no-CAstore",
+                "-CAfile",
+                &format!("{}.pem", row[5]),
+                "-untrusted",
+                &format!("{}.pem", row[4]),
+                &format!("{}.pem", row[3]),
+            ]);
+            let found = if status { "ok" } else { "fail" };
+            if found != row[7] {
+                mismatches.push(format!("{} -> {found}", row[1]));
+            }
+        }
+        assert_eq!(mismatches, Vec::<String>::new());
     }
 }

@@ -79,6 +79,12 @@ pub enum KeyUsageBit {
     KeyEncipherment,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Support {
+    Complete,
+    Partial,
+}
+
 impl<'data> Extension<'data> {
     /// # Errors
     ///
@@ -114,20 +120,6 @@ impl<'data> Extensions<'data> {
     #[must_use]
     pub fn find(&self, oid: &[u8]) -> Option<&Extension<'data>> {
         self.all.iter().find(|extension| extension.oid == *oid)
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn has_critical(&self) -> bool {
-        self.all.iter().any(|extension| extension.critical)
-    }
-
-    #[inline]
-    pub fn icp_brasil_policies(&self) -> impl Iterator<Item = Oid<'data>> + '_ {
-        self.certificate_policies
-            .iter()
-            .copied()
-            .filter(|policy| policy.as_bytes().starts_with(&oids::ICP_BRASIL_POLICY))
     }
 
     /// # Errors
@@ -177,11 +169,13 @@ impl<'data> Extensions<'data> {
                 parsed.authority_info_access = authority_info_access(value)?;
                 true
             } else if oid == oids::CRL_DISTRIBUTION_POINTS {
-                parsed.crl_distribution_points = distribution_points(value)?;
-                true
+                let (uris, support) = distribution_points(value)?;
+                parsed.crl_distribution_points = uris;
+                support == Support::Complete
             } else if oid == oids::CERTIFICATE_POLICIES {
-                parsed.certificate_policies = policies(value)?;
-                true
+                let (found, support) = policies(value)?;
+                parsed.certificate_policies = found;
+                support == Support::Complete
             } else if oid == oids::POLICY_CONSTRAINTS {
                 if !extension.critical {
                     return Err(Error::x509("PolicyConstraints must be critical"));
@@ -361,8 +355,9 @@ fn basic_constraints(value: &[u8]) -> Result<BasicConstraints, Error> {
     Ok(BasicConstraints { ca, path_len })
 }
 
-fn distribution_points(value: &[u8]) -> Result<Vec<&[u8]>, Error> {
+fn distribution_points(value: &[u8]) -> Result<(Vec<&[u8]>, Support), Error> {
     let mut uris = Vec::new();
+    let mut support = Support::Complete;
     for point in sequence_items(value)? {
         if !Tag::SEQUENCE.matches(point) {
             return Err(Error::x509("DistributionPoint is not a SEQUENCE"));
@@ -379,17 +374,24 @@ fn distribution_points(value: &[u8]) -> Result<Vec<&[u8]>, Error> {
                 while let Some(general) = names.next()? {
                     if let GeneralName::Uri(uri) = GeneralName::parse(general)? {
                         uris.push(uri);
+                    } else {
+                        support = Support::Partial;
                     }
                 }
-            } else if !Tag::context(1, Form::Constructed).matches(chosen) {
+            } else if Tag::context(1, Form::Constructed).matches(chosen) {
+                support = Support::Partial;
+            } else {
                 return Err(Error::x509("Unsupported DistributionPointName alternative"));
             }
         }
-        let _: Option<Tlv<'_>> = fields.optional(Tag::context(1, Form::Primitive))?;
-        let _: Option<Tlv<'_>> = fields.optional(Tag::context(2, Form::Constructed))?;
+        let reasons = fields.optional(Tag::context(1, Form::Primitive))?;
+        let issuer = fields.optional(Tag::context(2, Form::Constructed))?;
+        if reasons.or(issuer).is_some() {
+            support = Support::Partial;
+        }
         fields.finish()?;
     }
-    Ok(uris)
+    Ok((uris, support))
 }
 
 fn general_names(value: &[u8]) -> Result<Vec<GeneralName<'_>>, Error> {
@@ -406,18 +408,30 @@ fn oid_list(value: &[u8]) -> Result<Vec<Oid<'_>>, Error> {
         .collect()
 }
 
-fn policies(value: &[u8]) -> Result<Vec<Oid<'_>>, Error> {
+fn policies(value: &[u8]) -> Result<(Vec<Oid<'_>>, Support), Error> {
     let mut found = Vec::new();
+    let mut support = Support::Complete;
     for information in sequence_items(value)? {
         if !Tag::SEQUENCE.matches(information) {
             return Err(Error::x509("PolicyInformation is not a SEQUENCE"));
         }
         let mut fields = Reader::children(information)?;
         found.push(der::oid(fields.expect(Tag::OID)?)?);
-        let _: Option<Tlv<'_>> = fields.optional(Tag::SEQUENCE)?;
+        if let Some(qualifiers) = fields.optional(Tag::SEQUENCE)? {
+            let mut entries = Reader::children(qualifiers)?;
+            while let Some(entry) = entries.next()? {
+                if !Tag::SEQUENCE.matches(entry) {
+                    return Err(Error::x509("PolicyQualifierInfo is not a SEQUENCE"));
+                }
+                let kind = der::oid(Reader::children(entry)?.expect(Tag::OID)?)?;
+                if kind != oids::POLICY_QUALIFIER_CPS && kind != oids::POLICY_QUALIFIER_NOTICE {
+                    support = Support::Partial;
+                }
+            }
+        }
         fields.finish()?;
     }
-    Ok(found)
+    Ok((found, support))
 }
 
 fn sequence_items(value: &[u8]) -> Result<Vec<Tlv<'_>>, Error> {

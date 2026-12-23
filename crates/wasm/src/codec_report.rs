@@ -9,8 +9,8 @@ use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Mode};
 use signature_kit_x509::path::{self, Link};
 use signature_kit_x509::{
-    AlgorithmIdentifier, Certificate, Curve, PublicKey, SignatureAlgorithm, SubjectPublicKeyInfo,
-    ecdsa_signature_to_raw, oids,
+    AlgorithmIdentifier, Certificate, Curve, Name, PublicKey, SignatureAlgorithm,
+    SubjectPublicKeyInfo, ecdsa_signature_to_raw, oids,
 };
 
 use crate::codecs::{Fail, Input, Output, hash_code};
@@ -138,7 +138,12 @@ fn signer_algorithm(signer: &SignerInfo<'_>, digest: Option<Hash>) -> SignatureA
 fn matches_sid(signer: &SignerInfo<'_>, certificate: &Certificate<'_>) -> bool {
     match &signer.sid {
         SignerIdentifier::IssuerAndSerial { issuer, serial } => {
-            certificate.issuer.raw == *issuer && certificate.serial.bytes() == serial.bytes()
+            certificate.serial == *serial
+                && (certificate.issuer.raw == *issuer
+                    || der::parse(issuer, Mode::Ber)
+                        .ok()
+                        .and_then(|tlv| Name::parse(tlv).ok())
+                        .is_some_and(|name| certificate.issuer.matches(&name)))
         }
         SignerIdentifier::SubjectKeyIdentifier(identifier) => {
             certificate.extensions.subject_key_identifier.map_or_else(
@@ -219,7 +224,7 @@ fn chain(
         return Ok(());
     };
     let usage = if request.flags & FLAG_TIMESTAMP != 0 {
-        path::LeafUsage::Any
+        path::LeafUsage::TimeStamping
     } else {
         path::LeafUsage::DocumentSigning
     };

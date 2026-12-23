@@ -143,9 +143,7 @@ impl<'data> CertificateList<'data> {
     #[inline]
     #[must_use]
     pub fn find(&self, serial: Integer<'_>) -> Option<&RevokedCertificate<'data>> {
-        self.revoked
-            .iter()
-            .find(|entry| entry.serial.bytes() == serial.bytes())
+        self.revoked.iter().find(|entry| entry.serial == serial)
     }
 
     #[inline]
@@ -165,20 +163,6 @@ impl<'data> CertificateList<'data> {
         self.revoked
             .iter()
             .any(|entry| entry.extensions.iter().any(|extension| extension.critical))
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn has_critical_extension(&self) -> bool {
-        self.extensions.iter().any(|extension| extension.critical)
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn has_issuing_distribution_point(&self) -> bool {
-        self.extensions
-            .iter()
-            .any(|extension| extension.oid == oids::ISSUING_DISTRIBUTION_POINT)
     }
 
     #[inline]
@@ -264,6 +248,9 @@ fn parse_list(bytes: &[u8]) -> Result<CertificateList<'_>, Error> {
         Some(number) => Some(der::integer(number)?.to_u64()?),
         None => None,
     };
+    if version.is_some_and(|value| value != 1) {
+        return Err(Error::x509("CRL version must be absent or v2"));
+    }
     let inner_algorithm = fields.expect(Tag::SEQUENCE)?;
     if inner_algorithm.raw() != signature_algorithm_id.raw {
         return Err(Error::x509(
@@ -271,6 +258,9 @@ fn parse_list(bytes: &[u8]) -> Result<CertificateList<'_>, Error> {
         ));
     }
     let issuer = Name::parse(fields.expect(Tag::SEQUENCE)?)?;
+    if issuer.is_empty() {
+        return Err(Error::x509("Missing or invalid issuer."));
+    }
     let this_update = crl_time(fields.next()?.ok_or(Error::x509("Missing thisUpdate"))?)?;
     let mut next = fields.next()?;
     let next_update = match next {
@@ -303,6 +293,11 @@ fn parse_list(bytes: &[u8]) -> Result<CertificateList<'_>, Error> {
     }
     if next.is_some() {
         return Err(Error::x509("Unexpected TBSCertList field"));
+    }
+    if version.is_none()
+        && (!extensions.is_empty() || revoked.iter().any(|entry| !entry.extensions.is_empty()))
+    {
+        return Err(Error::x509("CRL extensions require version 2"));
     }
     Ok(CertificateList {
         extensions,
