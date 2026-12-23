@@ -383,6 +383,7 @@ fn error_catalog_matches_the_typescript_literals() {
         (ErrorCode::NoCertificate, "crypto.NO_CERTIFICATE"),
         (ErrorCode::NoPrivateKey, "crypto.NO_PRIVATE_KEY"),
         (ErrorCode::CorruptedFile, "crypto.CORRUPTED_FILE"),
+        (ErrorCode::LimitExceeded, "crypto.LIMIT_EXCEEDED"),
     ];
     for (code, text) in codes {
         assert_eq!(code.as_str(), text);
@@ -455,9 +456,10 @@ fn preserves_wrong_password_classification_for_authenticated_files() {
 fn rejects_mac_iteration_counts_above_the_kdf_limit_before_hashing() {
     let malicious = with_mac_iterations(SIGNING, LIMIT.saturating_add(1));
     let started = Instant::now();
-    let error = coded(&malicious, &changeit(), ErrorCode::CorruptedFile);
+    assert_code(&malicious, &changeit(), ErrorCode::LimitExceeded);
+    let endless = with_mac_iterations(SIGNING, u64::MAX);
+    assert_code(&endless, &changeit(), ErrorCode::LimitExceeded);
     assert!(started.elapsed() < Duration::from_secs(1));
-    assert!(error.reason.contains("MAC"), "{}", error.reason);
     let zero = with_mac_iterations(SIGNING, 0);
     let zero_error = coded(&zero, &changeit(), ErrorCode::CorruptedFile);
     assert!(zero_error.reason.contains("MAC"), "{}", zero_error.reason);
@@ -467,9 +469,8 @@ fn rejects_mac_iteration_counts_above_the_kdf_limit_before_hashing() {
 fn rejects_pbkdf2_iteration_counts_above_the_kdf_limit_before_hashing() {
     let malicious = with_pbkdf2(SIGNING, LIMIT.saturating_add(1), Prf::Keep);
     let started = Instant::now();
-    let error = coded(&malicious, &changeit(), ErrorCode::CorruptedFile);
+    assert_code(&malicious, &changeit(), ErrorCode::LimitExceeded);
     assert!(started.elapsed() < Duration::from_secs(1));
-    assert!(error.reason.contains("PBKDF2"), "{}", error.reason);
     let zero = with_pbkdf2(SIGNING, 0, Prf::Keep);
     let zero_error = coded(&zero, &changeit(), ErrorCode::CorruptedFile);
     assert!(
@@ -485,9 +486,9 @@ fn rejects_supported_pbkdf2_work_that_exceeds_the_total_per_file_budget() {
     let budget = KdfBudget::new(LIMIT.saturating_mul(4).saturating_sub(1));
     let started = Instant::now();
     let error = open_with_budget(&malicious, &changeit(), budget).unwrap_err();
-    assert_eq!(error.code, ErrorCode::CorruptedFile);
+    assert_eq!(error.code, ErrorCode::LimitExceeded);
     assert!(started.elapsed() < Duration::from_secs(1));
-    assert!(error.reason.contains("KDF work budget"), "{}", error.reason);
+    assert_eq!(error.reason, "KDF work exceeds the limit.");
 }
 
 #[test]

@@ -62,7 +62,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    #[inline]
+    #[inline(never)]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

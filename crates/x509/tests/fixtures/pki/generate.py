@@ -61,14 +61,14 @@ def general(seconds):
 def name(*attributes):
     return seq(
         *(
-            tlv(0x31, seq(oid(kind), tlv(tag, value.encode())))
+            tlv(0x31, seq(oid(kind), tlv(tag, value if isinstance(value, bytes) else value.encode())))
             for kind, tag, value in attributes
         )
     )
 
 
-def common(value, tag=12):
-    return name(("2.5.4.6", 19, "BR"), ("2.5.4.3", tag, value))
+def common(value, tag=12, encoding="utf-8"):
+    return name(("2.5.4.6", 19, "BR"), ("2.5.4.3", tag, value.encode(encoding)))
 
 
 def key(secret):
@@ -106,14 +106,14 @@ def purposes(*values, critical=False):
     return extension("2.5.29.37", seq(*map(oid, values)), critical)
 
 
-def certificate(subject, holder, issuer, signer, serial, extensions, until=AT + 900 * DAY):
+def certificate(subject, holder, issuer, signer, serial, extensions, until=AT + 900 * DAY, start=AT - 100 * DAY):
     return signed(
         seq(
             tlv(0xA0, integer(2)),
             integer(serial),
             seq(oid(ECDSA_SHA256)),
             issuer,
-            seq(moment(AT - 100 * DAY), moment(until)),
+            seq(moment(start), moment(until)),
             subject,
             spki(holder),
             tlv(0xA3, seq(*extensions)),
@@ -153,7 +153,7 @@ def armor(der):
     return f"-----BEGIN CERTIFICATE-----\n{body}-----END CERTIFICATE-----\n"
 
 
-def openssl(leaf_name, candidates, usage_name):
+def openssl(leaf_name, candidates, usage_name, roots):
     with tempfile.TemporaryDirectory() as folder:
         def pem(label, members):
             path = Path(folder, label)
@@ -162,16 +162,16 @@ def openssl(leaf_name, candidates, usage_name):
 
         command = ["openssl", "verify", "-attime", str(AT)]
         command += ["-purpose", {"signing": "smimesign", "timestamp": "timestampsign"}[usage_name]]
-        command += ["-CAfile", pem("root", ["root"]), "-no-CApath", "-no-CAstore"]
+        command += ["-CAfile", pem("root", roots), "-no-CApath", "-no-CAstore"]
         command += ["-untrusted", pem("candidates", candidates), pem("leaf", [leaf_name])]
         return "ok" if subprocess.run(command, capture_output=True).returncode == 0 else "fail"
 
 
-def path(label, expected, *extensions, usage_name="signing", candidates=(MIDDLE,), issuer=MIDDLE_NAME):
+def path(label, expected, *extensions, usage_name="signing", candidates=(MIDDLE,), issuer=MIDDLE_NAME, roots=("root",)):
     leaf(label, *extensions, issuer=issuer)
     CASES.append(
-        ["path", label, usage_name, label, ",".join(candidates), "root", expected,
-         openssl(label, candidates, usage_name)]
+        ["path", label, usage_name, label, ",".join(candidates), ",".join(roots), expected,
+         openssl(label, candidates, usage_name, roots)]
     )
 
 
@@ -243,7 +243,22 @@ path("dn-other-type", "issuerNotFound", SIGN, issuer=name(
 ACCENTED = common("F05 S\u00c3O CA")
 add("accented", certificate(ACCENTED, MIDDLE_KEY, ROOT_NAME, ROOT_KEY, 4, CA))
 path("dn-accent", "ok", SIGN, issuer=common("f05 s\u00c3o ca"), candidates=("accented",))
-path("dn-accent-case", "issuerNotFound", SIGN, issuer=common("F05 S\u00e3O CA"), candidates=("accented",))
+path("dn-accent-case", "ok", SIGN, issuer=common("F05 S\u00e3O CA"), candidates=("accented",))
+LETTERS = "\u00c0\u00c1\u00c2\u00c3\u00c7\u00c9\u00ca\u00cd\u00d3\u00d4\u00d5\u00da\u00dc\u00de"
+PORTUGUESE = common(f"AC INFORMA\u00c7\u00d5ES S\u00c3O JO\u00c3O {LETTERS}")
+add("portuguese", certificate(PORTUGUESE, MIDDLE_KEY, ROOT_NAME, ROOT_KEY, 8, CA))
+SPOKEN = f"ac informa\u00e7\u00f5es s\u00e3o jo\u00e3o {LETTERS.lower()}"
+path("dn-portuguese-utf8", "ok", SIGN, issuer=common(SPOKEN), candidates=("portuguese",))
+path("dn-portuguese-bmp", "ok", SIGN, issuer=common(SPOKEN, 30, "utf-16-be"), candidates=("portuguese",))
+path("dn-portuguese-universal", "ok", SIGN, issuer=common(SPOKEN, 28, "utf-32-be"), candidates=("portuguese",))
+path("dn-portuguese-unaccented", "issuerNotFound", SIGN,
+     issuer=common(SPOKEN.replace("\u00e7", "c")), candidates=("portuguese",))
+SYMBOLS = common("F05 \u00d7 \u00df CA")
+add("symbols", certificate(SYMBOLS, MIDDLE_KEY, ROOT_NAME, ROOT_KEY, 9, CA))
+path("dn-multiplication-sign", "ok", SIGN, issuer=common("f05 \u00d7 \u00df ca"), candidates=("symbols",))
+path("dn-division-sign", "issuerNotFound", SIGN, issuer=common("F05 \u00f7 \u00df CA"), candidates=("symbols",))
+path("dn-y-diaeresis", "issuerNotFound", SIGN, issuer=common("F05 \u00d7 \u00ff CA"), candidates=("symbols",))
+path("dn-decomposed-accent", "issuerNotFound", SIGN, issuer=common("F05 SA\u0303O CA"), candidates=("accented",))
 INVALID = seq(tlv(0x31, seq(oid("2.5.4.3"), tlv(12, b"F05 \xff CA"))))
 add("invalid-text", certificate(INVALID, MIDDLE_KEY, ROOT_NAME, ROOT_KEY, 6, CA))
 path("dn-invalid-same", "ok", SIGN, issuer=INVALID, candidates=("invalid-text",))
@@ -255,13 +270,32 @@ SAME_NAME = tuple(
     add(f"crowd-{number}", certificate(CROWD, MIDDLE_KEY, CROWD, MIDDLE_KEY, number, CA))
     for number in range(1, 21)
 )
-path("crowd-without-root", "tooLong", SIGN, issuer=CROWD, candidates=SAME_NAME)
+path("crowd-without-root", "searchLimitReached", SIGN, issuer=CROWD, candidates=SAME_NAME)
+path("crowd-with-expired-root", "searchLimitReached", SIGN, issuer=CROWD, candidates=SAME_NAME,
+     roots=(add("crowd-expired-root", certificate(CROWD, ROOT_KEY, CROWD, ROOT_KEY, 21, CA, AT - DAY)),))
+
+
+def authority(private):
+    return extension("2.5.29.35", seq(tlv(0x80, key_hash(private))))
+
+
+CROWD_ROOT = add("crowd-root", certificate(
+    CROWD, ROOT_KEY, CROWD, ROOT_KEY, 22, [*CA, extension("2.5.29.14", tlv(4, key_hash(ROOT_KEY)))]))
+path("crowd-over-path-limit", "okIncomplete", SIGN, issuer=CROWD, candidates=SAME_NAME, roots=(CROWD_ROOT,))
+UNRELATED = tuple(
+    add(f"unrelated-{number}", certificate(CROWD, MIDDLE_KEY, CROWD, MIDDLE_KEY, number, [*CA, authority(OTHER_KEY)]))
+    for number in range(1, 8)
+)
+path("crowd-over-visit-limit", "okIncomplete", SIGN, authority(ROOT_KEY),
+     issuer=CROWD, candidates=UNRELATED, roots=(CROWD_ROOT,))
+path("crowd-within-limits", "ok", SIGN, authority(ROOT_KEY),
+     issuer=CROWD, candidates=UNRELATED[:4], roots=(CROWD_ROOT,))
 
 FORGED_KEY = key(16)
 
 
-def alternatives(label, expected, candidates):
-    CASES.append(["alternatives", label, "no-eku", ",".join(candidates), "root", expected])
+def alternatives(label, expected, candidates, holder="no-eku"):
+    CASES.append(["alternatives", label, holder, ",".join(candidates), "root", expected])
 
 
 FORGED = add("forged", certificate(MIDDLE_NAME, FORGED_KEY, ROOT_NAME, FORGED_KEY, 1, ISSUER))
@@ -270,6 +304,18 @@ alternatives("one-issuer", "middle", (MIDDLE,))
 alternatives("forged-first", "forged,middle", (FORGED, MIDDLE))
 alternatives("forged-last", "middle,forged", (MIDDLE, FORGED))
 alternatives("forged-expired", "middle", (EXPIRED, MIDDLE))
+CASE_CHANGED = add("case-changed", certificate(
+    common("F05 issuing  ca"), FORGED_KEY, ROOT_NAME, FORGED_KEY, 10, ISSUER))
+LATER = add("later", certificate(
+    MIDDLE_NAME, FORGED_KEY, ROOT_NAME, FORGED_KEY, 11, ISSUER, start=AT - DAY))
+IDENTIFIED = add("identified", certificate(
+    common("F05 issuing  ca"), MIDDLE_KEY, ROOT_NAME, ROOT_KEY, 12,
+    [*ISSUER, extension("2.5.29.14", tlv(4, key_hash(MIDDLE_KEY)))], start=AT - DAY))
+leaf("with-authority-key", SIGN, authority(MIDDLE_KEY))
+alternatives("exact-name-before-case-change", "middle,case-changed", (CASE_CHANGED, MIDDLE))
+alternatives("valid-at-issue-before-later", "middle,later", (LATER, MIDDLE))
+alternatives("exact-name-before-valid-at-issue", "later,case-changed", (CASE_CHANGED, LATER))
+alternatives("key-identifier-before-exact-name", "identified,middle", (MIDDLE, IDENTIFIED), "with-authority-key")
 
 SIGNER = leaf("signer", SIGN)
 FOLDED = leaf("signer-folded", SIGN, issuer=common("f05 issuing ca"))

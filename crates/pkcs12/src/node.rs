@@ -1,6 +1,5 @@
 use alloc::borrow::Cow;
 
-use signature_kit_crypto::kdf::MAX_KDF_ITERATIONS;
 use signature_kit_der::{Class, Form, Reader, Tag, Tlv, integer, null};
 
 use crate::error::Error;
@@ -78,11 +77,11 @@ pub(crate) fn is_primitive(tlv: Tlv<'_>, class: Class, number: u32) -> bool {
 }
 
 pub(crate) fn iterations(tlv: Tlv<'_>, unreasonable: &'static str) -> Result<u64, Error> {
-    integer(tlv)?
-        .to_u64()
-        .ok()
-        .filter(|count| (1..=MAX_KDF_ITERATIONS).contains(count))
-        .ok_or_else(|| Error::corrupted(unreasonable))
+    let count = integer(tlv)?;
+    if count.is_negative() || count.bytes() == [0] {
+        return Err(Error::corrupted(unreasonable));
+    }
+    Ok(count.to_u64().unwrap_or(u64::MAX))
 }
 
 pub(crate) fn octet_string(tlv: Tlv<'_>) -> Result<Cow<'_, [u8]>, Error> {

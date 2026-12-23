@@ -3,7 +3,7 @@ import { Digest, SecureRandom, Signature } from "effect/crypto";
 import type { CryptoError } from "effect/crypto";
 import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
-import { Codecs, verifiedPath, verifySignatureCheck } from "../wasm/codecs.js";
+import { Codecs, pathFailure, verifiedPath, verifySignatureCheck } from "../wasm/codecs.js";
 import type { CodecsService, SignedDataReport } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue, TimeoutMillisSchema } from "./config.js";
 import { EvidenceFetcher } from "../validation/evidence-fetcher.js";
@@ -98,6 +98,13 @@ const validateTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
     signer.contentDigest === "match" &&
     (yield* verifySignatureCheck(signature, check).pipe(Effect.mapError(unverifiable)));
   const path = yield* verifiedPath(signature, signer.path).pipe(Effect.mapError(unverifiable));
+  if (signed && pathFailure(signer.path, path) === "searchLimitReached") {
+    return yield* new CmsError({
+      code: CmsErrorCodeValue.chainError,
+      reason: "The TSA certificate chain search stopped at its limit before trying every path.",
+      operation: CmsOperationValue.timestamp,
+    });
+  }
   if (!signed || path === undefined) {
     return yield* timestampError("TSA timestamp token signature or certificate chain is invalid.");
   }
@@ -172,6 +179,15 @@ export const readTimestamp = /*#__PURE__*/ Effect.fn(function* (
       : [],
   )[0];
   if (technical !== undefined) return yield* technical;
+  if (
+    attempts.some(
+      (attempt) =>
+        Result.isFailure(attempt) &&
+        attempt.failure._tag === "CmsError" &&
+        attempt.failure.code === CmsErrorCodeValue.chainError,
+    )
+  )
+    return { kind: "unverified", reason: "chainSearchLimitReached" } as const;
   return { kind: "unverified", reason: "invalidToken" } as const;
 });
 

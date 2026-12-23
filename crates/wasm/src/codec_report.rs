@@ -235,7 +235,8 @@ fn chain(
     match path::paths(certificate, candidates, &roots, request.at, usage) {
         Ok(paths) => {
             out.u32(PATH_VALID);
-            out.list(&paths, |writer, path| {
+            out.u32(u32::from(paths.complete));
+            out.list(&paths.found, |writer, path| {
                 path_section(writer, path, certificate, candidates, &roots);
             });
         }

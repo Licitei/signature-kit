@@ -543,6 +543,7 @@ export const CertificationPathFailure = Schema.Literals([
   "notCertificateAuthority",
   "outsideValidity",
   "pathLengthExceeded",
+  "searchLimitReached",
   "signingKeyUsageMissing",
   "tooLong",
   "tooManyCandidates",
@@ -562,6 +563,7 @@ export const CertificationPathSchema = Schema.Union([
     kind: Schema.Literal("valid"),
     ...CandidatePathSchema.fields,
     alternatives: Schema.Array(CandidatePathSchema),
+    complete: Schema.Boolean,
   }),
   Schema.Struct({ kind: Schema.Literal("failed"), reason: CertificationPathFailure }),
 ]);
@@ -707,11 +709,12 @@ const readCheck = (read: Reader): SignatureCheck => {
 const readPath = (read: Reader): CertificationPath => {
   const kind = read.u32();
   if (kind === PATH_VALID) {
+    const complete = read.u32() === 1;
     const [first, ...alternatives] = read.list(() => {
       const chain = read.list(read.bytes);
       return { chain, checks: read.list(() => readCheck(read), CHECK_MINIMUM) };
     }, 8);
-    if (first !== undefined) return { kind: "valid", ...first, alternatives };
+    if (first !== undefined) return { kind: "valid", ...first, alternatives, complete };
     read.invalid("The codecs result has no certification path.");
     return { kind: "notEvaluated" };
   }
@@ -1194,3 +1197,13 @@ export const verifiedPath = Effect.fnUntraced(function* (
   const [fault] = faults;
   return fault === undefined ? undefined : yield* fault;
 });
+
+export const pathFailure = (
+  path: CertificationPath,
+  verified: CandidatePath | undefined,
+): CertificationPathFailure | undefined =>
+  path.kind === "failed"
+    ? path.reason
+    : path.kind === "valid" && verified === undefined && !path.complete
+      ? "searchLimitReached"
+      : undefined;

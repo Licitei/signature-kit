@@ -96,8 +96,8 @@ def private_key():
 KEY, CERTIFICATE = private_key()
 
 
-def pbkdf2_params(*tail):
-    return seq(octets(SALT), integer(ROUNDS), *tail)
+def pbkdf2_params(*tail, rounds=ROUNDS):
+    return seq(octets(SALT), integer(rounds), *tail)
 
 
 def pbes2(params=None, kdf_tail=b"", scheme_tail=b"", tail=b""):
@@ -109,17 +109,18 @@ def pbes2(params=None, kdf_tail=b"", scheme_tail=b"", tail=b""):
     )
 
 
-def encrypt(plaintext, digest="sha256"):
-    key = hashlib.pbkdf2_hmac(digest, PASSWORD.encode(), SALT, ROUNDS, 16)
+def encrypt(plaintext, digest="sha256", rounds=ROUNDS):
+    key = hashlib.pbkdf2_hmac(digest, PASSWORD.encode(), SALT, rounds, 16)
     pad = padding.PKCS7(128).padder()
     data = pad.update(plaintext) + pad.finalize()
     engine = Cipher(algorithms.AES(key), modes.CBC(IV)).encryptor()
     return engine.update(data) + engine.finalize()
 
 
-def shrouded(algorithm=None, digest="sha256", tail=b"", wrapper=explicit, bag_tail=b""):
-    algorithm = pbes2() if algorithm is None else algorithm
-    info = seq(algorithm, octets(encrypt(KEY, digest)), tail)
+def shrouded(algorithm=None, digest="sha256", tail=b"", wrapper=explicit, bag_tail=b"",
+             rounds=ROUNDS):
+    algorithm = pbes2(pbkdf2_params(HMAC_SHA256, rounds=rounds)) if algorithm is None else algorithm
+    info = seq(algorithm, octets(encrypt(KEY, digest, rounds)), tail)
     return seq(oid("1.2.840.113549.1.12.10.1.2"), wrapper(info), bag_tail)
 
 
@@ -137,19 +138,19 @@ def encrypted_info(content, version=0, content_type=DATA, outer=0x30, tail=b"", 
     return seq(ENCRYPTED, explicit(tlv(outer, integer(version), info, tail)))
 
 
-def mac_key(size):
+def mac_key(size, rounds=ROUNDS):
     password = PASSWORD.encode("utf-16-be") + b"\0\0"
     repeat = lambda value: (value * 64)[: -(-len(value) // 64) * 64]
     digest = hashlib.sha256(b"\x03" * 64 + repeat(SALT) + repeat(password)).digest()
-    for _ in range(ROUNDS - 1):
+    for _ in range(rounds - 1):
         digest = hashlib.sha256(digest).digest()
     return digest[:size]
 
 
-def mac_data(content, algorithm=None, outer=0x30, info_tail=b"", tail=b""):
-    digest = hmac.new(mac_key(32), content, "sha256").digest()
+def mac_data(content, algorithm=None, outer=0x30, info_tail=b"", tail=b"", rounds=ROUNDS):
+    digest = hmac.new(mac_key(32, rounds), content, "sha256").digest()
     algorithm = seq(SHA256, NULL) if algorithm is None else algorithm
-    return tlv(outer, seq(algorithm, octets(digest), info_tail), octets(SALT), integer(ROUNDS), tail)
+    return tlv(outer, seq(algorithm, octets(digest), info_tail), octets(SALT), integer(rounds), tail)
 
 
 def pfx(infos=None, outer=0x30, safe_outer=0x30, mac=None, tail=b"", auth_tail=b"", wrapper=explicit):
@@ -179,6 +180,8 @@ def doubled(*parts):
 ATTRIBUTE = seq(oid("1.2.840.113549.1.9.21"), tlv(0x31, octets(b"\x01")))
 CORRUPTED = "crypto.CORRUPTED_FILE"
 UNSUPPORTED = "crypto.UNSUPPORTED_ALGORITHM"
+LIMITED = "crypto.LIMIT_EXCEEDED"
+OVER_LIMIT = 1_000_001
 
 CASES = [
     ("valid", pfx(), "ok"),
@@ -217,6 +220,12 @@ CASES = [
     ("prf-before-key-length", keyed(algorithm=pbes2(pbkdf2_params(HMAC_SHA256, integer(16)))), CORRUPTED),
     ("prf-foreign-parameters", keyed(algorithm=pbes2(pbkdf2_params(seq(oid("1.2.840.113549.2.9"), integer(1))))), CORRUPTED),
     ("prf-unknown", keyed(algorithm=pbes2(pbkdf2_params(seq(oid("1.2.840.113549.2.8"), NULL)))), UNSUPPORTED),
+    ("mac-rounds-over-limit", pfx(mac={"rounds": OVER_LIMIT}), LIMITED),
+    ("key-rounds-over-limit", keyed(rounds=OVER_LIMIT), LIMITED),
+    ("key-rounds-zero", keyed(algorithm=pbes2(pbkdf2_params(HMAC_SHA256, rounds=0))), CORRUPTED),
+    ("key-rounds-negative", keyed(algorithm=pbes2(seq(octets(SALT), tlv(2, b"\xff"), HMAC_SHA256))), CORRUPTED),
+    ("key-rounds-wider-than-64-bits",
+     keyed(algorithm=pbes2(pbkdf2_params(HMAC_SHA256, rounds=1 << 64))), LIMITED),
     ("pbkdf2-trailing", keyed(algorithm=pbes2(pbkdf2_params(integer(16), HMAC_SHA256, NULL))), CORRUPTED),
 ]
 

@@ -461,6 +461,7 @@ fn eval_case(tc: &Json) -> Result<usize, String> {
 
     let path = paths(&leaf, &intermediates, &roots, at_millis, LeafUsage::Any)
         .map_err(|err: PathError| format!("path:{}", err.code()))?
+        .found
         .into_iter()
         .next()
         .ok_or("path:issuerNotFound")?;

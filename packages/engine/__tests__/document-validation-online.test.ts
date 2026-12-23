@@ -39,6 +39,7 @@ import {
 } from "../../../tooling/testing/evidence-servers.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 import type { LocalResponse } from "../../../tooling/testing/local-http.js";
+import { renewedAuthorities } from "../../../tooling/testing/renewed-authorities.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 import { codecsLayer } from "../src/wasm/codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue } from "../src/wasm/config.js";
@@ -626,6 +627,32 @@ it.live("validates a B-LTA document offline from its own evidence", () =>
       expect(report.verdict.indication).toBe("TOTAL-PASSED");
     }).pipe(Effect.provide(runtime)),
   ),
+);
+
+it.live(
+  "does not call a document timestamp broken when its chain search stopped at the limit",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const servers = yield* localEvidenceServers;
+        const ca = yield* validationFixture("ca.der");
+        const base = yield* signedRevision(yield* validationFixture("signer.p12"));
+        const stamped = yield* stampWith(yield* PdfSignatures, servers.tsaUrl, ca)(base);
+        const bytes = yield* (yield* Documents).export(stamped.handle);
+        const { timestamp } = yield* renewedAuthorities;
+        const report = yield* validateDocument(bytes, { mode: "offline" }).pipe(
+          Effect.provide(documentValidationLayer.pipe(Layer.provide(anchored(...timestamp, ca)))),
+        );
+        const [signature, stamp] = report.signatures;
+        expect(signature?.issues.map(({ code }) => code)).toContain("chainSearchLimitReached");
+        expect(signature?.issues.map(({ code }) => code)).not.toContain("forgedTrustAnchor");
+        expect(stamp).toMatchObject({
+          kind: "documentTimestamp",
+          integrity: { status: "unsupported" },
+          verdict: { status: "indeterminate", reason: "chainSearchLimitReached" },
+        });
+      }).pipe(Effect.provide(runtime)),
+    ),
 );
 
 it.live("keeps long-term evidence valid after the OCSP response expires", () =>

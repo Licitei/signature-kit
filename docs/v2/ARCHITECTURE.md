@@ -126,7 +126,8 @@ Delivery order is fixed:
 
 `crates/{der,crypto,x509,cms,pkcs12}` decide these; the manifests under each
 crate's `tests/fixtures` list every accepted and rejected case with the OpenSSL
-verdict next to ours.
+verdict next to ours. Bullets that cite an RFC follow it. "Our policy" marks a choice
+the RFCs leave to the verifier.
 
 - **DER or BER is chosen by the container.** Certificates, their extensions and
   signed attributes are DER and any other encoding is rejected. CMS containers,
@@ -141,32 +142,55 @@ verdict next to ours.
     DER, accepted in `TSTInfo` and OCSP responses. Certificates and CRLs allow no
     fraction at all (RFC 5280 §4.1.2.5.2).
 - **Integers and names compare by value.** A padded serial number still names the
-  same certificate. Distinguished names use the RFC 5280 §7.1 rules.
+  same certificate. Distinguished names use a subset of RFC 5280 §7.1: letters fold
+  case for ASCII and Latin-1 (`À` to `Þ`, except `×`), outer spaces are dropped and
+  inner runs of spaces count as one, and the string types compare by their text.
+  There is no Unicode normalization and no folding outside Latin-1, so `Ã` written as
+  `A` plus a combining tilde, or a Greek or Cyrillic name in another case, matches
+  only as the same text. Text that is not valid in its string type matches byte for
+  byte.
 - **Critical extensions** that path building does not process reject the
   certificate (RFC 5280 §4.2). `CertificatePolicies` is processed with an
   any-policy initial set. `NameConstraints` stays unsupported and rejects.
 - **Extended key usage** limits the signer whether or not it is critical (RFC 5280
   §4.2.1.12). A document signer without the extension is accepted. With it, one of
   `emailProtection`, `clientAuth`, document signing (RFC 9336, Microsoft, Adobe) or
-  `anyExtendedKeyUsage` must be listed; the first two are what DOC-ICP-04 defines
-  for ICP-Brasil person certificates. A `serverAuth`-only certificate does not
-  build a document signing path.
-- **Path building returns up to 32 candidate paths.** Rust matches names, key
-  identifiers and constraints, TypeScript checks signatures and keeps the first
-  path that verifies, so a decoy intermediate, or an authority that renewed its key
-  under the same name, cannot hide the real one. The search visits at most 4,096
-  certificates, then fails as `tooLong`. A valid path behind 32 others is not found.
-- **Evidence without `nextUpdate`** counts for seven days after `thisUpdate`
-  (RFC 6960 §2.4 and §3.2, RFC 5280 §5.1.2.5). Evidence issued after the
-  validation time stays usable.
+  `anyExtendedKeyUsage` must be listed. That list is our policy: the first two are
+  what DOC-ICP-04 defines for ICP-Brasil person certificates, and either is enough
+  alone. A `serverAuth`-only certificate does not build a document signing path.
+- **Path building is a bounded search.** RFC 5280 §6 defines a valid path, not how to
+  find it, so the order and the limits are our policy. Rust matches names, key
+  identifiers and constraints and returns up to 32 candidate paths. TypeScript checks
+  signatures and keeps the first path that verifies, so a decoy intermediate, or an
+  authority that renewed its key under the same name, cannot hide the real one.
+  - Issuers are tried in this order: matching key identifier, byte-identical name,
+    valid when the certificate was issued. An issuer whose key identifier contradicts
+    the certificate is skipped.
+  - The search stops after 32 paths, 4,096 visited certificates or 10 certificates in
+    one path. A valid path beyond those limits is not found.
+  - `complete` tells whether every branch was tried. When the search was cut off and
+    no path verified, the failure is `searchLimitReached` and the report says
+    `indeterminate` with `chainSearchLimitReached`.
+  - `forgedTrustAnchor` needs a complete search: either every candidate signature
+    failed, or the only authorities with the trusted name have another key identifier.
+- **Evidence without `nextUpdate`** counts for seven days after `thisUpdate`. The RFCs
+  allow the omission (RFC 6960 §2.4, RFC 5280 §5.1.2.5) and set no limit; seven days
+  is our policy. Evidence issued after the validation time stays usable.
+- **Delegated OCSP responders** must be issued by the same authority and list
+  `id-kp-OCSPSigning` (RFC 6960 §4.2.2.2). A responder without
+  `id-pkix-ocsp-nocheck` is accepted without checking its own revocation; §4.2.2.2.1
+  leaves that to local policy.
 - **Signed attributes must be DER** (RFC 5652 §5.3), including `SET OF` order. The
   signature covers the received bytes with the `[0]` tag replaced by `SET OF`
   (§5.4), never a re-encoding. Content and signature must use one digest algorithm
   (RFC 8933 §3.1). When `ESSCertIDv2.issuerSerial` is present it must name the
   signer (RFC 5035 §5.4.1.1).
-- **PKCS#12 work is bounded before it runs**: at most 1,000,000 iterations per
-  derivation and 6,000,000 hash compressions per file. Current OpenSSL, NSS, GnuTLS
-  and Java exports use at most 600,000 iterations per derivation, three times.
+- **PKCS#12 work has a budget**, which is our policy: at most 1,000,000 iterations per
+  derivation and 6,000,000 hash compressions per file. Each derivation is charged
+  before it runs, so a file can spend part of the budget before a later derivation
+  is refused. The refusal is `crypto.LIMIT_EXCEEDED`, and `pkcs12LimitExceeded` when
+  opening an A1 certificate, because the file is not damaged. Current OpenSSL, NSS,
+  GnuTLS and Java exports use at most 600,000 iterations per derivation, three times.
 - **Secrets.** Passwords, derived keys, hash states and decrypted keys are zeroed in
   the WASM memory after use, and the engine zeroes the entire memory of the private
   instance that opened the file. `packages/engine/__tests__/wasm/pkcs12-residue.test.ts`

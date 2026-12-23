@@ -62,8 +62,9 @@ impl<'data> Name<'data> {
         self.attributes.is_empty()
     }
 
-    /// Compares names under RFC 5280 section 7.1: RDN by RDN, ignoring the string type, ASCII case
-    /// and insignificant spaces. Values that are not valid text only match byte for byte.
+    /// Compares names with a subset of RFC 5280 section 7.1: RDN by RDN, ignoring the string type,
+    /// the case of ASCII and Latin-1 letters, and insignificant ASCII spaces. There is no Unicode
+    /// normalization, and values that are not valid text only match byte for byte.
     #[inline]
     #[must_use]
     pub fn matches(&self, other: &Name<'_>) -> bool {
@@ -118,13 +119,13 @@ impl Fields {
         let mut parts = Vec::new();
         for (_, short) in ORDER {
             if let Some(value) = self.value(short) {
-                parts.push([short, "=", value].concat());
+                parts.push(pair(short, "=", value));
             }
         }
         for (key, value) in &self.entries {
             let ordered = ORDER.iter().any(|(_, short)| short == key);
             if !ordered && !value.is_empty() {
-                parts.push([key.as_str(), "=", value.as_str()].concat());
+                parts.push(pair(key, "=", value));
             }
         }
         joined(&parts, ", ")
@@ -158,7 +159,12 @@ fn folded(text: &str) -> Vec<u8> {
                 found.push(b' ');
             }
             spaced = false;
-            found.push(byte.to_ascii_lowercase());
+            let accented = found.last() == Some(&0xc3) && matches!(byte, 0x80..=0x96 | 0x98..=0x9e);
+            found.push(if accented {
+                byte | 0x20
+            } else {
+                byte.to_ascii_lowercase()
+            });
         }
     }
     found
@@ -191,6 +197,13 @@ pub(crate) fn joined(parts: &[String], separator: &str) -> String {
         }
         text.push_str(part);
     }
+    text
+}
+
+pub(crate) fn pair(left: &str, separator: &str, right: &str) -> String {
+    let mut text = left.to_owned();
+    text.push_str(separator);
+    text.push_str(right);
     text
 }
 

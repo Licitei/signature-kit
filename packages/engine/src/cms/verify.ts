@@ -5,7 +5,7 @@ import { A1Hash } from "../a1-certificate.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import { evaluateRevocation } from "../validation/revocation.js";
-import { Codecs, verifiedPath, verifySignatureCheck } from "../wasm/codecs.js";
+import { Codecs, pathFailure, verifiedPath, verifySignatureCheck } from "../wasm/codecs.js";
 import type { CodecsService, SignatureCheck, SignerReport } from "../wasm/codecs.js";
 import {
   VerifyDetachedSignedDataEvidenceInputSchema,
@@ -255,7 +255,7 @@ export const verifySignedData = Effect.fn(function* (
     timestampTokens: signer.timestampTokens,
     signatureValue: signer.signature,
     outcome,
-    pathFailure: signer.path.kind === "failed" ? signer.path.reason : undefined,
+    pathFailure: pathFailure(signer.path, path),
     signerReport: signer,
     cmsCertificates: report.certificates,
   };

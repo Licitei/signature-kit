@@ -542,7 +542,7 @@ export const readVerification = Effect.fn(function* (
             timestampEvidence: evidence,
             trust: tsaTrust.length === 0 ? "notEvaluated" : "untrusted",
             integrity:
-              evidence.kind === "unverified" && evidence.reason === "tsaTrustMissing"
+              evidence.kind === "unverified" && evidence.reason !== "invalidToken"
                 ? "unsupported"
                 : "invalid",
           };

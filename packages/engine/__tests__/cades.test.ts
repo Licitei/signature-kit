@@ -19,6 +19,7 @@ import {
   localEvidenceServers,
   validationFixture,
 } from "../../../tooling/testing/evidence-servers.js";
+import { renewedAuthorities } from "../../../tooling/testing/renewed-authorities.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 import { ecdsaRawToDer } from "../src/a1-certificate.js";
 import { ecPfx } from "./fixtures/ec-pfx.js";
@@ -126,6 +127,21 @@ it.live("validates the RFC 3161 signature imprint separately from signer trust",
         (yield* verifyDetachedCms(content, cms, { trustedRoots: [root], tsaTrust: [wrong] }))
           .timestampEvidence,
       ).toMatchObject({ kind: "unverified", reason: "invalidToken" });
+      const { timestamp } = yield* renewedAuthorities;
+      const evidence = (...tsaTrust: ReadonlyArray<Uint8Array>) =>
+        Effect.map(
+          verifyDetachedCms(content, cms, { trustedRoots: [root], tsaTrust }),
+          ({ timestampEvidence }) => timestampEvidence,
+        );
+      expect(yield* evidence(...timestamp, root)).toMatchObject({
+        kind: "unverified",
+        reason: "chainSearchLimitReached",
+      });
+      expect(yield* evidence(...timestamp.slice(0, 4))).toMatchObject({
+        kind: "unverified",
+        reason: "invalidToken",
+      });
+      expect(yield* evidence(...timestamp.slice(1), root)).toMatchObject({ kind: "verified" });
     }).pipe(Effect.provide(layer)),
   ),
 );

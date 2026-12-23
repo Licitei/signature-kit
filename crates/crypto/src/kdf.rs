@@ -27,26 +27,20 @@ impl KdfBudget {
         key_len: usize,
         hash: Hash,
     ) -> Result<(), Error> {
-        if iterations == 0 || iterations > MAX_KDF_ITERATIONS {
+        if iterations == 0 || key_len > MAX_DERIVED_KEY_LEN {
             return Err(Error::new(
                 ErrorCode::CorruptedFile,
-                "Unreasonable KDF iteration count.",
-            ));
-        }
-        if key_len > MAX_DERIVED_KEY_LEN {
-            return Err(Error::new(
-                ErrorCode::CorruptedFile,
-                "Unreasonable KDF output length.",
+                "Unreasonable KDF parameters.",
             ));
         }
         let blocks = u64::try_from(key_len.div_ceil(hash.output_len())).unwrap_or(u64::MAX);
         let work = iterations
             .checked_mul(compressions)
             .and_then(|work| work.checked_mul(blocks))
-            .filter(|&work| work <= self.remaining)
+            .filter(|&work| iterations <= MAX_KDF_ITERATIONS && work <= self.remaining)
             .ok_or(Error::new(
-                ErrorCode::CorruptedFile,
-                "KDF work budget exceeded.",
+                ErrorCode::LimitExceeded,
+                "KDF work exceeds the limit.",
             ))?;
         self.remaining = self.remaining.saturating_sub(work);
         Ok(())
@@ -117,9 +111,10 @@ fn fill_repeated(target: &mut [u8], data: &[u8]) {
 
 /// # Errors
 ///
-/// Returns [`ErrorCode::CorruptedFile`] when `iterations` is zero or above
-/// [`MAX_KDF_ITERATIONS`], when `key_len` is above [`MAX_DERIVED_KEY_LEN`], or
-/// when the work would exceed what remains in `budget`.
+/// Returns [`ErrorCode::CorruptedFile`] when `iterations` is zero or `key_len` is
+/// above [`MAX_DERIVED_KEY_LEN`], and [`ErrorCode::LimitExceeded`] when
+/// `iterations` is above [`MAX_KDF_ITERATIONS`] or the work would exceed what
+/// remains in `budget`. Both are checked before any hashing.
 #[inline]
 pub fn pbkdf2(
     hash: Hash,
@@ -163,9 +158,10 @@ pub fn pbkdf2(
 
 /// # Errors
 ///
-/// Returns [`ErrorCode::CorruptedFile`] when `iterations` is zero or above
-/// [`MAX_KDF_ITERATIONS`], when `key_len` is above [`MAX_DERIVED_KEY_LEN`], or
-/// when the work would exceed what remains in `budget`.
+/// Returns [`ErrorCode::CorruptedFile`] when `iterations` is zero or `key_len` is
+/// above [`MAX_DERIVED_KEY_LEN`], and [`ErrorCode::LimitExceeded`] when
+/// `iterations` is above [`MAX_KDF_ITERATIONS`] or the work would exceed what
+/// remains in `budget`. Both are checked before any hashing.
 #[inline]
 pub fn pkcs12_kdf(
     hash: Hash,
@@ -374,7 +370,7 @@ mod tests {
         assert_eq!(key.unwrap().len(), 24);
         assert_eq!(budget.remaining(), 1_000);
         let exhausted = pbkdf2(Hash::Sha256, b"pw", b"salt", 501, 16, &mut budget).unwrap_err();
-        assert_eq!(exhausted.code(), ErrorCode::CorruptedFile);
+        assert_eq!(exhausted.code(), ErrorCode::LimitExceeded);
         assert_eq!(budget.remaining(), 1_000);
         assert_eq!(
             pbkdf2(Hash::Sha256, b"pw", b"salt", 500, 16, &mut budget)
@@ -389,10 +385,14 @@ mod tests {
     #[test]
     fn iteration_bounds_are_enforced() {
         let mut budget = KdfBudget::new(u64::MAX);
-        for iterations in [0, MAX_KDF_ITERATIONS + 1, u64::MAX] {
+        for (iterations, expected) in [
+            (0, ErrorCode::CorruptedFile),
+            (MAX_KDF_ITERATIONS + 1, ErrorCode::LimitExceeded),
+            (u64::MAX, ErrorCode::LimitExceeded),
+        ] {
             let first =
                 pbkdf2(Hash::Sha1, b"pw", b"salt", iterations, 20, &mut budget).unwrap_err();
-            assert_eq!(first.code(), ErrorCode::CorruptedFile);
+            assert_eq!(first.code(), expected);
             let second = pkcs12_kdf(
                 Hash::Sha1,
                 b"pw",
@@ -403,7 +403,7 @@ mod tests {
                 &mut budget,
             )
             .unwrap_err();
-            assert_eq!(second.code(), ErrorCode::CorruptedFile);
+            assert_eq!(second.code(), expected);
         }
         let error = pbkdf2(Hash::Sha1, b"pw", b"salt", 1, 4096, &mut budget).unwrap_err();
         assert_eq!(error.code(), ErrorCode::CorruptedFile);

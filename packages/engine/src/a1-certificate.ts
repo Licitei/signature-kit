@@ -76,9 +76,11 @@ export const openA1Pkcs12 = <A, E, R>(
               code:
                 error.code === CryptoErrorCodeValue.wrongPassword
                   ? "wrongPassword"
-                  : error.code === CryptoErrorCodeValue.unavailableContext
-                    ? "operationUnavailable"
-                    : "invalidPkcs12",
+                  : error.code === CryptoErrorCodeValue.limitExceeded
+                    ? "pkcs12LimitExceeded"
+                    : error.code === CryptoErrorCodeValue.unavailableContext
+                      ? "operationUnavailable"
+                      : "invalidPkcs12",
             }),
       ),
       Effect.tap(({ chain }) => Effect.annotateCurrentSpan("certificateCount", chain.length + 1)),

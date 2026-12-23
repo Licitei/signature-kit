@@ -35,6 +35,7 @@ const subIndications: Partial<Record<ValidationCode, EtsiSubIndication>> = {
   forgedTrustAnchor: "NO_CERTIFICATE_CHAIN_FOUND",
   chainConstraintsFailure: "CHAIN_CONSTRAINTS_FAILURE",
   chainGeneralFailure: "CERTIFICATE_CHAIN_GENERAL_FAILURE",
+  chainSearchLimitReached: "CERTIFICATE_CHAIN_GENERAL_FAILURE",
   certificateExpired: "EXPIRED",
   certificateNotYetValid: "NOT_YET_VALID",
   certificateOutOfBoundsNoProof: "OUT_OF_BOUNDS_NO_POE",

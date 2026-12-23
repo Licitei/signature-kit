@@ -4,7 +4,7 @@ use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Form, Mode, Tag, Writer};
 
 use super::*;
-use crate::path::{LeafUsage, Link, MAX_CANDIDATES, MAX_LENGTH, Path, PathError, paths};
+use crate::path::{LeafUsage, Link, MAX_CANDIDATES, MAX_LENGTH, Path, PathError, Paths, paths};
 
 const COSIGN_ECNPJ: &[u8] = include_bytes!("../tests/fixtures/cosign-ecnpj.der");
 const COSIGN_ECPF: &[u8] = include_bytes!("../tests/fixtures/cosign-ecpf.der");
@@ -98,7 +98,8 @@ fn build_millis<'data>(
     roots: &[Certificate<'data>],
     at_millis: i64,
 ) -> Result<Path<'data>, PathError> {
-    paths(leaf, candidates, roots, at_millis, LeafUsage::Any).map(|mut found| found.swap_remove(0))
+    paths(leaf, candidates, roots, at_millis, LeafUsage::Any)
+        .map(|mut paths| paths.found.swap_remove(0))
 }
 
 fn concat(parts: &[&[u8]]) -> Vec<u8> {
@@ -2257,7 +2258,8 @@ fn path_enforces_leaf_document_signing_key_usage() {
             VALIDATION_AT.saturating_mul(1_000),
             LeafUsage::DocumentSigning,
         )
-        .unwrap()[0]
+        .unwrap()
+        .found[0]
             .chain,
         [Link::Leaf, Link::Root(0)]
     );
@@ -2271,7 +2273,8 @@ fn path_enforces_leaf_document_signing_key_usage() {
             VALIDATION_AT.saturating_mul(1_000),
             LeafUsage::DocumentSigning,
         )
-        .unwrap()[0]
+        .unwrap()
+        .found[0]
             .chain,
         [Link::Leaf, Link::Root(0)]
     );
@@ -2472,9 +2475,10 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn path_verdict(found: &Result<Vec<Path<'_>>, PathError>) -> &'static str {
+fn path_verdict(found: &Result<Paths<'_>, PathError>) -> &'static str {
     match found {
-        Ok(_) => "ok",
+        Ok(paths) if paths.complete => "ok",
+        Ok(_) => "okIncomplete",
         Err(error) => error.code(),
     }
 }
@@ -2539,6 +2543,7 @@ fn pki_manifest_verdicts() {
                     LeafUsage::DocumentSigning,
                 )
                 .unwrap()
+                .found
                 .iter()
                 .flat_map(|path| &path.chain)
                 .filter_map(|link| match link {

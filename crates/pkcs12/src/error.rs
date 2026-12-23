@@ -11,6 +11,7 @@ pub enum ErrorCode {
     CorruptedFile,
     DecodeError,
     InvalidFormat,
+    LimitExceeded,
     NoCertificate,
     NoPrivateKey,
     UnsupportedAlgorithm,
@@ -25,6 +26,7 @@ impl ErrorCode {
             Self::CorruptedFile => "crypto.CORRUPTED_FILE",
             Self::DecodeError => "crypto.DECODE_ERROR",
             Self::InvalidFormat => "crypto.INVALID_FORMAT",
+            Self::LimitExceeded => "crypto.LIMIT_EXCEEDED",
             Self::NoCertificate => "crypto.NO_CERTIFICATE",
             Self::NoPrivateKey => "crypto.NO_PRIVATE_KEY",
             Self::UnsupportedAlgorithm => "crypto.UNSUPPORTED_ALGORITHM",
@@ -71,11 +73,15 @@ impl Error {
         Self::new(ErrorCode::CorruptedFile, Operation::Decode, reason)
     }
 
-    pub(crate) fn from_crypto(error: CryptoError) -> Self {
-        if error.code() == CryptoErrorCode::CipherError {
-            Self::new(ErrorCode::WrongPassword, Operation::Decrypt, WRONG_PASSWORD)
-        } else {
-            Self::corrupted(error.reason())
+    pub(crate) const fn from_crypto(error: CryptoError) -> Self {
+        match error.code() {
+            CryptoErrorCode::CipherError => {
+                Self::new(ErrorCode::WrongPassword, Operation::Decrypt, WRONG_PASSWORD)
+            }
+            CryptoErrorCode::LimitExceeded => {
+                Self::new(ErrorCode::LimitExceeded, Operation::Decode, error.reason())
+            }
+            CryptoErrorCode::CorruptedFile | _ => Self::corrupted(error.reason()),
         }
     }
 

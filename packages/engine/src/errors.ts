@@ -47,6 +47,7 @@ export type SignatureKitErrorLocale = typeof SignatureKitErrorLocale.Type;
 
 const CertificateLocalCode = LocalErrorCode.pick([
   "invalidPkcs12",
+  "pkcs12LimitExceeded",
   "wrongPassword",
   "sessionClosed",
   "staleGeneration",

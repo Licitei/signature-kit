@@ -265,7 +265,7 @@ const PdfSignatureVerification = Schema.Struct({
     Schema.Struct({ kind: Schema.Literal("absent") }),
     Schema.Struct({
       kind: Schema.Literal("unverified"),
-      reason: Schema.Literals(["tsaTrustMissing", "invalidToken"]),
+      reason: Schema.Literals(["tsaTrustMissing", "chainSearchLimitReached", "invalidToken"]),
     }),
     Schema.Struct({ kind: Schema.Literal("verified"), genTime: Schema.Date }),
   ]),

@@ -121,8 +121,8 @@ fn local_key_id(fields: &[Tlv<'_>]) -> Result<Option<Vec<u8>>, Error> {
 ///
 /// Returns an [`Error`] whose [`ErrorCode`] classifies the failure: malformed
 /// ASN.1, an unsupported structure or algorithm, a wrong password, a missing
-/// certificate or private key, or a corrupted file (including a KDF work budget
-/// exhausted by hostile iteration counts).
+/// certificate or private key, a corrupted file, or a file whose key derivations
+/// cost more than the library allows.
 #[inline]
 pub fn open(pfx: &[u8], password: &Password) -> Result<Opened, Error> {
     let opened = open_with_budget(pfx, password, KdfBudget::default());

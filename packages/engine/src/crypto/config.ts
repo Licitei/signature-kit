@@ -23,6 +23,7 @@ export const CryptoErrorCodeSchema = Schema.Literals([
   "crypto.NO_CERTIFICATE",
   "crypto.NO_PRIVATE_KEY",
   "crypto.CORRUPTED_FILE",
+  "crypto.LIMIT_EXCEEDED",
   "crypto.CIPHER_ERROR",
   "crypto.UNAVAILABLE_CONTEXT",
   "crypto.UNKNOWN",
@@ -36,6 +37,7 @@ export const CryptoErrorCodeValue = {
   noCertificate: "crypto.NO_CERTIFICATE",
   noPrivateKey: "crypto.NO_PRIVATE_KEY",
   corruptedFile: "crypto.CORRUPTED_FILE",
+  limitExceeded: "crypto.LIMIT_EXCEEDED",
   cipherError: "crypto.CIPHER_ERROR",
   unavailableContext: "crypto.UNAVAILABLE_CONTEXT",
   unknown: "crypto.UNKNOWN",
@@ -58,6 +60,8 @@ const cryptoErrorMessagesEnUs = {
   "crypto.NO_CERTIFICATE": "No certificate found in PKCS#12 file.",
   "crypto.NO_PRIVATE_KEY": "No private key found in PKCS#12 file.",
   "crypto.CORRUPTED_FILE": "Corrupted PKCS#12 file.",
+  "crypto.LIMIT_EXCEEDED":
+    "The PKCS#12 file needs more key derivation work than the library allows.",
   "crypto.CIPHER_ERROR": "Cipher operation failed.",
   "crypto.UNAVAILABLE_CONTEXT":
     "PKCS#12 private keys open only in a dedicated worker or a server runtime.",
@@ -74,6 +78,8 @@ export const cryptoErrorMessages = {
     "crypto.NO_CERTIFICATE": "Nenhum certificado encontrado no arquivo PKCS#12.",
     "crypto.NO_PRIVATE_KEY": "Nenhuma chave privada encontrada no arquivo PKCS#12.",
     "crypto.CORRUPTED_FILE": "Arquivo PKCS#12 corrompido.",
+    "crypto.LIMIT_EXCEEDED":
+      "O arquivo PKCS#12 exige mais derivação de chave do que a biblioteca permite.",
     "crypto.CIPHER_ERROR": "A operação de cifra falhou.",
     "crypto.UNAVAILABLE_CONTEXT":
       "Chaves privadas PKCS#12 só podem ser abertas em um worker dedicado ou em um runtime de servidor.",
@@ -89,6 +95,7 @@ const cryptoErrorReasonOverridableByCode = {
   "crypto.NO_CERTIFICATE": false,
   "crypto.NO_PRIVATE_KEY": false,
   "crypto.CORRUPTED_FILE": true,
+  "crypto.LIMIT_EXCEEDED": false,
   "crypto.CIPHER_ERROR": true,
   "crypto.UNAVAILABLE_CONTEXT": false,
   "crypto.UNKNOWN": true,

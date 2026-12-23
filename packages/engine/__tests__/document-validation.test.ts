@@ -40,6 +40,7 @@ import type {
   ValidationOptions,
 } from "../src/document-validation.js";
 import { existingField, trustAt } from "../../../tooling/testing/cosign.js";
+import { renewedAuthorities } from "../../../tooling/testing/renewed-authorities.js";
 import { cappedCodecsModule, codecsTestLayer } from "./fixtures/codecs.js";
 import { DocumentStore } from "../src/engine-internals.js";
 
@@ -114,13 +115,15 @@ const withCodecs = (module: Effect.Effect<WebAssembly.Module>, store: Layer.Laye
 const withStore = (store: Layer.Layer<TrustStore>) =>
   offlineDocumentValidationLayer.pipe(Layer.provideMerge(Layer.merge(runtime, store)));
 
-const customStore = (root: Uint8Array) =>
+const customStore = (...roots: ReadonlyArray<Uint8Array>) =>
   trustStoreLayer({
     id: "test",
     version: "1",
     source: "fixtures",
     retrievedAt: "2026-12-08",
-    anchors: [anchor("test-root", root)],
+    anchors: roots.map((root, index) =>
+      anchor(index === 0 ? "test-root" : `test-root-${index}`, root),
+    ),
   }).pipe(Layer.provide(webCryptoLayer));
 
 const compileModule = (bytes: Uint8Array<ArrayBuffer>) =>
@@ -239,6 +242,43 @@ describe("validateDocument", () => {
       expect(report.verdict.status).toBe("invalid");
       expect(report.signatures[0]?.verdict.reason).toBe("forgedTrustAnchor");
     }).pipe(Effect.provide(withStore(customStore(forged)))),
+  );
+
+  it.effect("calls a trust anchor forged only after a complete chain search", () =>
+    Effect.gen(function* () {
+      const { pdf, issuer, recased, renewed } = yield* renewedAuthorities;
+      const verdict = (...roots: ReadonlyArray<Uint8Array>) =>
+        validateDocument(pdf, offline).pipe(
+          Effect.provide(withStore(customStore(...roots))),
+          Effect.map(({ signatures: [signature], verdict: { status } }) => ({
+            status,
+            integrity: signature?.integrity.status,
+            trust: signature?.trust.status,
+            reason: signature?.verdict.reason,
+            subIndication: signature?.verdict.subIndication,
+          })),
+        );
+      const cutOff = {
+        status: "indeterminate",
+        integrity: "intact",
+        trust: "untrusted",
+        reason: "chainSearchLimitReached",
+        subIndication: "CERTIFICATE_CHAIN_GENERAL_FAILURE",
+      };
+      expect(yield* verdict(...renewed, issuer)).toEqual(cutOff);
+      expect(yield* verdict(...renewed, ...recased)).toEqual(cutOff);
+      expect(yield* verdict(...renewed)).toMatchObject({
+        status: "invalid",
+        integrity: "intact",
+        reason: "forgedTrustAnchor",
+      });
+      for (const roots of [[issuer], [...renewed.slice(1), issuer], [...recased, issuer]])
+        expect(yield* verdict(...roots)).toMatchObject({
+          status: "indeterminate",
+          trust: "trusted",
+          reason: "revocationNotChecked",
+        });
+    }),
   );
 
   it.effect("reports an invalid PDF as unreadable when the PDF backend works", () =>

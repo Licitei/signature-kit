@@ -35,6 +35,15 @@ pub struct Path<'data> {
     pub checks: Vec<SignatureCheck<'data>>,
 }
 
+/// The structurally valid paths that one bounded search found.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Paths<'data> {
+    /// Whether the search tried every branch, so no other path can exist.
+    pub complete: bool,
+    pub found: Vec<Path<'data>>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum PathError {
@@ -43,6 +52,7 @@ pub enum PathError {
     NotCertificateAuthority,
     OutsideValidity,
     PathLengthExceeded,
+    SearchLimitReached,
     SigningKeyUsageMissing,
     TooLong,
     TooManyCandidates,
@@ -62,6 +72,7 @@ struct Search<'set, 'data> {
     at_millis: i64,
     budget: u32,
     candidates: &'set [Certificate<'data>],
+    complete: bool,
     eligible: Vec<usize>,
     found: Vec<Path<'data>>,
     leaf: &'set Certificate<'data>,
@@ -107,6 +118,7 @@ impl PathError {
             Self::NotCertificateAuthority => "Issuer is not a certificate authority",
             Self::OutsideValidity => "Certificate is outside its validity period",
             Self::PathLengthExceeded => "Issuer path length constraint exceeded",
+            Self::SearchLimitReached => "Path search stopped at its limit",
             Self::SigningKeyUsageMissing => "Signer key usage does not permit document signing",
             Self::TooLong => "Certification path exceeds the supported length",
             Self::TooManyCandidates => "Too many candidate certificates for path building",
@@ -125,6 +137,7 @@ impl PathError {
             Self::NotCertificateAuthority => "notCertificateAuthority",
             Self::OutsideValidity => "outsideValidity",
             Self::PathLengthExceeded => "pathLengthExceeded",
+            Self::SearchLimitReached => "searchLimitReached",
             Self::SigningKeyUsageMissing => "signingKeyUsageMissing",
             Self::TooLong => "tooLong",
             Self::TooManyCandidates => "tooManyCandidates",
@@ -142,6 +155,7 @@ impl PathError {
             | Self::PathLengthExceeded
             | Self::SigningKeyUsageMissing
             | Self::UnsupportedExtension => 2,
+            Self::SearchLimitReached => 3,
         }
     }
 }
@@ -263,8 +277,7 @@ impl<'set, 'data> Search<'set, 'data> {
     fn issuers(&self, certificate: &Certificate<'data>, chain: &[Link]) -> Vec<Link> {
         let roots = (0..self.roots.len()).map(Link::Root);
         let candidates = self.eligible.iter().copied().map(Link::Candidate);
-        let mut preferred = Vec::new();
-        let mut others = Vec::new();
+        let mut ranked = Vec::new();
         for link in roots.chain(candidates) {
             let Some(issuer) = self.certificate(link) else {
                 continue;
@@ -279,17 +292,22 @@ impl<'set, 'data> Search<'set, 'data> {
             {
                 continue;
             }
-            match (
+            let identified = match (
                 certificate.extensions.authority_key_identifier,
                 issuer.extensions.subject_key_identifier,
             ) {
-                (Some(authority), Some(subject)) if authority == subject => preferred.push(link),
-                (Some(_), Some(_)) => {}
-                _ => others.push(link),
-            }
+                (Some(authority), Some(subject)) if authority != subject => continue,
+                (Some(_), Some(_)) => 0,
+                _ => 4,
+            };
+            let renamed = u8::from(issuer.subject.raw != certificate.issuer.raw);
+            let reissued = u8::from(!issuer.validity.contains(certificate.validity.not_before));
+            ranked.push((identified | (renamed << 1_u8) | reissued, link));
         }
-        preferred.extend(others);
-        preferred
+        (0..8)
+            .flat_map(|rank| ranked.iter().filter(move |(found, _)| *found == rank))
+            .map(|(_, link)| *link)
+            .collect()
     }
 
     fn path(&self, chain: &[Link], anchor: usize) -> Result<Path<'data>, PathError> {
@@ -316,7 +334,11 @@ impl<'set, 'data> Search<'set, 'data> {
     }
 
     fn walk(&mut self, chain: &mut Vec<Link>) -> Result<(), PathError> {
-        self.budget = self.budget.checked_sub(1).ok_or(PathError::TooLong)?;
+        let Some(budget) = self.budget.checked_sub(1) else {
+            self.complete = false;
+            return Err(PathError::SearchLimitReached);
+        };
+        self.budget = budget;
         let link = *chain.last().ok_or(PathError::IssuerNotFound)?;
         let certificate = self.certificate(link).ok_or(PathError::IssuerNotFound)?;
         if !certificate.validity.contains_millis(self.at_millis) {
@@ -354,12 +376,14 @@ impl<'set, 'data> Search<'set, 'data> {
             return Ok(());
         }
         if chain.len() >= MAX_LENGTH {
+            self.complete = false;
             return Err(PathError::TooLong);
         }
         let mut failure = PathError::IssuerNotFound;
         let known = self.found.len();
         for issuer in self.issuers(certificate, chain) {
             if self.found.len() >= MAX_PATHS {
+                self.complete = false;
                 break;
             }
             chain.push(issuer);
@@ -378,14 +402,19 @@ impl<'set, 'data> Search<'set, 'data> {
     }
 }
 
-/// Returns up to [`MAX_PATHS`] structurally valid paths, best key-identifier match first.
+/// Returns up to [`MAX_PATHS`] structurally valid paths.
+///
+/// Issuers with a matching key identifier come first, then those with a byte-identical name, then
+/// those that were valid when the certificate was issued.
 ///
 /// Signatures are left to the caller, so a certificate that only copies an issuer's name must not
-/// hide the real one: the caller tries each path until every signature check of one holds.
+/// hide the real one: the caller tries each path until every signature check of one holds. When
+/// none holds and [`Paths::complete`] is false, a valid path may still exist.
 ///
 /// # Errors
 ///
-/// Returns the most specific [`PathError`] met while searching when no chain from `leaf` through
+/// Returns [`PathError::SearchLimitReached`] when the visit budget ran out before any path was
+/// found, and otherwise the most specific [`PathError`] met while searching when no chain from `leaf` through
 /// `candidates` reaches one of `roots` under the structural RFC 5280 rules at `at_millis` (Unix
 /// milliseconds), or when `leaf` is not fit for `leaf_usage`.
 pub fn paths<'data>(
@@ -394,11 +423,12 @@ pub fn paths<'data>(
     roots: &[Certificate<'data>],
     at_millis: i64,
     leaf_usage: LeafUsage,
-) -> Result<Vec<Path<'data>>, PathError> {
+) -> Result<Paths<'data>, PathError> {
     let mut search = Search {
         at_millis,
         budget: SEARCH_BUDGET,
         candidates,
+        complete: true,
         eligible: Vec::new(),
         found: Vec::new(),
         leaf,
@@ -407,8 +437,17 @@ pub fn paths<'data>(
     };
     search.admit()?;
     let mut chain = vec![Link::Leaf];
-    search.walk(&mut chain)?;
-    Ok(search.found)
+    search.walk(&mut chain).map_err(|error| {
+        if search.budget == 0 {
+            PathError::SearchLimitReached
+        } else {
+            error
+        }
+    })?;
+    Ok(Paths {
+        complete: search.complete,
+        found: search.found,
+    })
 }
 
 #[cfg(kani)]
@@ -468,6 +507,7 @@ mod proofs {
             at_millis: 0,
             budget: SEARCH_BUDGET,
             candidates: &[certificate(first), certificate(second)],
+            complete: true,
             eligible: Vec::new(),
             found: Vec::new(),
             leaf: &issuer,

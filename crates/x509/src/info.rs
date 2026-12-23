@@ -3,7 +3,7 @@ use signature_kit_der::{self as der, Class, Form, Mode, Oid, Reader, Reason, Tag
 
 use crate::certificate::{Validity, certificate_time};
 use crate::error::Error;
-use crate::name::{Fields, joined, label};
+use crate::name::{Fields, joined, label, pair};
 use crate::oids;
 use crate::text::{directory_text, utf8_text};
 
@@ -308,7 +308,7 @@ fn format_ip(bytes: &[u8]) -> Option<String> {
             .unwrap_or_default(),
         ":",
     );
-    Some([before.as_str(), "::", after.as_str()].concat())
+    Some(pair(&before, "::", &after))
 }
 
 fn radix_text(value: u16, radix: u16) -> String {
@@ -340,9 +340,9 @@ fn general_name_text(node: Tlv<'_>) -> Result<Option<String>, Error> {
                     return Ok(None);
                 }
                 Ok(Some(match number {
-                    1 => ["email=", value.as_str()].concat(),
-                    2 => ["DNS=", value.as_str()].concat(),
-                    6 => ["URI=", value.as_str()].concat(),
+                    1 => pair("email", "=", &value),
+                    2 => pair("DNS", "=", &value),
+                    6 => pair("URI", "=", &value),
                     _ => value,
                 }))
             }
@@ -457,7 +457,7 @@ fn other_name_text(node: Tlv<'_>) -> Result<Option<String>, Error> {
         normalized
     };
     let label_text = icp_label(oid).map_or_else(|| oid.to_string(), str::to_owned);
-    Ok(Some([label_text.as_str(), "=", shown.as_str()].concat()))
+    Ok(Some(pair(&label_text, "=", &shown)))
 }
 
 fn other_name_value(name: Tlv<'_>) -> Result<Option<(Oid<'_>, String)>, Error> {

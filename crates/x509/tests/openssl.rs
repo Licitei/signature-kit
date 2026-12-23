@@ -327,7 +327,7 @@ authorityKeyIdentifier=keyid
             at.saturating_mul(1_000),
             LeafUsage::Any,
         )
-        .map(|mut found| found.swap_remove(0))
+        .map(|mut paths| paths.found.swap_remove(0))
     }
 
     fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -1056,6 +1056,7 @@ authorityKeyIdentifier=keyid
             .collect();
         let dir = TempDir::new("pki-manifest");
         let at = rows[0][1];
+        let mut readable = Vec::new();
         for row in rows.iter().filter(|row| row[0] == "certificate") {
             let bytes: Vec<u8> = row[2]
                 .as_bytes()
@@ -1064,10 +1065,18 @@ authorityKeyIdentifier=keyid
                 .collect();
             fs::write(dir.path.join(row[1]), &bytes).unwrap();
             let pem = format!("{}.pem", row[1]);
-            let _converted = dir.succeeds(&["x509", "-inform", "DER", "-in", row[1], "-out", &pem]);
+            if dir.succeeds(&["x509", "-inform", "DER", "-in", row[1], "-out", &pem]) {
+                readable.push(row[1]);
+            }
         }
         let mut mismatches = Vec::new();
         for row in rows.iter().filter(|row| row[0] == "path") {
+            let bundle: Vec<u8> = row[4]
+                .split(',')
+                .filter(|name| readable.contains(name))
+                .flat_map(|name| dir.read(&format!("{name}.pem")))
+                .collect();
+            dir.write("untrusted.pem", &bundle);
             let purpose = if row[2] == "timestamp" {
                 "timestampsign"
             } else {
@@ -1084,7 +1093,7 @@ authorityKeyIdentifier=keyid
                 "-CAfile",
                 &format!("{}.pem", row[5]),
                 "-untrusted",
-                &format!("{}.pem", row[4]),
+                "untrusted.pem",
                 &format!("{}.pem", row[3]),
             ]);
             let found = if status { "ok" } else { "fail" };

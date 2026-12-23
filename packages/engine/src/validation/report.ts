@@ -56,6 +56,7 @@ export const ValidationCode = Schema.Literals([
   "forgedTrustAnchor",
   "chainConstraintsFailure",
   "chainGeneralFailure",
+  "chainSearchLimitReached",
   "certificateExpired",
   "certificateNotYetValid",
   "certificateOutOfBoundsNoProof",
@@ -112,6 +113,7 @@ export const validationSeverities = {
   forgedTrustAnchor: "error",
   chainConstraintsFailure: "indeterminate",
   chainGeneralFailure: "indeterminate",
+  chainSearchLimitReached: "indeterminate",
   certificateExpired: "error",
   certificateNotYetValid: "error",
   certificateOutOfBoundsNoProof: "indeterminate",
@@ -170,6 +172,8 @@ export const validationMessages = {
     chainConstraintsFailure:
       "A cadeia de certificados viola restrições das autoridades certificadoras.",
     chainGeneralFailure: "Não foi possível montar a cadeia de certificados.",
+    chainSearchLimitReached:
+      "A busca pela cadeia de certificados parou no limite antes de testar todos os caminhos.",
     certificateExpired: "O certificado já estava expirado no momento da assinatura.",
     certificateNotYetValid: "O certificado ainda não era válido no momento da assinatura.",
     certificateOutOfBoundsNoProof:
@@ -235,6 +239,8 @@ export const validationMessages = {
       "The chain ends at a root that imitates a trusted root but is not it: forged certificate.",
     chainConstraintsFailure: "The certificate chain violates certification authority constraints.",
     chainGeneralFailure: "The certificate chain could not be built.",
+    chainSearchLimitReached:
+      "The certificate chain search stopped at its limit before trying every path.",
     certificateExpired: "The certificate had already expired when the document was signed.",
     certificateNotYetValid: "The certificate was not yet valid when the document was signed.",
     certificateOutOfBoundsNoProof:
