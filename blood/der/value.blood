@@ -100,17 +100,14 @@ pub fn utf16be_text(bytes: [u8]) -> str {
     let whole = bytes.len() - bytes.len() % 2
     let at: u64 = 0
     while at < whole {
-        let unit = std.bytes.load_u16_be(bytes, at).to_u32()
+        let unit = std.bytes.load_u16_be(bytes, at)
         at += 2
-        let scalar = unit
-        if is_surrogate(unit) {
-            scalar = REPLACEMENT
-            if unit < 0xdc00 && at < whole {
-                let low = std.bytes.load_u16_be(bytes, at).to_u32()
-                if low >= 0xdc00 && low <= 0xdfff {
-                    scalar = 0x1_0000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
-                    at += 2
-                }
+        let scalar = if is_surrogate(unit.to_u32()) { REPLACEMENT } else { unit.to_u32() }
+        if std.utf16.is_high_surrogate(unit) && at < whole {
+            let low = std.bytes.load_u16_be(bytes, at)
+            if std.utf16.is_low_surrogate(low) {
+                scalar = std.utf16.surrogate_scalar(unit, low)
+                at += 2
             }
         }
         let _ = out.push_scalar(scalar)

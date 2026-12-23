@@ -68,14 +68,14 @@ const reportStartup = () => {
         const start = performance.now();
         const compiled = new WebAssembly.Module(sample.bytes);
         const between = performance.now();
-        instantiate(compiled, module);
+        instantiate(compiled);
         sample.compileMs.push(between - start);
         sample.instantiateMs.push(performance.now() - between);
       }),
     );
     samples.forEach(({ compiled, compileMs, engine, instantiateMs }) =>
       console.log(
-        `| ${module} | ${engine} | ${spread(summarize(compileMs))} | ${spread(summarize(instantiateMs))} | ${instantiate(compiled, module).memory.buffer.byteLength / 1024} |`,
+        `| ${module} | ${engine} | ${spread(summarize(compileMs))} | ${spread(summarize(instantiateMs))} | ${instantiate(compiled).memory.buffer.byteLength / 1024} |`,
       ),
     );
   });
@@ -158,7 +158,7 @@ const reportThroughput = () => {
     .filter(({ module }) => filter === undefined || module === filter)
     .forEach(({ label, measured, module, operation, request }) => {
       const runs = engines.map((engine) => {
-        const core = instantiate(compile(modulePath(level, module, engine)), module);
+        const core = instantiate(compile(modulePath(level, module, engine)));
         const once = () => {
           const answer = call(core, operation, request);
           if (answer.kind !== "ok") throw new Error(`${engine} ${label}: ${answer.kind}`);

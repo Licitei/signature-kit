@@ -13,13 +13,14 @@ priv const ZLIB_FAST: u32 = 4
 priv const ZLIB_BEST: u32 = 5
 priv const DEFLATE: u32 = 6
 
-@export("flate_run")
-pub fn flate_run(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
+@export("sk_call")
+pub fn sk_call(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
     provide { abi.Heap, std.Unsafe } {
         try {
-            let r = std.bytes.Reader.new(request)
-            let limit = abi.u32_of(mut r)?.to_u64()
-            let span = abi.rest_of(mut r)?
+            let r = abi.WireReader.open(request)
+            let limit = r.u32()?.to_u64()
+            let span = r.bytes()?
+            r.finish()?
             let data = span.of(request)
             match operation {
                 INFLATE_RAW => abi.publish(abi.STATUS_OK, flate.inflate_raw(data, limit)?),

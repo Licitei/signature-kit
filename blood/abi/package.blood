@@ -1,5 +1,5 @@
 Package {
     name: "abi"
     caps: []
-    ffi: Ffi { symbols: ["blood_alloc", "blood_free"] }
+    ffi: Ffi { symbols: ["blood_alloc", "blood_free", "memcpy"] }
 }

@@ -1,0 +1,26 @@
+namespace abi
+
+test "a request reads in order and must end" {
+    let request = std.bytes.Bytes.new()
+    request.push_u32_le(7)
+    request.push_u64_le(0xffff_ffff_ffff_fffe)
+    put_text(mut request, "olá")
+    let r = WireReader.open(request)
+    assert r.u32()? == 7
+    assert r.i64()? == -2
+    assert (try r.finish()) is .Err(.Request)
+    assert r.text()?.of(request) == b"ol\xc3\xa1"
+    r.finish()?
+}
+
+priv fn read(request: [u8], as_text: bool) -> Span fails { Malformed } {
+    let r = WireReader.open(request)
+    if as_text { r.text()? } else { r.bytes()? }
+}
+
+test "runs past the end and broken text are malformed" {
+    assert (try read(b"\x05\x00\x00\x00abcd", false)) == .Err(.Request)
+    assert (try read(b"\xff\xff\xff\xff", false)) == .Err(.Request)
+    assert (try read(b"\x01\x00\x00", false)) == .Err(.Request)
+    assert (try read(b"\x01\x00\x00\x00\xe7", true)) == .Err(.Request)
+}

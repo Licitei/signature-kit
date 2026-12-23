@@ -74,20 +74,21 @@ fn respond(run: impl FnOnce(&mut Writer) -> Result<(), Codes>) -> *mut u8 {
     }
 }
 
-macro_rules! entry {
-    ($feature:literal, $name:ident, $module:ident) => {
-        #[cfg(feature = $feature)]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $name(operation: u32, data: *const u8, len: usize) -> *mut u8 {
-            if data.is_null() {
-                return core::ptr::null_mut();
-            }
-            let request = unsafe { core::slice::from_raw_parts(data, len) };
-            respond(|out| $module::run(operation, Cursor(request), out))
-        }
-    };
+/// # Safety
+///
+/// `data` must point to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_call(operation: u32, data: *const u8, len: usize) -> *mut u8 {
+    if data.is_null() {
+        return core::ptr::null_mut();
+    }
+    let request = Cursor(unsafe { core::slice::from_raw_parts(data, len) });
+    respond(|out| {
+        #[cfg(feature = "csv")]
+        return csv::run(operation, request, out);
+        #[cfg(feature = "der")]
+        return der::run(operation, request, out);
+        #[cfg(feature = "flate")]
+        return flate::run(operation, request, out);
+    })
 }
-
-entry!("flate", flate_run, flate);
-entry!("der", der_run, der);
-entry!("csv", csv_run, csv);

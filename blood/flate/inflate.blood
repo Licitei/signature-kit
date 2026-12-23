@@ -24,6 +24,22 @@ priv struct Tree {
     max_bits: u64
 }
 
+/// The longest match, and room for the last word a match copy writes past its end.
+priv const SLACK: u64 = 258 + 8
+/// From here a bulk copy is cheaper than words.
+priv const LONG_MATCH: u64 = 32
+
+/// Decoded bytes are `bytes[..len]`. The rest is room, so that a symbol costs no growth check.
+priv struct Output { bytes: Vec<u8>, len: u64, max: u64 }
+
+@cold
+priv fn Output.grow(mut o: Output, spare: u64) {
+    o.bytes.resize_u8(std.num.max(o.len + spare, o.bytes.len() * 2), 0)
+}
+
+@inline
+priv fn Output.room_for(mut o: Output, spare: u64) { if o.bytes.len() - o.len < spare { o.grow(spare) } }
+
 @derive(Copy)
 priv struct Bits { buffer: u64, count: u64, at: u64 }
 
@@ -42,16 +58,18 @@ pub fn inflate_zlib_prefix(data: [u8], len: u64) -> Vec<u8> fails { Error } {
 }
 
 priv fn inflate(data: [u8], max: u64, mode: Mode) -> Vec<u8> fails { Error } {
+    if data.is_empty() && mode != .Strict { return [] }
     let guess = if data.len() > max / 4 { max } else { data.len() * 4 }
-    let out: Vec<u8> = Vec.with_capacity<u8>(guess)
-    if data.is_empty() && mode != .Strict { return out }
-    let finished = try { inflate_blocks(data, max, mode, mut out)? } catch {
-        Error.InvalidData => if out.is_empty() || mode == .Strict { fail .InvalidData } else { true },
-        Error.LimitExceeded => if out.is_empty() || mode != .Prefix { fail .LimitExceeded } else { true },
+    let out = Output { bytes: Vec.filled<u8>(guess + SLACK, 0), len: 0, max }
+    let finished = try { inflate_blocks(data, mode, mut out)? } catch {
+        Error.InvalidData => if out.len == 0 || mode == .Strict { fail .InvalidData } else { true },
+        Error.LimitExceeded => if out.len == 0 || mode != .Prefix { fail .LimitExceeded } else { true },
         Broken { error } => fail error,
     }
-    if !finished && out.is_empty() { fail .InvalidData }
-    out
+    if !finished && out.len == 0 { fail .InvalidData }
+    let Output { bytes, len, .. } = out
+    bytes.truncate(len)
+    bytes
 }
 
 /// A header the decoder cannot get past; the output so far is dropped.
@@ -59,7 +77,7 @@ priv fn inflate(data: [u8], max: u64, mode: Mode) -> Vec<u8> fails { Error } {
 priv struct Broken { error: Error }
 
 /// Whether the final block was reached.
-priv fn inflate_blocks(data: [u8], max: u64, mode: Mode, mut out: Vec<u8>) -> bool fails { Error, Broken } {
+priv fn inflate_blocks(data: [u8], mode: Mode, mut out: Output) -> bool fails { Error, Broken } {
     let bits = Bits { buffer: 0, count: 0, at: 0 }
     let literal = Tree.empty()
     let distance = Tree.empty()
@@ -69,19 +87,19 @@ priv fn inflate_blocks(data: [u8], max: u64, mode: Mode, mut out: Vec<u8>) -> bo
             return false
         }
         match header >> 1 {
-            0 => copy_stored(mut bits, data, max, mut out)?,
+            0 => copy_stored(mut bits, data, mut out)?,
             1 => {
                 let five: [u8; 32] = [5; 32]
                 literal.build(fixed_literal_lengths())
                 distance.build(five)
-                if !inflate_block(mut bits, data, max, mode, literal, distance, mut out)? { return true }
+                if !inflate_block(mut bits, data, mode, literal, distance, mut out)? { return true }
             }
             2 => {
                 try { read_trees(mut bits, data, mode, mut literal, mut distance)? } catch {
                     Error.InvalidData => fail Broken { error: .InvalidData },
                     Error.LimitExceeded => fail Broken { error: .LimitExceeded },
                 }
-                if !inflate_block(mut bits, data, max, mode, literal, distance, mut out)? { return true }
+                if !inflate_block(mut bits, data, mode, literal, distance, mut out)? { return true }
             }
             _ => fail .InvalidData,
         }
@@ -100,6 +118,7 @@ priv fn zlib_header_len(data: [u8]) -> u64 fails { Error } {
 }
 
 @inline
+@overflow(wrap)
 priv fn Bits.refill(mut b: Bits, data: [u8]) {
     if data.len() - b.at >= 8 {
         b.buffer = b.buffer | (std.bytes.load_u64_le(data, b.at) << b.count)
@@ -115,15 +134,23 @@ priv fn Bits.refill(mut b: Bits, data: [u8]) {
     }
 }
 
+/// The caller has checked that `n` bits are there.
 @inline
+@overflow(wrap)
+priv fn Bits.drop(mut b: Bits, n: u64) {
+    b.buffer >>= n
+    b.count -= n
+}
+
+@inline
+@overflow(wrap)
 priv fn Bits.take(mut b: Bits, data: [u8], n: u64) -> Option<u64> {
     if b.count < n {
         b.refill(data)
         if b.count < n { return .None }
     }
     let value = b.buffer & ((1u64 << n) - 1)
-    b.buffer >>= n
-    b.count -= n
+    b.drop(n)
     .Some(value)
 }
 
@@ -133,20 +160,18 @@ priv fn Bits.align(mut b: Bits) {
     b.count = 0
 }
 
-priv fn copy_stored(mut bits: Bits, data: [u8], max: u64, mut out: Vec<u8>) fails { Error, Broken } {
+priv fn copy_stored(mut bits: Bits, data: [u8], mut out: Output) fails { Error, Broken } {
     bits.align()
     let .Some(len) = bits.take(data, 16) else { fail Broken { error: .InvalidData } }
     let .Some(check) = bits.take(data, 16) else { fail Broken { error: .InvalidData } }
     if len ^ check != 0xffff { fail .InvalidData }
     bits.align()
     if len > data.len() - bits.at { fail .InvalidData }
-    let chunk = data[bits.at..bits.at + len]
-    let room = max - out.len()
-    if len > room {
-        out.push_bytes(chunk[..room])
-        fail .LimitExceeded
-    }
-    out.push_bytes(chunk)
+    let fits = std.num.min(len, out.max - out.len)
+    out.room_for(fits)
+    out.bytes.copy_from_slice(out.len, data, bits.at, fits)
+    out.len += fits
+    if fits < len { fail .LimitExceeded }
     bits.at += len
 }
 
@@ -211,46 +236,55 @@ priv fn Tree.allowed(t: Tree, mode: Mode) -> bool {
     available == 0
 }
 
+/// The length and symbol of the code that `buffer` starts with, packed as in the fast table.
+/// Zero when there is none. Taking the bits by value keeps the reader in registers.
 @inline
-priv fn decode_symbol(mut bits: Bits, data: [u8], tree: Tree) -> Option<u64> {
-    if bits.count < MAX_BITS { bits.refill(data) }
-    let entry = tree.fast[bits.buffer & (FAST_SIZE - 1)].to_u64()
-    if entry == 0 { return decode_slow(mut bits, tree) }
-    let len = entry >> 16
-    if len > bits.count { return .None }
-    bits.buffer >>= len
-    bits.count -= len
-    .Some(entry & 0xffff)
+priv fn Tree.entry(t: Tree, buffer: u64) -> u64 {
+    let entry = t.fast[buffer & (FAST_SIZE - 1)].to_u64()
+    if entry == 0 { t.long_entry(buffer) } else { entry }
 }
 
 @cold
-priv fn decode_slow(mut bits: Bits, tree: Tree) -> Option<u64> {
+priv fn Tree.long_entry(t: Tree, buffer: u64) -> u64 {
     let code: u64 = 0
-    for len in 1..=tree.max_bits {
-        if bits.count == 0 { return .None }
-        code = (code << 1) | (bits.buffer & 1)
-        bits.buffer >>= 1
-        bits.count -= 1
-        let first = tree.first_code[len].to_u64()
-        if code >= first && code - first < tree.counts[len].to_u64() {
-            return .Some(tree.symbols[tree.offset[len].to_u64() + (code - first)].to_u64())
+    for len in 1..=t.max_bits {
+        code = (code << 1) | ((buffer >> (len - 1)) & 1)
+        let first = t.first_code[len].to_u64()
+        if code >= first && code - first < t.counts[len].to_u64() {
+            return (len << 16) | t.symbols[t.offset[len].to_u64() + (code - first)].to_u64()
         }
     }
-    .None
+    0
+}
+
+@inline
+priv fn decode_symbol(mut bits: Bits, data: [u8], tree: Tree) -> Option<u64> {
+    if bits.count < MAX_BITS { bits.refill(data) }
+    let entry = tree.entry(bits.buffer)
+    let len = entry >> 16
+    if len == 0 || len > bits.count { return .None }
+    bits.drop(len)
+    .Some(entry & 0xffff)
 }
 
 /// Whether the block ended with its end-of-block symbol rather than with the input.
 priv fn inflate_block(
-    mut bits: Bits, data: [u8], max: u64, mode: Mode, literal: Tree, distance: Tree, mut out: Vec<u8>,
+    mut reader: Bits, data: [u8], mode: Mode, literal: Tree, distance: Tree, mut out: Output,
 ) -> bool fails { Error } {
+    let bits = reader
     loop {
         let .Some(symbol) = decode_symbol(mut bits, data, literal) else { return cut_short(out, mode)? }
+        out.room_for(SLACK)
         if symbol < END_OF_BLOCK {
-            if out.len() >= max { fail .LimitExceeded }
-            out.push(symbol.to_u8())
+            if out.len >= out.max { fail .LimitExceeded }
+            out.bytes[out.len] = symbol.to_u8()
+            out.len += 1
             continue
         }
-        if symbol == END_OF_BLOCK { return true }
+        if symbol == END_OF_BLOCK {
+            reader = bits
+            return true
+        }
         let li = symbol - 257
         if li >= LENGTH_BASE.len() { fail .InvalidData }
         let .Some(more) = bits.take(data, LENGTH_EXTRA[li].to_u64()) else { fail .InvalidData }
@@ -258,32 +292,36 @@ priv fn inflate_block(
         let .Some(di) = decode_symbol(mut bits, data, distance) else { return cut_short(out, mode)? }
         if di >= DISTANCE_BASE.len() { fail .InvalidData }
         let .Some(further) = bits.take(data, DISTANCE_EXTRA[di].to_u64()) else { fail .InvalidData }
-        copy_match(mut out, DISTANCE_BASE[di].to_u64() + further, length, max)?
+        copy_match(mut out, DISTANCE_BASE[di].to_u64() + further, length)?
     }
 }
 
-priv fn cut_short(out: Vec<u8>, mode: Mode) -> bool fails { Error } {
-    if out.is_empty() || mode == .Strict { fail .InvalidData }
+priv fn cut_short(out: Output, mode: Mode) -> bool fails { Error } {
+    if out.len == 0 || mode == .Strict { fail .InvalidData }
     false
 }
 
+/// Needs `SLACK` bytes of room.
 @inline
-priv fn copy_match(mut out: Vec<u8>, distance: u64, length: u64, max: u64) fails { Error } {
-    let end = out.len()
-    if distance > end { fail .InvalidData }
-    let fits = std.num.min(length, max - end)
-    let from = end - distance
-    if distance == 1 {
-        out.resize_u8(end + fits, out[from])
+priv fn copy_match(mut out: Output, distance: u64, length: u64) fails { Error } {
+    if distance > out.len { fail .InvalidData }
+    let fits = std.num.min(length, out.max - out.len)
+    let end = out.len + fits
+    let at = out.len
+    if fits >= LONG_MATCH && distance >= fits {
+        out.bytes.copy_within(at, at - distance, fits)
+    } else if distance >= 8 {
+        while at < end {
+            std.bytes.store_u64_le(mut out.bytes.items, at, std.bytes.load_u64_le(out.bytes, at - distance))
+            at += 8
+        }
     } else {
-        out.resize_u8(end + fits, 0)
-        let done: u64 = 0
-        while done < fits {
-            let chunk = std.num.min(fits - done, distance + done)
-            out.copy_within(end + done, from, chunk)
-            done += chunk
+        while at < end {
+            out.bytes[at] = out.bytes[at - distance]
+            at += 1
         }
     }
+    out.len = end
     if fits < length { fail .LimitExceeded }
 }
 

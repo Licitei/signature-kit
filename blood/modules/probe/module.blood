@@ -1,0 +1,48 @@
+/// Fails on purpose, to show what a host sees and what is left of the instance.
+namespace probe_wasm
+
+@export("sk_alloc")
+pub fn sk_alloc(len: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> { provide { abi.Heap } { abi.alloc(len) } }
+
+@export("sk_free")
+pub fn sk_free(block: Option<std.ffi.MutPtr<u8>>, len: std.ffi.CSize) { provide { abi.Heap } { abi.free(block, len) } }
+
+priv const ECHO: u32 = 1
+priv const OVERFLOW: u32 = 2
+priv const OUT_OF_BOUNDS: u32 = 3
+priv const EXHAUST: u32 = 4
+priv const RECURSE: u32 = 5
+
+/// The bytes a failing call owns when it traps.
+priv const HELD: u64 = 100_000
+
+@export("sk_call")
+pub fn sk_call(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
+    provide { abi.Heap, std.Unsafe } {
+        try { abi.publish(abi.STATUS_OK, run(operation, request)?) } catch {
+            abi.Malformed.Request => abi.publish_failure(["abi.MALFORMED_REQUEST"]),
+        }
+    }
+}
+
+priv fn run(operation: u32, request: [u8]) -> std.bytes.Bytes fails { abi.Malformed } {
+    let r = abi.WireReader.open(request)
+    let n = r.u32()?
+    r.finish()?
+    let out = std.bytes.Bytes.new()
+    let held: Vec<u8> = Vec.filled<u8>(if operation == ECHO { 0 } else { HELD }, 1)
+    out.push_u32_le(match operation {
+        ECHO => n,
+        OVERFLOW => 0xffff_ffff + n,
+        OUT_OF_BOUNDS => held[HELD + n.to_u64()].to_u32(),
+        EXHAUST => {
+            while held.len() < 0xffff_ffff { held.resize_u8(held.len() * 2, 1) }
+            held.len().to_u32()
+        }
+        RECURSE => depth_of(n),
+        _ => fail .Request,
+    })
+    out
+}
+
+priv fn depth_of(n: u32) -> u32 { if n == 0 { 0 } else { depth_of(n - 1) + n % 3 } }

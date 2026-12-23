@@ -9,6 +9,7 @@ priv const ALIGNMENT: u64 = 8
 pub extern service Heap {
     fn acquire(len: std.ffi.CSize, align: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> = "blood_alloc";
     fn release(block: Option<std.ffi.MutPtr<u8>>, len: std.ffi.CSize) = "blood_free";
+    fn copy(target: std.ffi.MutPtr<u8>, source: [u8]) -> std.ffi.MutPtr<u8> = "memcpy";
 }
 
 pub fn alloc(len: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> needs { Heap } {
@@ -28,7 +29,7 @@ pub fn publish(status: u32, payload: [u8]) -> Option<std.ffi.MutPtr<u8>> needs {
     let words = std.ffi.MutPtr.from_raw<u32>(block.raw())
     words.write_at(0, total.to_u32())
     words.write_at(1, status)
-    for i in 0..payload.len() { block.write_at(HEADER_LEN + i, payload[i]) }
+    let _ = Heap.copy(block.add(HEADER_LEN), payload)
     .Some(block)
 }
 
@@ -48,39 +49,42 @@ pub fn put_text(mut out: std.bytes.Bytes, bytes: [u8]) {
 @derive(Copy, Eq, Show)
 pub enum Malformed { Request }
 
-pub fn u32_of(mut r: std.bytes.Reader) -> u32 fails { Malformed } {
-    let .Some(value) = r.u32_le() else { fail .Request }
-    value
-}
-
-pub fn i64_of(mut r: std.bytes.Reader) -> i64 fails { Malformed } {
-    let .Some(value) = r.i64_le() else { fail .Request }
-    value
-}
-
 /// A run of the request. Offsets, unlike a view from the reader, stay valid while reading on.
 @derive(Copy, Eq, Show)
 pub struct Span { pub start: u64, pub end: u64 }
 
 pub fn Span.of(s: Span, request: [u8]) -> [u8] { request[s.start..s.end] }
 
-/// A length-prefixed run, as offsets into the request so it can outlive the next read.
-pub fn span_of(mut r: std.bytes.Reader) -> Span fails { Malformed } {
-    let len = u32_of(mut r)?.to_u64()
-    let start = r.pos()
-    let .Some(_) = r.skip(len) else { fail .Request }
+/// Reads a request: little-endian numbers and length-prefixed runs, nothing after the last.
+@derive(Copy)
+pub struct WireReader { input: std.bytes.Reader }
+
+pub fn WireReader.open(request: [u8]) -> WireReader { WireReader { input: std.bytes.Reader.new(request) } }
+
+pub fn WireReader.u32(mut r: WireReader) -> u32 fails { Malformed } {
+    let .Some(value) = r.input.u32_le() else { fail .Request }
+    value
+}
+
+pub fn WireReader.i64(mut r: WireReader) -> i64 fails { Malformed } {
+    let .Some(value) = r.input.i64_le() else { fail .Request }
+    value
+}
+
+pub fn WireReader.bytes(mut r: WireReader) -> Span fails { Malformed } {
+    let len = r.u32()?.to_u64()
+    let start = r.input.pos()
+    let .Some(_) = r.input.skip(len) else { fail .Request }
     Span { start, end: start + len }
 }
 
-/// The last field of a request: a length-prefixed run with nothing after it.
-pub fn rest_of(mut r: std.bytes.Reader) -> Span fails { Malformed } {
-    let span = span_of(mut r)?
-    if !r.is_empty() { fail .Request }
-    span
+/// As `bytes`, for a run that must be UTF-8.
+pub fn WireReader.text(mut r: WireReader) -> Span fails { Malformed } {
+    let len = r.u32()?.to_u64()
+    let start = r.input.pos()
+    let .Some(run) = r.input.take(len) else { fail .Request }
+    try { std.bytes.validate_utf8(run)? } catch { std.Malformed { .. } => fail .Request }
+    Span { start, end: start + len }
 }
 
-pub fn text_of(mut r: std.bytes.Reader, request: [u8]) -> Span fails { Malformed } {
-    let span = span_of(mut r)?
-    try { std.bytes.validate_utf8(span.of(request))? } catch { std.Malformed { .. } => fail .Request }
-    span
-}
+pub fn WireReader.finish(r: WireReader) fails { Malformed } { if !r.input.is_empty() { fail .Request } }

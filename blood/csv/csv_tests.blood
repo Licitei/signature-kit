@@ -1,0 +1,61 @@
+namespace csv
+
+priv struct Rows { rows: Vec<Vec<str>>, field: std.bytes.Bytes }
+
+impl Fields for Rows {
+    fn piece(mut s: Rows, bytes: [u8]) { s.field.push_bytes(bytes) }
+    fn end_field(mut s: Rows) {
+        s.rows[s.rows.len() - 1].push(std.text.from_utf8_lossy(s.field))
+        s.field.clear()
+    }
+}
+
+priv struct Read { rows: Vec<Vec<str>>, diagnostics: Vec<Diagnostic>, delimiter: u8 }
+
+priv fn read(src: [u8], asked: Option<u8>, limits: Limits) -> Read fails { Error } {
+    let p = Parser.open(src, asked, limits)?
+    let sink = Rows { rows: [], field: std.bytes.Bytes.new() }
+    loop {
+        sink.rows.push([])
+        if p.next(src, mut sink)? is .None { break }
+    }
+    sink.rows.truncate(sink.rows.len() - 1)
+    let Rows { rows, .. } = sink
+    let Parser { diagnostics, delimiter, .. } = p
+    Read { rows, diagnostics, delimiter }
+}
+
+test "quoted fields keep delimiters, line breaks and doubled quotes" {
+    let r = read(b"a,\"b,\r\nc\",\"d\"\"e\"\r\nf,,\n", .None, Limits {})?
+    assert r.rows == [["a", "b,\r\nc", "d\"e"], ["f", "", ""]]
+    assert r.diagnostics.is_empty()
+}
+
+test "the delimiter is found outside quotes" {
+    assert read(b"nome;valor\n\"a,b,c\";1,5\n", .None, Limits {})?.delimiter == ';'
+    assert read(b"a\tb\n", .None, Limits {})?.delimiter == ','
+    assert read(b"a;b,c\n", .Some(','), Limits {})?.rows == [["a;b", "c"]]
+}
+
+test "damaged quotes are reported and read on" {
+    let r = read(b"a,\"b", .None, Limits {})?
+    assert r.rows == [["a", "b"]]
+    assert r.diagnostics.len() == 1 && r.diagnostics[0].code == .UnterminatedQuote
+}
+
+test "limits and encoding are errors" {
+    assert (try read(b"a,b,c", .None, Limits { max_columns: 2 })) is .Err(.TooManyColumns)
+    assert (try read(b"a\nb\nc", .None, Limits { max_rows: 2 })) is .Err(.TooManyRows)
+    assert (try read(b"abc", .None, Limits { max_bytes: 2 })) is .Err(.DocumentTooLarge)
+    assert (try read(b"\xe7", .None, Limits {})) is .Err(.InvalidUtf8)
+}
+
+test "written fields read back" {
+    let out = std.bytes.Bytes.new()
+    let fields: Vec<str> = ["plain", "a,b", "q\"q", " lead", "l\nf", ""]
+    for i in 0..fields.len() {
+        if i > 0 { out.push_byte(',') }
+        write_field(mut out, fields[i])
+    }
+    assert read(out, .Some(','), Limits {})?.rows == [fields]
+}

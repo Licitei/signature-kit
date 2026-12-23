@@ -5,5 +5,5 @@ Package {
         Dep { name: "abi", source: .Path { path: "../../abi" }, allow_ffi: true }
         Dep { name: "csv", source: .Path { path: "../../csv" } }
     ]
-    ffi: Ffi { symbols: ["sk_alloc", "sk_free", "csv_run"] }
+    ffi: Ffi { symbols: ["sk_alloc", "sk_free", "sk_call"] }
 }

@@ -21,12 +21,13 @@ pub fn Writer.primitive(mut w: Writer, tag: Tag, content: [u8]) {
 pub fn Writer.open(w: Writer) -> u64 { w.buf.len() }
 
 pub fn Writer.close(mut w: Writer, tag: Tag, opened: u64) {
-    let length = w.buf.len() - opened
-    let header = std.bytes.Bytes.with_capacity(16)
-    push_header(mut header, tag, length)
-    w.buf.resize(w.buf.len() + header.len(), 0)
-    w.buf.copy_within(opened + header.len(), opened, length)
-    w.buf.copy_from_slice(opened, header, 0, header.len())
+    let end = w.buf.len()
+    push_header(mut w.buf, tag, end - opened)
+    let size = w.buf.len() - end
+    let header: [u8; 16] = [0; 16]
+    for i in 0..size { header[i] = w.buf.byte(end + i) }
+    w.buf.copy_within(opened + size, opened, end - opened)
+    w.buf.copy_from_slice(opened, header, 0, size)
 }
 
 /// Closes a SET OF: elements are ordered by their encodings. Content that is not a run of

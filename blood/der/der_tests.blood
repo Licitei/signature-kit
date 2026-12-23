@@ -1,0 +1,76 @@
+namespace der
+
+test "a sequence reads back what was written" {
+    let w = Writer.new()
+    let outer = w.open()
+    w.oid_text("1.2.840.113549.1.1.11")?
+    w.integer_u64(0x80)
+    w.null()
+    w.close(SEQUENCE, outer)
+    let src = Writer.finish(move w)
+    let children = parse(src, .Der)?.children()?
+    assert oid_text(oid(children.expect(src, OID)?, src)?)? == "1.2.840.113549.1.1.11"
+    assert to_u64(integer(children.expect(src, INTEGER)?, src)?)? == 0x80
+    null(children.expect(src, NULL)?, src)?
+    children.finish()?
+}
+
+test "lengths take the shortest form" {
+    for size in [0u64, 127, 128, 255, 256, 65_536] {
+        let w = Writer.new()
+        let opened = w.open()
+        w.raw(Vec.filled<u8>(size, 7))
+        w.close(OCTET_STRING, opened)
+        let src = Writer.finish(move w)
+        let header: u64 = if size < 128 { 2 } else if size < 256 { 3 } else if size < 65_536 { 4 } else { 5 }
+        assert src.len() == size + header
+        assert parse(src, .Der)?.content(src).len() == size
+    }
+}
+
+test "a set is ordered by its encodings" {
+    let w = Writer.new()
+    let opened = w.open()
+    w.integer_u64(300)
+    w.integer_u64(2)
+    w.null()
+    w.close_set(opened)
+    assert w.view_of() == b"\x31\x09\x02\x01\x02\x02\x02\x01\x2c\x05\x00"
+}
+
+test "malformed encodings name their fault" {
+    let cases: Vec<(Vec<u8>, Reason)> = [
+        ([], .EmptyInput),
+        ([0x30, 0x80, 0, 0], .IndefiniteInDer),
+        ([0x04, 0x81, 0x01, 0x00], .NonMinimalLength),
+        ([0x04, 0x02, 0x00], .TruncatedValue),
+        ([0x05, 0x00, 0x00], .TrailingBytes),
+        ([0x1f, 0x05, 0x00], .NonMinimalTag),
+    ]
+    for (bytes, reason) in cases { assert (try parse(bytes, .Der)) == .Err(reason) }
+}
+
+test "nesting stops at the depth limit" {
+    let w = Writer.new()
+    for _ in 0..MAX_DEPTH + 8 { w.close(SEQUENCE, 0) }
+    assert (try parse(w.view_of(), .Der)) == .Err(.DepthExceeded)
+}
+
+test "times keep their two-digit year window" {
+    let cases: Vec<(i64, str)> = [(-631_152_000, "500101000000Z"), (2_524_607_999, "491231235959Z")]
+    for (seconds, text) in cases {
+        let w = Writer.new()
+        w.utc_time(seconds)?
+        let src = Writer.finish(move w)
+        let read = parse(src, .Der)?
+        assert std.text.from_utf8_lossy(read.content(src)) == text
+        assert utc_time(read, src)? == seconds
+    }
+    let w = Writer.new()
+    assert (try w.utc_time(2_524_608_000)) is .Err(.TimeOutOfRange)
+}
+
+test "indefinite and segmented strings are joined in BER" {
+    let src = b"\x24\x80\x04\x02\x61\x62\x04\x01\x63\x00\x00"
+    assert octets(parse(src, .Ber)?, src)?.view_of() == b"abc"
+}

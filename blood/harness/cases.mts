@@ -417,7 +417,7 @@ const malformedCases = (random: Random, rounds: number): ReadonlyArray<Case> =>
     request: random.bytes(random.below(40)),
   }));
 
-const byModule = { flate: flateCases, der: derCases, csv: csvCases };
+const byModule = { flate: flateCases, der: derCases, csv: csvCases, probe: () => [] };
 
 export const casesOf = (module: ModuleName, random: Random, rounds: number): ReadonlyArray<Case> => [
   ...byModule[module](random, rounds),

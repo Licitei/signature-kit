@@ -1,0 +1,67 @@
+namespace flate
+
+priv const LIMIT: u64 = 0x10_0000
+
+priv fn sample(seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let state = seed + 1
+    for i in 0..(seed * 9001) % 70_000 {
+        state = (state * 48271) % 0x7fff_ffff
+        out.push(if i % 97 < 60 { (i % 13).to_u8() } else { (state % (seed * 30 + 2)).to_u8() })
+    }
+    out
+}
+
+test "compressed data decodes to itself" (seed: u64) {
+    let data = sample(seed)
+    assert inflate_raw(deflate_raw(data), LIMIT)? == data
+    assert inflate_zlib(zlib_compress(data, .Fast), LIMIT)? == data
+    assert inflate_zlib(zlib_compress(data, .Best), LIMIT)? == data
+}
+
+test "std decodes what this package compresses" (seed: u64) {
+    let data = sample(seed)
+    let options = std.compress.deflate.Options { max_out: LIMIT }
+    assert std.compress.deflate.inflate_zlib(zlib_compress(data, .Best), options)? == data
+}
+
+test "empty input is one empty fixed block" {
+    assert deflate_raw([]) == b"\x03\x00"
+    assert inflate_raw(b"\x03\x00", 0)? == b""
+}
+
+test "output past the limit is refused, or cut for a prefix" {
+    let packed = zlib_compress(b"aaaaaaaaaaaaaaaaaaaaaaaa", .Fast)
+    assert (try inflate_zlib(packed, 23)) == .Err(.LimitExceeded)
+    assert inflate_zlib(packed, 24)? == b"aaaaaaaaaaaaaaaaaaaaaaaa"
+    assert inflate_zlib_prefix(packed, 5)? == b"aaaaa"
+}
+
+test "a cut stream is refused when strict and recovered when not" (seed: u64) {
+    let data = sample(seed + 1)
+    let packed = deflate_raw(data)
+    let half = packed.view_of()[..packed.len() / 2]
+    assert (try inflate_raw(half, LIMIT)) == .Err(.InvalidData)
+    let found = inflate_zlib(half, LIMIT)?
+    assert found.len() < data.len()
+    assert found.view_of() == data.view_of()[..found.len()]
+}
+
+test "a block of literals may have no distance codes" {
+    let stream = b"\x05\xc0\x81\x08\x00\x00\x00\xc0\x30\xd6\xdd\x1f\xe2\x29\x34"
+    assert inflate_raw(stream, LIMIT)? == b"abbaaab"
+    assert inflate_zlib(stream, LIMIT)? == b"abbaaab"
+}
+
+test "preset dictionaries and undefined windows are refused" {
+    let dictionary = b"\x78\xbb\x0b\xd3\x02\x48\x4b\x4c\x4a\x4a\x4c\x4c\x4c\x02\x00\x0a\xaf\x02\xab"
+    assert (try inflate_zlib(dictionary, LIMIT)) == .Err(.InvalidData)
+    let window = b"\x88\x1c\x4b\x4c\x4a\x4a\x4c\x4c\x4c\x02\x00\x0a\xaf\x02\xab"
+    assert (try inflate_zlib(window, LIMIT)) == .Err(.InvalidData)
+}
+
+test "reserved block types and mismatched stored lengths are refused" {
+    assert (try inflate_raw(b"\x07", LIMIT)) == .Err(.InvalidData)
+    assert (try inflate_raw(b"\x01\x01\x00\x00\x00\x61", LIMIT)) == .Err(.InvalidData)
+    assert (try inflate_raw([], LIMIT)) == .Err(.InvalidData)
+}

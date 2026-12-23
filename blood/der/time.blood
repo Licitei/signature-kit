@@ -1,9 +1,6 @@
 namespace der
 
 priv const SECONDS_PER_DAY: i64 = 86_400
-priv const DAYS_PER_ERA: i64 = 146_097
-/// 1970-01-01 counted from 0000-03-01, plus one 400-year era so that year 0 stays positive.
-priv const EPOCH_DAYS: i64 = 719_468 + DAYS_PER_ERA
 priv const FIRST_SECOND: i64 = -62_167_219_200
 priv const LAST_SECOND: i64 = 253_402_300_799
 
@@ -47,37 +44,17 @@ pub fn time(e: Element, src: [u8]) -> i64 fails { Reason } {
 
 priv fn civil_from_seconds(seconds: i64) -> Option<Civil> {
     if seconds < FIRST_SECOND || seconds > LAST_SECOND { return .None }
-    let shifted = seconds + EPOCH_DAYS * SECONDS_PER_DAY
-    let days = shifted / SECONDS_PER_DAY
-    let of_day = shifted % SECONDS_PER_DAY
-    let of_era = days % DAYS_PER_ERA
-    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365
-    let of_year = of_era - (year_of_era * 365 + year_of_era / 4 - year_of_era / 100)
-    let march_month = (of_year * 5 + 2) / 153
-    let month = if march_month < 10 { march_month + 3 } else { march_month - 9 }
+    let since_first = seconds - FIRST_SECOND
+    let of_day = since_first % SECONDS_PER_DAY
+    let date = std.time.civil_from_days(since_first / SECONDS_PER_DAY + FIRST_SECOND / SECONDS_PER_DAY)
     .Some(Civil {
-        year: year_of_era + (days / DAYS_PER_ERA - 1) * 400 + (if month <= 2 { 1 } else { 0 }),
-        month,
-        day: of_year - (march_month * 153 + 2) / 5 + 1,
+        year: date.year.to_i64(),
+        month: date.month.to_i64(),
+        day: date.day.to_i64(),
         hour: of_day / 3_600,
         minute: of_day % 3_600 / 60,
         second: of_day % 60,
     })
-}
-
-priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let adjusted = (if month <= 2 { year - 1 } else { year }) + 400
-    let of_era = adjusted % 400
-    let of_year = ((month + 9) % 12 * 153 + 2) / 5 + day - 1
-    adjusted / 400 * DAYS_PER_ERA + of_era * 365 + of_era / 4 - of_era / 100 + of_year - EPOCH_DAYS
-}
-
-priv fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 },
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
 }
 
 priv fn digits(text: [u8], from: u64, to: u64) -> i64 fails { Reason } {
@@ -101,10 +78,12 @@ priv fn parse_time(text: [u8], year_kind: Year, fraction: Fraction) -> Time fail
     let minute = digits(text, year_len + 6, year_len + 8)?
     let second = digits(text, year_len + 8, whole)?
     let millis = parse_fraction(text[whole..text.len() - 1], fraction)?
-    if month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59 { fail .InvalidTime }
-    if day > days_in_month(year, month) { fail .InvalidTime }
+    if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 { fail .InvalidTime }
+    let date = try { std.time.date(year.to_i32(), std.time.Month(month.to_u8()), std.time.Day(day.to_u8()))? } catch {
+        std.Malformed { .. } => fail .InvalidTime
+    }
     Time {
-        seconds: days_from_civil(year, month, day) * SECONDS_PER_DAY + hour * 3_600 + minute * 60 + second,
+        seconds: std.time.days_from_civil(date) * SECONDS_PER_DAY + hour * 3_600 + minute * 60 + second,
         millis,
     }
 }

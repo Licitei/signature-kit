@@ -13,8 +13,8 @@ priv const ENCODE_TIME: u32 = 4
 priv const COUNT: u32 = 5
 priv const SINK: u32 = 6
 
-@export("der_run")
-pub fn der_run(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
+@export("sk_call")
+pub fn sk_call(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
     provide { abi.Heap, std.Unsafe } {
         try { abi.publish(abi.STATUS_OK, run(operation, request)?) } catch {
             abi.Malformed.Request => abi.publish_failure(["abi.MALFORMED_REQUEST"]),
@@ -27,26 +27,28 @@ pub fn der_run(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
 priv struct Refused { reason: der.Reason }
 
 priv fn run(operation: u32, request: [u8]) -> std.bytes.Bytes fails { abi.Malformed, Refused } {
-    let r = std.bytes.Reader.new(request)
+    let r = abi.WireReader.open(request)
     let out = std.bytes.Bytes.new()
     let result: Result<(), der.Reason> = match operation {
         ENCODE_OID => {
-            let span = abi.text_of(mut r, request)?
-            if !r.is_empty() { fail abi.Malformed.Request }
+            let span = r.text()?
+            r.finish()?
             let text = std.text.from_utf8_lossy(span.of(request))
             try { encode_oid(text, mut out)? }
         }
         ENCODE_TIME => {
-            let seconds = abi.i64_of(mut r)?
-            let millis = abi.u32_of(mut r)?
-            let kind = abi.u32_of(mut r)?
-            if !r.is_empty() || kind > 1 { fail abi.Malformed.Request }
+            let seconds = r.i64()?
+            let millis = r.u32()?
+            let kind = r.u32()?
+            r.finish()?
+            if kind > 1 { fail abi.Malformed.Request }
             try { encode_time(seconds, millis, kind == 1, mut out)? }
         }
         DUMP | REENCODE | COUNT | SINK => {
-            let mode: der.Mode = match abi.u32_of(mut r)? { 0 => .Der, 1 => .Ber, _ => fail abi.Malformed.Request }
-            let prefix = abi.u32_of(mut r)? != 0
-            let span = abi.rest_of(mut r)?
+            let mode: der.Mode = match r.u32()? { 0 => .Der, 1 => .Ber, _ => fail abi.Malformed.Request }
+            let prefix = r.u32()? != 0
+            let span = r.bytes()?
+            r.finish()?
             try { inspect(operation, span.of(request), mode, prefix, mut out)? }
         }
         _ => fail abi.Malformed.Request,

@@ -10,8 +10,8 @@ priv const PARSE: u32 = 1
 priv const WRITE: u32 = 7
 priv const UNLIMITED: u32 = 0xffff_ffff
 
-@export("csv_run")
-pub fn csv_run(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
+@export("sk_call")
+pub fn sk_call(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
     provide { abi.Heap, std.Unsafe } {
         let out = std.bytes.Bytes.with_capacity(256)
         try {
@@ -66,28 +66,29 @@ priv fn record(mut p: csv.Parser, data: [u8], mut t: Texts) -> bool fails { csv.
     true
 }
 
-priv fn limit(mut r: std.bytes.Reader, default: u64) -> u64 fails { abi.Malformed } {
-    let value = abi.u32_of(mut r)?
+priv fn limit(mut r: abi.WireReader, default: u64) -> u64 fails { abi.Malformed } {
+    let value = r.u32()?
     if value == UNLIMITED { default } else { value.to_u64() }
 }
 
 priv fn parse(request: [u8], mut out: std.bytes.Bytes) fails { abi.Malformed, csv.Error } {
-    let r = std.bytes.Reader.new(request)
-    let delimiter: Option<u8> = match abi.u32_of(mut r)? {
+    let r = abi.WireReader.open(request)
+    let delimiter: Option<u8> = match r.u32()? {
         0 => .None,
         44 => .Some(','),
         59 => .Some(';'),
         9 => .Some('\t'),
         _ => fail abi.Malformed.Request,
     }
-    let has_header = abi.u32_of(mut r)? != 0
+    let has_header = r.u32()? != 0
     let defaults = csv.Limits {}
     let limits = csv.Limits {
         max_bytes: limit(mut r, defaults.max_bytes)?,
         max_rows: limit(mut r, defaults.max_rows)?,
         max_columns: limit(mut r, defaults.max_columns)?,
     }
-    let span = abi.rest_of(mut r)?
+    let span = r.bytes()?
+    r.finish()?
     let data = span.of(request)
     let p = csv.Parser.open(data, delimiter, limits)?
     let t = Texts { out: std.mem.take(mut out), start: 0 }
@@ -111,15 +112,15 @@ priv fn parse(request: [u8], mut out: std.bytes.Bytes) fails { abi.Malformed, cs
 }
 
 priv fn write(request: [u8], mut out: std.bytes.Bytes) fails { abi.Malformed } {
-    let r = std.bytes.Reader.new(request)
-    let delimiter: u8 = match abi.u32_of(mut r)? { 0 => ',', 1 => ';', _ => fail abi.Malformed.Request }
+    let r = abi.WireReader.open(request)
+    let delimiter: u8 = match r.u32()? { 0 => ',', 1 => ';', _ => fail abi.Malformed.Request }
     if delimiter == ';' { out.push_bytes(b"\xef\xbb\xbf") }
-    let rows = abi.u32_of(mut r)?
+    let rows = r.u32()?
     for row in 0..rows {
         if row > 0 { out.push_bytes(b"\r\n") }
-        let fields = abi.u32_of(mut r)?
+        let fields = r.u32()?
         for column in 0..fields {
-            let span = abi.text_of(mut r, request)?
+            let span = r.text()?
             if column > 0 { out.push_byte(delimiter) }
             if fields == 1 && span.start == span.end {
                 out.push_bytes(b"\"\"")
@@ -128,5 +129,5 @@ priv fn write(request: [u8], mut out: std.bytes.Bytes) fails { abi.Malformed } {
             }
         }
     }
-    if !r.is_empty() { fail .Request }
+    r.finish()?
 }
