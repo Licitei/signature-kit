@@ -3,7 +3,7 @@ use signature_kit_der::{self as der, Class, Form, Mode, Oid, Reader, Reason, Tag
 
 use crate::certificate::{Validity, certificate_time};
 use crate::error::Error;
-use crate::name::{Fields, label};
+use crate::name::{Fields, joined, label};
 use crate::oids;
 use crate::text::{directory_text, utf8_text};
 
@@ -218,7 +218,7 @@ fn alternative_names_text(names: &[Tlv<'_>]) -> Result<String, Error> {
             rendered.push(text);
         }
     }
-    Ok(rendered.join(", "))
+    Ok(joined(&rendered, ", "))
 }
 
 fn check_version(version: Tlv<'_>) -> Result<(), Error> {
@@ -269,11 +269,10 @@ fn cpf(text: &str) -> Option<String> {
 
 fn format_ip(bytes: &[u8]) -> Option<String> {
     if let [a, b, c, d] = bytes {
-        return Some(
-            [a, b, c, d]
-                .map(|octet| radix_text(u16::from(*octet), 10))
-                .join("."),
-        );
+        return Some(joined(
+            &[a, b, c, d].map(|octet| radix_text(u16::from(*octet), 10)),
+            ".",
+        ));
     }
     let (groups, rest) = bytes.as_chunks::<2>();
     if groups.len() != 8 || !rest.is_empty() {
@@ -300,13 +299,15 @@ fn format_ip(bytes: &[u8]) -> Option<String> {
     }
     let formatted: Vec<String> = values.iter().map(|value| radix_text(*value, 16)).collect();
     if best_len < 2 {
-        return Some(formatted.join(":"));
+        return Some(joined(&formatted, ":"));
     }
-    let before = formatted.get(..best_start).unwrap_or_default().join(":");
-    let after = formatted
-        .get(best_start.saturating_add(best_len)..)
-        .unwrap_or_default()
-        .join(":");
+    let before = joined(formatted.get(..best_start).unwrap_or_default(), ":");
+    let after = joined(
+        formatted
+            .get(best_start.saturating_add(best_len)..)
+            .unwrap_or_default(),
+        ":",
+    );
     Some([before.as_str(), "::", after.as_str()].concat())
 }
 

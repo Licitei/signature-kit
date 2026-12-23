@@ -297,18 +297,9 @@ pub(crate) fn octet_content(tlv: Tlv<'_>) -> Result<&[u8], Error> {
 fn authority_info_access(value: &[u8]) -> Result<AuthorityInfoAccess<'_>, Error> {
     let mut access = AuthorityInfoAccess::default();
     for description in sequence_items(value)? {
-        if !Tag::SEQUENCE.matches(description) {
-            return Err(Error::x509("AccessDescription is not a SEQUENCE"));
-        }
-        let mut fields = Reader::children(description)?;
-        let method = der::oid(fields.expect(Tag::OID)?)?;
-        let location = GeneralName::parse(
-            fields
-                .next()?
-                .ok_or(Error::x509("AccessDescription has no location"))?,
-        )?;
-        fields.finish()?;
-        if let GeneralName::Uri(uri) = location {
+        let (method, location) = der::oid_and_value(description)?;
+        let name = location.ok_or(Error::x509("AccessDescription has no location"))?;
+        if let GeneralName::Uri(uri) = GeneralName::parse(name)? {
             if method == oids::OCSP {
                 access.ocsp.push(uri);
             } else if method == oids::CA_ISSUERS {
@@ -412,37 +403,32 @@ fn policies(value: &[u8]) -> Result<(Vec<Oid<'_>>, Support), Error> {
     let mut found = Vec::new();
     let mut support = Support::Complete;
     for information in sequence_items(value)? {
-        if !Tag::SEQUENCE.matches(information) {
-            return Err(Error::x509("PolicyInformation is not a SEQUENCE"));
-        }
-        let mut fields = Reader::children(information)?;
-        found.push(der::oid(fields.expect(Tag::OID)?)?);
-        if let Some(qualifiers) = fields.optional(Tag::SEQUENCE)? {
-            let mut entries = Reader::children(qualifiers)?;
-            while let Some(entry) = entries.next()? {
-                if !Tag::SEQUENCE.matches(entry) {
-                    return Err(Error::x509("PolicyQualifierInfo is not a SEQUENCE"));
-                }
-                let kind = der::oid(Reader::children(entry)?.expect(Tag::OID)?)?;
+        let (policy, qualifiers) = der::oid_and_value(information)?;
+        found.push(policy);
+        if let Some(list) = qualifiers {
+            for entry in items(list)? {
+                let (kind, _) = der::oid_and_value(entry)?;
                 if kind != oids::POLICY_QUALIFIER_CPS && kind != oids::POLICY_QUALIFIER_NOTICE {
                     support = Support::Partial;
                 }
             }
         }
-        fields.finish()?;
     }
     Ok((found, support))
 }
 
 fn sequence_items(value: &[u8]) -> Result<Vec<Tlv<'_>>, Error> {
-    let tlv = der::parse(value, Mode::Der)?;
+    items(der::parse(value, Mode::Der)?)
+}
+
+fn items(tlv: Tlv<'_>) -> Result<Vec<Tlv<'_>>, Error> {
     if !Tag::SEQUENCE.matches(tlv) {
         return Err(Error::x509("Extension value is not a SEQUENCE"));
     }
-    let mut items = Vec::new();
+    let mut found = Vec::new();
     let mut reader = Reader::children(tlv)?;
     while let Some(item) = reader.next()? {
-        items.push(item);
+        found.push(item);
     }
-    Ok(items)
+    Ok(found)
 }

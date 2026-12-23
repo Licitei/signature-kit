@@ -91,15 +91,8 @@ impl<'data> Name<'data> {
             }
             let start = attributes.len();
             while let Some(member) = members.next()? {
-                if !Tag::SEQUENCE.matches(member) {
-                    return Err(Error::x509("AttributeTypeAndValue is not a SEQUENCE"));
-                }
-                let mut pair = Reader::children(member)?;
-                let oid = der::oid(pair.expect(Tag::OID)?)?;
-                let value = pair
-                    .next()?
-                    .ok_or(Error::x509("AttributeTypeAndValue has no value"))?;
-                pair.finish()?;
+                let (oid, found) = der::oid_and_value(member)?;
+                let value = found.ok_or(Error::x509("AttributeTypeAndValue has no value"))?;
                 attributes.push(Attribute {
                     oid,
                     text: directory_text(value),
@@ -134,7 +127,7 @@ impl Fields {
                 parts.push([key.as_str(), "=", value.as_str()].concat());
             }
         }
-        parts.join(", ")
+        joined(&parts, ", ")
     }
 
     pub(crate) fn insert(&mut self, key: String, value: String) {
@@ -188,6 +181,17 @@ fn write_canonical(writer: &mut Writer, attribute: &Attribute<'_>) {
             pair.raw(value.raw());
         }
     });
+}
+
+pub(crate) fn joined(parts: &[String], separator: &str) -> String {
+    let mut text = String::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index != 0 {
+            text.push_str(separator);
+        }
+        text.push_str(part);
+    }
+    text
 }
 
 pub(crate) fn label(oid: Oid<'_>) -> String {

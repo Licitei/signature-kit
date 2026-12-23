@@ -107,8 +107,12 @@ const fn padded_len(data: &[u8], block: usize) -> usize {
     data.len().div_ceil(block).saturating_mul(block)
 }
 
-fn repeat(data: &[u8], len: usize) -> impl Iterator<Item = u8> {
-    data.iter().copied().cycle().take(len)
+fn fill_repeated(target: &mut [u8], data: &[u8]) {
+    for chunk in target.chunks_mut(data.len().max(1)) {
+        for (slot, &byte) in chunk.iter_mut().zip(data) {
+            *slot = byte;
+        }
+    }
 }
 
 /// # Errors
@@ -177,9 +181,10 @@ pub fn pkcs12_kdf(
     let diversifier = vec![purpose.id(); block_len];
     let salt_len = padded_len(salt, block_len);
     let password_len = padded_len(bmp_password, block_len);
-    let mut input = Vec::with_capacity(salt_len.saturating_add(password_len));
-    input.extend(repeat(salt, salt_len));
-    input.extend(repeat(bmp_password, password_len));
+    let mut input = vec![0; salt_len.saturating_add(password_len)];
+    let (salt_blocks, password_blocks) = input.split_at_mut(salt_len);
+    fill_repeated(salt_blocks, salt);
+    fill_repeated(password_blocks, bmp_password);
     let mut addend = vec![0; block_len];
     let mut output = SecretBytes::from_vec(vec![0; key_len]);
     let mut hasher = Hasher::new(hash);
@@ -191,9 +196,7 @@ pub fn pkcs12_kdf(
         for (slot, &byte) in block.iter_mut().zip(digest.as_bytes()) {
             *slot = byte;
         }
-        for (slot, byte) in addend.iter_mut().zip(repeat(digest.as_bytes(), block_len)) {
-            *slot = byte;
-        }
+        fill_repeated(&mut addend, digest.as_bytes());
         for chunk in input.chunks_exact_mut(block_len) {
             let mut carry = 1_u16;
             for (byte, &add) in chunk.iter_mut().rev().zip(addend.iter().rev()) {

@@ -82,20 +82,22 @@ pub fn oid(tlv: Tlv<'_>) -> Result<Oid<'_>, Error> {
     Oid::new(primitive_content(tlv, 6)?)
 }
 
-/// Reads `SEQUENCE { algorithm OBJECT IDENTIFIER, parameters ANY OPTIONAL }` (RFC 5280 section 4.1.1.2).
+/// Reads `SEQUENCE { OBJECT IDENTIFIER, ANY OPTIONAL }`, the shape of `AlgorithmIdentifier`.
+///
+/// `AttributeTypeAndValue`, `PolicyInformation`, `AccessDescription` and CMS `Attribute` share it.
 ///
 /// # Errors
 ///
 /// Returns a structure error for another shape and an OID error for an invalid identifier.
-pub fn algorithm_identifier(tlv: Tlv<'_>) -> Result<(Oid<'_>, Option<Tlv<'_>>), Error> {
+pub fn oid_and_value(tlv: Tlv<'_>) -> Result<(Oid<'_>, Option<Tlv<'_>>), Error> {
     if !Tag::SEQUENCE.matches(tlv) {
         return Err(Error::new(Reason::UnexpectedTag));
     }
     let mut fields = Reader::children(tlv)?;
-    let algorithm = oid(fields.expect(Tag::OID)?)?;
-    let parameters = fields.next()?;
+    let kind = oid(fields.expect(Tag::OID)?)?;
+    let value = fields.next()?;
     fields.finish()?;
-    Ok((algorithm, parameters))
+    Ok((kind, value))
 }
 
 pub(crate) fn encode_oid(dotted: &str) -> Result<Vec<u8>, Error> {
@@ -164,12 +166,13 @@ fn push_arc(text: &mut String, arc: u128) {
             carry = value.checked_div(10).unwrap_or_default();
         }
     }
-    text.extend(
-        digits
-            .iter()
-            .skip_while(|digit| **digit == 0)
-            .map(|digit| char::from(b'0'.saturating_add(*digit))),
-    );
+    let mut leading = true;
+    for digit in digits {
+        leading &= digit == 0;
+        if !leading {
+            text.push(char::from(b'0'.saturating_add(digit)));
+        }
+    }
 }
 
 fn subidentifier(bytes: &[u8]) -> Result<(u128, &[u8]), Error> {

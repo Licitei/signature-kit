@@ -74,7 +74,7 @@ impl<'data> AlgorithmIdentifier<'data> {
         if !Tag::SEQUENCE.matches(tlv) {
             return Err(Error::x509("AlgorithmIdentifier is not a SEQUENCE"));
         }
-        let (oid, parameters) = der::algorithm_identifier(tlv)?;
+        let (oid, parameters) = der::oid_and_value(tlv)?;
         Ok(Self {
             oid,
             parameters,

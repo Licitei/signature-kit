@@ -1,5 +1,5 @@
 use signature_kit_crypto::hash::Hash;
-use signature_kit_der::{Form, Mode, Reason, Tag, Tlv, Writer, parse};
+use signature_kit_der::{Form, Mode, Reason, Tag, Tlv, Writer, oid_and_value, parse};
 
 use crate::algorithm::SignatureAlgorithm;
 use crate::error::{Error, ErrorCode};
@@ -8,7 +8,7 @@ use crate::oids::{
     SIGNING_CERTIFICATE_V2, SIGNING_TIME, SPURI, TIMESTAMP_TOKEN,
 };
 use crate::signed_data::{
-    DerResult, children, content_info_fields, der_integer, der_oid, expect, next_child, sequence,
+    DerResult, children, content_info_fields, der_integer, expect, next_child, sequence,
 };
 use crate::timestamp::parse_timestamp_token;
 
@@ -463,10 +463,7 @@ fn split_single_signer(cms_der: &[u8], mode: Mode) -> DerResult<SingleSignerPart
         }
     }
     let sig = sig_tlv.ok_or(Reason::MissingElement)?;
-    let sig_alg_oid = der_oid(expect(
-        &mut sequence(prev_tlv.ok_or(Reason::MissingElement)?)?,
-        Tag::OID,
-    )?)?;
+    let (sig_alg_oid, _) = oid_and_value(prev_tlv.ok_or(Reason::MissingElement)?)?;
     let is_ecdsa = sig_alg_oid == ECDSA_SHA256 || sig_alg_oid == ECDSA_SHA384;
     let signer_prefix = signer_content
         .get(..signer_prefix_len)

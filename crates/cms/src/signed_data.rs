@@ -2,8 +2,8 @@ use alloc::borrow::Cow;
 
 use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{
-    Form, Integer, Mode, Oid, Reader, Reason, Tag, Tlv, Writer, algorithm_identifier, integer,
-    null, octets, oid, parse, parse_prefix,
+    Form, Integer, Mode, Oid, Reader, Reason, Tag, Tlv, Writer, integer, null, octets, oid,
+    oid_and_value, parse, parse_prefix,
 };
 
 use crate::attributes::{Attribute, Revocation, SignedAttributes};
@@ -177,7 +177,7 @@ pub(crate) fn sequence(tlv: Tlv<'_>) -> DerResult<Reader<'_>> {
 }
 
 pub(crate) fn digest_algorithm(tlv: Tlv<'_>) -> DerResult<Oid<'_>> {
-    let (kind, parameters) = algorithm_identifier(tlv)?;
+    let (kind, parameters) = oid_and_value(tlv)?;
     if Hash::from_oid(kind.as_bytes()).is_some() {
         parameters.map_or(Ok(()), null)?;
     }
@@ -188,10 +188,11 @@ fn attributes(tlv: Tlv<'_>) -> DerResult<Vec<Attribute<'_>>> {
     let mut entries = children(tlv)?;
     let mut found = Vec::new();
     while let Some(entry) = next_child(&mut entries)? {
-        let mut fields = sequence(entry)?;
-        let kind = der_oid(expect(&mut fields, Tag::OID)?)?;
-        let mut values = children(expect(&mut fields, Tag::SET)?)?;
-        fields.finish()?;
+        let (kind, set) = oid_and_value(entry)?;
+        let mut values = set
+            .filter(|values| Tag::SET.matches(*values))
+            .ok_or_else(|| Reason::UnexpectedTag.into())
+            .and_then(children)?;
         let mut collected = Vec::new();
         while let Some(value) = next_child(&mut values)? {
             collected.push(value);
@@ -217,10 +218,11 @@ fn certificates<'data>(tlv: Tlv<'data>, signed: &mut SignedData<'data>) -> DerRe
 }
 
 pub(crate) fn content_info_fields(tlv: Tlv<'_>) -> DerResult<(Oid<'_>, Tlv<'_>)> {
-    let mut fields = sequence(tlv)?;
-    let content_type = der_oid(expect(&mut fields, Tag::OID)?)?;
-    let mut explicit = children(expect(&mut fields, Tag::context(0, Form::Constructed))?)?;
-    fields.finish()?;
+    let (content_type, wrapped) = oid_and_value(tlv)?;
+    let mut explicit = wrapped
+        .filter(|content| Tag::context(0, Form::Constructed).matches(*content))
+        .ok_or_else(|| Reason::MissingElement.into())
+        .and_then(children)?;
     let content = next_child(&mut explicit)?.ok_or(Reason::MissingElement)?;
     explicit.finish()?;
     Ok((content_type, content))
@@ -255,10 +257,12 @@ fn signed_data(tlv: Tlv<'_>) -> DerResult<SignedData<'_>> {
     while let Some(digest) = next_child(&mut digests)? {
         digest_algorithms.push(digest_algorithm(digest)?);
     }
-    let mut encapsulated = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
-    let content_type = der_oid(expect(&mut encapsulated, Tag::OID)?)?;
-    let content = match optional(&mut encapsulated, Tag::context(0, Form::Constructed))? {
+    let (content_type, encapsulated) = oid_and_value(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let content = match encapsulated {
         Some(explicit) => {
+            if !Tag::context(0, Form::Constructed).matches(explicit) {
+                return Err(Reason::UnexpectedTag.into());
+            }
             let mut inner = children(explicit)?;
             let value = der_octets(expect(&mut inner, Tag::OCTET_STRING)?)?;
             inner.finish()?;
@@ -266,7 +270,6 @@ fn signed_data(tlv: Tlv<'_>) -> DerResult<SignedData<'_>> {
         }
         None => None,
     };
-    encapsulated.finish()?;
     let mut signed = SignedData {
         certificates: Vec::new(),
         content,
@@ -345,8 +348,7 @@ fn signer_info(tlv: Tlv<'_>) -> DerResult<SignerInfo<'_>> {
         Some(set) => Some(signed_attributes(set)?),
         None => None,
     };
-    let (signature_algorithm, parameters) =
-        algorithm_identifier(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let (signature_algorithm, parameters) = oid_and_value(expect(&mut fields, Tag::SEQUENCE)?)?;
     let signature = der_octets(expect(&mut fields, Tag::OCTET_STRING)?)?;
     let unsigned_attributes = match optional(&mut fields, Tag::context(1, Form::Constructed))? {
         Some(set) => attributes(set)?,

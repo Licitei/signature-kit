@@ -1,4 +1,4 @@
-use core::{error, fmt, mem};
+use core::{error, fmt};
 
 use crate::algorithm::SignatureAlgorithm;
 use crate::certificate::{Certificate, Version};
@@ -63,7 +63,7 @@ struct Search<'set, 'data> {
     budget: u32,
     candidates: &'set [Certificate<'data>],
     eligible: Vec<usize>,
-    found: Vec<(Vec<Link>, usize)>,
+    found: Vec<Path<'data>>,
     leaf: &'set Certificate<'data>,
     leaf_usage: LeafUsage,
     roots: &'set [Certificate<'data>],
@@ -292,7 +292,7 @@ impl<'set, 'data> Search<'set, 'data> {
         preferred
     }
 
-    fn path(&self, chain: Vec<Link>, anchor: usize) -> Result<Path<'data>, PathError> {
+    fn path(&self, chain: &[Link], anchor: usize) -> Result<Path<'data>, PathError> {
         let mut checks = Vec::new();
         for (child_link, issuer_link) in chain.iter().zip(chain.iter().skip(1)) {
             let (Some(child), Some(issuer)) = (
@@ -310,7 +310,7 @@ impl<'set, 'data> Search<'set, 'data> {
         }
         Ok(Path {
             anchor,
-            chain,
+            chain: chain.to_vec(),
             checks,
         })
     }
@@ -349,7 +349,8 @@ impl<'set, 'data> Search<'set, 'data> {
             self.check_issuer(chain, certificate, link)?;
         }
         if let Some(anchor) = self.anchor(link, certificate) {
-            self.found.push((chain.clone(), anchor));
+            let path = self.path(chain, anchor)?;
+            self.found.push(path);
             return Ok(());
         }
         if chain.len() >= MAX_LENGTH {
@@ -407,10 +408,7 @@ pub fn paths<'data>(
     search.admit()?;
     let mut chain = vec![Link::Leaf];
     search.walk(&mut chain)?;
-    mem::take(&mut search.found)
-        .into_iter()
-        .map(|(links, anchor)| search.path(links, anchor))
-        .collect()
+    Ok(search.found)
 }
 
 #[cfg(kani)]
