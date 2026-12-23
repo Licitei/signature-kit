@@ -1,0 +1,132 @@
+namespace csv_wasm
+
+@export("sk_alloc")
+pub fn sk_alloc(len: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> { provide { abi.Heap } { abi.alloc(len) } }
+
+@export("sk_free")
+pub fn sk_free(block: Option<std.ffi.MutPtr<u8>>, len: std.ffi.CSize) { provide { abi.Heap } { abi.free(block, len) } }
+
+priv const PARSE: u32 = 1
+priv const WRITE: u32 = 7
+priv const UNLIMITED: u32 = 0xffff_ffff
+
+@export("csv_run")
+pub fn csv_run(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
+    provide { abi.Heap, std.Unsafe } {
+        let out = std.bytes.Bytes.with_capacity(256)
+        try {
+            match operation {
+                PARSE => parse(request, mut out)?,
+                WRITE => write(request, mut out)?,
+                _ => fail abi.Malformed.Request,
+            }
+            abi.publish(abi.STATUS_OK, out)
+        } catch {
+            abi.Malformed.Request => abi.publish_failure(["Malformed parser request"]),
+            csv.Error.DocumentTooLarge => abi.publish_failure([csv.Error.DocumentTooLarge.code()]),
+            csv.Error.InvalidUtf8 => abi.publish_failure([csv.Error.InvalidUtf8.code()]),
+            csv.Error.TooManyColumns => abi.publish_failure([csv.Error.TooManyColumns.code()]),
+            csv.Error.TooManyRows => abi.publish_failure([csv.Error.TooManyRows.code()]),
+        }
+    }
+}
+
+/// Writes fields as length-prefixed texts, straight into the result.
+priv struct Texts { out: std.bytes.Bytes, start: u64 }
+
+impl csv.Fields for Texts {
+    @inline
+    fn piece(mut s: Texts, bytes: [u8]) { s.out.push_bytes(bytes) }
+    @inline
+    fn end_field(mut s: Texts) {
+        s.out.put_u32_le(s.start - 4, (s.out.len() - s.start).to_u32())
+        s.open()
+    }
+}
+
+/// Reserves the length of a field that may follow.
+@inline
+priv fn Texts.open(mut s: Texts) {
+    s.out.push_u32_le(0)
+    s.start = s.out.len()
+}
+
+/// Sends one record as a count and its fields. False at the end of the document.
+priv fn record(mut p: csv.Parser, data: [u8], mut t: Texts) -> bool fails { csv.Error } {
+    let at = t.out.len()
+    t.out.push_u32_le(0)
+    t.open()
+    let fields = p.next(data, mut t)?
+    t.out.truncate(t.out.len() - 4)
+    let .Some(count) = fields else {
+        t.out.truncate(at)
+        return false
+    }
+    t.out.put_u32_le(at, count.to_u32())
+    true
+}
+
+priv fn limit(mut r: std.bytes.Reader, default: u64) -> u64 fails { abi.Malformed } {
+    let value = abi.u32_of(mut r)?
+    if value == UNLIMITED { default } else { value.to_u64() }
+}
+
+priv fn parse(request: [u8], mut out: std.bytes.Bytes) fails { abi.Malformed, csv.Error } {
+    let r = std.bytes.Reader.new(request)
+    let delimiter: Option<u8> = match abi.u32_of(mut r)? {
+        0 => .None,
+        44 => .Some(','),
+        59 => .Some(';'),
+        9 => .Some('\t'),
+        _ => fail abi.Malformed.Request,
+    }
+    let has_header = abi.u32_of(mut r)? != 0
+    let defaults = csv.Limits {}
+    let limits = csv.Limits {
+        max_bytes: limit(mut r, defaults.max_bytes)?,
+        max_rows: limit(mut r, defaults.max_rows)?,
+        max_columns: limit(mut r, defaults.max_columns)?,
+    }
+    let span = abi.rest_of(mut r)?
+    let data = span.of(request)
+    let p = csv.Parser.open(data, delimiter, limits)?
+    let t = Texts { out: std.mem.take(mut out), start: 0 }
+    t.out.push_u32_le(p.delimiter.to_u32())
+    t.out.push_u32_le(if p.had_bom { 1 } else { 0 })
+    let header = t.out.len()
+    t.out.push_u32_le(0)
+    if has_header && record(mut p, data, mut t)? { t.out.put_u32_le(header, 1) }
+    let rows_at = t.out.len()
+    t.out.push_u32_le(0)
+    let rows: u32 = 0
+    while record(mut p, data, mut t)? { rows += 1 }
+    t.out.put_u32_le(rows_at, rows)
+    t.out.push_u32_le(p.diagnostics.len().to_u32())
+    for d in p.diagnostics {
+        abi.put_text(mut t.out, d.code.text())
+        t.out.push_u32_le(d.row.to_u32())
+        t.out.push_u32_le(d.column.to_u32())
+    }
+    out = std.mem.take(mut t.out)
+}
+
+priv fn write(request: [u8], mut out: std.bytes.Bytes) fails { abi.Malformed } {
+    let r = std.bytes.Reader.new(request)
+    let delimiter: u8 = match abi.u32_of(mut r)? { 0 => ',', 1 => ';', _ => fail abi.Malformed.Request }
+    if delimiter == ';' { out.push_bytes(b"\xef\xbb\xbf") }
+    let rows = abi.u32_of(mut r)?
+    for row in 0..rows {
+        if row > 0 { out.push_bytes(b"\r\n") }
+        let fields = abi.u32_of(mut r)?
+        for column in 0..fields {
+            let span = abi.text_of(mut r, request)?
+            if column > 0 { out.push_byte(delimiter) }
+            if fields == 1 && span.start == span.end {
+                out.push_bytes(b"\"\"")
+            } else {
+                csv.write_field(mut out, span.of(request))
+            }
+        }
+    }
+    if !r.is_empty() { fail .Request }
+}

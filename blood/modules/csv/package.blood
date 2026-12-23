@@ -1,0 +1,9 @@
+Package {
+    name: "csv_wasm"
+    caps: []
+    deps: [
+        Dep { name: "abi", source: .Path { path: "../../abi" }, allow_ffi: true }
+        Dep { name: "csv", source: .Path { path: "../../csv" } }
+    ]
+    ffi: Ffi { symbols: ["sk_alloc", "sk_free", "csv_run"] }
+}

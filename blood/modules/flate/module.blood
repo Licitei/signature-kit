@@ -1,0 +1,39 @@
+namespace flate_wasm
+
+@export("sk_alloc")
+pub fn sk_alloc(len: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> { provide { abi.Heap } { abi.alloc(len) } }
+
+@export("sk_free")
+pub fn sk_free(block: Option<std.ffi.MutPtr<u8>>, len: std.ffi.CSize) { provide { abi.Heap } { abi.free(block, len) } }
+
+priv const INFLATE_RAW: u32 = 1
+priv const INFLATE_ZLIB: u32 = 2
+priv const INFLATE_ZLIB_PREFIX: u32 = 3
+priv const ZLIB_FAST: u32 = 4
+priv const ZLIB_BEST: u32 = 5
+priv const DEFLATE: u32 = 6
+
+@export("flate_run")
+pub fn flate_run(operation: u32, request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
+    provide { abi.Heap, std.Unsafe } {
+        try {
+            let r = std.bytes.Reader.new(request)
+            let limit = abi.u32_of(mut r)?.to_u64()
+            let span = abi.rest_of(mut r)?
+            let data = span.of(request)
+            match operation {
+                INFLATE_RAW => abi.publish(abi.STATUS_OK, flate.inflate_raw(data, limit)?),
+                INFLATE_ZLIB => abi.publish(abi.STATUS_OK, flate.inflate_zlib(data, limit)?),
+                INFLATE_ZLIB_PREFIX => abi.publish(abi.STATUS_OK, flate.inflate_zlib_prefix(data, limit)?),
+                ZLIB_FAST => abi.publish(abi.STATUS_OK, flate.zlib_compress(data, .Fast)),
+                ZLIB_BEST => abi.publish(abi.STATUS_OK, flate.zlib_compress(data, .Best)),
+                DEFLATE => abi.publish(abi.STATUS_OK, flate.deflate_raw(data)),
+                _ => fail abi.Malformed.Request,
+            }
+        } catch {
+            abi.Malformed.Request => abi.publish_failure(["abi.MALFORMED_REQUEST"]),
+            flate.Error.InvalidData => abi.publish_failure([flate.Error.InvalidData.code()]),
+            flate.Error.LimitExceeded => abi.publish_failure([flate.Error.LimitExceeded.code()]),
+        }
+    }
+}

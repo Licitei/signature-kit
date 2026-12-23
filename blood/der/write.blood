@@ -1,0 +1,117 @@
+namespace der
+
+/// Builds DER bottom up: each constructed value writes its content, then its header in front.
+pub struct Writer { priv buf: std.bytes.Bytes }
+
+pub fn Writer.new() -> Writer { Writer { buf: std.bytes.Bytes.new() } }
+
+pub fn Writer.view_of(w: Writer) -> [u8] { w.buf.view_of() }
+
+pub fn Writer.finish(move w: Writer) -> std.bytes.Bytes { w.buf }
+
+pub fn Writer.raw(mut w: Writer, bytes: [u8]) { w.buf.push_bytes(bytes) }
+
+pub fn Writer.primitive(mut w: Writer, tag: Tag, content: [u8]) {
+    push_header(mut w.buf, tag, content.len())
+    w.buf.push_bytes(content)
+}
+
+/// Where a constructed value begins. Write its content, then close it; closing in any other order
+/// than last opened, first closed nests the values wrongly.
+pub fn Writer.open(w: Writer) -> u64 { w.buf.len() }
+
+pub fn Writer.close(mut w: Writer, tag: Tag, opened: u64) {
+    let length = w.buf.len() - opened
+    let header = std.bytes.Bytes.with_capacity(16)
+    push_header(mut header, tag, length)
+    w.buf.resize(w.buf.len() + header.len(), 0)
+    w.buf.copy_within(opened + header.len(), opened, length)
+    w.buf.copy_from_slice(opened, header, 0, header.len())
+}
+
+/// Closes a SET OF: elements are ordered by their encodings. Content that is not a run of
+/// elements is kept as written.
+pub fn Writer.close_set(mut w: Writer, opened: u64) {
+    w.sort_elements(opened)
+    w.close(SET, opened)
+}
+
+pub fn Writer.null(mut w: Writer) { w.primitive(NULL, []) }
+
+pub fn Writer.oid_text(mut w: Writer, dotted: str) fails { Reason } {
+    let encoded = encode_oid(dotted)?
+    w.primitive(OID, encoded)
+}
+
+pub fn Writer.integer_bytes(mut w: Writer, bytes: [u8]) {
+    let from: u64 = 0
+    while from + 1 < bytes.len() && is_redundant_sign(bytes[from], bytes[from + 1]) { from += 1 }
+    if bytes.is_empty() { w.primitive(INTEGER, b"\x00") } else { w.primitive(INTEGER, bytes[from..]) }
+}
+
+pub fn Writer.integer_u64(mut w: Writer, value: u64) {
+    let bytes: [u8; 9] = [0; 9]
+    for i in 0..8 { bytes[8 - i] = (value >> (i * 8)).to_u8() }
+    w.integer_bytes(bytes)
+}
+
+pub fn Writer.generalized_time(mut w: Writer, seconds: i64, millis: u32) fails { Reason } {
+    if millis > 999 { fail .TimeOutOfRange }
+    let .Some(civil) = civil_from_seconds(seconds) else { fail .TimeOutOfRange }
+    let text = std.bytes.Bytes.with_capacity(19)
+    push_civil(mut text, civil, 4)
+    if millis != 0 {
+        text.push_byte('.')
+        push_digits(mut text, millis.to_i64(), 3)
+        while text.byte(text.len() - 1) == '0' { text.truncate(text.len() - 1) }
+    }
+    text.push_byte('Z')
+    w.primitive(GENERALIZED_TIME, text)
+}
+
+pub fn Writer.utc_time(mut w: Writer, seconds: i64) fails { Reason } {
+    let .Some(civil) = civil_from_seconds(seconds) else { fail .TimeOutOfRange }
+    if civil.year < 1_950 || civil.year > 2_049 { fail .TimeOutOfRange }
+    let text = std.bytes.Bytes.with_capacity(13)
+    push_civil(mut text, civil, 2)
+    text.push_byte('Z')
+    w.primitive(UTC_TIME, text)
+}
+
+priv fn Writer.sort_elements(mut w: Writer, start: u64) {
+    let content = std.bytes.Bytes.new()
+    content.push_bytes(w.buf.view_range(start, w.buf.len()))
+    let .Some(elements) = (try split_elements(content)).ok() else { return }
+    elements.sort_by { a, b => std.bytes.cmp(a.raw(content), b.raw(content)) }
+    w.buf.truncate(start)
+    for e in elements { w.buf.push_bytes(e.raw(content)) }
+}
+
+priv fn split_elements(content: [u8]) -> Vec<Element> fails { Reason } {
+    let elements: Vec<Element> = []
+    let r = Reader { at: 0, end: content.len(), depth: 0, mode: .Ber, scope: .Header }
+    while r.next(content)? is .Some(e) { elements.push(e) }
+    elements
+}
+
+priv fn push_header(mut out: std.bytes.Bytes, tag: Tag, length: u64) {
+    let class: u8 = match tag.class { .Universal => 0x00, .Application => 0x40, .Context => 0x80, .Private => 0xc0 }
+    let lead: u8 = class | (if tag.form == .Constructed { 0x20 } else { 0x00 })
+    if tag.number < 0x1f {
+        out.push_byte(lead | tag.number.to_u8())
+    } else {
+        out.push_byte(lead | 0x1f)
+        push_base128(mut out, tag.number.to_u64())
+    }
+    if length < 0x80 {
+        out.push_byte(length.to_u8())
+        return
+    }
+    let octets: u64 = 8
+    while (length >> ((octets - 1) * 8)) == 0 { octets -= 1 }
+    out.push_byte(0x80 | octets.to_u8())
+    while octets > 0 {
+        octets -= 1
+        out.push_byte((length >> (octets * 8)).to_u8())
+    }
+}

@@ -1,0 +1,31 @@
+[package]
+name = "signature-kit-blood-oracle"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+parsers = []
+flate = ["dep:signature-kit-flate"]
+der = ["dep:signature-kit-der"]
+csv = ["dep:signature-kit-csv"]
+
+[dependencies]
+signature-kit-csv = { path = "../../crates/csv", optional = true }
+signature-kit-der = { path = "../../crates/der", optional = true }
+signature-kit-flate = { path = "../../crates/flate", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

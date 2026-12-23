@@ -1,0 +1,86 @@
+namespace abi
+
+pub const STATUS_OK: u32 = 0
+pub const STATUS_FAILED: u32 = 1
+pub const HEADER_LEN: u64 = 8
+priv const ALIGNMENT: u64 = 8
+
+/// The module allocator. Unlike `Vec` growth, which traps, it answers null when memory runs out.
+pub extern service Heap {
+    fn acquire(len: std.ffi.CSize, align: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> = "blood_alloc";
+    fn release(block: Option<std.ffi.MutPtr<u8>>, len: std.ffi.CSize) = "blood_free";
+}
+
+pub fn alloc(len: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> needs { Heap } {
+    Heap.acquire(std.ffi.CSize.from_u64(std.num.max(len.to_u64(), 1)), std.ffi.CSize.from_u64(ALIGNMENT))
+}
+
+pub fn free(block: Option<std.ffi.MutPtr<u8>>, len: std.ffi.CSize) needs { Heap } { Heap.release(block, len) }
+
+/// Copies `payload` into a block the host frees: total length, status, then the payload.
+/// Null means the block did not fit in memory.
+pub fn publish(status: u32, payload: [u8]) -> Option<std.ffi.MutPtr<u8>> needs { Heap, std.Unsafe } {
+    let total = payload.len() + HEADER_LEN
+    if total > 0xffff_ffff { return .None }
+    let .Some(block) = Heap.acquire(std.ffi.CSize.from_u64(total), std.ffi.CSize.from_u64(ALIGNMENT)) else {
+        return .None
+    }
+    let words = std.ffi.MutPtr.from_raw<u32>(block.raw())
+    words.write_at(0, total.to_u32())
+    words.write_at(1, status)
+    for i in 0..payload.len() { block.write_at(HEADER_LEN + i, payload[i]) }
+    .Some(block)
+}
+
+/// A failure carries stable codes as length-prefixed texts.
+pub fn publish_failure(codes: [str]) -> Option<std.ffi.MutPtr<u8>> needs { Heap, std.Unsafe } {
+    let out = std.bytes.Bytes.new()
+    for code in codes { put_text(mut out, code) }
+    publish(STATUS_FAILED, out)
+}
+
+pub fn put_text(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u32_le(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+/// The request did not have the shape its operation expects.
+@derive(Copy, Eq, Show)
+pub enum Malformed { Request }
+
+pub fn u32_of(mut r: std.bytes.Reader) -> u32 fails { Malformed } {
+    let .Some(value) = r.u32_le() else { fail .Request }
+    value
+}
+
+pub fn i64_of(mut r: std.bytes.Reader) -> i64 fails { Malformed } {
+    let .Some(value) = r.i64_le() else { fail .Request }
+    value
+}
+
+/// A run of the request. Offsets, unlike a view from the reader, stay valid while reading on.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u64, pub end: u64 }
+
+pub fn Span.of(s: Span, request: [u8]) -> [u8] { request[s.start..s.end] }
+
+/// A length-prefixed run, as offsets into the request so it can outlive the next read.
+pub fn span_of(mut r: std.bytes.Reader) -> Span fails { Malformed } {
+    let len = u32_of(mut r)?.to_u64()
+    let start = r.pos()
+    let .Some(_) = r.skip(len) else { fail .Request }
+    Span { start, end: start + len }
+}
+
+/// The last field of a request: a length-prefixed run with nothing after it.
+pub fn rest_of(mut r: std.bytes.Reader) -> Span fails { Malformed } {
+    let span = span_of(mut r)?
+    if !r.is_empty() { fail .Request }
+    span
+}
+
+pub fn text_of(mut r: std.bytes.Reader, request: [u8]) -> Span fails { Malformed } {
+    let span = span_of(mut r)?
+    try { std.bytes.validate_utf8(span.of(request))? } catch { std.Malformed { .. } => fail .Request }
+    span
+}

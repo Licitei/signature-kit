@@ -1,0 +1,444 @@
+namespace flate
+
+priv const WINDOW: u64 = 32768
+priv const HASH_SIZE: u64 = 32768
+priv const MIN_MATCH: u64 = 3
+priv const MAX_MATCH: u64 = 258
+priv const NICE_MATCH: u64 = 128
+priv const BLOCK_TOKENS: u64 = 32768
+priv const MAX_STORED: u64 = 0xffff
+priv const MATCH_FLAG: u32 = 0x8000_0000
+
+/// How hard the encoder looks for matches. Each level has one fixed output for a given input.
+@derive(Copy, Eq, Show)
+pub enum Effort { Fast, Best }
+
+priv struct BitWriter { buffer: u64, count: u64, out: std.bytes.Bytes }
+
+priv struct Code { bits: Vec<u16>, lengths: Vec<u8> }
+
+@derive(Copy)
+priv struct Match { length: u64, distance: u64 }
+
+priv const NO_MATCH: Match = Match { length: 0, distance: 0 }
+
+/// Hash chains over the last 32 KiB. Positions are stored plus one, so zero means none.
+priv struct Matcher { head: Vec<u32>, previous: Vec<u32>, max_chain: u64 }
+
+pub fn deflate_raw(data: [u8]) -> std.bytes.Bytes {
+    let w = BitWriter { buffer: 0, count: 0, out: std.bytes.Bytes.with_capacity(data.len() / 2 + 64) }
+    write_stream(mut w, data, .Fast)
+    let BitWriter { out, .. } = w
+    out
+}
+
+pub fn zlib_compress(data: [u8], effort: Effort) -> std.bytes.Bytes {
+    let w = BitWriter { buffer: 0, count: 0, out: std.bytes.Bytes.with_capacity(data.len() / 2 + 64) }
+    w.out.push_bytes(b"\x78\x9c")
+    write_stream(mut w, data, effort)
+    w.out.push_u32_be(std.compress.deflate.adler32(data))
+    let BitWriter { out, .. } = w
+    out
+}
+
+priv fn write_stream(mut w: BitWriter, data: [u8], effort: Effort) {
+    let fixed_literal = Code.from_lengths(fixed_literal_lengths())
+    let fixed_distance = Code.from_lengths(b"\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05")
+    let tokens: Vec<u32> = Vec.with_capacity<u32>(std.num.min(data.len(), BLOCK_TOKENS))
+    let m = Matcher {
+        head: Vec.filled<u32>(HASH_SIZE, 0),
+        previous: Vec.filled<u32>(std.num.min(data.len(), WINDOW), 0),
+        max_chain: if effort == .Fast { 48 } else { 128 },
+    }
+    let pending: Option<Match> = .None
+    let at: u64 = 0
+    loop {
+        let start = at
+        tokens.clear()
+        while at < data.len() && tokens.len() < BLOCK_TOKENS {
+            if effort == .Fast { greedy_step(mut m, data, mut at, mut tokens) } else {
+                lazy_step(mut m, data, mut at, mut pending, mut tokens)
+            }
+        }
+        let last = at >= data.len()
+        write_block(mut w, data[start..at], tokens, last, fixed_literal, fixed_distance)
+        if last { break }
+    }
+    w.align()
+}
+
+@inline
+priv fn greedy_step(mut m: Matcher, data: [u8], mut at: u64, mut tokens: Vec<u32>) {
+    let found = m.longest(data, at)
+    if found.length >= MIN_MATCH {
+        tokens.push(match_token(found))
+        m.insert_run(data, at, found.length)
+        at += found.length
+    } else {
+        tokens.push(data[at].to_u32())
+        m.insert(data, at)
+        at += 1
+    }
+}
+
+priv fn lazy_step(mut m: Matcher, data: [u8], mut at: u64, mut pending: Option<Match>, mut tokens: Vec<u32>) {
+    let found = if pending is .Some(ready) { ready } else { m.longest(data, at) }
+    pending = .None
+    m.insert(data, at)
+    if found.length < MIN_MATCH {
+        tokens.push(data[at].to_u32())
+        at += 1
+        return
+    }
+    if found.length < NICE_MATCH {
+        let next = m.longest(data, at + 1)
+        if next.length > found.length {
+            tokens.push(data[at].to_u32())
+            at += 1
+            pending = .Some(next)
+            return
+        }
+    }
+    tokens.push(match_token(found))
+    m.insert_run(data, at + 1, found.length - 1)
+    at += found.length
+}
+
+@inline
+@overflow(wrap)
+priv fn hash_at(data: [u8], at: u64) -> u64 {
+    let mixed = (data[at].to_u32() << 16) | (data[at + 1].to_u32() << 8) | data[at + 2].to_u32()
+    ((mixed * 0x9e37_79b1) >> 17).to_u64()
+}
+
+@inline
+priv fn Matcher.insert(mut m: Matcher, data: [u8], at: u64) {
+    if at + MIN_MATCH > data.len() { return }
+    let hash = hash_at(data, at)
+    m.previous[at % WINDOW] = m.head[hash]
+    m.head[hash] = (at + 1).to_u32()
+}
+
+priv fn Matcher.insert_run(mut m: Matcher, data: [u8], at: u64, length: u64) {
+    for i in at..at + length { m.insert(data, i) }
+}
+
+priv fn Matcher.longest(m: Matcher, data: [u8], at: u64) -> Match {
+    if at + MIN_MATCH > data.len() { return NO_MATCH }
+    let limit = std.num.min(MAX_MATCH, data.len() - at)
+    let target = data[at..at + limit]
+    let candidate = m.head[hash_at(data, at)].to_u64()
+    let best = NO_MATCH
+    for _ in 0..m.max_chain {
+        if candidate == 0 || candidate > at { break }
+        let start = candidate - 1
+        let distance = at - start
+        if distance > WINDOW { break }
+        if data[start + best.length] == target[best.length] {
+            let length = std.bytes.common_prefix_len(data[start..start + limit], target)
+            if length > best.length && length >= MIN_MATCH {
+                best = Match { length, distance }
+                if length >= NICE_MATCH || length == limit { break }
+            }
+        }
+        let next = m.previous[start % WINDOW].to_u64()
+        if next > start { break }
+        candidate = next
+    }
+    best
+}
+
+priv fn match_token(m: Match) -> u32 {
+    MATCH_FLAG | ((m.length - MIN_MATCH).to_u32() << 16) | m.distance.to_u32()
+}
+
+priv fn token_match(token: u32) -> Match {
+    Match { length: ((token >> 16) & 0xff).to_u64() + MIN_MATCH, distance: (token & 0xffff).to_u64() }
+}
+
+/// The last entry of an ascending `base` table that is not above `value`.
+@inline
+priv fn table_index(base: [u16], value: u64) -> u64 {
+    let low: u64 = 0
+    let high = base.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if base[middle].to_u64() <= value { low = middle + 1 } else { high = middle }
+    }
+    low - 1
+}
+
+@inline
+priv fn BitWriter.put(mut w: BitWriter, value: u64, bits: u64) {
+    w.buffer = w.buffer | (value << w.count)
+    w.count += bits
+    if w.count >= 32 {
+        w.out.push_u32_le(w.buffer.to_u32())
+        w.buffer >>= 32
+        w.count -= 32
+    }
+}
+
+@inline
+priv fn BitWriter.symbol(mut w: BitWriter, code: Code, symbol: u64) {
+    w.put(code.bits[symbol].to_u64(), code.lengths[symbol].to_u64())
+}
+
+priv fn BitWriter.align(mut w: BitWriter) {
+    while w.count > 0 {
+        w.out.push_byte(w.buffer.to_u8())
+        w.buffer >>= 8
+        w.count = if w.count > 8 { w.count - 8 } else { 0 }
+    }
+}
+
+priv fn Code.from_lengths(lengths: [u8]) -> Code {
+    let counts: [u32; 16] = [0; 16]
+    for length in lengths { counts[length.to_u64()] += 1 }
+    counts[0] = 0
+    let next: [u32; 16] = [0; 16]
+    let code: u32 = 0
+    for bits in 1..16 {
+        code = (code + counts[bits - 1]) << 1
+        next[bits] = code
+    }
+    let bits: Vec<u16> = Vec.with_capacity<u16>(lengths.len())
+    for length in lengths {
+        if length == 0 {
+            bits.push(0)
+            continue
+        }
+        let assigned = next[length.to_u64()].to_u16()
+        next[length.to_u64()] += 1
+        bits.push(assigned.reverse_bits() >> (16 - length.to_u16()))
+    }
+    Code { bits, lengths: std.slice.to_vec(lengths) }
+}
+
+priv fn write_block(
+    mut w: BitWriter, raw: [u8], tokens: Vec<u32>, last: bool, fixed_literal: Code, fixed_distance: Code,
+) {
+    let literal_freq: [u32; 286] = [0; 286]
+    let distance_freq: [u32; 30] = [0; 30]
+    for token in tokens {
+        if token < MATCH_FLAG {
+            literal_freq[token.to_u64()] += 1
+        } else {
+            let m = token_match(token)
+            literal_freq[257 + table_index(LENGTH_BASE, m.length)] += 1
+            distance_freq[table_index(DISTANCE_BASE, m.distance)] += 1
+        }
+    }
+    literal_freq[END_OF_BLOCK] += 1
+    let literal = Code.from_lengths(huffman_lengths(literal_freq, 15))
+    let distance_lengths = huffman_lengths(distance_freq, 15)
+    if std.slice.all(distance_lengths, { length => length == 0 }) { distance_lengths[0] = 1 }
+    let distance = Code.from_lengths(distance_lengths)
+    let header = Header.new(literal, distance)
+    let dynamic_bits = header.bits() + payload_bits(literal_freq, distance_freq, literal, distance)
+    let fixed_bits = payload_bits(literal_freq, distance_freq, fixed_literal, fixed_distance)
+    let stored_bits = (raw.len() + 5) * 8 + raw.len() / MAX_STORED * 40
+    let final_bit: u64 = if last { 1 } else { 0 }
+    if stored_bits <= dynamic_bits && stored_bits <= fixed_bits {
+        write_stored(mut w, raw, final_bit)
+    } else if fixed_bits <= dynamic_bits {
+        w.put(final_bit | 2, 3)
+        write_tokens(mut w, tokens, fixed_literal, fixed_distance)
+    } else {
+        w.put(final_bit | 4, 3)
+        header.write(mut w)
+        write_tokens(mut w, tokens, literal, distance)
+    }
+}
+
+priv fn payload_bits(literal_freq: [u32], distance_freq: [u32], literal: Code, distance: Code) -> u64 {
+    let total: u64 = 0
+    for i in 0..literal_freq.len() {
+        let extra = if i > 256 { LENGTH_EXTRA[i - 257].to_u64() } else { 0 }
+        total += literal_freq[i].to_u64() * (literal.lengths[i].to_u64() + extra)
+    }
+    for i in 0..distance_freq.len() {
+        total += distance_freq[i].to_u64() * (distance.lengths[i].to_u64() + DISTANCE_EXTRA[i].to_u64())
+    }
+    total
+}
+
+priv fn write_tokens(mut w: BitWriter, tokens: Vec<u32>, literal: Code, distance: Code) {
+    for token in tokens {
+        if token < MATCH_FLAG {
+            w.symbol(literal, token.to_u64())
+            continue
+        }
+        let m = token_match(token)
+        let li = table_index(LENGTH_BASE, m.length)
+        w.symbol(literal, 257 + li)
+        w.put(m.length - LENGTH_BASE[li].to_u64(), LENGTH_EXTRA[li].to_u64())
+        let di = table_index(DISTANCE_BASE, m.distance)
+        w.symbol(distance, di)
+        w.put(m.distance - DISTANCE_BASE[di].to_u64(), DISTANCE_EXTRA[di].to_u64())
+    }
+    w.symbol(literal, END_OF_BLOCK)
+}
+
+priv fn write_stored(mut w: BitWriter, raw: [u8], final_bit: u64) {
+    let at: u64 = 0
+    loop {
+        let size = std.num.min(raw.len() - at, MAX_STORED)
+        let done = at + size == raw.len()
+        w.put(if done { final_bit } else { 0 }, 3)
+        w.align()
+        w.out.push_u16_le(size.to_u16())
+        w.out.push_u16_le(~size.to_u16())
+        w.out.push_bytes(raw[at..at + size])
+        at += size
+        if done { return }
+    }
+}
+
+@derive(Copy)
+priv struct Run { symbol: u8, extra: u8 }
+
+priv struct Header { codes: Code, literals: u64, distances: u64, order: u64, runs: Vec<Run> }
+
+priv fn run_extra_bits(symbol: u8) -> u64 { match symbol { 16 => 2, 17 => 3, 18 => 7, _ => 0 } }
+
+priv fn Header.new(literal: Code, distance: Code) -> Header {
+    let literals = used_prefix(literal.lengths, 257)
+    let distances = used_prefix(distance.lengths, 1)
+    let joined: Vec<u8> = Vec.with_capacity<u8>(literals + distances)
+    joined.push_bytes(literal.lengths.view_of()[..literals])
+    joined.push_bytes(distance.lengths.view_of()[..distances])
+    let runs = run_length_encode(joined)
+    let freq: [u32; 19] = [0; 19]
+    for run in runs { freq[run.symbol.to_u64()] += 1 }
+    let codes = Code.from_lengths(huffman_lengths(freq, 7))
+    let order: u64 = 19
+    while order > 4 && codes.lengths[CODE_LENGTH_ORDER[order - 1].to_u64()] == 0 { order -= 1 }
+    Header { codes, literals, distances, order, runs }
+}
+
+priv fn Header.bits(h: Header) -> u64 {
+    let total = 14 + h.order * 3
+    for run in h.runs { total += h.codes.lengths[run.symbol.to_u64()].to_u64() + run_extra_bits(run.symbol) }
+    total
+}
+
+priv fn Header.write(h: Header, mut w: BitWriter) {
+    w.put(h.literals - 257, 5)
+    w.put(h.distances - 1, 5)
+    w.put(h.order - 4, 4)
+    for i in 0..h.order { w.put(h.codes.lengths[CODE_LENGTH_ORDER[i].to_u64()].to_u64(), 3) }
+    for run in h.runs {
+        w.symbol(h.codes, run.symbol.to_u64())
+        w.put(run.extra.to_u64(), run_extra_bits(run.symbol))
+    }
+}
+
+priv fn used_prefix(lengths: Vec<u8>, minimum: u64) -> u64 {
+    let used = lengths.len()
+    while used > minimum && lengths[used - 1] == 0 { used -= 1 }
+    used
+}
+
+priv fn run_length_encode(lengths: Vec<u8>) -> Vec<Run> {
+    let runs: Vec<Run> = []
+    let at: u64 = 0
+    while at < lengths.len() {
+        let value = lengths[at]
+        let end = at + 1
+        while end < lengths.len() && lengths[end] == value { end += 1 }
+        let left = end - at
+        if value == 0 {
+            while left >= 11 {
+                let take = std.num.min(left, 138)
+                runs.push(Run { symbol: 18, extra: (take - 11).to_u8() })
+                left -= take
+            }
+            if left >= 3 {
+                runs.push(Run { symbol: 17, extra: (left - 3).to_u8() })
+                left = 0
+            }
+        } else {
+            runs.push(Run { symbol: value, extra: 0 })
+            left -= 1
+            while left >= 3 {
+                let take = std.num.min(left, 6)
+                runs.push(Run { symbol: 16, extra: (take - 3).to_u8() })
+                left -= take
+            }
+        }
+        for _ in 0..left { runs.push(Run { symbol: value, extra: 0 }) }
+        at = end
+    }
+    runs
+}
+
+/// Huffman code lengths capped at `max_bits`. Ties prefer the lower symbol, so the output for one
+/// histogram is fixed.
+priv fn huffman_lengths(freq: [u32], max_bits: u64) -> Vec<u8> {
+    let lengths: Vec<u8> = Vec.filled<u8>(freq.len(), 0)
+    let leaves: Vec<u64> = []
+    for symbol in 0..freq.len() {
+        if freq[symbol] > 0 { leaves.push((freq[symbol].to_u64() << 32) | symbol) }
+    }
+    if leaves.is_empty() { return lengths }
+    if leaves.len() == 1 {
+        lengths[leaves[0] & 0xffff] = 1
+        return lengths
+    }
+    leaves.sort()
+    let leaf_count = leaves.len()
+    let node_count = leaf_count * 2 - 1
+    let weights: Vec<u64> = [leaf >> 32 for leaf in leaves]
+    let parent: Vec<u64> = Vec.filled<u64>(node_count, 0)
+    let next_leaf: u64 = 0
+    let next_internal = leaf_count
+    for created in leaf_count..node_count {
+        let total: u64 = 0
+        for _ in 0..2 {
+            let take_leaf = next_leaf < leaf_count
+                && (next_internal >= created || weights[next_leaf] <= weights[next_internal])
+            let child = if take_leaf { next_leaf } else { next_internal }
+            if take_leaf { next_leaf += 1 } else { next_internal += 1 }
+            total += weights[child]
+            parent[child] = created
+        }
+        weights.push(total)
+    }
+    let depth: Vec<u64> = Vec.filled<u64>(node_count, 0)
+    let counts: [u64; 64] = [0; 64]
+    let node = node_count - 1
+    while node > 0 {
+        node -= 1
+        depth[node] = depth[parent[node]] + 1
+        if node < leaf_count { counts[std.num.min(depth[node], 63)] += 1 }
+    }
+    limit_lengths(mut counts, max_bits)
+    let ranked = leaf_count
+    for bits in 1..=max_bits {
+        for _ in 0..counts[bits] {
+            ranked -= 1
+            lengths[leaves[ranked] & 0xffff] = bits.to_u8()
+        }
+    }
+    lengths
+}
+
+priv fn limit_lengths(mut counts: [u64; 64], max_bits: u64) {
+    for bits in max_bits + 1..64 {
+        counts[max_bits] += counts[bits]
+        counts[bits] = 0
+    }
+    let total: u64 = 0
+    for bits in 1..=max_bits { total += counts[bits] << (max_bits - bits) }
+    while total > 1u64 << max_bits {
+        counts[max_bits] -= 1
+        let bits = max_bits - 1
+        while bits > 0 && counts[bits] == 0 { bits -= 1 }
+        if bits > 0 {
+            counts[bits] -= 1
+            counts[bits + 1] += 2
+        }
+        total -= 1
+    }
+}

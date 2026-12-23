@@ -1,0 +1,128 @@
+namespace der
+
+/// Why a DER or BER input, or a value to encode, was refused.
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    ConstructedStringInDer
+    DepthExceeded
+    EmptyInput
+    EmptyInteger
+    EmptyOid
+    ExpectedConstructed
+    ExpectedPrimitive
+    IndefiniteInDer
+    IndefinitePrimitive
+    InputTooLarge
+    IntegerOutOfRange
+    InvalidBitString
+    InvalidBoolean
+    InvalidForm
+    InvalidNull
+    InvalidOidText
+    InvalidTime
+    LengthTooLong
+    MissingElement
+    MissingEndOfContent
+    NonMinimalInteger
+    NonMinimalLength
+    NonMinimalOid
+    NonMinimalTag
+    OidArcOverflow
+    TagTooLarge
+    TimeOutOfRange
+    TrailingBytes
+    TrailingElements
+    TruncatedLength
+    TruncatedOid
+    TruncatedTag
+    TruncatedValue
+    UnexpectedEndOfContent
+    UnexpectedTag
+}
+
+@derive(Copy, Eq, Show)
+pub enum ErrorCode { Decode, Oid, Structure }
+
+pub fn ErrorCode.text(c: ErrorCode) -> str {
+    match c {
+        .Decode => "asn1.DECODE_ERROR",
+        .Oid => "asn1.OID_ERROR",
+        .Structure => "asn1.STRUCTURE_ERROR",
+    }
+}
+
+pub fn Reason.code(r: Reason) -> ErrorCode {
+    match r {
+        .EmptyOid | .InvalidOidText | .NonMinimalOid | .OidArcOverflow | .TruncatedOid => .Oid,
+        .ExpectedConstructed
+        | .ExpectedPrimitive
+        | .IntegerOutOfRange
+        | .MissingElement
+        | .TimeOutOfRange
+        | .TrailingElements
+        | .UnexpectedTag => .Structure,
+        .ConstructedStringInDer
+        | .DepthExceeded
+        | .EmptyInput
+        | .EmptyInteger
+        | .IndefiniteInDer
+        | .IndefinitePrimitive
+        | .InputTooLarge
+        | .InvalidBitString
+        | .InvalidBoolean
+        | .InvalidForm
+        | .InvalidNull
+        | .InvalidTime
+        | .LengthTooLong
+        | .MissingEndOfContent
+        | .NonMinimalInteger
+        | .NonMinimalLength
+        | .NonMinimalTag
+        | .TagTooLarge
+        | .TrailingBytes
+        | .TruncatedLength
+        | .TruncatedTag
+        | .TruncatedValue
+        | .UnexpectedEndOfContent => .Decode,
+    }
+}
+
+pub fn Reason.text(r: Reason) -> str {
+    match r {
+        .ConstructedStringInDer => "Constructed string encoding is invalid in DER",
+        .DepthExceeded => "Maximum ASN.1 nesting depth exceeded",
+        .EmptyInput => "Cannot decode empty data",
+        .EmptyInteger => "Empty INTEGER encoding",
+        .EmptyOid => "Empty OID data",
+        .ExpectedConstructed => "Expected a constructed encoding",
+        .ExpectedPrimitive => "Expected a primitive encoding",
+        .IndefiniteInDer => "Indefinite length is invalid in DER",
+        .IndefinitePrimitive => "Indefinite length on primitive encoding is invalid",
+        .InputTooLarge => "Input exceeds the 4 GiB limit",
+        .IntegerOutOfRange => "INTEGER out of range",
+        .InvalidBitString => "Invalid BIT STRING encoding",
+        .InvalidBoolean => "Invalid BOOLEAN encoding",
+        .InvalidForm => "Invalid primitive or constructed form for universal tag",
+        .InvalidNull => "Invalid NULL encoding",
+        .InvalidOidText => "Invalid OBJECT IDENTIFIER",
+        .InvalidTime => "Invalid time encoding",
+        .LengthTooLong => "Length exceeds four octets",
+        .MissingElement => "Missing ASN.1 element",
+        .MissingEndOfContent => "Truncated indefinite-length encoding: missing end-of-content",
+        .NonMinimalInteger => "Non-minimal INTEGER encoding",
+        .NonMinimalLength => "Non-minimal length encoding",
+        .NonMinimalOid => "Non-minimal VLQ encoding in OID",
+        .NonMinimalTag => "Non-minimal high-tag encoding",
+        .OidArcOverflow => "OID arc exceeds 64 bits",
+        .TagTooLarge => "Tag number exceeds supported range",
+        .TimeOutOfRange => "Time outside the encodable range",
+        .TrailingBytes => "Extra trailing bytes",
+        .TrailingElements => "Unexpected trailing ASN.1 elements",
+        .TruncatedLength => "Truncated length encoding",
+        .TruncatedOid => "Truncated VLQ in OID",
+        .TruncatedTag => "Truncated tag",
+        .TruncatedValue => "Truncated value",
+        .UnexpectedEndOfContent => "Unexpected end-of-content",
+        .UnexpectedTag => "Unexpected ASN.1 tag",
+    }
+}

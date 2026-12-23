@@ -1,0 +1,330 @@
+namespace flate
+
+priv const FAST_BITS: u64 = 10
+priv const FAST_SIZE: u64 = 1024
+priv const MAX_BITS: u64 = 15
+
+/// What damage, and output past the limit, do to what was already decoded.
+@derive(Copy, Eq)
+priv enum Mode {
+    /// Either refuses the stream.
+    Strict
+    /// Damage ends the output; passing the limit refuses the stream.
+    Recover
+    /// Both end the output.
+    Prefix
+}
+
+priv struct Tree {
+    counts: [u32; 16]
+    first_code: [u32; 16]
+    offset: [u32; 16]
+    symbols: [u16; 288]
+    fast: [u32; 1024]
+    max_bits: u64
+}
+
+@derive(Copy)
+priv struct Bits { buffer: u64, count: u64, at: u64 }
+
+/// Decodes one raw deflate stream and refuses anything malformed or cut short.
+pub fn inflate_raw(data: [u8], max_output: u64) -> Vec<u8> fails { Error } { inflate(data, max_output, .Strict)? }
+
+/// Decodes a zlib or bare deflate stream the way PDF readers must: a damaged or truncated stream
+/// yields the bytes decoded so far, and the checksum is not read.
+pub fn inflate_zlib(data: [u8], max_output: u64) -> Vec<u8> fails { Error } {
+    inflate(data[zlib_header_len(data)?..], max_output, .Recover)?
+}
+
+/// As `inflate_zlib`, but stops after `len` bytes instead of refusing a longer stream.
+pub fn inflate_zlib_prefix(data: [u8], len: u64) -> Vec<u8> fails { Error } {
+    inflate(data[zlib_header_len(data)?..], len, .Prefix)?
+}
+
+priv fn inflate(data: [u8], max: u64, mode: Mode) -> Vec<u8> fails { Error } {
+    let guess = if data.len() > max / 4 { max } else { data.len() * 4 }
+    let out: Vec<u8> = Vec.with_capacity<u8>(guess)
+    if data.is_empty() && mode != .Strict { return out }
+    let finished = try { inflate_blocks(data, max, mode, mut out)? } catch {
+        Error.InvalidData => if out.is_empty() || mode == .Strict { fail .InvalidData } else { true },
+        Error.LimitExceeded => if out.is_empty() || mode != .Prefix { fail .LimitExceeded } else { true },
+        Broken { error } => fail error,
+    }
+    if !finished && out.is_empty() { fail .InvalidData }
+    out
+}
+
+/// A header the decoder cannot get past; the output so far is dropped.
+@derive(Copy)
+priv struct Broken { error: Error }
+
+/// Whether the final block was reached.
+priv fn inflate_blocks(data: [u8], max: u64, mode: Mode, mut out: Vec<u8>) -> bool fails { Error, Broken } {
+    let bits = Bits { buffer: 0, count: 0, at: 0 }
+    let literal = Tree.empty()
+    let distance = Tree.empty()
+    loop {
+        let .Some(header) = bits.take(data, 3) else {
+            if mode == .Strict { fail .InvalidData }
+            return false
+        }
+        match header >> 1 {
+            0 => copy_stored(mut bits, data, max, mut out)?,
+            1 => {
+                let five: [u8; 32] = [5; 32]
+                literal.build(fixed_literal_lengths())
+                distance.build(five)
+                if !inflate_block(mut bits, data, max, mode, literal, distance, mut out)? { return true }
+            }
+            2 => {
+                try { read_trees(mut bits, data, mode, mut literal, mut distance)? } catch {
+                    Error.InvalidData => fail Broken { error: .InvalidData },
+                    Error.LimitExceeded => fail Broken { error: .LimitExceeded },
+                }
+                if !inflate_block(mut bits, data, max, mode, literal, distance, mut out)? { return true }
+            }
+            _ => fail .InvalidData,
+        }
+        if header & 1 != 0 { return true }
+    }
+}
+
+/// Without a zlib header the data is bare deflate. A preset dictionary (FDICT) cannot be known
+/// here, and a window over 32 KiB is not defined by RFC 1950.
+priv fn zlib_header_len(data: [u8]) -> u64 fails { Error } {
+    if data.len() < 2 { return 0 }
+    let header = std.bytes.load_u16_be(data, 0)
+    if data[0] & 0x0f != 8 || header % 31 != 0 { return 0 }
+    if data[0] >> 4 > 7 || data[1] & 0x20 != 0 { fail .InvalidData }
+    2
+}
+
+@inline
+priv fn Bits.refill(mut b: Bits, data: [u8]) {
+    if data.len() - b.at >= 8 {
+        b.buffer = b.buffer | (std.bytes.load_u64_le(data, b.at) << b.count)
+        let taken = (63 - b.count) >> 3
+        b.at += taken
+        b.count += taken << 3
+        return
+    }
+    while b.count <= 56 && b.at < data.len() {
+        b.buffer = b.buffer | (data[b.at].to_u64() << b.count)
+        b.count += 8
+        b.at += 1
+    }
+}
+
+@inline
+priv fn Bits.take(mut b: Bits, data: [u8], n: u64) -> Option<u64> {
+    if b.count < n {
+        b.refill(data)
+        if b.count < n { return .None }
+    }
+    let value = b.buffer & ((1u64 << n) - 1)
+    b.buffer >>= n
+    b.count -= n
+    .Some(value)
+}
+
+priv fn Bits.align(mut b: Bits) {
+    b.at -= b.count >> 3
+    b.buffer = 0
+    b.count = 0
+}
+
+priv fn copy_stored(mut bits: Bits, data: [u8], max: u64, mut out: Vec<u8>) fails { Error, Broken } {
+    bits.align()
+    let .Some(len) = bits.take(data, 16) else { fail Broken { error: .InvalidData } }
+    let .Some(check) = bits.take(data, 16) else { fail Broken { error: .InvalidData } }
+    if len ^ check != 0xffff { fail .InvalidData }
+    bits.align()
+    if len > data.len() - bits.at { fail .InvalidData }
+    let chunk = data[bits.at..bits.at + len]
+    let room = max - out.len()
+    if len > room {
+        out.push_bytes(chunk[..room])
+        fail .LimitExceeded
+    }
+    out.push_bytes(chunk)
+    bits.at += len
+}
+
+priv fn Tree.empty() -> Tree {
+    Tree {
+        counts: [0; 16], first_code: [0; 16], offset: [0; 16], symbols: [0; 288], fast: [0; 1024], max_bits: 0,
+    }
+}
+
+/// Damaged streams may oversubscribe the code. Codes then wrap and later lengths overwrite the
+/// shared table slots, which is what decides the bytes recovered from them. A tree without codes
+/// decodes nothing; RFC 1951 allows one for the distances of a block of literals.
+priv fn Tree.build(mut t: Tree, lengths: [u8]) {
+    t.counts = [0; 16]
+    t.max_bits = 0
+    for len in lengths {
+        if len == 0 { continue }
+        t.counts[len.to_u64()] += 1
+        t.max_bits = std.num.max(t.max_bits, len.to_u64())
+    }
+    let code: u32 = 0
+    let offset: u32 = 0
+    for bits in 1..=MAX_BITS {
+        code = (std.num.min(code + t.counts[bits - 1], 0xffff) << 1) & 0xffff
+        t.first_code[bits] = code
+        t.offset[bits] = offset
+        offset += t.counts[bits]
+    }
+    let fill = t.offset
+    for symbol in 0..lengths.len() {
+        let len = lengths[symbol].to_u64()
+        if len == 0 { continue }
+        t.symbols[fill[len].to_u64()] = symbol.to_u16()
+        fill[len] += 1
+    }
+    t.fast = [0; 1024]
+    for len in 1..=std.num.min(t.max_bits, FAST_BITS) {
+        let first = t.first_code[len].to_u64()
+        let base = t.offset[len].to_u64()
+        for i in 0..t.counts[len].to_u64() {
+            let assigned = first + i
+            if assigned >> len != 0 { break }
+            let slot = assigned.reverse_bits() >> (64 - len)
+            let entry = (len.to_u32() << 16) | t.symbols[base + i].to_u32()
+            while slot < FAST_SIZE {
+                t.fast[slot] = entry
+                slot += 1u64 << len
+            }
+        }
+    }
+}
+
+/// Strict streams give every bit pattern one meaning, but a lone code may take one bit of two.
+priv fn Tree.allowed(t: Tree, mode: Mode) -> bool {
+    if mode != .Strict || (t.max_bits == 1 && t.counts[1] == 1) { return true }
+    let available: u32 = 1
+    for bits in 1..=MAX_BITS {
+        available *= 2
+        if t.counts[bits] > available { return false }
+        available -= t.counts[bits]
+    }
+    available == 0
+}
+
+@inline
+priv fn decode_symbol(mut bits: Bits, data: [u8], tree: Tree) -> Option<u64> {
+    if bits.count < MAX_BITS { bits.refill(data) }
+    let entry = tree.fast[bits.buffer & (FAST_SIZE - 1)].to_u64()
+    if entry == 0 { return decode_slow(mut bits, tree) }
+    let len = entry >> 16
+    if len > bits.count { return .None }
+    bits.buffer >>= len
+    bits.count -= len
+    .Some(entry & 0xffff)
+}
+
+@cold
+priv fn decode_slow(mut bits: Bits, tree: Tree) -> Option<u64> {
+    let code: u64 = 0
+    for len in 1..=tree.max_bits {
+        if bits.count == 0 { return .None }
+        code = (code << 1) | (bits.buffer & 1)
+        bits.buffer >>= 1
+        bits.count -= 1
+        let first = tree.first_code[len].to_u64()
+        if code >= first && code - first < tree.counts[len].to_u64() {
+            return .Some(tree.symbols[tree.offset[len].to_u64() + (code - first)].to_u64())
+        }
+    }
+    .None
+}
+
+/// Whether the block ended with its end-of-block symbol rather than with the input.
+priv fn inflate_block(
+    mut bits: Bits, data: [u8], max: u64, mode: Mode, literal: Tree, distance: Tree, mut out: Vec<u8>,
+) -> bool fails { Error } {
+    loop {
+        let .Some(symbol) = decode_symbol(mut bits, data, literal) else { return cut_short(out, mode)? }
+        if symbol < END_OF_BLOCK {
+            if out.len() >= max { fail .LimitExceeded }
+            out.push(symbol.to_u8())
+            continue
+        }
+        if symbol == END_OF_BLOCK { return true }
+        let li = symbol - 257
+        if li >= LENGTH_BASE.len() { fail .InvalidData }
+        let .Some(more) = bits.take(data, LENGTH_EXTRA[li].to_u64()) else { fail .InvalidData }
+        let length = LENGTH_BASE[li].to_u64() + more
+        let .Some(di) = decode_symbol(mut bits, data, distance) else { return cut_short(out, mode)? }
+        if di >= DISTANCE_BASE.len() { fail .InvalidData }
+        let .Some(further) = bits.take(data, DISTANCE_EXTRA[di].to_u64()) else { fail .InvalidData }
+        copy_match(mut out, DISTANCE_BASE[di].to_u64() + further, length, max)?
+    }
+}
+
+priv fn cut_short(out: Vec<u8>, mode: Mode) -> bool fails { Error } {
+    if out.is_empty() || mode == .Strict { fail .InvalidData }
+    false
+}
+
+@inline
+priv fn copy_match(mut out: Vec<u8>, distance: u64, length: u64, max: u64) fails { Error } {
+    let end = out.len()
+    if distance > end { fail .InvalidData }
+    let fits = std.num.min(length, max - end)
+    let from = end - distance
+    if distance == 1 {
+        out.resize_u8(end + fits, out[from])
+    } else {
+        out.resize_u8(end + fits, 0)
+        let done: u64 = 0
+        while done < fits {
+            let chunk = std.num.min(fits - done, distance + done)
+            out.copy_within(end + done, from, chunk)
+            done += chunk
+        }
+    }
+    if fits < length { fail .LimitExceeded }
+}
+
+priv fn need(value: Option<u64>) -> u64 fails { Error } {
+    let .Some(v) = value else { fail .InvalidData }
+    v
+}
+
+priv fn read_trees(mut bits: Bits, data: [u8], mode: Mode, mut literal: Tree, mut distance: Tree) fails { Error } {
+    let literals = need(bits.take(data, 5))? + 257
+    let distances = need(bits.take(data, 5))? + 1
+    let order = need(bits.take(data, 4))? + 4
+    if mode == .Strict && (literals > 286 || distances > 30) { fail .InvalidData }
+    let code_lengths: [u8; 19] = [0; 19]
+    for i in 0..order { code_lengths[CODE_LENGTH_ORDER[i].to_u64()] = need(bits.take(data, 3))?.to_u8() }
+    let codes = Tree.empty()
+    codes.build(code_lengths)
+    if codes.max_bits == 0 || !codes.allowed(mode) { fail .InvalidData }
+    let expected = literals + distances
+    let lengths: Vec<u8> = Vec.with_capacity<u8>(expected + 138)
+    while lengths.len() < expected {
+        let symbol = need(decode_symbol(mut bits, data, codes))?
+        if symbol < 16 {
+            lengths.push(symbol.to_u8())
+        } else {
+            let (repeat, value): (u64, u8) = match symbol {
+                16 => {
+                    let n = need(bits.take(data, 2))? + 3
+                    if lengths.is_empty() { fail .InvalidData }
+                    (n, lengths[lengths.len() - 1])
+                }
+                17 => (need(bits.take(data, 3))? + 3, 0),
+                _ => (need(bits.take(data, 7))? + 11, 0),
+            }
+            lengths.resize_u8(lengths.len() + repeat, value)
+        }
+    }
+    if mode == .Strict && (lengths.len() > expected || lengths[END_OF_BLOCK] == 0) { fail .InvalidData }
+    let all = lengths.view_of()
+    literal.build(all[..literals])
+    if literal.max_bits == 0 || !literal.allowed(mode) { fail .InvalidData }
+    distance.build(all[literals..expected])
+    if distance.max_bits != 0 && !distance.allowed(mode) { fail .InvalidData }
+}

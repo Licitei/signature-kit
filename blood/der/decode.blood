@@ -1,0 +1,206 @@
+namespace der
+
+pub const MAX_DEPTH: u64 = 64
+priv const MAX_LENGTH_OCTETS: u64 = 4
+priv const MAX_TAG_NUMBER: u64 = 0x7fff_ffff
+
+@derive(Copy, Eq, Show)
+pub enum Class { Universal, Application, Context, Private }
+
+@derive(Copy, Eq, Show)
+pub enum Form { Constructed, Primitive }
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Ber, Der }
+
+/// How much a reader checks before it answers: the element's own header, or everything under it.
+@derive(Copy, Eq)
+priv enum Scope { Header, Tree }
+
+@derive(Copy, Eq, Show)
+pub struct Tag { pub class: Class, pub form: Form, pub number: u32 }
+
+pub const BIT_STRING: Tag = Tag { class: .Universal, form: .Primitive, number: 3 }
+pub const BOOLEAN: Tag = Tag { class: .Universal, form: .Primitive, number: 1 }
+pub const GENERALIZED_TIME: Tag = Tag { class: .Universal, form: .Primitive, number: 24 }
+pub const INTEGER: Tag = Tag { class: .Universal, form: .Primitive, number: 2 }
+pub const NULL: Tag = Tag { class: .Universal, form: .Primitive, number: 5 }
+pub const OCTET_STRING: Tag = Tag { class: .Universal, form: .Primitive, number: 4 }
+pub const OID: Tag = Tag { class: .Universal, form: .Primitive, number: 6 }
+pub const SEQUENCE: Tag = Tag { class: .Universal, form: .Constructed, number: 16 }
+pub const SET: Tag = Tag { class: .Universal, form: .Constructed, number: 17 }
+pub const UTC_TIME: Tag = Tag { class: .Universal, form: .Primitive, number: 23 }
+pub const UTF8_STRING: Tag = Tag { class: .Universal, form: .Primitive, number: 12 }
+
+/// One element as offsets into the input it was read from. It borrows nothing, so elements can be
+/// kept, copied and read in any order; `content` and `raw` take the same input again.
+@derive(Copy, Eq, Show)
+pub struct Element {
+    pub tag: Tag
+    pub mode: Mode
+    pub header_len: u64
+    pub depth: u64
+    priv start: u64
+    priv content_end: u64
+    priv end: u64
+}
+
+/// The next unread element between two offsets of one input.
+@derive(Copy, Eq, Show)
+pub struct Reader {
+    priv at: u64
+    priv end: u64
+    priv depth: u64
+    priv mode: Mode
+    priv scope: Scope
+}
+
+priv impl Show for Scope {
+    fn show(s: Scope, mut out: str) { out.push(if s == .Tree { "Tree" } else { "Header" }) }
+}
+
+pub fn Tag.context(number: u32, form: Form) -> Tag { Tag { class: .Context, form, number } }
+
+pub fn Tag.matches(t: Tag, e: Element) -> bool {
+    e.tag.class == t.class
+        && e.tag.number == t.number
+        && (e.tag.form == t.form
+            || (t.class == .Universal && t.form == .Primitive && is_string_type(t.number)))
+}
+
+@inline
+pub fn Element.content(e: Element, src: [u8]) -> [u8] { src[e.start + e.header_len..e.content_end] }
+
+@inline
+pub fn Element.raw(e: Element, src: [u8]) -> [u8] { src[e.start..e.end] }
+
+pub fn Element.raw_len(e: Element) -> u64 { e.end - e.start }
+
+pub fn Element.children(e: Element) -> Reader fails { Reason } {
+    if e.tag.form != .Constructed { fail .ExpectedConstructed }
+    Reader {
+        at: e.start + e.header_len, end: e.content_end, depth: e.depth + 1, mode: e.mode, scope: .Header,
+    }
+}
+
+pub fn Reader.new(src: [u8], mode: Mode) -> Reader {
+    Reader { at: 0, end: src.len(), depth: 0, mode, scope: .Tree }
+}
+
+pub fn Reader.is_empty(r: Reader) -> bool { r.at >= r.end }
+
+pub fn Reader.finish(r: Reader) fails { Reason } {
+    if !r.is_empty() { fail .TrailingElements }
+}
+
+pub fn Reader.next(mut r: Reader, src: [u8]) -> Option<Element> fails { Reason } {
+    if r.is_empty() { return .None }
+    let e = decode(src, r.at, r.end, r.mode, r.depth, r.scope)?
+    r.at = e.end
+    .Some(e)
+}
+
+pub fn Reader.expect(mut r: Reader, src: [u8], tag: Tag) -> Element fails { Reason } {
+    let .Some(e) = r.next(src)? else { fail .MissingElement }
+    if !tag.matches(e) { fail .UnexpectedTag }
+    e
+}
+
+pub fn Reader.optional(mut r: Reader, src: [u8], tag: Tag) -> Option<Element> fails { Reason } {
+    if r.is_empty() { return .None }
+    let e = decode(src, r.at, r.end, r.mode, r.depth, r.scope)?
+    if !tag.matches(e) { return .None }
+    r.at = e.end
+    .Some(e)
+}
+
+pub fn parse(src: [u8], mode: Mode) -> Element fails { Reason } {
+    let e = parse_prefix(src, mode)?
+    if e.end != src.len() { fail .TrailingBytes }
+    e
+}
+
+pub fn parse_prefix(src: [u8], mode: Mode) -> Element fails { Reason } {
+    if src.is_empty() { fail .EmptyInput }
+    decode(src, 0, src.len(), mode, 0, .Tree)?
+}
+
+pub fn is_string_type(number: u32) -> bool {
+    number == 3 || number == 4 || number == 7 || number == 12 || (number >= 18 && number <= 28) || number == 30
+}
+
+priv fn check_form(tag: Tag, mode: Mode) fails { Reason } {
+    if tag.class != .Universal { return }
+    let n = tag.number
+    if n == 0 { fail .UnexpectedEndOfContent }
+    if tag.form == .Constructed {
+        if n == 1 || n == 2 || n == 5 || n == 6 || n == 9 || n == 10 || n == 13 { fail .InvalidForm }
+        if mode == .Der && is_string_type(n) { fail .ConstructedStringInDer }
+    } else if n == 16 || n == 17 {
+        fail .InvalidForm
+    }
+}
+
+priv fn decode(src: [u8], start: u64, limit: u64, mode: Mode, depth: u64, scope: Scope) -> Element fails { Reason } {
+    if depth >= MAX_DEPTH { fail .DepthExceeded }
+    if limit - start > 0xffff_ffff { fail .InputTooLarge }
+    let (tag, after_tag) = read_tag(src, start, limit)?
+    let (length, body) = read_length(src, after_tag, limit, mode)?
+    check_form(tag, mode)?
+    let header_len = body - start
+    if length is .Some(size) {
+        if size > limit - body { fail .TruncatedValue }
+        let end = body + size
+        if tag.form == .Constructed && scope == .Tree {
+            let children = Reader { at: body, end, depth: depth + 1, mode, scope }
+            while children.next(src)? is .Some(_) {}
+        }
+        return Element { tag, mode, header_len, depth, start, content_end: end, end }
+    }
+    if tag.form == .Primitive { fail .IndefinitePrimitive }
+    if mode == .Der { fail .IndefiniteInDer }
+    let at = body
+    loop {
+        if limit - at < 2 { fail .MissingEndOfContent }
+        if src[at] == 0 && src[at + 1] == 0 { break }
+        at = decode(src, at, limit, mode, depth + 1, scope)?.end
+    }
+    Element { tag, mode, header_len, depth, start, content_end: at, end: at + 2 }
+}
+
+/// The definite length, or `.None` for the indefinite form, and the offset after it.
+priv fn read_length(src: [u8], at: u64, limit: u64, mode: Mode) -> (Option<u64>, u64) fails { Reason } {
+    if at >= limit { fail .TruncatedLength }
+    let first = src[at].to_u64()
+    let after = at + 1
+    if first == 0x80 { return (.None, after) }
+    if first < 0x80 { return (.Some(first), after) }
+    let count = first & 0x7f
+    if count > MAX_LENGTH_OCTETS { fail .LengthTooLong }
+    if count > limit - after { fail .TruncatedLength }
+    let value: u64 = 0
+    for octet in src[after..after + count] { value = (value << 8) | octet.to_u64() }
+    if mode == .Der && (src[after] == 0 || value < 0x80) { fail .NonMinimalLength }
+    (.Some(value), after + count)
+}
+
+priv fn read_tag(src: [u8], at: u64, limit: u64) -> (Tag, u64) fails { Reason } {
+    if at >= limit { fail .TruncatedTag }
+    let first = src[at]
+    let class: Class = match first >> 6 { 0 => .Universal, 1 => .Application, 2 => .Context, _ => .Private }
+    let form: Form = if first & 0x20 == 0 { .Primitive } else { .Constructed }
+    if first & 0x1f != 0x1f { return (Tag { class, form, number: (first & 0x1f).to_u32() }, at + 1) }
+    let number: u64 = 0
+    let i = at + 1
+    loop {
+        if i >= limit { fail .TruncatedTag }
+        let byte = src[i]
+        if number == 0 && byte == 0x80 { fail .NonMinimalTag }
+        number = (number << 7) | (byte & 0x7f).to_u64()
+        if number > MAX_TAG_NUMBER { fail .TagTooLarge }
+        i += 1
+        if byte & 0x80 == 0 { break }
+    }
+    if number < 0x1f { fail .NonMinimalTag }
+    (Tag { class, form, number: number.to_u32() }, i)
+}

@@ -1,0 +1,77 @@
+namespace der
+
+/// The content of an OBJECT IDENTIFIER, checked arc by arc.
+pub fn oid(e: Element, src: [u8]) -> [u8] fails { Reason } {
+    let bytes = primitive_content(e, src, 6)?
+    if bytes.is_empty() { fail .EmptyOid }
+    let at: u64 = 0
+    while at < bytes.len() { let _ = arc(bytes, mut at)? }
+    bytes
+}
+
+/// The dotted form of bytes that `oid` accepted.
+pub fn oid_text(bytes: [u8]) -> str fails { Reason } {
+    let out: str = ""
+    let at: u64 = 0
+    let first = arc(bytes, mut at)?
+    let root = if first < 40 { 0 } else if first < 80 { 1 } else { 2 }
+    std.text.push_u64(mut out, root)
+    out.push(".")
+    std.text.push_u64(mut out, first - root * 40)
+    while at < bytes.len() {
+        out.push(".")
+        std.text.push_u64(mut out, arc(bytes, mut at)?)
+    }
+    out
+}
+
+pub fn encode_oid(dotted: str) -> std.bytes.Bytes fails { Reason } {
+    let text: [u8] = dotted
+    let at: u64 = 0
+    let root = parse_arc(text, mut at)?
+    if at > text.len() { fail .InvalidOidText }
+    let second = parse_arc(text, mut at)?
+    if root > 2 || (root < 2 && second >= 40) || second > std.u64.MAX - root * 40 { fail .InvalidOidText }
+    let out = std.bytes.Bytes.new()
+    push_base128(mut out, root * 40 + second)
+    while at <= text.len() { push_base128(mut out, parse_arc(text, mut at)?) }
+    out
+}
+
+priv fn push_base128(mut out: std.bytes.Bytes, value: u64) {
+    let shift: u64 = 63
+    while shift > 0 && value >> shift == 0 { shift -= 7 }
+    while shift > 0 {
+        out.push_byte(((value >> shift) & 0x7f).to_u8() | 0x80)
+        shift -= 7
+    }
+    out.push_byte((value & 0x7f).to_u8())
+}
+
+/// Reads the decimal arc at `at` and leaves `at` one past the dot, or past the end by one.
+priv fn parse_arc(text: [u8], mut at: u64) -> u64 fails { Reason } {
+    let end = if at < text.len() { text.find_byte(at, text.len(), '.') } else { at }
+    if end == at || (text[at] == '0' && end - at > 1) { fail .InvalidOidText }
+    let value: u64 = 0
+    for c in text[at..end] {
+        if c < '0' || c > '9' { fail .InvalidOidText }
+        let digit = (c - '0').to_u64()
+        if value > (std.u64.MAX - digit) / 10 { fail .InvalidOidText }
+        value = value * 10 + digit
+    }
+    at = end + 1
+    value
+}
+
+priv fn arc(bytes: [u8], mut at: u64) -> u64 fails { Reason } {
+    if at < bytes.len() && bytes[at] == 0x80 { fail .NonMinimalOid }
+    let value: u64 = 0
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if value >> 57 != 0 { fail .OidArcOverflow }
+        value = (value << 7) | (byte & 0x7f).to_u64()
+        at += 1
+        if byte & 0x80 == 0 { return value }
+    }
+    fail .TruncatedOid
+}

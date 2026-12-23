@@ -1,0 +1,9 @@
+Package {
+    name: "der_wasm"
+    caps: []
+    deps: [
+        Dep { name: "abi", source: .Path { path: "../../abi" }, allow_ffi: true }
+        Dep { name: "der", source: .Path { path: "../../der" } }
+    ]
+    ffi: Ffi { symbols: ["sk_alloc", "sk_free", "der_run"] }
+}

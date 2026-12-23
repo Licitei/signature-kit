@@ -1,0 +1,9 @@
+Package {
+    name: "flate_wasm"
+    caps: []
+    deps: [
+        Dep { name: "abi", source: .Path { path: "../../abi" }, allow_ffi: true }
+        Dep { name: "flate", source: .Path { path: "../../flate" } }
+    ]
+    ffi: Ffi { symbols: ["sk_alloc", "sk_free", "flate_run"] }
+}
