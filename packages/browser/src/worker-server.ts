@@ -29,7 +29,10 @@ import {
   toolsHandlersLayer,
 } from "@signature-kit/engine/rpc-tools-handlers";
 import { parsersLoaderBrowserLayer } from "@signature-kit/engine/parsers";
-import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
+import {
+  codecsPrefetchBrowserLayer,
+  workerModuleLoaderLayer,
+} from "@signature-kit/engine/wasm/tools-browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { WasmLoadOptionsSchema } from "@signature-kit/engine/wasm/config";
 import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
@@ -161,10 +164,10 @@ const runLocalWorker = (options: LocalWorkerOptions) =>
       onlineValidation: options.validation?.network !== undefined,
       wasmLoad: options.wasmLoad,
     },
-    workerModuleLoaderLayer,
+    Layer.merge(workerModuleLoaderLayer, codecsPrefetchBrowserLayer),
     registeredStampResolverLayer.pipe(Layer.provide(fontLibraryBrowserLayer)),
-    ToolMethod.literals,
     composeBrowserLayer,
+    ToolMethod.literals,
   );
 
 export const localWorker = (options: LocalWorkerOptions = {}) =>

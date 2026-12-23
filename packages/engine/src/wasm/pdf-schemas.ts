@@ -16,7 +16,7 @@ export const PdfCoreTextOccurrenceSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("all") }),
   Schema.Struct({
     kind: Schema.Literal("index"),
-    index: Schema.Int.check(Schema.isGreaterThan(0)),
+    index: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxUint32 })),
   }),
 ]);
 export type PdfCoreTextOccurrence = (typeof PdfCoreTextOccurrenceSchema)["Type"];

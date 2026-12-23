@@ -92,6 +92,30 @@ describe("PdfCore tracing", () => {
     }),
   );
 
+  it.effect("records the document size, not the handle, for resident signatures", () =>
+    Effect.gen(function* () {
+      const module = yield* compile;
+      const appendix = new Uint8Array(32).fill(0x20);
+      const { exit, spans } = yield* recordSpans(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const core = yield* makePdfCore(module);
+            const session = yield* core.openSigningDocument([pdf], appendix.byteLength);
+            yield* session.signatures("scan");
+            yield* session.withAppendix(appendix, (extended) => extended.signatures("scan"));
+            yield* core.signatures(pdf, "scan");
+          }),
+        ),
+      );
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(
+        spans
+          .filter((span) => span.name === PdfCoreOperationValue.signatures)
+          .map((span) => span.attributes["signature_kit.pdf.bytes"]),
+      ).toEqual([pdf.byteLength, pdf.byteLength + appendix.byteLength, pdf.byteLength]);
+    }),
+  );
+
   it.effect("records lazy planning and range rounds", () =>
     Effect.gen(function* () {
       const module = yield* compile;

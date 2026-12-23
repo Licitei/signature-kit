@@ -86,6 +86,7 @@ const modules = {
   "./wasm/tool-schemas": () => import("@signature-kit/engine/wasm/tool-schemas"),
   "./wasm/pdf-core": () => import("@signature-kit/engine/wasm/pdf-core"),
   "./wasm/browser": () => import("@signature-kit/engine/wasm/browser"),
+  "./wasm/tools-browser": () => import("@signature-kit/engine/wasm/tools-browser"),
   "./wasm/pdf-signing-core": () => import("@signature-kit/engine/wasm/pdf-signing-core"),
   "./wasm/signing-browser": () => import("@signature-kit/engine/wasm/signing-browser"),
   "./wasm/file": () => import("@signature-kit/engine/wasm/file"),

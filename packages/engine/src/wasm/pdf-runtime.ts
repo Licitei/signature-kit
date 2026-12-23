@@ -5,6 +5,7 @@ import * as Traced from "../tracing.js";
 import type { PdfSigningExports } from "./abi.js";
 import { PdfCoreError, PdfCoreErrorCodeValue } from "./config.js";
 import type { PdfCoreOperation } from "./config.js";
+import { withinMemory } from "./host.js";
 import type { WasmHost } from "./host.js";
 import { maxUint32 } from "./integers.js";
 import { RESULT_HEADER_BYTES, STATUS_OK, failStatus, invalidResult } from "./pdf-result.js";
@@ -68,6 +69,14 @@ export const makePdfWasmRuntime = (
     const wasmRelease = (release: () => void): Effect.Effect<void> =>
       Effect.sync(() => host.release(release));
 
+    const holds = (pointer: number, length: number): boolean =>
+      pointer !== 0 && withinMemory(pointer, length, core.memory.buffer.byteLength);
+    const corrupt = (operation: PdfCoreOperation): Effect.Effect<never, PdfCoreError> =>
+      Effect.suspend(() => {
+        host.poison();
+        return Effect.fail(invalidResult(operation));
+      });
+
     const allocate = (
       operation: PdfCoreOperation,
       length: number,
@@ -91,7 +100,9 @@ export const makePdfWasmRuntime = (
                 reason: "The PDF core could not allocate memory for the document.",
               }),
           ),
-          Effect.map((pointer) => ({ pointer, length })),
+          Effect.flatMap((pointer) =>
+            holds(pointer, length) ? Effect.succeed({ pointer, length }) : corrupt(operation),
+          ),
         ),
         (allocation) => wasmRelease(() => core.sk_free(allocation.pointer, allocation.length)),
       );
@@ -116,6 +127,7 @@ export const makePdfWasmRuntime = (
       indexes: readonly number[],
     ) {
       const count = indexes.length;
+      if (count === 0) return { pointer: 0, length: 0, count };
       const pages = yield* allocate(operation, count * Uint32Array.BYTES_PER_ELEMENT);
       const values = indexes.slice(0, count);
       yield* writeInput(operation, () => {
@@ -202,14 +214,12 @@ export const makePdfWasmRuntime = (
                 }),
               );
             }
-            const memory = core.memory.buffer;
-            const length =
-              pointer + RESULT_HEADER_BYTES <= memory.byteLength
-                ? new DataView(memory).getUint32(pointer, true)
-                : 0;
-            return length < RESULT_HEADER_BYTES || pointer + length > memory.byteLength
-              ? Effect.fail(invalidResult(operation))
-              : Effect.succeed({ pointer, length });
+            const length = holds(pointer, RESULT_HEADER_BYTES)
+              ? new DataView(core.memory.buffer).getUint32(pointer, true)
+              : 0;
+            return length >= RESULT_HEADER_BYTES && holds(pointer, length)
+              ? Effect.succeed({ pointer, length })
+              : corrupt(operation);
           }),
           Traced.withSpan(
             "pdfCore.wasm.run",
@@ -271,6 +281,8 @@ export const makePdfWasmRuntime = (
       ensureLive,
       wasmCall,
       wasmRelease,
+      holds,
+      corrupt,
       allocate,
       writeInput,
       copyPages,

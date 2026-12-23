@@ -146,6 +146,32 @@ layer(testLayer)((it) => {
     );
   };
 
+  it.effect("returns digests and evidence that do not retain the rest of the payload", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const core = yield* PdfCore;
+        const input = yield* core.create({ pages: [{ width: 300, height: 200 }] });
+        const prepared = yield* core.prepareSignature(input, request("Owned"));
+        verifyDigest(prepared);
+        expect(prepared.sha256.buffer.byteLength).toBe(32);
+        expect(prepared.sha512?.buffer.byteLength).toBe(64);
+        const evidence = {
+          certificates: [new Uint8Array([0x30, 2, 5, 0]), new Uint8Array([0x30, 3, 2, 1, 1])],
+          ocsp: [new Uint8Array([0x30, 3, 10, 1, 0])],
+          crls: [new Uint8Array([0x30, 4, 4, 2, 7, 7])],
+        };
+        const session = yield* core.openSigningDocument([input]);
+        const update = yield* session.addValidationData(evidence);
+        const updated = yield* core.openSigningDocument([input, update]);
+        const stored = yield* updated.validationData;
+        expect(stored).toEqual(evidence);
+        for (const entry of [...stored.certificates, ...stored.ocsp, ...stored.crls]) {
+          expect(entry.buffer.byteLength).toBe(entry.byteLength);
+        }
+      }),
+    ),
+  );
+
   it.effect("reports rotated pages and the names of non-signature fields", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;

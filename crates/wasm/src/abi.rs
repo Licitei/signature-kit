@@ -18,7 +18,7 @@ use signature_kit_pdf_core::diagnostics::{self, PageDiagnostics, TextLayer};
 use signature_kit_pdf_core::diff::{
     DiffChangeKind, DiffOptions, PageDiffStatus, PdfDiffReport, diff_pdfs,
 };
-use signature_kit_pdf_core::document;
+use signature_kit_pdf_core::document::{self, Document};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::document::{PageRequest, decrypt_pdf};
 #[cfg(feature = "tools")]
@@ -41,9 +41,7 @@ use signature_kit_pdf_core::inspection::{
 use signature_kit_pdf_core::layout::{self, TextOptions};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::lazy::{Lazy, Plan, Purpose, Recovery, Tuning};
-use signature_kit_pdf_core::num::u64_to_f64;
-#[cfg(feature = "tools")]
-use signature_kit_pdf_core::num::widen;
+use signature_kit_pdf_core::num::{u64_to_f64, widen};
 use signature_kit_pdf_core::object::ObjRef;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::ocr_layer::{
@@ -69,9 +67,9 @@ use signature_kit_pdf_core::revision::{
 };
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::table::Table;
-#[cfg(feature = "tools")]
-use signature_kit_pdf_core::text_find::find_text_opened;
-use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSearch, find_text};
+use signature_kit_pdf_core::text_find::{
+    FindOccurrence, FindTextOptions, TextSearch, find_text_opened,
+};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::transform::{
     Options, PageRange, SplitDocument, from_payload, split_payload,
@@ -102,7 +100,6 @@ const FLAG_MARKDOWN: u32 = 8;
 const FLAG_DROP_RUNNING: u32 = 16;
 #[cfg(feature = "tools")]
 const FLAG_MERGE_TABLES: u32 = 64;
-#[cfg(feature = "tools")]
 const FLAG_PAGE_LIMIT: u32 = 128;
 #[cfg(feature = "tools")]
 const FLAG_LAZY_RECOVER: u32 = 256;
@@ -388,15 +385,27 @@ impl Request<'_> {
     }
 }
 
+fn page_limit(flags: u32, indexes: Option<&[u32]>) -> Outcome<Option<usize>> {
+    if flags & FLAG_PAGE_LIMIT == 0 {
+        return Ok(None);
+    }
+    if let Some([count]) = indexes {
+        return Ok(Some(widen(*count)));
+    }
+    Err(Failure::invalid("expected one page limit"))
+}
+
 #[cfg(feature = "tools")]
 fn page_request(flags: u32, indexes: Option<&[u32]>) -> Outcome<PageRequest<&[u32]>> {
-    if flags & FLAG_PAGE_LIMIT != 0 {
-        if let Some([count]) = indexes {
-            return Ok(PageRequest::First(widen(*count)));
-        }
-        return Err(Failure::invalid("expected one page limit"));
-    }
-    Ok(PageRequest::Indexes(indexes))
+    Ok(page_limit(flags, indexes)?.map_or(PageRequest::Indexes(indexes), PageRequest::First))
+}
+
+fn page_indexes(request: &Request<'_>, document: &Document<'_>) -> Outcome<Option<Vec<u32>>> {
+    let Some(limit) = page_limit(request.flags, request.pages)? else {
+        return Ok(request.pages.map(<[u32]>::to_vec));
+    };
+    let count = len32(document.pages()?.len().min(limit))?;
+    Ok(Some((0..count).collect()))
 }
 
 fn done(out: Writer) -> Outcome<Writer> {
@@ -850,6 +859,8 @@ pub(crate) unsafe extern "C" fn pdf_core_inspect(
     // SAFETY: forwarded from this function's contract.
     let request = unsafe { Request::from_raw(pdf_ptr, pdf_len, flags, pages_ptr, pages_len) };
     finish(request.and_then(|inner_request| {
+        let limits = text_limits();
+        let document = Document::open(inner_request.pdf, &limits)?;
         let options = InspectOptions {
             graphics: if inner_request.has(FLAG_GRAPHICS) {
                 Graphics::Collect
@@ -858,11 +869,10 @@ pub(crate) unsafe extern "C" fn pdf_core_inspect(
             },
             text: inner_request.has(FLAG_TEXT),
             links: inner_request.has(FLAG_LINKS),
-            page_indexes: inner_request.pages.map(<[u32]>::to_vec),
+            page_indexes: page_indexes(&inner_request, &document)?,
             runs: inner_request.has(FLAG_RUNS),
         };
-        let inspection = document::inspect(inner_request.pdf, &options, &text_limits())?;
-        encode(&inspection)
+        encode(&document::inspect_opened(&document, &options, &limits)?)
     }))
 }
 
@@ -908,14 +918,11 @@ pub(crate) unsafe extern "C" fn pdf_core_find_text(
         let query_bytes = raw_query?;
         let query = from_utf8(query_bytes)
             .map_err(|_error| Failure::request("text search query must be UTF-8"))?;
-        let options = search_options(
-            inner_request.flags,
-            query,
-            occurrence,
-            inner_request.pages.map(<[u32]>::to_vec),
-        );
-        let search = find_text(inner_request.pdf, &options, &text_limits())?;
-        encode_find_text(&search)
+        let limits = text_limits();
+        let document = Document::open(inner_request.pdf, &limits)?;
+        let selected = page_indexes(&inner_request, &document)?;
+        let options = search_options(inner_request.flags, query, occurrence, selected);
+        encode_find_text(&find_text_opened(&document, &options, &limits)?)
     }))
 }
 
@@ -2828,14 +2835,13 @@ mod tests {
     use crate::test_pdf::assert_exact;
     use crate::test_pdf::document;
     use crate::test_pdf::page;
+    use core::array;
     use core::fmt::Write as _;
     use core::iter;
     use signature_kit_pdf_core::failure::FailureCode;
     use signature_kit_pdf_core::inspection::{
         LinkInfo, PageGraphics, PageInfo, PageText, TextItem,
     };
-    #[cfg(not(feature = "tools"))]
-    use signature_kit_pdf_core::num::widen;
 
     const LINKS_PDF: &[u8] = include_bytes!("../../pdf/tests/fixtures/pdf/links.pdf");
 
@@ -3525,6 +3531,52 @@ mod tests {
     }
 
     #[test]
+    fn page_limits_select_a_prefix_when_inspecting_and_searching() {
+        let content = "BT /F1 12 Tf 1 0 0 1 50 700 Tm (Token) Tj ET\n";
+        let pages: [_; 4] = array::from_fn(|_| page(content.to_owned()));
+        let bytes = document(&pages, &[]);
+        let limited = FLAG_PAGE_INDEXES | FLAG_PAGE_LIMIT;
+        let find = |flags: u32, selection: &[u32]| {
+            // SAFETY: every slice is initialized and outlives the call.
+            let block = adopt(unsafe {
+                pdf_core_find_text(
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    flags | (2 << FIND_OCCURRENCE_SHIFT),
+                    selection.as_ptr(),
+                    selection.len(),
+                    b"Token".as_ptr(),
+                    5,
+                    0,
+                )
+            });
+            release(&block);
+            (block.status, block.payload)
+        };
+        for (limit, selected) in [
+            (0_u32, &[][..]),
+            (1, &[0_u32][..]),
+            (3, &[0, 1, 2]),
+            (4, &[0, 1, 2, 3]),
+            (u32::MAX, &[0, 1, 2, 3]),
+        ] {
+            let prefix = call(&bytes, FLAG_TEXT | limited, &[limit]);
+            release(&prefix);
+            let explicit = call(&bytes, FLAG_TEXT | FLAG_PAGE_INDEXES, selected);
+            release(&explicit);
+            assert_eq!(prefix.status, STATUS_OK);
+            assert_eq!(prefix.payload, explicit.payload);
+            assert_eq!(decode(&prefix.payload).text.len(), selected.len());
+            let (status, payload) = find(limited, &[limit]);
+            assert_eq!(status, STATUS_OK);
+            assert_eq!(payload, find(FLAG_PAGE_INDEXES, selected).1);
+        }
+        let malformed = call(&bytes, FLAG_TEXT | limited, &[1, 2]);
+        release(&malformed);
+        assert_ne!(malformed.status, STATUS_OK);
+    }
+
+    #[test]
     fn inspect_uses_extraction_limits_for_large_documents() {
         let mut content = String::from("BT /F1 10 Tf\n");
         for column in 0..18_u32 {
@@ -3555,7 +3607,7 @@ mod tests {
         // SAFETY: `sizes` lives for the whole call.
         let block = adopt(unsafe { pdf_core_create(sizes.as_ptr(), sizes.len()) });
         assert_eq!(block.status, STATUS_OK);
-        let reopened = document::Document::open(&block.payload, &Limits::default()).unwrap();
+        let reopened = Document::open(&block.payload, &Limits::default()).unwrap();
         let pages = reopened.pages().unwrap();
         assert_eq!(pages.len(), 2);
         assert_eq!(

@@ -512,7 +512,7 @@ export const diffPages = (result: Uint8Array, view: DataView, pageCount: number)
       textChanges,
     });
   }
-  return pages;
+  return cursor.position === result.byteLength ? pages : undefined;
 };
 
 export const decodeText: ResultDecoder<PdfCoreText> = (reader) => {
@@ -581,6 +581,7 @@ export const decodeTables: ResultDecoder<PdfCoreTables> = (reader) => {
   const blobLength = reader.require(blobAt <= reader.length) ? reader.length - blobAt : 0;
   const cursor = new Cursor(recordsAt);
   const spanned = new Cursor(0);
+  const text = new Cursor(blobAt);
   const tables = Array.from({ length: reader.valid ? tableCount : 0 }, () => {
     const at = cursor.position;
     const cellsAt = at + TABLE_RECORD_BYTES;
@@ -599,6 +600,7 @@ export const decodeTables: ResultDecoder<PdfCoreTables> = (reader) => {
       const cellPage = reader.u32(cellAt + 56);
       reader.require(pages === undefined || (cellPage >= pageIndex && cellPage <= lastPageIndex));
       const textLength = reader.u32(cellAt + 52);
+      text.advance(textLength);
       return {
         ...(pages === undefined ? {} : { pageIndex: cellPage }),
         row: reader.u32(cellAt),
@@ -621,7 +623,7 @@ export const decodeTables: ResultDecoder<PdfCoreTables> = (reader) => {
       cells,
     };
   });
-  return reader.require(cursor.position <= blobAt)
+  return reader.require(cursor.position === blobAt && align8(text.position) === reader.length)
     ? Schema.decodeUnknownEffect(PdfCoreTablesSchema)(tables).pipe(
         Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.tables)),
       )

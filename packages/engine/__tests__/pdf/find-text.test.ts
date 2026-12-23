@@ -122,4 +122,17 @@ layer(testLayer)("findText", (it) => {
       }),
     15_000,
   );
+
+  it.effect("rejects an occurrence index that does not fit 32 bits", () =>
+    Effect.gen(function* () {
+      const at = (index: number) =>
+        search({ query: "Assinatura", occurrence: { kind: "index", index } });
+      expect((yield* at(0xffff_ffff)).matches).toEqual([]);
+      const error = yield* Effect.flip(at(0x1_0000_0001));
+      expect(error).toMatchObject({
+        code: "pdfCore.INVALID_OPTIONS",
+        schemaName: "PdfCoreFindTextOptions",
+      });
+    }),
+  );
 });

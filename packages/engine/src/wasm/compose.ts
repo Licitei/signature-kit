@@ -3,10 +3,10 @@ import { ComposeError } from "../composition/config.js";
 import { fetchComposeFont, makeComposeRuntime } from "../composition/runtime.js";
 import type { BundledFontSpec } from "../composition/runtime.js";
 import { fetchWasmModule, readWasmModule } from "./instance.js";
-import { regularComposeFont } from "./signing-browser.js";
+import { regularComposeFont } from "./browser-loaders.js";
 
 export { ComposeRuntime } from "../composition/runtime.js";
-export { composeFromModuleLayer } from "./signing-browser.js";
+export { composeFromModuleLayer } from "./browser-loaders.js";
 
 const wasm = new URL("./compose.wasm", import.meta.url);
 const artWasm = new URL("./compose-art.wasm", import.meta.url);

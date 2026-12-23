@@ -110,7 +110,7 @@ impl Writer {
         self.len
     }
 
-    #[cfg(feature = "pdf-abi")]
+    #[cfg(any(feature = "pdf-abi", feature = "parsers"))]
     pub(crate) fn patch_u32(&mut self, at: usize, value: u32) {
         if let Some(slot) = at
             .checked_add(4)

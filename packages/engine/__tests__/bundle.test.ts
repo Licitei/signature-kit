@@ -64,3 +64,52 @@ it("keeps vision out of the error and root graphs and the encoder out of builder
     ).toEqual([]);
   }
 });
+
+it.each([
+  {
+    worker: "tools",
+    source: `
+      export { codecsPrefetchBrowserLayer, workerModuleLoaderLayer } from "${dist}/wasm/tools-browser.js";
+    `,
+    engines: ["codecs.wasm", "signature-kit.wasm"],
+  },
+  {
+    worker: "signing",
+    source: `
+      export {
+        codecsPrefetchBrowserLayer,
+        composeFromModuleLayer,
+        signingWorkerModuleLoaderLayer,
+      } from "${dist}/wasm/signing-browser.js";
+    `,
+    engines: ["codecs.wasm", "parsers.wasm", "signature-kit-signing.wasm"],
+  },
+])("emits only the engines the $worker worker loads", async ({ source, engines }) => {
+  const entry = resolve(import.meta.dirname, "worker-consumer.js");
+  const emitted = new Set<string>();
+  await build({
+    configFile: false,
+    logLevel: "silent",
+    plugins: [
+      {
+        name: "worker-consumer",
+        resolveId: (id) => (id === entry ? entry : null),
+        load: (id) => (id === entry ? source : null),
+        generateBundle(_, bundle) {
+          for (const output of Object.values(bundle))
+            if (output.type === "asset") for (const name of output.names) emitted.add(name);
+        },
+      },
+    ],
+    build: {
+      write: false,
+      assetsInlineLimit: 0,
+      rolldownOptions: {
+        input: entry,
+        external: /^effect(\/|$)/,
+        preserveEntrySignatures: "strict",
+      },
+    },
+  });
+  expect([...emitted].filter((name) => name.endsWith(".wasm")).sort()).toEqual(engines);
+});

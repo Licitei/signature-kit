@@ -65,7 +65,7 @@ export type SigningCore = PdfSigningExports &
 
 export type SigningSource = (
   operation: PdfCoreOperation,
-) => Effect.Effect<Allocation, PdfCoreError, Scope.Scope>;
+) => Effect.Effect<Allocation & { readonly bytes: number }, PdfCoreError, Scope.Scope>;
 
 export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime) => {
   const {
@@ -180,8 +180,8 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
         const index = occurrence.kind === "index" ? occurrence.index - 1 : 0;
         return yield* read(
           operation,
-          (ptr, len, _flags, pages, count) =>
-            entry(ptr, len, flags, pages, count, query.pointer, query.length, index),
+          (ptr, len, selection, pages, count) =>
+            entry(ptr, len, flags | selection, pages, count, query.pointer, query.length, index),
           flags & FLAG_PAGE_INDEXES,
           pageIndexes,
           decodeFindText,
@@ -197,7 +197,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
   const signingSource =
     (pdf: Uint8Array): SigningSource =>
     (operation) =>
-      copyIn(operation, pdf);
+      Effect.map(copyIn(operation, pdf), (input) => ({ ...input, bytes: input.length }));
 
   const signatures = Effect.fnUntraced(function* (
     pdf: SigningSource,
@@ -211,7 +211,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
       Effect.gen(function* () {
         const input = yield* pdf(operation);
         yield* Effect.annotateCurrentSpan({
-          "signature_kit.pdf.bytes": input.length,
+          "signature_kit.pdf.bytes": input.bytes,
           "signature_kit.pdf.signature_analysis": analysis,
         });
         const block = yield* resultBlock(operation, () =>
@@ -230,12 +230,11 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
   const signingCall = <E = never>(
     pdf: SigningSource,
     operation: PdfCoreOperation,
-    call:
-      | ((input: Allocation) => Effect.Effect<() => number, PdfCoreError, Scope.Scope>)
-      | undefined,
+    entry: ((pointer: number, length: number, a: number, b: number) => number) | undefined,
+    argument: Uint8Array | number = 0,
     reserve?: (payload: Uint8Array) => Effect.Effect<void, E>,
   ): Effect.Effect<Uint8Array, PdfCoreError | E> =>
-    call === undefined
+    entry === undefined
       ? Effect.fail(
           new PdfCoreError({
             code: PdfCoreErrorCodeValue.wasmLoadFailed,
@@ -246,22 +245,20 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
       : Effect.scoped(
           Effect.gen(function* () {
             const input = yield* pdf(operation);
-            const invoke = yield* call(input);
-            const result = yield* resultBlock(operation, invoke);
+            const { pointer, length } =
+              typeof argument === "number"
+                ? { pointer: argument, length: 0 }
+                : yield* copyIn(operation, argument);
+            const result = yield* resultBlock(operation, () =>
+              entry(input.pointer, input.length, pointer, length),
+            );
             return yield* payloadBytes(operation, result, reserve);
           }),
         );
 
   const signatureFields = Effect.fnUntraced(function* (pdf: SigningSource) {
     const operation = PdfCoreOperationValue.signatureFields;
-    const entry = core.pdf_core_signature_fields;
-    const bytes = yield* signingCall(
-      pdf,
-      operation,
-      entry === undefined
-        ? undefined
-        : (input) => Effect.succeed(() => entry(input.pointer, input.length)),
-    );
+    const bytes = yield* signingCall(pdf, operation, core.pdf_core_signature_fields);
     return yield* Schema.decodeUnknownEffect(PdfCoreSignatureFieldsSchema)(
       decodeSignatureFields(bytes),
     ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.signatureFields)));
@@ -279,20 +276,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     ).pipe(
       Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.prepareSignatureRequest)),
     );
-    return yield* signingCall(
-      pdf,
-      operation,
-      entry === undefined
-        ? undefined
-        : (input) =>
-            copyIn(operation, encodePrepareSignature(request)).pipe(
-              Effect.map(
-                (payload) => () =>
-                  entry(input.pointer, input.length, payload.pointer, payload.length),
-              ),
-            ),
-      reserve,
-    );
+    return yield* signingCall(pdf, operation, entry, encodePrepareSignature(request), reserve);
   }, Traced.withSpan(PdfCoreOperationValue.prepareSignature));
 
   const prepareSignature = (pdf: Uint8Array, request: PdfCorePrepareSignatureRequest) =>
@@ -353,19 +337,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
       operation === PdfCoreOperationValue.addSignatureFields
         ? core.pdf_core_add_signature_fields
         : core.pdf_core_add_rubric_fields;
-    return yield* signingCall(
-      pdf,
-      operation,
-      entry === undefined
-        ? undefined
-        : (source) =>
-            copyIn(operation, encodeNewSignatureFields(fields)).pipe(
-              Effect.map(
-                (payload) => () =>
-                  entry(source.pointer, source.length, payload.pointer, payload.length),
-              ),
-            ),
-    );
+    return yield* signingCall(pdf, operation, entry, encodeNewSignatureFields(fields));
   });
 
   const revisionChanges = Effect.fnUntraced(function* (
@@ -376,14 +348,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     const end = yield* Schema.decodeUnknownEffect(PdfCoreRevisionEndSchema)(fromRevisionEnd).pipe(
       Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.revisionEnd)),
     );
-    const entry = core.pdf_core_revision_changes;
-    const bytes = yield* signingCall(
-      pdf,
-      operation,
-      entry === undefined
-        ? undefined
-        : (input) => Effect.succeed(() => entry(input.pointer, input.length, end)),
-    );
+    const bytes = yield* signingCall(pdf, operation, core.pdf_core_revision_changes, end);
     return yield* Schema.decodeUnknownEffect(PdfCoreRevisionChangesSchema)(
       decodeRevisionChanges(bytes),
     ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.revisionChanges)));
@@ -391,14 +356,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
 
   const readValidationData = Effect.fnUntraced(function* (pdf: SigningSource) {
     const operation = PdfCoreOperationValue.readValidationData;
-    const entry = core.pdf_core_read_validation_data;
-    const bytes = yield* signingCall(
-      pdf,
-      operation,
-      entry === undefined
-        ? undefined
-        : (input) => Effect.succeed(() => entry(input.pointer, input.length)),
-    );
+    const bytes = yield* signingCall(pdf, operation, core.pdf_core_read_validation_data);
     return yield* Schema.decodeUnknownEffect(PdfCoreValidationDataSchema)(
       decodeValidationData(bytes),
     ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.validationData)));
@@ -406,38 +364,11 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
 
   const prepareDocumentTimestamp = Effect.fnUntraced(function* (pdf: SigningSource) {
     const operation = PdfCoreOperationValue.prepareDocumentTimestamp;
-    const entry = core.pdf_core_prepare_document_timestamp;
-    const bytes = yield* signingCall(
-      pdf,
-      operation,
-      entry === undefined
-        ? undefined
-        : (input) => Effect.succeed(() => entry(input.pointer, input.length)),
-    );
+    const bytes = yield* signingCall(pdf, operation, core.pdf_core_prepare_document_timestamp);
     return yield* Schema.decodeUnknownEffect(PdfCorePreparedUpdateSchema)(
       decodePreparedUpdate(bytes),
     ).pipe(Effect.mapError(malformedResult(operation, PdfCoreSchemaNameValue.preparedSignature)));
   }, Traced.withSpan(PdfCoreOperationValue.prepareDocumentTimestamp));
-
-  const writeValidationUpdate = (
-    pdf: SigningSource,
-    operation: PdfCoreOperation,
-    entry: typeof core.pdf_core_add_validation_data,
-    bytes: Uint8Array,
-  ) =>
-    signingCall(
-      pdf,
-      operation,
-      entry === undefined
-        ? undefined
-        : (input) =>
-            copyIn(operation, bytes).pipe(
-              Effect.map(
-                (payload) => () =>
-                  entry(input.pointer, input.length, payload.pointer, payload.length),
-              ),
-            ),
-    );
 
   const addValidationData = Effect.fnUntraced(function* (
     pdf: SigningSource,
@@ -458,7 +389,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
         schemaName: PdfCoreSchemaNameValue.validationData,
         reason: "Validation data exceeds its payload size limit.",
       });
-    return yield* writeValidationUpdate(
+    return yield* signingCall(
       pdf,
       operation,
       core.pdf_core_add_validation_data,
@@ -495,7 +426,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
     revisionChanges,
     readValidationData,
     prepareDocumentTimestamp,
-    writeValidationUpdate,
+    signingCall,
     addValidationData,
     revisionComplete,
   };

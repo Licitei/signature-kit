@@ -155,7 +155,7 @@ export const decodeInspection: ResultDecoder<PdfCoreInspection> = (reader) => {
 
   const graphicsStart = textEnd + 8;
   const graphicsCount = textEnd < reader.length ? reader.u32(textEnd) : 0;
-  const { items: graphics } = sequence(
+  const { items: graphics, end: graphicsEnd } = sequence(
     reader.count(graphicsCount, GRAPHICS_PAGE_HEADER_BYTES, graphicsStart),
     graphicsStart,
     (cursor) => {
@@ -171,6 +171,8 @@ export const decodeInspection: ResultDecoder<PdfCoreInspection> = (reader) => {
       return [page, imagesAt + imageCount * IMAGE_FLOATS * Float64Array.BYTES_PER_ELEMENT] as const;
     },
   );
+
+  reader.require((textEnd < reader.length ? graphicsEnd : textEnd) === reader.length);
 
   return Schema.decodeUnknownEffect(PdfCoreInspectionSchema)({
     pages,
@@ -191,6 +193,10 @@ export const decodeFindText: ResultDecoder<PdfCoreFindText> = (reader) => {
   const searchPageCount = reader.u32(base + 16);
   const pagesStart = base + reader.u32(base + 20);
   const matchesStart = base + reader.u32(base + 24);
+  reader.require(
+    pagesStart === base + 32 &&
+      matchesStart === pagesStart + searchPageCount * FIND_TEXT_PAGE_RECORD_BYTES,
+  );
   const pages = Array.from(
     { length: reader.count(searchPageCount, FIND_TEXT_PAGE_RECORD_BYTES, pagesStart) },
     (_, index) => {
@@ -204,7 +210,7 @@ export const decodeFindText: ResultDecoder<PdfCoreFindText> = (reader) => {
       };
     },
   );
-  const { items: matches } = sequence(
+  const { items: matches, end } = sequence(
     reader.count(matchCount, FIND_TEXT_MATCH_HEADER_BYTES, matchesStart),
     matchesStart,
     (cursor) => {
@@ -220,6 +226,7 @@ export const decodeFindText: ResultDecoder<PdfCoreFindText> = (reader) => {
       return [{ pageIndex, quads, text }, align8(at + length)] as const;
     },
   );
+  reader.require(end === reader.length);
   return Schema.decodeUnknownEffect(PdfCoreFindTextSchema)({
     pageCount,
     pages,

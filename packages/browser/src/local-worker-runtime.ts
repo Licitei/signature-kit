@@ -18,14 +18,14 @@ import type { RegisteredFonts } from "@signature-kit/engine/rpc-signing-handlers
 import type { BatchConfig, ToolMethod } from "@signature-kit/engine/rpc-signing";
 import { parsersZipBrowserLayer } from "@signature-kit/engine/wasm/parsers-zip";
 import type { ParsersZip } from "@signature-kit/engine/wasm/parsers-zip";
-import {
-  codecsPrefetchBrowserLayer,
-  composeFromModuleLayer,
-} from "@signature-kit/engine/wasm/signing-browser";
+import type { Codecs } from "@signature-kit/engine/wasm/codecs";
 import { wasmLoadLayer } from "@signature-kit/engine/wasm/config";
 import type { WasmLoadOptions } from "@signature-kit/engine/wasm/config";
-import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
-import type { PdfTools, SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
+import type {
+  PdfTools,
+  SigningModuleLoader,
+  SigningPdfCore,
+} from "@signature-kit/engine/wasm/pdf-signing-core";
 import { WorkerObservability, workerObservabilityLayer } from "./observability.js";
 
 const browserPlatformLayer = Layer.effect(
@@ -39,8 +39,6 @@ const browserPlatformLayer = Layer.effect(
     }),
   ),
 );
-
-const signingComposeLayer = Layer.unwrap(Effect.map(SigningModuleLoader, composeFromModuleLayer));
 
 const isDedicatedWorker = (scope: object) =>
   "DedicatedWorkerGlobalScope" in scope &&
@@ -62,7 +60,7 @@ type WorkerContext<Services, Caches> =
   | PdfTools
   | Services
   | Layer.Success<typeof parsersZipBrowserLayer>
-  | Layer.Success<typeof codecsPrefetchBrowserLayer>
+  | Codecs
   | Layer.Success<typeof webCryptoLayer>
   | RpcServer.Protocol
   | Layer.Success<typeof workerObservabilityLayer>
@@ -76,7 +74,7 @@ export const localWorkerRuntime = <E, Services, Caches>(
     readonly wasmLoad?: WasmLoadOptions | undefined;
   },
   moduleLoader: Layer.Layer<
-    SigningPdfCore | SigningModuleLoader | PdfTools | Services,
+    SigningPdfCore | SigningModuleLoader | PdfTools | Codecs | Services,
     never,
     ParsersZip
   >,
@@ -92,12 +90,8 @@ export const localWorkerRuntime = <E, Services, Caches>(
     | PdfTools
     | RegisteredFonts
   >,
+  composeLayer: Layer.Layer<ComposeRuntime, never, SigningModuleLoader | Digest.Digest>,
   capabilities: ReadonlyArray<ToolMethod> = [],
-  composeLayer: Layer.Layer<
-    ComposeRuntime,
-    never,
-    SigningModuleLoader | Digest.Digest
-  > = signingComposeLayer,
 ): Effect.Effect<never, E | WorkerError.WorkerError> =>
   Effect.suspend(() => {
     if (!isDedicatedWorker(globalThis))
@@ -108,7 +102,6 @@ export const localWorkerRuntime = <E, Services, Caches>(
     const engine = Layer.mergeAll(composeLayer, pdfEngineLayer);
     const platform = Layer.mergeAll(
       parsersZipBrowserLayer,
-      codecsPrefetchBrowserLayer,
       webCryptoLayer,
       RpcServer.layerProtocolWorkerRunner.pipe(Layer.provide(BrowserWorkerRunner.layer)),
       workerObservabilityLayer,
