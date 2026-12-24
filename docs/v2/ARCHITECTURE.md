@@ -145,6 +145,7 @@ the RFCs leave to the verifier.
   same certificate. Distinguished names use a subset of RFC 5280 §7.1: letters fold
   case for ASCII and Latin-1 (`À` to `Þ`, except `×`), outer spaces are dropped and
   inner runs of spaces count as one, and the string types compare by their text.
+  `TeletexString` is read as Latin-1, as OpenSSL does.
   There is no Unicode normalization and no folding outside Latin-1, so `Ã` written as
   `A` plus a combining tilde, or a Greek or Cyrillic name in another case, matches
   only as the same text. Text that is not valid in its string type matches byte for
@@ -163,16 +164,33 @@ the RFCs leave to the verifier.
   identifiers and constraints and returns up to 32 candidate paths. TypeScript checks
   signatures and keeps the first path that verifies, so a decoy intermediate, or an
   authority that renewed its key under the same name, cannot hide the real one.
-  - Issuers are tried in this order: matching key identifier, byte-identical name,
-    valid when the certificate was issued. An issuer whose key identifier contradicts
-    the certificate is skipped.
-  - The search stops after 32 paths, 4,096 visited certificates or 10 certificates in
-    one path. A valid path beyond those limits is not found.
-  - `complete` tells whether every branch was tried. When the search was cut off and
-    no path verified, the failure is `searchLimitReached` and the report says
-    `indeterminate` with `chainSearchLimitReached`.
-  - `forgedTrustAnchor` needs a complete search: either every candidate signature
-    failed, or the only authorities with the trusted name have another key identifier.
+  - Issuers are tried in this order: matching key identifier, none to compare,
+    different key identifier. Within each group a byte-identical name comes first,
+    then an issuer that was valid when the certificate was issued. Key identifiers
+    only help to find an issuer (RFC 5280 §4.2.1.1), so they never exclude one.
+  - The search stops after 32 paths or 4,096 visited certificates, and a path has at
+    most 10 certificates. A valid path beyond those limits is not found.
+  - `complete` is false when the path or visit limit stopped the search. If no path
+    verified, the failure is `searchLimitReached` and the report says `indeterminate`
+    with `chainSearchLimitReached`, or adds the warning
+    `timestampChainSearchLimitReached` when it was the chain of a signature timestamp.
+  - The length limit does not cut the search off. When it is the only obstacle, the
+    failure is `tooLong` and the report says `indeterminate` with
+    `chainGeneralFailure`.
+  - `forgedTrustAnchor` needs evidence: the search was complete, no path verified, and
+    in every path the signature by the trusted key was tested and failed. When a
+    trusted key did sign part of a path, or no trusted authority has the issuer's
+    name, the reason is `chainUntrusted`.
+- **The CMS signer** is named by issuer and serial number, and several embedded
+  certificates can match. The one that `ESSCertID` binds wins. Without it, those with
+  the byte-identical issuer are tried before those that match after folding, and the
+  first that verifies the signature is the signer. After 32 matches that do not
+  verify, the signature is unsupported, not invalid.
+- **Public keys** the engine cannot use make a signature unsupported, never a mismatch.
+  Compressed EC points are read (RFC 5480 §2.2 makes them optional); Node and Chromium
+  import them, and a runtime that does not reports them as unsupported. RSA keys with
+  an even modulus, an even exponent or the exponent 1 break RFC 8017 §3.1 and are
+  unsupported.
 - **Evidence without `nextUpdate`** counts for seven days after `thisUpdate`. The RFCs
   allow the omission (RFC 6960 §2.4, RFC 5280 §5.1.2.5) and set no limit; seven days
   is our policy. Evidence issued after the validation time stays usable.
@@ -189,7 +207,8 @@ the RFCs leave to the verifier.
   derivation and 6,000,000 hash compressions per file. Each derivation is charged
   before it runs, so a file can spend part of the budget before a later derivation
   is refused. The refusal is `crypto.LIMIT_EXCEEDED`, and `pkcs12LimitExceeded` when
-  opening an A1 certificate, because the file is not damaged. Current OpenSSL, NSS,
+  opening an A1 certificate. The limit can stop the MAC check itself, so the refusal
+  says nothing about the integrity of the file. Current OpenSSL, NSS,
   GnuTLS and Java exports use at most 600,000 iterations per derivation, three times.
 - **Secrets.** Passwords, derived keys, hash states and decrypted keys are zeroed in
   the WASM memory after use, and the engine zeroes the entire memory of the private

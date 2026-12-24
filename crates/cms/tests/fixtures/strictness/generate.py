@@ -83,8 +83,8 @@ def extension(kind, value):
     return seq(oid(kind), tlv(1, b"\xff"), octets(value))
 
 
-def certificate(subject, holder, issuer, signer, serial, *extensions):
-    spki = holder.public_key().public_bytes(
+def certificate(subject, holder, issuer, signer, serial, *extensions, spki=None):
+    spki = spki or holder.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )
     tbs = seq(
@@ -129,10 +129,62 @@ ISSUED = certificate(
     name("F05 CMS Holder"), LEAF_KEY, MIDDLE_NAME, MIDDLE_KEY, SERIAL,
     extension("2.5.29.15", tlv(3, b"\x06\xc0")),
 )
+OTHER_IDENTIFIER = certificate(
+    MIDDLE_NAME, MIDDLE_KEY, ROOT_NAME, ROOT_KEY, 0x41, *AUTHORITY,
+    seq(oid("2.5.29.14"), octets(octets(b"replacement"))),
+)
+IDENTIFYING = certificate(
+    name("F05 CMS Holder"), LEAF_KEY, MIDDLE_NAME, MIDDLE_KEY, SERIAL,
+    extension("2.5.29.15", tlv(3, b"\x06\xc0")),
+    seq(oid("2.5.29.35"), octets(seq(tlv(0x80, b"original")))),
+)
 SERVER = certificate(
     name("F05 CMS Holder"), LEAF_KEY, ROOT_NAME, ROOT_KEY, SERIAL,
     extension("2.5.29.15", tlv(3, b"\x06\xc0")),
     seq(oid("2.5.29.37"), octets(seq(oid("1.3.6.1.5.5.7.3.1")))),
+)
+SIGNS = extension("2.5.29.15", tlv(3, b"\x06\xc0"))
+RECASED_NAME, SHOUTED_NAME = name("F05 cms root"), name("F05 CMS ROOT")
+RECASED = certificate(name("F05 CMS Other"), DECOY_KEY, RECASED_NAME, DECOY_KEY, SERIAL, SIGNS)
+REISSUED = [
+    certificate(name(f"F05 CMS Other {number}"), DECOY_KEY, ROOT_NAME, DECOY_KEY, SERIAL, SIGNS)
+    for number in range(32)
+]
+POINTS = serialization.PublicFormat
+CURVES = [
+    ("p256", ec.SECP256R1(), "1.2.840.10045.3.1.7", "2", hashes.SHA256()),
+    ("p384", ec.SECP384R1(), "1.3.132.0.34", "3", hashes.SHA384()),
+    ("p521", ec.SECP521R1(), "1.3.132.0.35", "4", hashes.SHA512()),
+]
+
+
+def ec_spki(private, curve, form):
+    point = private.public_key().public_bytes(serialization.Encoding.X962, form)
+    return seq(seq(oid("1.2.840.10045.2.1"), oid(curve)), tlv(3, b"\0", point))
+
+
+def point_cases(label, curve, curve_oid, algorithm, function):
+    private = ec.derive_private_key(25, curve)
+    digest = seq(oid(SHA + str(int(algorithm) - 1)))
+    for kind, form in [("uncompressed", POINTS.UncompressedPoint), ("compressed", POINTS.CompressedPoint)]:
+        holder = certificate(
+            name("F05 CMS Holder"), private, ROOT_NAME, ROOT_KEY, SERIAL, SIGNS,
+            spki=ec_spki(private, curve_oid, form),
+        )
+        yield (
+            f"key-{label}-{kind}",
+            cms(None, digest, digest, ECDSA + algorithm, function=function, certificates=holder, key=private),
+            "trusted",
+        )
+
+
+UNSUPPORTED_KEY = certificate(
+    name("F05 CMS Holder"), LEAF_KEY, ROOT_NAME, ROOT_KEY, SERIAL, SIGNS,
+    spki=seq(seq(oid("1.2.840.10045.2.1"), oid("1.3.132.0.10")), tlv(3, b"\0\4", bytes(64))),
+)
+OFF_CURVE_KEY = certificate(
+    name("F05 CMS Holder"), LEAF_KEY, ROOT_NAME, ROOT_KEY, SERIAL, SIGNS,
+    spki=seq(seq(oid("1.2.840.10045.2.1"), oid("1.2.840.10045.3.1.7")), tlv(3, b"\0\2", integer(1)[2:].rjust(32, b"\0"))),
 )
 SHA256 = seq(oid(SHA + "1"))
 
@@ -179,12 +231,13 @@ def cms(
     wrap=lambda encoded: encoded,
     covered=None,
     certificates=LEAF,
+    key=LEAF_KEY,
 ):
     field = tlv(0xA0, signed) if signed is not None else b""
-    data = CONTENT if signed is None else covered or b"\x31" + field[1:]
+    data = covered or (CONTENT if signed is None else b"\x31" + field[1:])
     signer = seq(
         integer(version), sid, digest, wrap(field) if field else b"",
-        seq(oid(algorithm), parameters), octets(sign(LEAF_KEY, data, function)), unsigned,
+        seq(oid(algorithm), parameters), octets(sign(key, data, function)), unsigned,
     )
     return seq(
         oid(CMS + "7.2"),
@@ -260,8 +313,23 @@ CASES = [
     ("chain-rekeyed-issuer-only", issued(REKEYED), "valid"),
     ("chain-31-same-name-issuers-before", issued(*CROWD[:31], MIDDLE), "trusted"),
     ("chain-32-same-name-issuers-before", issued(*CROWD, MIDDLE), "valid"),
+    ("chain-other-key-identifier", cms(None, sid=seq(MIDDLE_NAME, integer(SERIAL)), certificates=IDENTIFYING + OTHER_IDENTIFIER), "trusted"),
     ("chain-server-certificate", cms(None, certificates=SERVER), "valid"),
     ("version-three-with-issuer", cms(version=3), "trusted"),
+    ("signer-folded-issuer-first", cms(None, certificates=RECASED + LEAF), "trusted"),
+    ("signer-folded-issuer-last", cms(None, certificates=LEAF + RECASED), "trusted"),
+    ("signer-folded-issuer-with-attributes", signed(certificates=RECASED + LEAF), "trusted"),
+    ("signer-folded-issuer-with-ess", cms(certificates=RECASED + LEAF), "trusted"),
+    ("signer-folded-issuer-only", cms(None, certificates=RECASED), "invalid"),
+    ("signer-no-exact-issuer", cms(None, sid=seq(SHOUTED_NAME, integer(SERIAL)), certificates=RECASED + LEAF), "trusted"),
+    ("signer-exact-issuer-reused", cms(None, certificates=REISSUED[0] + LEAF), "trusted"),
+    ("signer-exact-issuer-reused-with-ess", cms(certificates=REISSUED[0] + LEAF), "trusted"),
+    ("signer-31-reused-before", cms(None, certificates=b"".join(REISSUED[:31]) + LEAF), "trusted"),
+    ("signer-32-reused-before", cms(None, certificates=b"".join(REISSUED) + LEAF), "cms.UNSUPPORTED_ALGORITHM"),
+    ("signer-other-content", cms(None, certificates=RECASED + LEAF, covered=b"other"), "invalid"),
+    *(case for curve in CURVES for case in point_cases(*curve)),
+    ("key-compressed-off-curve", cms(None, certificates=OFF_CURVE_KEY), "cms.UNSUPPORTED_ALGORITHM"),
+    ("key-unsupported-curve", cms(None, certificates=UNSUPPORTED_KEY), "cms.UNSUPPORTED_ALGORITHM"),
 ]
 
 

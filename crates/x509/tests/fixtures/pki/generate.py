@@ -234,6 +234,14 @@ path("dn-bmp", "ok", SIGN, issuer=seq(
     tlv(0x31, seq(oid("2.5.4.6"), tlv(19, b"BR"))),
     tlv(0x31, seq(oid("2.5.4.3"), tlv(30, "F05 Issuing CA".encode("utf-16-be"))))))
 path("dn-joined-words", "issuerNotFound", SIGN, issuer=common("F05 IssuingCA"))
+TELETEX = tuple(
+    add(label, certificate(common(text, 20, "latin-1"), MIDDLE_KEY, ROOT_NAME, ROOT_KEY, serial, CA))
+    for label, text, serial in [("teletex", "F05 S\u00c3O CA", 13), ("teletex-other", "F05 S\u00d5O CA", 14)]
+)
+path("dn-teletex", "ok", SIGN, issuer=common("F05 S\u00c3O CA"), candidates=TELETEX[:1])
+path("dn-teletex-case", "ok", SIGN, issuer=common("f05 s\u00e3o ca", 20, "latin-1"), candidates=TELETEX[:1])
+path("dn-teletex-same", "ok", SIGN, issuer=common("F05 S\u00c3O CA", 20, "latin-1"), candidates=TELETEX[:1])
+path("dn-teletex-other-accent", "issuerNotFound", SIGN, issuer=common("F05 S\u00c3O CA"), candidates=TELETEX[1:])
 path("dn-extra-attribute", "issuerNotFound", SIGN, issuer=name(
     ("2.5.4.6", 19, "BR"), ("2.5.4.3", 12, "F05 Issuing CA"), ("2.5.4.10", 12, "X")))
 path("dn-order", "issuerNotFound", SIGN, issuer=name(
@@ -286,10 +294,22 @@ UNRELATED = tuple(
     add(f"unrelated-{number}", certificate(CROWD, MIDDLE_KEY, CROWD, MIDDLE_KEY, number, [*CA, authority(OTHER_KEY)]))
     for number in range(1, 8)
 )
-path("crowd-over-visit-limit", "okIncomplete", SIGN, authority(ROOT_KEY),
+path("crowd-other-identifiers", "okIncomplete", SIGN, authority(ROOT_KEY),
      issuer=CROWD, candidates=UNRELATED, roots=(CROWD_ROOT,))
 path("crowd-within-limits", "ok", SIGN, authority(ROOT_KEY),
-     issuer=CROWD, candidates=UNRELATED[:4], roots=(CROWD_ROOT,))
+     issuer=CROWD, candidates=UNRELATED[:3], roots=(CROWD_ROOT,))
+LOOP = common("F05 Loop CA")
+LOOPS = (
+    add("loop-entry", certificate(CROWD, MIDDLE_KEY, LOOP, MIDDLE_KEY, 23, CA)),
+    *(add(f"loop-{number}", certificate(LOOP, MIDDLE_KEY, LOOP, MIDDLE_KEY, number, CA)) for number in range(1, 9)),
+)
+path("crowd-over-visit-limit", "okIncomplete", SIGN, authority(ROOT_KEY),
+     issuer=CROWD, candidates=LOOPS, roots=(CROWD_ROOT,))
+path("crowd-visits-within-limit", "ok", SIGN, authority(ROOT_KEY),
+     issuer=CROWD, candidates=LOOPS[:4], roots=(CROWD_ROOT,))
+REKEYED_ID = add("rekeyed-identifier", certificate(
+    MIDDLE_NAME, MIDDLE_KEY, ROOT_NAME, ROOT_KEY, 15, [*ISSUER, extension("2.5.29.14", tlv(4, b"replacement"))]))
+path("other-key-identifier", "ok", SIGN, authority(MIDDLE_KEY), candidates=(REKEYED_ID,))
 
 FORGED_KEY = key(16)
 
@@ -316,6 +336,9 @@ alternatives("exact-name-before-case-change", "middle,case-changed", (CASE_CHANG
 alternatives("valid-at-issue-before-later", "middle,later", (LATER, MIDDLE))
 alternatives("exact-name-before-valid-at-issue", "later,case-changed", (CASE_CHANGED, LATER))
 alternatives("key-identifier-before-exact-name", "identified,middle", (MIDDLE, IDENTIFIED), "with-authority-key")
+
+alternatives("other-key-identifier-last", "identified,middle,rekeyed-identifier",
+             (REKEYED_ID, MIDDLE, IDENTIFIED), "with-authority-key")
 
 SIGNER = leaf("signer", SIGN)
 FOLDED = leaf("signer-folded", SIGN, issuer=common("f05 issuing ca"))
@@ -416,6 +439,25 @@ RSA = "1.2.840.113549.1.1.1"
 MODULUS = (1 << 2047) + (1 << 1024) + 1
 EC = seq(oid("1.2.840.10045.2.1"), oid("1.2.840.10045.3.1.7"))
 POINT = spki(LEAF_KEY)[-65:]
+
+
+
+def wide_points(label, expected, curve, curve_oid):
+    public = ec.derive_private_key(17, curve).public_key()
+    forms = serialization.PublicFormat
+    full, narrow = (
+        public.public_bytes(serialization.Encoding.X962, form)
+        for form in (forms.UncompressedPoint, forms.CompressedPoint)
+    )
+    algorithm = seq(oid("1.2.840.10045.2.1"), oid(curve_oid))
+    return [
+        (label, expected, algorithm, full),
+        (label + "-compressed", expected, algorithm, narrow),
+        (label + "-hybrid", expected, algorithm, bytes([6 + full[-1] % 2]) + full[1:]),
+        (label + "-compressed-truncated", "unsupported", algorithm, narrow[:-1]),
+    ]
+
+
 for label, expected, algorithm, bits in [
     ("rsa", "rsa:2048", seq(oid(RSA), tlv(5)), seq(integer(MODULUS), integer(65537))),
     ("rsa-exponent-three", "rsa:2048", seq(oid(RSA), tlv(5)), seq(integer(MODULUS), integer(3))),
@@ -424,9 +466,16 @@ for label, expected, algorithm, bits in [
     ("rsa-exponent-one", "unsupported", seq(oid(RSA), tlv(5)), seq(integer(MODULUS), integer(1))),
     ("rsa-even-exponent", "unsupported", seq(oid(RSA), tlv(5)), seq(integer(MODULUS), integer(65536))),
     ("ec", "ec:256", EC, POINT),
-    ("ec-compressed", "unsupported", EC, b"\x02" + POINT[1:33]),
+    ("ec-compressed", "ec:256", EC, b"\x02" + POINT[1:33]),
+    ("ec-compressed-truncated", "unsupported", EC, b"\x02" + POINT[1:32]),
+    ("ec-compressed-tag-wide-point", "unsupported", EC, b"\x02" + POINT[1:]),
+    ("ec-uncompressed-tag-narrow-point", "unsupported", EC, POINT[:33]),
+    ("ec-hybrid", "ec:256", EC, bytes([6 + POINT[-1] % 2]) + POINT[1:]),
+    ("ec-unknown-point-tag", "unsupported", EC, b"\x05" + POINT[1:]),
     ("ec-truncated", "unsupported", EC, POINT[:-1]),
     ("ec-empty", "unsupported", EC, b""),
+    *wide_points("ec-384", "ec:384", ec.SECP384R1(), "1.3.132.0.34"),
+    *wide_points("ec-521", "ec:521", ec.SECP521R1(), "1.3.132.0.35"),
 ]:
     CASES.append(["key", label, seq(algorithm, tlv(3, b"\0", bits)).hex(), expected])
 

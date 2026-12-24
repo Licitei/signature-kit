@@ -129,20 +129,29 @@ fn length(len: usize) -> Vec<u8> {
     }
 }
 
+fn algorithm() -> Vec<u8> {
+    sequence(&[&tlv(0x06, &oids::ECDSA_SHA256)])
+}
+
+fn public_key() -> &'static [u8] {
+    Certificate::parse(TEST_CERTIFICATE).unwrap().spki.raw
+}
+
 fn minimal(validity: &[u8], issuer: &[u8], subject: &[u8], names: Option<&[u8]>) -> Vec<u8> {
     let mut tbs = vec![
+        context(0, &[&tlv(0x02, &[0x02])]),
         tlv(0x02, &[0x01]),
-        sequence(&[]),
+        algorithm(),
         issuer.to_vec(),
         validity.to_vec(),
         subject.to_vec(),
-        sequence(&[]),
+        public_key().to_vec(),
     ];
     if let Some(general_names) = names {
         tbs.push(san_extension(general_names));
     }
     let parts: Vec<&[u8]> = tbs.iter().map(Vec::as_slice).collect();
-    sequence(&[&sequence(&parts), &sequence(&[]), &tlv(0x03, &[0x00])])
+    sequence(&[&sequence(&parts), &algorithm(), &tlv(0x03, &[0x00])])
 }
 
 fn minimal_with_tags(
@@ -163,16 +172,16 @@ fn minimal_with_tags(
         tbs_tag,
         &concat(&[
             &tlv(serial, &[0x01]),
-            &sequence(&[]),
+            &algorithm(),
             &issuer,
             &utc_validity("240101000000Z", "250101000000Z"),
             &utf8_name("Subject"),
-            &tlv(spki, &[]),
+            &concat(&[&[spki], &public_key()[1..]]),
         ]),
     );
     tlv(
         certificate,
-        &concat(&[&tbs, &sequence(&[]), &tlv(0x03, &[0x00])]),
+        &concat(&[&tbs, &algorithm(), &tlv(0x03, &[0x00])]),
     )
 }
 
@@ -180,13 +189,13 @@ fn minimal_with_version(version: &[u8]) -> Vec<u8> {
     let tbs = sequence(&[
         version,
         &tlv(0x02, &[0x01]),
-        &sequence(&[]),
+        &algorithm(),
         &utf8_name("Issuer"),
         &utc_validity("240101000000Z", "250101000000Z"),
         &utf8_name("Subject"),
-        &sequence(&[]),
+        public_key(),
     ]);
-    sequence(&[&tbs, &sequence(&[]), &tlv(0x03, &[0x00])])
+    sequence(&[&tbs, &algorithm(), &tlv(0x03, &[0x00])])
 }
 
 fn rebuild<F>(source: &[u8], edit: F) -> Vec<u8>
@@ -667,18 +676,26 @@ fn info_reproduces_typescript_structure_rules() {
     let truncated = Info::parse(&[0x30, 0x82, 0x01]).unwrap_err();
     assert_eq!(truncated.code, ErrorCode::X509ParseFailed);
     assert_eq!(truncated.asn1, Some(der::ErrorCode::Decode));
-    let mut empty_serial = minimal(&validity, &utf8_name("Issuer"), &subject, None);
-    let serial_at = empty_serial
-        .windows(3)
-        .position(|window| window == [0x02, 0x01, 0x01])
-        .unwrap();
-    drop(empty_serial.splice(serial_at..serial_at.saturating_add(3), [0x02, 0x00]));
-    empty_serial[1] = empty_serial[1].wrapping_sub(1);
-    empty_serial[3] = empty_serial[3].wrapping_sub(1);
+    let empty_serial = rebuild(TEST_CERTIFICATE, |fields| fields[1] = tlv(0x02, &[]));
     assert_eq!(
-        Info::parse(&empty_serial).unwrap_err().reason,
-        "Invalid parsed X.509 certificate."
+        Info::parse(&empty_serial).unwrap_err().asn1,
+        Some(der::ErrorCode::Decode)
     );
+    let blank_issuer = minimal(&validity, &utf8_name(""), &subject, None);
+    assert_eq!(
+        Info::parse(&blank_issuer).unwrap_err().reason,
+        "Missing or invalid issuer."
+    );
+    for incomplete in [
+        rebuild(TEST_CERTIFICATE, |fields| fields[2] = sequence(&[])),
+        rebuild(TEST_CERTIFICATE, |fields| fields[6] = sequence(&[])),
+        rebuild(TEST_CERTIFICATE, |fields| drop(fields.remove(6))),
+    ] {
+        assert_eq!(
+            Info::parse(&incomplete).unwrap_err().code,
+            ErrorCode::X509ParseFailed
+        );
+    }
     let wrong_oid_class = minimal(
         &validity,
         &sequence(&[&set(&[&sequence(&[
@@ -735,17 +752,13 @@ fn info_renders_subject_alternative_names_like_typescript() {
         &tlv(0x87, &[0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]),
         &tlv(0x87, &[1, 2, 3]),
         &tlv(0x82, b""),
-        &tlv(0x83, b"raw"),
-        &tlv(0x0c, b""),
-        &tlv(0x30, &[]),
+        &context(3, &[]),
         &context(5, &[]),
-        &context(4, &[]),
         &context(4, &[&sequence(&[])]),
-        &tlv(0x80, b"x"),
     ]);
     assert_eq!(
         render(&mixed).as_deref(),
-        Some("email=a@b.c, DNS=example.com, URI=https://x, ::, 1:0:1:0:1:0:1:0, raw, ")
+        Some("email=a@b.c, DNS=example.com, URI=https://x, ::, 1:0:1:0:1:0:1:0")
     );
     let icp = sequence(&[
         &context(
@@ -766,21 +779,37 @@ fn info_renders_subject_alternative_names_like_typescript() {
             0,
             &[
                 &tlv(0x06, &[0x60, 0x4c, 0x01, 0x03, 0x08]),
-                &tlv(0x0c, b"OAB"),
+                &context(0, &[&tlv(0x0c, b"OAB")]),
             ],
         ),
         &context(
             0,
             &[&tlv(0x06, &[0x2a, 0x03]), &context(0, &[&sequence(&[])])],
         ),
-        &context(0, &[&tlv(0x06, &[0x2a, 0x03])]),
     ]);
     assert_eq!(
         render(&icp).as_deref(),
         Some("CPF=12345678901, CNPJ=12345678000190, ICP-Brasil-OAB=OAB, 1.2.3=")
     );
     assert_eq!(render(&sequence(&[])).as_deref(), Some(""));
-    assert_eq!(render(&tlv(0x04, b"x")), None);
+    let unwrapped = context(0, &[&tlv(0x06, &[0x2a, 0x03]), &tlv(0x0c, b"x")]);
+    for malformed in [
+        tlv(0x04, b"x"),
+        sequence(&[&tlv(0x83, b"raw")]),
+        sequence(&[&tlv(0x0c, b"")]),
+        sequence(&[&tlv(0x30, &[])]),
+        sequence(&[&context(4, &[])]),
+        sequence(&[&tlv(0x80, b"x")]),
+        sequence(&[&context(0, &[&tlv(0x06, &[0x2a, 0x03])])]),
+        sequence(&[&unwrapped]),
+    ] {
+        assert_eq!(
+            Info::parse(&minimal(&validity, &issuer, &subject, Some(&malformed)))
+                .unwrap_err()
+                .code,
+            ErrorCode::X509ParseFailed
+        );
+    }
     let bad_registered = minimal(
         &validity,
         &issuer,
@@ -2487,7 +2516,9 @@ fn key_verdict(bytes: &[u8]) -> String {
     let found = SubjectPublicKeyInfo::parse(der::parse(bytes, Mode::Der).unwrap());
     match found.map(|info| info.key) {
         Ok(PublicKey::Rsa { modulus_bits }) => format!("rsa:{modulus_bits}"),
-        Ok(PublicKey::Ec { curve }) => format!("ec:{}", curve.coordinate_len().saturating_mul(8)),
+        Ok(PublicKey::Ec { curve }) => {
+            format!("ec:{}", curve.coordinate_len().saturating_mul(8).min(521))
+        }
         Ok(PublicKey::Unsupported) => "unsupported".to_owned(),
         Err(error) => error.code.as_str().to_owned(),
     }

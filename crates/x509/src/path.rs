@@ -296,7 +296,7 @@ impl<'set, 'data> Search<'set, 'data> {
                 certificate.extensions.authority_key_identifier,
                 issuer.extensions.subject_key_identifier,
             ) {
-                (Some(authority), Some(subject)) if authority != subject => continue,
+                (Some(authority), Some(subject)) if authority != subject => 8,
                 (Some(_), Some(_)) => 0,
                 _ => 4,
             };
@@ -304,7 +304,7 @@ impl<'set, 'data> Search<'set, 'data> {
             let reissued = u8::from(!issuer.validity.contains(certificate.validity.not_before));
             ranked.push((identified | (renamed << 1_u8) | reissued, link));
         }
-        (0..8)
+        (0..12)
             .flat_map(|rank| ranked.iter().filter(move |(found, _)| *found == rank))
             .map(|(_, link)| *link)
             .collect()
@@ -404,8 +404,8 @@ impl<'set, 'data> Search<'set, 'data> {
 
 /// Returns up to [`MAX_PATHS`] structurally valid paths.
 ///
-/// Issuers with a matching key identifier come first, then those with a byte-identical name, then
-/// those that were valid when the certificate was issued.
+/// Issuers with a matching key identifier come first and issuers with a different one last. Within each
+/// group, a byte-identical name comes first, then validity at the time the certificate was issued.
 ///
 /// Signatures are left to the caller, so a certificate that only copies an issuer's name must not
 /// hide the real one: the caller tries each path until every signature check of one holds. When

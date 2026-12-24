@@ -121,7 +121,7 @@ const rows = Effect.gen(function* () {
 | Código | Significado |
 | --- | --- |
 | `invalidPkcs12` | Não foi possível ler o arquivo PKCS#12 (`.pfx` ou `.p12`). |
-| `pkcs12LimitExceeded` | O arquivo PKCS#12 está íntegro, mas abri-lo exige mais derivação de chave do que o limite: 1.000.000 de iterações por chave e 6.000.000 de compressões de hash por arquivo. Exporte o certificado de novo com menos iterações. Em `CryptoError`, o código é `crypto.LIMIT_EXCEEDED`. |
+| `pkcs12LimitExceeded` | Abrir o arquivo PKCS#12 exige mais derivação de chave do que o limite: 1.000.000 de iterações por chave e 6.000.000 de compressões de hash por arquivo. A leitura parou antes de terminar, então não dá para saber se o arquivo está íntegro. Exporte o certificado de novo com menos iterações. Em `CryptoError`, o código é `crypto.LIMIT_EXCEEDED`. |
 | `wrongPassword` | A senha do PKCS#12 está incorreta. |
 | `sessionClosed` | A sessão A1 está fechada. |
 | `staleGeneration` | A sessão A1 mudou desde a preparação. |

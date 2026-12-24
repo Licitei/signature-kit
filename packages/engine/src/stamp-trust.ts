@@ -7,7 +7,7 @@ import { digestAlgorithm } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
 import { icpBrasilTrustStoreSource } from "./validation/icp-brasil-roots.js";
 import { loadTrustStore } from "./validation/trust-store.js";
-import { verifiedPath } from "./wasm/codecs.js";
+import { verifyPath } from "./wasm/codecs.js";
 import type { CodecsService } from "./wasm/codecs.js";
 
 export type SignerChain = {
@@ -46,7 +46,7 @@ export const trustedWindow = Effect.fnUntraced(function* (
     CmsOperationValue.verify,
   );
   if (report.signer === undefined) return undefined;
-  const path = yield* verifiedPath(signature, report.signer.path);
+  const { path } = yield* verifyPath(signature, report.signer.path);
   if (path === undefined || path.checks.length === 0) return undefined;
   const anchor = path.chain.at(-1);
   if (anchor === undefined || !roots.some((root) => Bytes.Equivalence(root, anchor)))

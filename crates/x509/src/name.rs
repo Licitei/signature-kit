@@ -39,11 +39,15 @@ impl<'data> Name<'data> {
     #[inline]
     #[must_use]
     pub fn display(&self) -> String {
+        self.fields().display()
+    }
+
+    pub(crate) fn fields(&self) -> Fields {
         let mut fields = Fields::default();
         for attribute in &self.attributes {
             fields.insert(label(attribute.oid), attribute.text.clone());
         }
-        fields.display()
+        fields
     }
 
     #[inline]
@@ -131,7 +135,7 @@ impl Fields {
         joined(&parts, ", ")
     }
 
-    pub(crate) fn insert(&mut self, key: String, value: String) {
+    fn insert(&mut self, key: String, value: String) {
         if let Some(entry) = self.entries.iter_mut().find(|(known, _)| *known == key) {
             entry.1 = value;
         } else {
@@ -207,7 +211,7 @@ pub(crate) fn pair(left: &str, separator: &str, right: &str) -> String {
     text
 }
 
-pub(crate) fn label(oid: Oid<'_>) -> String {
+fn label(oid: Oid<'_>) -> String {
     ORDER
         .iter()
         .find(|(encoded, _)| oid == **encoded)

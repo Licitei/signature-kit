@@ -51,7 +51,7 @@ Cada assinatura e o documento inteiro recebem um veredito com três partes:
 
 O documento recebe o pior veredito entre as assinaturas e as constatações do próprio arquivo. Regras que valem sempre:
 
-- Bytes alterados, `ByteRange` que não cobre o arquivo, assinatura criptográfica inválida, raiz forjada (mesmo nome de uma raiz confiável, outra chave) e alterações proibidas depois da assinatura dão `invalid`.
+- Bytes alterados, `ByteRange` que não cobre o arquivo, assinatura criptográfica inválida, raiz forjada (a cadeia cita o nome de uma raiz confiável, mas a assinatura não confere com a chave dela) e alterações proibidas depois da assinatura dão `invalid`.
 - Cadeia que não chega a uma raiz da lista, busca pela cadeia que parou no limite sem achar um caminho válido (`chainSearchLimitReached`), revogação não verificada e certificado revogado sem prova de que a assinatura é anterior dão `indeterminate`. A raiz embutida no PDF nunca é confiada.
 - `valid` exige integridade, cadeia confiável e revogação verificada. Com um carimbo RFC 3161 confiável da assinatura ou do documento, a validação considera a hora comprovada e também pode consultar evidências atuais. Sem esse carimbo, a referência é a hora da validação (`validationTime`). A hora declarada pelo signatário não comprova quando ele assinou.
 

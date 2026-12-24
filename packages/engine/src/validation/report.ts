@@ -73,6 +73,7 @@ export const ValidationCode = Schema.Literals([
   "caRevocationNotChecked",
   "timestampInvalid",
   "timestampUntrusted",
+  "timestampChainSearchLimitReached",
   "noTimestamp",
   "claimedTimeMismatch",
   "weakDigestAlgorithm",
@@ -130,6 +131,7 @@ export const validationSeverities = {
   caRevocationNotChecked: "warning",
   timestampInvalid: "warning",
   timestampUntrusted: "warning",
+  timestampChainSearchLimitReached: "warning",
   noTimestamp: "info",
   claimedTimeMismatch: "warning",
   weakDigestAlgorithm: "indeterminate",
@@ -197,6 +199,8 @@ export const validationMessages = {
       "A revogação das autoridades certificadoras intermediárias não foi verificada.",
     timestampInvalid: "O carimbo do tempo da assinatura é inválido.",
     timestampUntrusted: "O carimbo do tempo não foi emitido por uma autoridade confiável.",
+    timestampChainSearchLimitReached:
+      "A busca pela cadeia do carimbo do tempo parou no limite antes de testar todos os caminhos.",
     noTimestamp:
       "A assinatura não tem carimbo do tempo; a data informada é a declarada pelo signatário.",
     claimedTimeMismatch: "A data declarada pelo signatário difere da data do carimbo do tempo.",
@@ -264,6 +268,8 @@ export const validationMessages = {
       "Revocation of the intermediate certification authorities was not checked.",
     timestampInvalid: "The signature timestamp is invalid.",
     timestampUntrusted: "The timestamp was not issued by a trusted authority.",
+    timestampChainSearchLimitReached:
+      "The timestamp chain search stopped at its limit before trying every path.",
     noTimestamp: "The signature has no timestamp; the time shown is the one claimed by the signer.",
     claimedTimeMismatch: "The time claimed by the signer differs from the timestamp.",
     weakDigestAlgorithm: "The signature uses a digest algorithm considered weak (SHA-1).",

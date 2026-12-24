@@ -319,8 +319,16 @@ fn public_key(algorithm: &AlgorithmIdentifier<'_>, key_bits: &[u8]) -> Result<Pu
         };
         return Ok(curve
             .filter(|found| {
-                key_bits.first() == Some(&0x04)
-                    && key_bits.len() == found.coordinate_len().saturating_mul(2).saturating_add(1)
+                let coordinates = match key_bits.first() {
+                    Some(0x02 | 0x03) => 1,
+                    Some(0x04 | 0x06 | 0x07) => 2,
+                    Some(_) | None => return false,
+                };
+                key_bits.len()
+                    == found
+                        .coordinate_len()
+                        .saturating_mul(coordinates)
+                        .saturating_add(1)
             })
             .map_or(PublicKey::Unsupported, |found| PublicKey::Ec {
                 curve: found,

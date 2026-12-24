@@ -329,7 +329,8 @@ fn name(out: &mut Output, summary: &NameSummary) {
 }
 
 fn x509_info(der: &[u8]) -> Result<Output, Fail> {
-    let info = Info::parse(der)?;
+    let certificate = Certificate::parse(der)?;
+    let info = Info::from_certificate(&certificate)?;
     let identity = &info.identity;
     let mut out = Output::new();
     out.text(&info.serial_number);
@@ -342,12 +343,7 @@ fn x509_info(der: &[u8]) -> Result<Output, Fail> {
     out.text(identity.holder_kind.as_str());
     out.optional_text(identity.cpf.as_deref());
     out.optional_text(identity.cnpj.as_deref());
-    if let Ok(certificate) = Certificate::parse(der) {
-        out.flag(true);
-        x509_profile(&mut out, &certificate);
-    } else {
-        out.flag(false);
-    }
+    x509_profile(&mut out, &certificate);
     Ok(out)
 }
 

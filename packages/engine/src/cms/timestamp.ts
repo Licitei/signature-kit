@@ -3,7 +3,7 @@ import { Digest, SecureRandom, Signature } from "effect/crypto";
 import type { CryptoError } from "effect/crypto";
 import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
-import { Codecs, pathFailure, verifiedPath, verifySignatureCheck } from "../wasm/codecs.js";
+import { Codecs, verifyPath, verifySignatureCheck } from "../wasm/codecs.js";
 import type { CodecsService, SignedDataReport } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue, TimeoutMillisSchema } from "./config.js";
 import { EvidenceFetcher } from "../validation/evidence-fetcher.js";
@@ -97,8 +97,10 @@ const validateTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
     check !== undefined &&
     signer.contentDigest === "match" &&
     (yield* verifySignatureCheck(signature, check).pipe(Effect.mapError(unverifiable)));
-  const path = yield* verifiedPath(signature, signer.path).pipe(Effect.mapError(unverifiable));
-  if (signed && pathFailure(signer.path, path) === "searchLimitReached") {
+  const { path, failure } = yield* verifyPath(signature, signer.path).pipe(
+    Effect.mapError(unverifiable),
+  );
+  if (signed && failure === "searchLimitReached") {
     return yield* new CmsError({
       code: CmsErrorCodeValue.chainError,
       reason: "The TSA certificate chain search stopped at its limit before trying every path.",

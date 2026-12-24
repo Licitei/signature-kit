@@ -76,6 +76,18 @@ const subjectAltNameExtension = (generalNames: Uint8Array): Uint8Array =>
     ),
   );
 
+const algorithm = sequence(
+  primitive(0x06, new Uint8Array([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])),
+);
+const publicKey = concatBytes(
+  sequence(
+    primitive(0x06, new Uint8Array([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01])),
+    primitive(0x06, new Uint8Array([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07])),
+  ),
+  primitive(0x03, new Uint8Array(66).fill(0x04, 1, 2)),
+);
+const signatureValue = primitive(0x03, new Uint8Array([0x00]));
+
 const minimalX509 = (
   validity: Uint8Array,
   issuer: Uint8Array = utf8Name("Issuer"),
@@ -83,27 +95,28 @@ const minimalX509 = (
   generalNames: Uint8Array | null = null,
 ): Uint8Array => {
   const tbs = [
+    contextConstructed(0, primitive(0x02, new Uint8Array([0x02]))),
     primitive(0x02, new Uint8Array([0x01])),
-    sequence(),
+    algorithm,
     issuer,
     validity,
     subject,
-    sequence(),
+    sequence(publicKey),
   ];
   if (generalNames !== null) tbs.push(subjectAltNameExtension(generalNames));
-  return sequence(sequence(...tbs), sequence(), primitive(0x03, new Uint8Array([0x00])));
+  return sequence(sequence(...tbs), algorithm, signatureValue);
 };
 const minimalX509WithVersion = (validity: Uint8Array, version: Uint8Array): Uint8Array => {
   const tbs = [
     version,
     primitive(0x02, new Uint8Array([0x01])),
-    sequence(),
+    algorithm,
     utf8Name("Issuer"),
     validity,
     utf8Name("Subject"),
-    sequence(),
+    sequence(publicKey),
   ];
-  return sequence(sequence(...tbs), sequence(), primitive(0x03, new Uint8Array([0x00])));
+  return sequence(sequence(...tbs), algorithm, signatureValue);
 };
 
 type X509Tags = Partial<{
@@ -130,17 +143,14 @@ const minimalX509WithTags = (tags: X509Tags): Uint8Array => {
     tags.tbs ?? 0x30,
     concatBytes(
       primitive(tags.serial ?? 0x02, new Uint8Array([0x01])),
-      sequence(),
+      algorithm,
       issuer,
       validity(time(23, "240101000000Z"), time(23, "250101000000Z")),
       utf8Name("Subject"),
-      der(tags.spki ?? 0x30, new Uint8Array()),
+      der(tags.spki ?? 0x30, publicKey),
     ),
   );
-  return der(
-    tags.certificate ?? 0x30,
-    concatBytes(tbs, sequence(), primitive(0x03, new Uint8Array([0x00]))),
-  );
+  return der(tags.certificate ?? 0x30, concatBytes(tbs, algorithm, signatureValue));
 };
 
 const validity = (notBefore: Uint8Array, notAfter: Uint8Array): Uint8Array =>
@@ -317,6 +327,35 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer))("certificates", (it) => {
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
         expect(result.failure.code).toBe("certificates.X509_PARSE_FAILED");
+      }
+    }),
+  );
+
+  it.effect("rejects an X.509 certificate without a signature algorithm or a public key", () =>
+    Effect.gen(function* () {
+      const head = [
+        primitive(0x02, new Uint8Array([0x01])),
+        sequence(),
+        utf8Name("Issuer"),
+        validity(time(23, "240101000000Z"), time(23, "250101000000Z")),
+        utf8Name("Subject"),
+      ];
+      const complete = head.toSpliced(1, 1, algorithm);
+      const certificate = (tbs: ReadonlyArray<Uint8Array>, signature: Uint8Array) =>
+        sequence(sequence(...tbs), signature, signatureValue);
+      const parse = (bytes: Uint8Array) => Effect.result(parseX509(bytes));
+      expect(
+        Result.isSuccess(yield* parse(certificate([...complete, sequence(publicKey)], algorithm))),
+      ).toBe(true);
+      for (const incomplete of [
+        certificate([...head, sequence(publicKey)], sequence()),
+        certificate([...complete, sequence()], algorithm),
+        certificate([...complete, sequence(publicKey)], sequence()),
+      ]) {
+        const result = yield* parse(incomplete);
+        expect(Result.isFailure(result) && result.failure.code).toBe(
+          "certificates.X509_PARSE_FAILED",
+        );
       }
     }),
   );

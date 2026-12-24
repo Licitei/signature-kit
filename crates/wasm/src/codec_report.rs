@@ -16,6 +16,7 @@ use signature_kit_x509::{
 use crate::codecs::{Fail, Input, Output, hash_code};
 
 const FLAG_INSPECT: u32 = 1;
+const MAX_MATCHING_SIGNERS: usize = 32;
 const FLAG_TIMESTAMP: u32 = 2;
 const PATH_FAILED: u32 = 2;
 const PATH_SKIPPED: u32 = 0;
@@ -33,6 +34,7 @@ struct Request<'data> {
     at: i64,
     flags: u32,
     roots: Vec<&'data [u8]>,
+    signer: usize,
 }
 
 pub(crate) fn signature_check(
@@ -159,24 +161,31 @@ fn matches_sid(signer: &SignerInfo<'_>, certificate: &Certificate<'_>) -> bool {
     }
 }
 
-fn find_signer<'set, 'data>(
+fn find_signers<'set, 'data>(
     signer: &SignerInfo<'_>,
     certificates: &'set [Certificate<'data>],
     ess: Option<&EssCertificateHash<'_>>,
-) -> Option<&'set Certificate<'data>> {
-    let mut first = None;
+) -> Vec<&'set Certificate<'data>> {
+    let mut exact: Vec<&'set Certificate<'data>> = Vec::new();
+    let mut folded = Vec::new();
     for certificate in certificates {
         if !matches_sid(signer, certificate) {
             continue;
         }
         if ess.is_some_and(|binding| binds(binding, certificate)) {
-            return Some(certificate);
+            return vec![certificate];
         }
-        if first.is_none() {
-            first = Some(certificate);
+        let recased = matches!(&signer.sid, SignerIdentifier::IssuerAndSerial(identity)
+            if certificate.issuer.raw != identity.issuer);
+        let group = if recased { &mut folded } else { &mut exact };
+        if group.len() <= MAX_MATCHING_SIGNERS
+            && !group.iter().any(|known| known.raw == certificate.raw)
+        {
+            group.push(certificate);
         }
     }
-    first
+    exact.append(&mut folded);
+    exact
 }
 
 fn attributes(out: &mut Output, signer: &SignerInfo<'_>) -> Result<(), Fail> {
@@ -325,7 +334,9 @@ fn signer_section(
         }
         _ => None,
     };
-    let found = find_signer(signer, certificates, ess_hash);
+    let matching = find_signers(signer, certificates, ess_hash);
+    let found = matching.get(request.signer).copied();
+    out.u32(u32::try_from(matching.len()).unwrap_or(u32::MAX));
     out.optional_bytes(found.map(|certificate| certificate.raw));
     out.optional_text(found.and_then(|certificate| certificate.subject.get(&oids::COMMON_NAME)));
     out.flag(found.is_some_and(Certificate::is_timestamp_authority));
@@ -381,6 +392,7 @@ pub(crate) fn signed_data(input: &[u8]) -> Result<Output, Fail> {
     let roots = fields.list()?;
     let at = fields.i64()?;
     let flags = fields.u32()?;
+    let candidate = usize::try_from(fields.u32()?).unwrap_or(usize::MAX);
     let timestamp = flags & FLAG_TIMESTAMP != 0;
     let signed = if timestamp {
         cms::parse_timestamp_token(bytes)?
@@ -418,10 +430,11 @@ pub(crate) fn signed_data(input: &[u8]) -> Result<Output, Fail> {
         at: evaluation,
         flags,
         roots,
+        signer: candidate,
     };
-    if let Some(signer) = signed.signer_infos.first() {
+    if let Some(info) = signed.signer_infos.first() {
         out.flag(true);
-        signer_section(&mut out, &signed, signer, &certificates, &request)?;
+        signer_section(&mut out, &signed, info, &certificates, &request)?;
     } else {
         out.flag(false);
     }
