@@ -85,12 +85,7 @@ export const wasmInstanceRef = <A, E, R>(
 export const withWasmInstance = <I, IE, A, E, R>(
   ref: RcRef.RcRef<I, IE>,
   use: (instance: I) => Effect.Effect<A, E, R>,
-  poisoned: (error: E) => boolean = () => false,
 ): Effect.Effect<A, E | IE, Exclude<R, Scope.Scope>> =>
-  Effect.scoped(
-    Effect.flatMap(RcRef.get(ref), (instance) =>
-      use(instance).pipe(
-        Effect.tapError((error) => (poisoned(error) ? RcRef.invalidate(ref) : Effect.void)),
-      ),
-    ),
-  ).pipe(Effect.tapDefect(() => RcRef.invalidate(ref)));
+  Effect.scoped(Effect.flatMap(RcRef.get(ref), use)).pipe(
+    Effect.tapDefect(() => RcRef.invalidate(ref)),
+  );

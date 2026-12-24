@@ -1,5 +1,5 @@
 import { Effect, Ref, Schema, Semaphore } from "effect";
-import { inputLength } from "../byte-input.js";
+import { inputLength, inputView } from "../byte-input.js";
 import * as Traced from "../tracing.js";
 import type { PdfCoreExports } from "./abi.js";
 import {
@@ -48,10 +48,13 @@ export const makeOpenLazy = (
   { runInspect, runFindText }: Pick<SigningOperations, "runInspect" | "runFindText">,
 ) => {
   const {
-    requireExport,
     wasmCall,
     wasmRelease,
-    copyIn,
+    allocate,
+    writeInput,
+    copySpan,
+    holds,
+    corrupt,
     copyPages,
     resultBlock,
     decodeResult,
@@ -61,41 +64,30 @@ export const makeOpenLazy = (
   const { runText, runTables, runPageDiagnostics, runRenderPages } = reads;
   const openLazy = Effect.fn(function* (source: PdfCoreRangeSource, options?: PdfCoreLazyOptions) {
     const operation = PdfCoreOperationValue.openLazy;
-    const lazyOpen = yield* requireExport(
-      operation,
-      core.pdf_core_lazy_open,
-      "The PDF core does not include lazy documents.",
-    );
-    const lazyClose = yield* requireExport(
-      operation,
-      core.pdf_core_lazy_close,
-      "The PDF core does not include lazy documents.",
-    );
-    const lazyFeed = yield* requireExport(
-      operation,
-      core.pdf_core_lazy_feed,
-      "The PDF core does not include lazy documents.",
-    );
-    const lazyPlan = yield* requireExport(
-      operation,
-      core.pdf_core_lazy_plan,
-      "The PDF core does not include lazy documents.",
-    );
-    const lazyTrim = yield* requireExport(
-      operation,
-      core.pdf_core_lazy_trim,
-      "The PDF core does not include lazy documents.",
-    );
-    const lazyFullBytes = yield* requireExport(
-      operation,
-      core.pdf_core_lazy_full_bytes,
-      "The PDF core does not include lazy documents.",
-    );
-    const lazyRun = yield* requireExport(
-      operation,
-      core.pdf_core_lazy_run,
-      "The PDF core does not include lazy documents.",
-    );
+    const {
+      pdf_core_lazy_open: lazyOpen,
+      pdf_core_lazy_close: lazyClose,
+      pdf_core_lazy_feed: lazyFeed,
+      pdf_core_lazy_plan: lazyPlan,
+      pdf_core_lazy_trim: lazyTrim,
+      pdf_core_lazy_full_bytes: lazyFullBytes,
+      pdf_core_lazy_run: lazyRun,
+    } = core;
+    if (
+      lazyOpen === undefined ||
+      lazyClose === undefined ||
+      lazyFeed === undefined ||
+      lazyPlan === undefined ||
+      lazyTrim === undefined ||
+      lazyFullBytes === undefined ||
+      lazyRun === undefined
+    ) {
+      return yield* new PdfCoreError({
+        code: PdfCoreErrorCodeValue.unsupportedFeature,
+        operation,
+        reason: "The PDF core does not include lazy documents.",
+      });
+    }
     const size = yield* Schema.decodeUnknownEffect(PdfCoreRangeSizeSchema)(source.size).pipe(
       Effect.mapError(invalidOptions(operation)),
     );
@@ -208,26 +200,32 @@ export const makeOpenLazy = (
         { concurrency: 4 },
       );
       yield* Effect.uninterruptible(
-        Effect.forEach(
-          fetched,
-          ({ offset, length, bytes }) =>
-            Effect.scoped(
-              Effect.gen(function* () {
-                const input = yield* copyIn(PdfCoreOperationValue.readRange, bytes);
-                if (input.length !== length) {
-                  return yield* new PdfCoreError({
+        Effect.scoped(
+          Effect.gen(function* () {
+            const operation = PdfCoreOperationValue.readRange;
+            const largest = ranges.reduce((most, { length }) => Math.max(most, length), 0);
+            const { pointer } = yield* allocate(operation, largest);
+            for (const { offset, length, bytes } of fetched) {
+              yield* writeInput(
+                operation,
+                () => {
+                  if (inputLength(bytes) !== length) return false;
+                  new Uint8Array(core.memory.buffer, pointer, length).set(inputView(bytes));
+                  return true;
+                },
+                () =>
+                  new PdfCoreError({
                     code: PdfCoreErrorCodeValue.rangeReadFailed,
-                    operation: PdfCoreOperationValue.readRange,
+                    operation,
                     reason: "The byte range changed before it could be loaded.",
-                  });
-                }
-                const fed = yield* openCall(PdfCoreOperationValue.readRange, () =>
-                  lazyFeed(handle, offset, input.pointer, input.length),
-                );
-                if (fed !== 1) return yield* invalidResult(PdfCoreOperationValue.readRange);
-              }),
-            ),
-          { discard: true },
+                  }),
+              ).pipe(copySpan(operation, length));
+              const fed = yield* openCall(operation, () =>
+                lazyFeed(handle, offset, pointer, length),
+              );
+              if (fed !== 1) return yield* invalidResult(operation);
+            }
+          }),
         ),
       );
     }, Traced.withSpan("pdfCore.lazy.supply"));
@@ -335,19 +333,18 @@ export const makeOpenLazy = (
                   }
                   const decoded = yield* Effect.scoped(
                     Effect.gen(function* () {
+                      const whole = fallback
+                        ? yield* openCall(operation, () => lazyFullBytes(handle) >>> 0)
+                        : undefined;
+                      if (whole !== undefined && !holds(whole, size)) {
+                        return yield* corrupt(operation);
+                      }
                       const result = yield* resultBlock(
                         operation,
-                        () => {
-                          if (!fallback) {
-                            return (
-                              runLazy?.(handle) ?? lazyRun(handle, profile, readFlags, scale ?? 1)
-                            );
-                          }
-                          const pointer = lazyFullBytes(handle) >>> 0;
-                          return pointer === 0
-                            ? invalidResult(operation)
-                            : entry(pointer, size, readFlags, pages.pointer, pages.count);
-                        },
+                        () =>
+                          whole === undefined
+                            ? (runLazy?.(handle) ?? lazyRun(handle, profile, readFlags, scale ?? 1))
+                            : entry(whole, size, readFlags, pages.pointer, pages.count),
                         closed,
                       );
                       const recovery = fallback

@@ -25,6 +25,7 @@ const arities = {
   pdf_core_split: 4,
   pdf_core_png_size: 2,
   pdf_core_book: 4,
+  pdf_core_diff: 6,
 } as const;
 type ResultExport = keyof typeof arities;
 const resultExports: ReadonlyArray<ResultExport> = [
@@ -39,6 +40,7 @@ const resultExports: ReadonlyArray<ResultExport> = [
   "pdf_core_split",
   "pdf_core_png_size",
   "pdf_core_book",
+  "pdf_core_diff",
 ];
 
 class Bytes {
@@ -91,9 +93,12 @@ const params = (count: number) => Array.from({ length: count }, () => "i32").joi
 type ModuleOptions = {
   readonly results?: Partial<Record<ResultExport, Uint8Array>>;
   readonly sha2?: string;
+  readonly allocation?: number;
   readonly signingOpen?: number;
+  readonly signingBuffer?: number;
   readonly signingClose?: string;
   readonly lazyFallback?: boolean;
+  readonly lazyFullBytes?: number;
 };
 
 const LAZY_PLAN_POINTER = 3072;
@@ -107,9 +112,12 @@ const lazyFallbackData = [
 const resultModule = ({
   results = {},
   sha2,
+  allocation = INPUT_POINTER,
   signingOpen = 1,
+  signingBuffer = INPUT_POINTER,
   signingClose,
   lazyFallback = false,
+  lazyFullBytes = INPUT_POINTER,
 }: ModuleOptions) => {
   const live = lazyFallback ? "(call $live)" : "";
   const entries = resultExports.flatMap((name) => {
@@ -142,7 +150,7 @@ const resultModule = ({
       (func $live (if (global.get $closed) (then (unreachable))))
       ${data}
       ${lazyFallback ? lazyFallbackData : ""}
-      (func (export "sk_alloc") (param i32) (result i32) (i32.const ${INPUT_POINTER}))
+      (func (export "sk_alloc") (param i32) (result i32) (i32.const ${allocation}))
       (func (export "sk_free") (param i32 i32))
       (func (export "pdf_core_sha2") (param i32 i32 i32 i32) (result i32)
         ${sha2 ?? ""} (i32.const 1))
@@ -150,14 +158,14 @@ const resultModule = ({
       ${results.pdf_core_signatures === undefined ? `(func (export "pdf_core_signatures") (param i32 i32 i32) (result i32) (i32.const 0))` : ""}
       (func (export "pdf_core_signing_open") (param i32 i32) (result i32) (i32.const ${signingOpen}))
       (func (export "pdf_core_signing_extend") (param i32 i32) (result i32) (i32.const 0))
-      (func (export "pdf_core_signing_buffer") (param i32) (result i32) (i32.const ${INPUT_POINTER}))
+      (func (export "pdf_core_signing_buffer") (param i32) (result i32) (i32.const ${signingBuffer}))
       (func (export "pdf_core_signing_close") (param i32) ${signingClose ?? ""})
       (func (export "pdf_core_revision_complete") (param i32 i32 i32) (result i32) (i32.const 1))
       (func (export "pdf_core_lazy_open") (param i32 i32 i32 i32) (result i32)
         (global.set $closed (i32.const 0)) (i32.const 1))
       (func (export "pdf_core_lazy_close") (param i32) (global.set $closed (i32.const 1)))
       (func (export "pdf_core_lazy_full_bytes") (param i32) (result i32)
-        ${live} (i32.const ${lazyFallback ? INPUT_POINTER : 0}))
+        ${live} (i32.const ${lazyFullBytes}))
       (func (export "pdf_core_lazy_feed") (param i32 i32 i32 i32) (result i32) ${live} (i32.const 1))
       (func (export "pdf_core_lazy_plan") (param i32 i32 i32 i32 i32) (result i32)
         ${live} (i32.const ${lazyFallback ? LAZY_PLAN_POINTER : 0}))
@@ -197,6 +205,7 @@ const TEXT_MAGIC = 0x5854_4450;
 const TABLES_MAGIC = 0x4254_4450;
 const RENDER_MAGIC = 0x4c52_4450;
 const DOCUMENT_MAGIC = 0x4944_4450;
+const DIFF_MAGIC = 0x4644_4450;
 const FIND_TEXT_MAGIC = 0x5446_4450;
 const SIGNATURES_MAGIC = 0x4753_4450;
 const OPTIMIZE_RESULT_MAGIC = 0x4f50_4450;
@@ -228,7 +237,15 @@ describe("align8", () => {
 describe("PDF core result blocks", () => {
   it.effect("decodes a well-formed text block", () =>
     Effect.gen(function* () {
-      const payload = new Bytes().u32(TEXT_MAGIC).u32(1).u32(1).u32(2).u32(0).u32(2).text("hi");
+      const payload = new Bytes()
+        .u32(TEXT_MAGIC)
+        .u32(1)
+        .u32(1)
+        .u32(2)
+        .u32(0)
+        .u32(2)
+        .text("hi")
+        .zeros(6);
       const { core } = yield* coreWith({
         results: { pdf_core_text: withPayload(0, payload) },
       });
@@ -510,11 +527,151 @@ describe("PDF core result blocks", () => {
     }),
   );
 
-  it.effect("rejects a result header that claims more bytes than memory holds", () =>
+  it.effect("replaces an instance whose result header claims more bytes than memory holds", () =>
     Effect.gen(function* () {
       const header = new Bytes().u32(0x10_0000).u32(0).finish();
-      const { core } = yield* coreWith({ results: { pdf_core_text: header } });
-      yield* expectInvalidResult(core.text(pdf));
+      const { core, loads } = yield* coreWith({ results: { pdf_core_text: header } });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* core.openSigningDocument([pdf], 16);
+          yield* expectInvalidResult(core.text(pdf));
+          expect((yield* Effect.flip(session.signatures("scan"))).code).toBe(
+            PdfCoreErrorCodeValue.documentClosed,
+          );
+        }),
+      );
+      expect(yield* core.revisionComplete(pdf, pdf.byteLength)).toBe(true);
+      expect(loads()).toBe(3);
+    }),
+  );
+
+  it.effect("rejects inspect results that do not end with their last section", () =>
+    Effect.gen(function* () {
+      const whole = yield* coreWith({
+        results: { pdf_core_inspect: withPayload(0, inspectHeader(0, 0, 0)) },
+      });
+      const empty = { text: true, links: false };
+      expect((yield* whole.core.inspect(pdf, empty)).pages).toEqual([]);
+      for (const extra of [4, 8, 12, 16]) {
+        const { core } = yield* coreWith({
+          results: { pdf_core_inspect: withPayload(0, inspectHeader(0, 0, 0).zeros(extra)) },
+        });
+        yield* expectInvalidResult(core.inspect(pdf, empty));
+      }
+    }),
+  );
+
+  it.effect("rejects table results with bytes after the cell text", () =>
+    Effect.gen(function* () {
+      const header = () => new Bytes().u32(TABLES_MAGIC).u32(2).u32(0).u32(0);
+      const whole = yield* coreWith({ results: { pdf_core_tables: withPayload(0, header()) } });
+      expect(yield* whole.core.tables(pdf)).toEqual([]);
+      const trailing = yield* coreWith({
+        results: { pdf_core_tables: withPayload(0, header().zeros(8)) },
+      });
+      yield* expectInvalidResult(trailing.core.tables(pdf));
+      const unclaimed = new Bytes().u32(TABLES_MAGIC).u32(2).u32(0).u32(1).zeros(64);
+      const orphan = yield* coreWith({ results: { pdf_core_tables: withPayload(0, unclaimed) } });
+      yield* expectInvalidResult(orphan.core.tables(pdf));
+    }),
+  );
+
+  it.effect("reads table cell text only in the order it was written", () =>
+    Effect.gen(function* () {
+      const cell = (column: number, textAt: number) => (payload: Bytes) =>
+        payload.u32(0).u32(column).u32(1).u32(1).zeros(32).u32(textAt).u32(4).u32(0).u32(0);
+      const table = (secondAt: number) => {
+        const payload = new Bytes().u32(TABLES_MAGIC).u32(2).u32(1).u32(2);
+        payload.u32(0).u32(1).u32(2).u32(2).zeros(32).u32(0).u32(0);
+        return cell(1, secondAt)(cell(0, 0)(payload)).text("AAAABBBB");
+      };
+      const whole = yield* coreWith({ results: { pdf_core_tables: withPayload(0, table(4)) } });
+      expect((yield* whole.core.tables(pdf))[0]?.cells.map((item) => item.text)).toEqual([
+        "AAAA",
+        "BBBB",
+      ]);
+      const repeated = yield* coreWith({ results: { pdf_core_tables: withPayload(0, table(0)) } });
+      yield* expectInvalidResult(repeated.core.tables(pdf));
+    }),
+  );
+
+  it.effect("rejects text results with bytes after the last page", () =>
+    Effect.gen(function* () {
+      const header = () => new Bytes().u32(TEXT_MAGIC).u32(1).u32(0).u32(0).u32(0).u32(0);
+      const whole = yield* coreWith({ results: { pdf_core_text: withPayload(0, header()) } });
+      expect(yield* whole.core.text(pdf)).toEqual([]);
+      const trailing = yield* coreWith({
+        results: { pdf_core_text: withPayload(0, header().zeros(8)) },
+      });
+      yield* expectInvalidResult(trailing.core.text(pdf));
+    }),
+  );
+
+  it.effect("rejects signature reports that overlap names or leave bytes unread", () =>
+    Effect.gen(function* () {
+      const report = (count: number) =>
+        new Bytes().u32(SIGNATURES_MAGIC).u32(2).u32(0).u32(0).u32(count).u32(0);
+      const named = (secondAt: number) =>
+        report(2)
+          .u32(7)
+          .zeros(68)
+          .u32(184)
+          .u32(3)
+          .u32(8)
+          .zeros(68)
+          .u32(secondAt)
+          .u32(3)
+          .text("onetwo")
+          .zeros(2);
+      const read = (payload: Bytes) =>
+        coreWith({ results: { pdf_core_signatures: withPayload(0, payload) } }).pipe(
+          Effect.map(({ core }) => core.signatures(pdf, "dictionaries")),
+        );
+      expect((yield* yield* read(report(0))).dictionaries).toEqual([]);
+      expect((yield* yield* read(named(187))).dictionaries.map((item) => item.subFilter)).toEqual([
+        "one",
+        "two",
+      ]);
+      for (const payload of [report(0).zeros(8), named(184), named(187).zeros(8)]) {
+        yield* expectInvalidResult(yield* read(payload));
+      }
+    }),
+  );
+
+  it.effect("rejects find-text sections that overlap or leave bytes unread", () =>
+    Effect.gen(function* () {
+      const header = (pagesAt: number, matchesAt: number) =>
+        new Bytes()
+          .u32(FIND_TEXT_MAGIC)
+          .u32(3)
+          .u32(1)
+          .u32(0)
+          .u32(0)
+          .u32(pagesAt)
+          .u32(matchesAt)
+          .u32(0);
+      const whole = yield* coreWith({
+        results: { pdf_core_find_text: withPayload(0, header(32, 32)) },
+      });
+      expect((yield* sessionFindText(whole.core)).matches).toEqual([]);
+      for (const payload of [header(0, 32), header(32, 0), header(32, 32).zeros(8)]) {
+        const { core } = yield* coreWith({
+          results: { pdf_core_find_text: withPayload(0, payload) },
+        });
+        yield* expectInvalidResult(sessionFindText(core));
+      }
+    }),
+  );
+
+  it.effect("rejects diff reports with bytes after the last page", () =>
+    Effect.gen(function* () {
+      const header = () => new Bytes().u32(DIFF_MAGIC).u32(1).u32(1).u32(0).u32(0).u32(0);
+      const whole = yield* coreWith({ results: { pdf_core_diff: withPayload(0, header()) } });
+      expect((yield* whole.core.diffPdfs(pdf, pdf)).pages).toEqual([]);
+      const trailing = yield* coreWith({
+        results: { pdf_core_diff: withPayload(0, header().zeros(4)) },
+      });
+      yield* expectInvalidResult(trailing.core.diffPdfs(pdf, pdf));
     }),
   );
 
@@ -554,6 +711,56 @@ describe("PDF core result blocks", () => {
         results: { pdf_core_book: withPayload(0, new Bytes().u32(1).u32(2).text("# x")) },
       });
       yield* expectInvalidResult(core.book(pdf));
+    }),
+  );
+});
+
+describe("PDF core guest pointers", () => {
+  const outside = 0xffff_fff0;
+
+  it.effect.each([0, outside, 65_536 - 16])(
+    "never writes a signing document through the buffer pointer %i",
+    (signingBuffer) =>
+      Effect.gen(function* () {
+        const { core, loads } = yield* coreWith({ signingBuffer });
+        yield* expectInvalidResult(Effect.scoped(core.openSigningDocument([pdf], 16)));
+        expect(yield* core.revisionComplete(pdf, pdf.byteLength)).toBe(true);
+        expect(loads()).toBe(3);
+      }),
+  );
+
+  it.effect("replaces an instance that allocates outside its memory", () =>
+    Effect.gen(function* () {
+      const { core, loads } = yield* coreWith({ allocation: outside });
+      yield* expectInvalidResult(core.inspect(pdf, { text: false, links: false }));
+      yield* expectInvalidResult(core.sha2("sha256", undefined, new Uint8Array(64)));
+      expect(loads()).toBe(4);
+    }),
+  );
+
+  it.effect.each([0, outside, 65_535])(
+    "replaces an instance whose whole-file pointer is %i",
+    (lazyFullBytes) =>
+      Effect.gen(function* () {
+        const { core, loads } = yield* coreWith({ lazyFallback: true, lazyFullBytes });
+        yield* expectInvalidResult(
+          Effect.scoped(
+            Effect.flatMap(core.openLazy(pdfCoreBytesSource(pdf)), (document) =>
+              document.inspect({ text: false, links: false }),
+            ),
+          ),
+        );
+        expect(loads()).toBe(2);
+      }),
+  );
+
+  it.effect("keeps the instance when the guest reports exhausted memory", () =>
+    Effect.gen(function* () {
+      const { core, loads } = yield* coreWith({ allocation: 0 });
+      const inspect = Effect.flip(core.inspect(pdf, { text: false, links: false }));
+      expect((yield* inspect).code).toBe(PdfCoreErrorCodeValue.memoryExhausted);
+      expect((yield* inspect).code).toBe(PdfCoreErrorCodeValue.memoryExhausted);
+      expect(loads()).toBe(1);
     }),
   );
 });

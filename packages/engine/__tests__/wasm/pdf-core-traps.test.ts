@@ -1,13 +1,16 @@
 import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
 import { Cause, Deferred, Effect, Exit, Fiber, MutableRef, References, Tracer } from "effect";
+import type { Scope } from "effect";
 import { describe } from "vitest";
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import type { PdfCoreError } from "../../dist/wasm/config.js";
 import { isWasmTrap } from "./wasm-trap.js";
-import { pdfCoreBytesSource, pooledPdfCore } from "../../dist/wasm/pdf-core.js";
+import { makePdfCore, pdfCoreBytesSource, pooledPdfCore } from "../../dist/wasm/pdf-core.js";
 import type { PdfCoreRangeSource, PdfCoreService } from "../../dist/wasm/pdf-core.js";
 import { pooledSigningPdfCore } from "../../dist/wasm/signing-browser.js";
+import { wasmInstanceRef } from "../../dist/wasm/instance.js";
+import { livePdfCoreInstance, pooledPdfCoreInstance } from "../../dist/wasm/pdf-bindings.js";
 
 const trappingPdfCore = (extraExports = "") => {
   const module = binaryen.parseText(`
@@ -286,6 +289,35 @@ describe("PDF core traps", () => {
       }).pipe(Effect.scoped, interleaved),
     );
   }
+
+  it.effect("releases a trapped instance when its last borrower leaves", () =>
+    Effect.gen(function* () {
+      const released = MutableRef.make(0);
+      const module = trappingPdfCore();
+      const ref = yield* wasmInstanceRef(
+        Effect.acquireRelease(
+          pooledPdfCoreInstance((host) => makePdfCore(module, host)),
+          () => Effect.sync(() => MutableRef.increment(released)),
+        ),
+      );
+      const borrow = <A, E>(use: (core: PdfCoreService) => Effect.Effect<A, E, Scope.Scope>) =>
+        Effect.scoped(livePdfCoreInstance(ref, use));
+      yield* borrow((core) => core.revisionComplete(pdf, pdf.byteLength));
+      expect(MutableRef.get(released)).toBe(0);
+      yield* sha2Trap({ sha2: (...input) => borrow((core) => core.sha2(...input)) });
+      expect(MutableRef.get(released)).toBe(1);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* livePdfCoreInstance(ref, (core) =>
+            core.openSigningDocument([pdf], 16),
+          );
+          expect(traps(yield* Effect.exit(session.signatures("dictionaries")))).toBe(1);
+          expect(MutableRef.get(released)).toBe(1);
+        }),
+      );
+      expect(MutableRef.get(released)).toBe(2);
+    }).pipe(Effect.scoped),
+  );
 
   it.effect("applies the same trap policy to the browser signing pool", () =>
     Effect.gen(function* () {

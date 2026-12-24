@@ -81,6 +81,9 @@
       "@signature-kit/engine/wasm/tool-schemas": ["../../packages/engine/src/wasm/tool-schemas.ts"],
       "@signature-kit/engine/wasm/pdf-core": ["../../packages/engine/src/wasm/pdf-core.ts"],
       "@signature-kit/engine/wasm/browser": ["../../packages/engine/src/wasm/browser.ts"],
+      "@signature-kit/engine/wasm/tools-browser": [
+        "../../packages/engine/src/wasm/tools-browser.ts"
+      ],
       "@signature-kit/engine/wasm/pdf-signing-core": [
         "../../packages/engine/src/wasm/pdf-signing-core.ts"
       ],

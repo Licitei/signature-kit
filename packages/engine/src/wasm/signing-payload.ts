@@ -310,8 +310,8 @@ export const decodePreparedSignature = (bytes: Uint8Array) => {
   const byteRange = [reader.u32(), reader.u32(), reader.u32(), reader.u32()];
   const contentsStart = reader.u32();
   const contentsEnd = reader.u32();
-  const sha256 = reader.raw(32);
-  const sha512 = reader.raw(reader.u32());
+  const sha256 = reader.raw(32).slice();
+  const sha512 = reader.raw(reader.u32()).slice();
   const pdf = reader.raw(reader.u32());
   return reader.done() && (sha512.byteLength === 0 || sha512.byteLength === 64)
     ? {
@@ -373,8 +373,9 @@ export const encodeValidationData = ({ certificates, ocsp, crls }: PdfCoreValida
 
 export const decodeValidationData = (bytes: Uint8Array) => {
   const reader = new PayloadReader(bytes);
-  const certificates = reader.list(4, () => reader.raw(reader.u32()));
-  const ocsp = reader.list(4, () => reader.raw(reader.u32()));
-  const crls = reader.list(4, () => reader.raw(reader.u32()));
+  const entries = () => reader.list(4, () => reader.raw(reader.u32()).slice());
+  const certificates = entries();
+  const ocsp = entries();
+  const crls = entries();
   return reader.done() ? { certificates, ocsp, crls } : undefined;
 };

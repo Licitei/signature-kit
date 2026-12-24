@@ -369,6 +369,61 @@ layer(testLayer)("PdfCore byte-range documents", (it) => {
     ),
   );
 
+  it.effect.each([0, 1, 3, 4, 5])(
+    "selects the same pages with a limit of %i before and after full-file recovery",
+    (pageLimit) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const core = yield* PdfCore;
+          const count = 4;
+          const contents = Array.from({ length: count }, (_, index) => {
+            const content = `1 0 0 1 0 0 cm 10 10 m 90 10 l S BT /F1 12 Tf 1 0 0 1 20 100 Tm (Token ${index}) Tj ET`;
+            return `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
+          });
+          const bytes = pdfObjects([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            `<< /Type /Pages /Count ${count} /Kids [${contents.map((_, index) => `${index + 4} 0 R`).join(" ")}] /MediaBox [0 0 200 200] /Resources << /Font << /F1 3 0 R >> >> >>`,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            ...contents.map(
+              (_, index) => `<< /Type /Page /Parent 2 0 R /Contents ${index + 4 + count} 0 R >>`,
+            ),
+            ...contents,
+          ]);
+          const damaged = new TextEncoder().encode(
+            new TextDecoder().decode(bytes).replace(/startxref\n\d+/u, "startxref\n7"),
+          );
+          const pageIndexes = Array.from({ length: Math.min(pageLimit, count) }, (_, at) => at);
+          const inspect = { text: true, links: true, graphics: true };
+          const all = { query: "Token", occurrence: { kind: "all" } } as const;
+          const last = { query: "Token", occurrence: { kind: "last" } } as const;
+          const intact = yield* core.openLazy(pdfCoreBytesSource(bytes), { pageLimit });
+          const recovered = yield* core.openLazy(pdfCoreBytesSource(damaged), { pageLimit });
+          const signing = yield* core.openSigningDocument([bytes]);
+          for (const document of [intact, recovered]) {
+            expect(yield* document.text()).toEqual(yield* core.text(bytes, { pageIndexes }));
+            expect(yield* document.tables()).toEqual(yield* core.tables(bytes, { pageIndexes }));
+            expect(yield* document.pageDiagnostics()).toEqual(
+              yield* core.pageDiagnostics(bytes, { pageIndexes }),
+            );
+            expect(yield* document.renderPages()).toEqual(
+              yield* core.renderPages(bytes, { pageIndexes }),
+            );
+            const inspection = yield* document.inspect(inspect);
+            expect(inspection.text.map((page) => page.pageIndex)).toEqual(pageIndexes);
+            expect(inspection).toEqual(yield* core.inspect(bytes, { ...inspect, pageIndexes }));
+            const found = yield* document.findText(all);
+            expect(found.matches.map((match) => match.pageIndex)).toEqual(pageIndexes);
+            expect(found).toEqual(yield* signing.findText({ ...all, pageIndexes }));
+            expect(yield* document.findText(last)).toEqual(
+              yield* signing.findText({ ...last, pageIndexes }),
+            );
+          }
+          expect((yield* intact.stats).strategy).toBe("lazy");
+          expect((yield* recovered.stats).strategy).toBe("fallback");
+        }),
+      ),
+  );
+
   it.effect("releases page ranges between operations when the cache budget is zero", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -581,6 +636,36 @@ layer(testLayer)("PdfCore byte-range documents", (it) => {
         expect((yield* doc.stats).strategy).toBe("lazy");
       }),
     ),
+  );
+
+  it.effect("reports a range that shrinks before it is loaded as a failed read", () =>
+    Effect.gen(function* () {
+      const bytes = new Uint8Array(readFileSync(new URL("habilitacao-150.pdf", fixtures)));
+      const core = yield* PdfCore;
+      const first = yield* Ref.make<ArrayBuffer | undefined>(undefined);
+      const error = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const document = yield* core.openLazy(
+            {
+              size: bytes.byteLength,
+              read: (offset, length) =>
+                Effect.gen(function* () {
+                  const buffer = new ArrayBuffer(length, { maxByteLength: length });
+                  const range = new Uint8Array(buffer);
+                  range.set(bytes.subarray(offset, offset + length));
+                  const earlier = yield* Ref.getAndSet(first, buffer);
+                  earlier?.resize(0);
+                  return range;
+                }),
+            },
+            { probeBytes: 1024, gapBytes: 0, maxRoundBytes: 2048 },
+          );
+          return yield* Effect.flip(document.text({ pageIndexes: [0] }));
+        }),
+      );
+      expect(error.code).toBe(PdfCoreErrorCodeValue.rangeReadFailed);
+      expect(error.reason).toBe("The byte range changed before it could be loaded.");
+    }),
   );
 
   it("opens, caches, and disposes a scoped Node document", async () => {

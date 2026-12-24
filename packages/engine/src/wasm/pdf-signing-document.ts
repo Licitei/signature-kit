@@ -28,6 +28,8 @@ export const makeOpenSigningDocument = (
     exclusive,
     wasmCall,
     wasmRelease,
+    holds,
+    corrupt,
     writeInput,
     ensureLive,
     copyPages,
@@ -44,7 +46,7 @@ export const makeOpenSigningDocument = (
     readValidationData,
     addValidationData,
     prepareDocumentTimestamp,
-    writeValidationUpdate,
+    signingCall,
   } = operations;
 
   const openSigningDocument = Effect.fnUntraced(function* (
@@ -88,6 +90,10 @@ export const makeOpenSigningDocument = (
             handle,
             pointer: core.pdf_core_signing_buffer(handle) >>> 0,
           })),
+        ),
+        Effect.filterOrElse(
+          ({ pointer }) => holds(pointer, length + spare),
+          () => corrupt(operation),
         ),
         Effect.tap((allocated) =>
           writeInput(operation, () =>
@@ -134,7 +140,8 @@ export const makeOpenSigningDocument = (
           return yield* decodeResult(operation, block, decode);
         }),
       );
-    const resident: SigningSource = () => Effect.succeed({ pointer: 0, length: allocation.handle });
+    const resident: SigningSource = () =>
+      Effect.succeed({ pointer: 0, length: allocation.handle, bytes: length });
     const digestUpdate = (hash: A1Hash, before: Uint8Array, after: Uint8Array) =>
       live(
         PdfCoreOperationValue.sha2,
@@ -195,7 +202,7 @@ export const makeOpenSigningDocument = (
                     );
                   }
                   const extended: SigningSource = () =>
-                    Effect.succeed({ pointer: 0, length: handle });
+                    Effect.succeed({ pointer: 0, length: handle, bytes: length + totalLength });
                   return use({
                     signatures: (analysis) => signatures(extended, analysis),
                     changes: (from) => revisionChanges(extended, from),
@@ -246,7 +253,7 @@ export const makeOpenSigningDocument = (
       addDocumentTimestamp: (token) =>
         live(
           PdfCoreOperationValue.addDocumentTimestamp,
-          writeValidationUpdate(
+          signingCall(
             resident,
             PdfCoreOperationValue.addDocumentTimestamp,
             core.pdf_core_add_document_timestamp,

@@ -5,6 +5,7 @@ import * as Traced from "../tracing.js";
 import type { PdfSigningExports } from "./abi.js";
 import { PdfCoreError, PdfCoreErrorCodeValue } from "./config.js";
 import type { PdfCoreOperation } from "./config.js";
+import { withinMemory } from "./host.js";
 import type { WasmHost } from "./host.js";
 import { maxUint32 } from "./integers.js";
 import { RESULT_HEADER_BYTES, STATUS_OK, failStatus, invalidResult } from "./pdf-result.js";
@@ -68,6 +69,14 @@ export const makePdfWasmRuntime = (
     const wasmRelease = (release: () => void): Effect.Effect<void> =>
       Effect.sync(() => host.release(release));
 
+    const holds = (pointer: number, length: number): boolean =>
+      pointer !== 0 && withinMemory(pointer, length, core.memory.buffer.byteLength);
+    const corrupt = (operation: PdfCoreOperation): Effect.Effect<never, PdfCoreError> =>
+      Effect.suspend(() => {
+        host.poison();
+        return Effect.fail(invalidResult(operation));
+      });
+
     const allocate = (
       operation: PdfCoreOperation,
       length: number,
@@ -91,7 +100,9 @@ export const makePdfWasmRuntime = (
                 reason: "The PDF core could not allocate memory for the document.",
               }),
           ),
-          Effect.map((pointer) => ({ pointer, length })),
+          Effect.flatMap((pointer) =>
+            holds(pointer, length) ? Effect.succeed({ pointer, length }) : corrupt(operation),
+          ),
         ),
         (allocation) => wasmRelease(() => core.sk_free(allocation.pointer, allocation.length)),
       );
@@ -103,19 +114,29 @@ export const makePdfWasmRuntime = (
         reason: "The input size changed during serialization.",
       });
 
-    const writeInput = (operation: PdfCoreOperation, write: () => boolean) =>
-      Effect.try({ try: write, catch: () => inputChanged(operation) }).pipe(
-        Effect.filterOrFail(
-          (complete) => complete,
-          () => inputChanged(operation),
-        ),
+    const writeInput = (
+      operation: PdfCoreOperation,
+      write: () => boolean,
+      changed = () => inputChanged(operation),
+    ) =>
+      Effect.try({ try: write, catch: changed }).pipe(
+        Effect.filterOrFail((complete) => complete, changed),
       );
+
+    const copySpan = (operation: PdfCoreOperation, length: number) =>
+      Traced.withSpan("pdfCore.wasm.copyIn", {
+        attributes: {
+          "signature_kit.wasm.input_bytes": length,
+          "signature_kit.pdf_core.operation": operation,
+        },
+      });
 
     const copyPages = Effect.fnUntraced(function* (
       operation: PdfCoreOperation,
       indexes: readonly number[],
     ) {
       const count = indexes.length;
+      if (count === 0) return { pointer: 0, length: 0, count };
       const pages = yield* allocate(operation, count * Uint32Array.BYTES_PER_ELEMENT);
       const values = indexes.slice(0, count);
       yield* writeInput(operation, () => {
@@ -169,21 +190,12 @@ export const makePdfWasmRuntime = (
             return true;
           }),
         ),
-        Traced.withSpan(
-          "pdfCore.wasm.copyIn",
-          {
-            attributes: {
-              "signature_kit.wasm.input_bytes": inputLength(bytes),
-              "signature_kit.pdf_core.operation": operation,
-            },
-          },
-          { captureStackTrace: false },
-        ),
+        copySpan(operation, inputLength(bytes)),
       );
 
     const resultBlock = (
       operation: PdfCoreOperation,
-      call: () => number | PdfCoreError,
+      call: () => number,
       guard?: () => PdfCoreError | undefined,
     ): Effect.Effect<ResultBlock, PdfCoreError, Scope.Scope> =>
       Effect.acquireRelease(
@@ -202,14 +214,12 @@ export const makePdfWasmRuntime = (
                 }),
               );
             }
-            const memory = core.memory.buffer;
-            const length =
-              pointer + RESULT_HEADER_BYTES <= memory.byteLength
-                ? new DataView(memory).getUint32(pointer, true)
-                : 0;
-            return length < RESULT_HEADER_BYTES || pointer + length > memory.byteLength
-              ? Effect.fail(invalidResult(operation))
-              : Effect.succeed({ pointer, length });
+            const length = holds(pointer, RESULT_HEADER_BYTES)
+              ? new DataView(core.memory.buffer).getUint32(pointer, true)
+              : 0;
+            return length >= RESULT_HEADER_BYTES && holds(pointer, length)
+              ? Effect.succeed({ pointer, length })
+              : corrupt(operation);
           }),
           Traced.withSpan(
             "pdfCore.wasm.run",
@@ -271,8 +281,11 @@ export const makePdfWasmRuntime = (
       ensureLive,
       wasmCall,
       wasmRelease,
+      holds,
+      corrupt,
       allocate,
       writeInput,
+      copySpan,
       copyPages,
       readBlock,
       copyIn,

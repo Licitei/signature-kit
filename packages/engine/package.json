@@ -131,6 +131,10 @@
       "types": "./dist/wasm/browser.d.ts",
       "import": "./dist/wasm/browser.js"
     },
+    "./wasm/tools-browser": {
+      "types": "./dist/wasm/tools-browser.d.ts",
+      "import": "./dist/wasm/tools-browser.js"
+    },
     "./wasm/pdf-signing-core": {
       "types": "./dist/wasm/pdf-signing-core.d.ts",
       "import": "./dist/wasm/pdf-signing-core.js"

@@ -34,21 +34,31 @@ export const pooledPdfCoreInstance = <S>(
     }));
   });
 
+const retirePoisoned = <S>(
+  ref: RcRef.RcRef<PooledPdfCoreInstance<S>, PdfCoreError>,
+  { host, retired }: PooledPdfCoreInstance<S>,
+): Effect.Effect<void> =>
+  Effect.uninterruptible(
+    Effect.suspend(() => {
+      if (!host.poisoned() || MutableRef.get(retired)) return Effect.void;
+      MutableRef.set(retired, true);
+      return RcRef.invalidate(ref);
+    }),
+  );
+
 const borrowLive = <S>(
   ref: RcRef.RcRef<PooledPdfCoreInstance<S>, PdfCoreError>,
   owner: Scope.Scope,
 ): Effect.Effect<S, PdfCoreError> =>
   Effect.gen(function* () {
     const attempt = yield* Scope.fork(owner);
-    const { core, host, retired } = yield* RcRef.get(ref).pipe(Scope.provide(attempt));
-    if (!host.poisoned()) return core;
-    yield* Effect.uninterruptible(
-      Effect.suspend(() => {
-        if (MutableRef.get(retired)) return Effect.yieldNow;
-        MutableRef.set(retired, true);
-        return RcRef.invalidate(ref);
-      }),
-    );
+    const instance = yield* RcRef.get(ref).pipe(Scope.provide(attempt));
+    if (!instance.host.poisoned()) {
+      yield* Scope.addFinalizer(attempt, retirePoisoned(ref, instance));
+      return instance.core;
+    }
+    yield* retirePoisoned(ref, instance);
+    yield* Effect.yieldNow;
     yield* Scope.close(attempt, Exit.void);
     return yield* borrowLive(ref, owner);
   });

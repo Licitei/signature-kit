@@ -455,11 +455,7 @@ fn scan_xml(mut input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
             }
         }
     }
-    out.0
-        .payload_mut()
-        .get_mut(offset..offset.saturating_add(4))
-        .ok_or_else(invalid)?
-        .copy_from_slice(&count.to_le_bytes());
+    out.0.patch_u32(offset, count);
     out.u32(u32::from(scanner.is_truncated()));
     Ok(())
 }
@@ -540,5 +536,22 @@ pub(crate) unsafe extern "C" fn parsers_run(
             }
             out.0.publish(STATUS_FAILED)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cursor, STATUS_OK, Writer, scan_xml};
+
+    #[test]
+    fn exhausted_memory_while_scanning_xml_is_not_a_malformed_request() {
+        let mut request = Vec::new();
+        for word in [u32::MAX, u32::MAX, u32::MAX, u32::MAX, 4] {
+            request.extend_from_slice(&word.to_le_bytes());
+        }
+        request.extend_from_slice(b"<a/>");
+        let mut out = Writer::with_capacity(usize::MAX);
+        scan_xml(Cursor::new(&request), &mut out).unwrap();
+        assert!(out.0.publish(STATUS_OK).is_null());
     }
 }
