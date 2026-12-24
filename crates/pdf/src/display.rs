@@ -30,7 +30,7 @@ pub(crate) const VERB_CLOSE: u8 = 3;
 pub(crate) const VERB_QUAD: u8 = 4;
 pub(crate) const NO_BLOB: u32 = u32::MAX;
 
-pub(crate) type Matrix = [f64; 6];
+pub type Matrix = [f64; 6];
 
 #[derive(Clone, Copy)]
 pub(crate) enum PaintOp {
@@ -45,7 +45,7 @@ pub(crate) enum Visibility {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct PathData {
+pub struct PathData {
     pub coords: Vec<f32>,
     pub verbs: Vec<u8>,
 }
@@ -340,7 +340,8 @@ fn matrix_bytes(matrix: &Matrix) -> [u8; 24] {
     bytes
 }
 
-pub(crate) fn multiply(first: &Matrix, second: &Matrix) -> Matrix {
+#[must_use]
+pub fn multiply(first: &Matrix, second: &Matrix) -> Matrix {
     let [a1, b1, c1, d1, e1, f1] = *first;
     let [a2, b2, c2, d2, e2, f2] = *second;
     [

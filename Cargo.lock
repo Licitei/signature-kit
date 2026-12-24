@@ -192,6 +192,7 @@ dependencies = [
  "signature-kit-crypto",
  "signature-kit-flate",
  "signature-kit-font",
+ "signature-kit-redact",
  "signature-kit-trace",
 ]
 
@@ -201,6 +202,14 @@ version = "0.0.0"
 dependencies = [
  "signature-kit-crypto",
  "signature-kit-der",
+]
+
+[[package]]
+name = "signature-kit-redact"
+version = "0.0.0"
+dependencies = [
+ "signature-kit-font",
+ "signature-kit-pdf-core",
 ]
 
 [[package]]
@@ -230,6 +239,7 @@ dependencies = [
  "signature-kit-docx",
  "signature-kit-pdf-core",
  "signature-kit-pkcs12",
+ "signature-kit-redact",
  "signature-kit-rtf",
  "signature-kit-trace",
  "signature-kit-x509",

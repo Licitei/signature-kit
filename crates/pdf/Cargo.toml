@@ -35,6 +35,7 @@ signature-kit-trace = { path = "../trace" }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
+signature-kit-redact = { path = "../redact" }
 
 [lints]
 workspace = true

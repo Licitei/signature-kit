@@ -1,0 +1,61 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R  >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R /F2 8 0 R /F3 10 0 R >>  >> >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 5 0 R  >>
+endobj
+5 0 obj
+<<  /Length 92 >>
+stream
+BT /F2 12 Tf 1 0 0 1 72 700 Tm (ab) Tj ET
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 7 0 R  >>
+endobj
+7 0 obj
+<<  /Length 41 >>
+stream
+BT /F3 12 Tf 1 0 0 1 72 500 Tm (c) Tj ET
+
+endstream
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Tiny /FirstChar 97 /LastChar 99 /Widths [600 600 600] /ToUnicode 9 0 R /Encoding << /Type /Encoding /Differences [97 /HiddenGlyphA /HiddenGlyphB /KeptGlyph] >> >>
+endobj
+9 0 obj
+<<  /Length 187 >>
+stream
+begincmap 1 begincodespacerange <00> <FF> endcodespacerange 3 beginbfchar <61> <00480069006400640065006e0041> <62> <00480069006400640065006e0042> <63> <004b006500700074> endbfchar endcmap
+endstream
+endobj
+10 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /GHIJKL+Tiny /FirstChar 97 /LastChar 99 /Widths [600 600 600] /ToUnicode 9 0 R /Encoding << /Type /Encoding /Differences [97 /HiddenGlyphA /HiddenGlyphB /KeptGlyph] >> >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000009 00000 n 
+0000000059 00000 n 
+0000000207 00000 n 
+0000000304 00000 n 
+0000000368 00000 n 
+0000000511 00000 n 
+0000000575 00000 n 
+0000000667 00000 n 
+0000000894 00000 n 
+0000001133 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+1361
+%%EOF

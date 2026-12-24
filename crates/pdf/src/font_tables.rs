@@ -1,4 +1,9 @@
 use core::cmp::Ordering;
+#[cfg(feature = "tools")]
+use std::sync::OnceLock;
+
+#[cfg(feature = "tools")]
+use crate::inflate::inflate;
 
 include!(concat!(env!("OUT_DIR"), "/font_tables.rs"));
 
@@ -69,6 +74,47 @@ pub enum Standard14Font {
 }
 
 impl Standard14Font {
+    pub(crate) fn advance(self, name: &[u8]) -> Option<u16> {
+        let (_, row, _) = self.tables()?;
+        let position = self.glyph(name)?;
+        STANDARD14_ADVANCES.get(row)?.get(position).copied()
+    }
+
+    fn glyph(self, name: &[u8]) -> Option<usize> {
+        let (row, _, _) = self.tables()?;
+        let names = STANDARD14_GLYPHS.get(row)?;
+        let known = |candidate: &str| {
+            let index = u16::try_from(name_index(candidate)?).ok()?;
+            names.binary_search(&index).ok()
+        };
+        let text = str::from_utf8(name).ok()?;
+        known(text).or_else(|| {
+            let &[codepoint] = lookup_agl(name)? else {
+                return None;
+            };
+            let code = encode_win_ansi_char(char::from_u32(u32::from(codepoint))?)?;
+            known(encoding_glyph_name(BuiltinEncoding::WinAnsi, code))
+        })
+    }
+
+    #[cfg(feature = "tools")]
+    pub fn ink(self, name: &[u8]) -> Option<[f64; 4]> {
+        static INK: OnceLock<Vec<u8>> = OnceLock::new();
+        let (_, _, start) = self.tables()?;
+        let width = f64::from(self.advance(name)?);
+        let at = self.glyph(name)?.checked_mul(4)?.checked_add(start)?;
+        let ink = INK
+            .get_or_init(|| inflate(&STANDARD14_INK_ZLIB, STANDARD14_INK_LEN).unwrap_or_default());
+        let &[left, right, bottom, top] = ink.get(at..)?.first_chunk::<4>()?;
+        let reach = |quarter: u8| f64::from(quarter) * 4.0_f64 / 1_000.0_f64;
+        Some([
+            -reach(left),
+            -reach(bottom),
+            width / 1_000.0_f64 + reach(right),
+            reach(top),
+        ])
+    }
+
     #[must_use]
     pub const fn named(name: &[u8]) -> Option<Self> {
         match name {
@@ -86,6 +132,26 @@ impl Standard14Font {
             b"Times-Roman" => Some(Self::TimesRoman),
             _ => None,
         }
+    }
+
+    fn tables(self) -> Option<(usize, usize, usize)> {
+        let slot = match self {
+            Self::Courier => 0,
+            Self::CourierBold => 1,
+            Self::CourierBoldOblique => 2,
+            Self::CourierOblique => 3,
+            Self::Helvetica => 4,
+            Self::HelveticaBold => 5,
+            Self::HelveticaBoldOblique => 6,
+            Self::HelveticaOblique => 7,
+            Self::Symbol => 8,
+            Self::TimesBold => 9,
+            Self::TimesBoldItalic => 10,
+            Self::TimesItalic => 11,
+            Self::TimesRoman => 12,
+            Self::ZapfDingbats => 13,
+        };
+        STANDARD14_FONTS.get(slot).copied()
     }
 
     #[must_use]
@@ -151,7 +217,8 @@ pub fn win_ansi_unicode(code: u8) -> u16 {
         .unwrap_or(0)
 }
 
-pub(crate) fn encode_win_ansi_char(character: char) -> Option<u8> {
+#[must_use]
+pub fn encode_win_ansi_char(character: char) -> Option<u8> {
     let unicode = u16::try_from(u32::from(character)).ok()?;
     if matches!(unicode, 0x20..=0x7E | 0xA0..=0xFF) {
         return u8::try_from(unicode).ok();
@@ -206,5 +273,20 @@ mod tests {
         assert_eq!(Standard14Font::Helvetica.widths()[usize::from(b'A')], 667);
         assert_eq!(Standard14Font::TimesRoman.widths()[usize::from(b' ')], 250);
         assert_eq!(Standard14Font::Courier.widths()[usize::from(b'A')], 600);
+    }
+
+    #[test]
+    fn standard14_metrics_follow_glyph_names() {
+        assert_eq!(Standard14Font::Helvetica.advance(b"W"), Some(944));
+        assert_eq!(Standard14Font::Helvetica.advance(b"fi"), Some(500));
+        assert_eq!(Standard14Font::Helvetica.advance(b"nbspace"), Some(278));
+        assert_eq!(Standard14Font::Symbol.advance(b"alpha"), Some(631));
+        assert_eq!(Standard14Font::ZapfDingbats.advance(b"a1"), Some(974));
+        assert_eq!(Standard14Font::Helvetica.advance(b"g12"), None);
+        let [left, bottom, right, top] = Standard14Font::TimesItalic.ink(b"f").unwrap();
+        assert!((-0.152_f64..=-0.147_f64).contains(&left));
+        assert!((-0.211_f64..=-0.207_f64).contains(&bottom));
+        assert!((0.424_f64..=0.428_f64).contains(&right));
+        assert!((0.678_f64..=0.682_f64).contains(&top));
     }
 }

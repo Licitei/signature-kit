@@ -102,7 +102,7 @@ enum Shows {
     Text,
 }
 
-pub(crate) trait Numeric {
+pub trait Numeric {
     fn number(&self) -> Option<f64>;
 }
 
@@ -1726,7 +1726,8 @@ fn space_gap(font: &Font) -> f64 {
     SPACE_GAP
 }
 
-pub(crate) const fn op(name: &[u8]) -> u32 {
+#[must_use]
+pub const fn op(name: &[u8]) -> u32 {
     match name {
         [a] => u32::from_be_bytes([0, 0, 0, *a]),
         [a, b] => u32::from_be_bytes([0, 0, *a, *b]),
@@ -1756,7 +1757,7 @@ fn scan_shows(data: &[u8]) -> Shows {
     if forms { Shows::Forms } else { Shows::Nothing }
 }
 
-pub(crate) fn tail_numbers<const N: usize, T>(operands: &[T]) -> Option<[f64; N]>
+pub fn tail_numbers<const N: usize, T>(operands: &[T]) -> Option<[f64; N]>
 where
     T: Numeric,
 {
@@ -1776,18 +1777,21 @@ pub(crate) fn matrix_from(object: Option<&Object>) -> Option<Matrix> {
     tail_numbers::<6, _>(items)
 }
 
-pub(crate) fn transformed_bounds(matrix: &Matrix, x0: f64, y0: f64, x1: f64, y1: f64) -> [f64; 4] {
+#[must_use]
+pub fn transformed_bounds(matrix: &Matrix, x0: f64, y0: f64, x1: f64, y1: f64) -> [f64; 4] {
     spans(matrix, x0, x1, rows(matrix, y0, y1))
 }
 
-pub(crate) fn rows(matrix: &Matrix, y0: f64, y1: f64) -> [f64; 4] {
+#[must_use]
+pub fn rows(matrix: &Matrix, y0: f64, y1: f64) -> [f64; 4] {
     let [_, _, c, d, _, _] = *matrix;
     let (c0, c1) = ordered(y0 * c, y1 * c);
     let (d0, d1) = ordered(y0 * d, y1 * d);
     [c0, d0, c1, d1]
 }
 
-pub(crate) fn spans(matrix: &Matrix, x0: f64, x1: f64, rows: [f64; 4]) -> [f64; 4] {
+#[must_use]
+pub fn spans(matrix: &Matrix, x0: f64, x1: f64, rows: [f64; 4]) -> [f64; 4] {
     let [a, b, _, _, e, f] = *matrix;
     let (a0, a1) = ordered(x0 * a, x1 * a);
     let (b0, b1) = ordered(x0 * b, x1 * b);

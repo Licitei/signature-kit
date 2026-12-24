@@ -2,6 +2,7 @@ use crate::ccitt::{self, CcittParams};
 use crate::color::{ColorSpace, cmyk_to_rgb};
 use crate::num::{bounded, f64_to_usize, unit_to_u8, usize_to_f64};
 use crate::object::{Dict, Object, Resolver, numbers};
+use core::fmt;
 
 const MAX_PIXELS: usize = 1 << 26;
 const MAX_OUTPUT_PIXELS: usize = 1 << 24;
@@ -10,27 +11,35 @@ const COLOR_CACHE_SLOTS: usize = 1 << 12;
 const NO_KEY: u64 = u64::MAX;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Raster {
+pub struct Raster {
     pub height: u32,
     pub pixels: Vec<u8>,
     pub width: u32,
 }
 
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "decoded images are either raw samples or a JPEG stream"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Pixels {
+pub enum Pixels {
     Jpeg(Raster),
     Raster(Raster),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Decoded {
+pub struct Decoded {
     pub image: Pixels,
     pub mask: Option<Pixels>,
     pub matte: Option<[u8; 3]>,
 }
 
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
 #[derive(Clone, Copy)]
-pub(crate) struct ImageContext<'ctx> {
+pub struct ImageContext<'ctx> {
     pub device: (f64, f64),
     pub fill: [u8; 4],
     pub max_bytes: usize,
@@ -38,7 +47,18 @@ pub(crate) struct ImageContext<'ctx> {
     pub space: Option<&'ctx ColorSpace>,
 }
 
-pub(crate) struct ImageInput<'input> {
+impl fmt::Debug for ImageContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImageContext").finish_non_exhaustive()
+    }
+}
+
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+#[derive(Debug)]
+pub struct ImageInput<'input> {
     pub data: &'input [u8],
     pub dict: &'input Dict,
     pub filter: Option<&'input [u8]>,
@@ -219,10 +239,11 @@ fn flag(resolver: &dyn Resolver, dict: &Dict, key: &[u8]) -> bool {
         .is_some_and(|value| matches!(*value, Object::Bool(true)))
 }
 
-pub(crate) fn image_filter(
-    resolver: &dyn Resolver,
-    dict: &Dict,
-) -> (Option<Vec<u8>>, Option<Dict>) {
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+pub fn image_filter(resolver: &dyn Resolver, dict: &Dict) -> (Option<Vec<u8>>, Option<Dict>) {
     let filter = dict
         .get(b"Filter")
         .and_then(|value| resolver.resolve(value).ok());
@@ -858,7 +879,12 @@ fn alpha_source(ctx: &ImageContext<'_>, dict: &Dict, space: &ColorSpace) -> Alph
     }
 }
 
-pub(crate) fn decode_image(ctx: &ImageContext<'_>, input: &ImageInput<'_>) -> Option<Decoded> {
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+#[must_use]
+pub fn decode_image(ctx: &ImageContext<'_>, input: &ImageInput<'_>) -> Option<Decoded> {
     let resolver = ctx.resolver;
     let dict = input.dict;
     let (width, height) = dimensions(resolver, dict)?;

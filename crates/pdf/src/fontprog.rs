@@ -4,9 +4,15 @@ use crate::object::Object;
 use crate::object::Resolver;
 use crate::object::Stream;
 use core::cell::OnceCell;
+use core::fmt;
 use signature_kit_font::cmap::{Subtable, for_each, lookup as lookup_cmap, read_cmap_directory};
 use signature_kit_font::sfnt::tables;
 use std::collections::HashMap;
+
+#[cfg(feature = "tools")]
+use alloc::collections::BTreeSet;
+#[cfg(feature = "tools")]
+use signature_kit_font::retain::{Selection, retain};
 
 use crate::cff::CffFont;
 use crate::display::PathData;
@@ -14,6 +20,9 @@ use crate::failure::Failure;
 use crate::font_tables::{BuiltinEncoding, encoding_glyph_name, lookup_agl};
 use crate::glyph::{Type1Glyphs, parse_type1, truetype_outline};
 use crate::inspection::Limits;
+
+#[cfg(feature = "tools")]
+use crate::glyph::{Accents, retain_type1};
 
 const MAX_TABLES: usize = 128;
 const MAX_GLYPHS: usize = 0xFFFF;
@@ -341,7 +350,7 @@ pub(crate) struct FontStyle {
     pub italic: bool,
 }
 
-pub(crate) struct FontProgram {
+pub struct FontProgram {
     cff_start: usize,
     cmaps: Vec<Subtable>,
     codes: OnceCell<HashMap<u16, u32>>,
@@ -356,6 +365,12 @@ pub(crate) struct FontProgram {
     reverse: OnceCell<HashMap<u16, u32>>,
     style: FontStyle,
     type1: OnceCell<Option<Type1Glyphs>>,
+}
+
+impl fmt::Debug for FontProgram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FontProgram").finish_non_exhaustive()
+    }
 }
 
 type TableRange = Option<(usize, usize)>;
@@ -473,11 +488,16 @@ impl FontProgram {
         )
     }
 
+    #[cfg(feature = "tools")]
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     pub(crate) const fn data_len(&self) -> usize {
         self.data.len()
     }
 
-    pub(crate) fn font_matrix(&self, gid: u16) -> [f64; 6] {
+    pub fn font_matrix(&self, gid: u16) -> [f64; 6] {
         match &self.outlines {
             Outlines::Cff(cff) => cff.font_matrix(gid),
             Outlines::TrueType(outlines) => {
@@ -595,7 +615,7 @@ impl FontProgram {
         })
     }
 
-    pub(crate) fn outline(&self, gid: u16, path: &mut PathData, work: &mut usize) -> Option<()> {
+    pub fn outline(&self, gid: u16, path: &mut PathData, work: &mut usize) -> Option<()> {
         match &self.outlines {
             Outlines::TrueType(outlines) => {
                 let locate = |glyph: u16| glyph_range(&self.data, outlines, glyph);
@@ -658,6 +678,42 @@ impl FontProgram {
             }
             _ => Vec::new(),
         }
+    }
+
+    #[cfg(feature = "tools")]
+    pub fn retained(&self, kept: &BTreeSet<u16>, selection: Selection) -> Option<Self> {
+        let same = |program: &Self, own: u16, other: u16| {
+            let draw = |source: &Self, gid: u16| {
+                let mut path = PathData::default();
+                let mut work = usize::MAX;
+                source.outline(gid, &mut path, &mut work).map(|()| path)
+            };
+            draw(self, own) == draw(program, other)
+        };
+        if let Some(glyphs) = self.type1_glyphs() {
+            return [Accents::Skip, Accents::Keep]
+                .into_iter()
+                .find_map(|accents| {
+                    let names = glyphs.names(kept, accents);
+                    let program = parse_font_program(retain_type1(&self.data, &names)?)?;
+                    kept.iter()
+                        .all(|gid| {
+                            glyphs
+                                .name(*gid)
+                                .and_then(|name| program.type1_gid(name))
+                                .is_some_and(|other| same(&program, *gid, other))
+                        })
+                        .then_some(program)
+                });
+        }
+        let names = match &self.outlines {
+            Outlines::Cff(cff) => Some(cff.names()),
+            Outlines::None | Outlines::TrueType(_) | Outlines::Type1(_) => None,
+        };
+        let program = parse_font_program(retain(&self.data, kept, selection, names.as_ref())?)?;
+        kept.iter()
+            .all(|gid| same(&program, *gid, *gid))
+            .then_some(program)
     }
 
     fn reverse_cmap(&self) -> &HashMap<u16, u32> {
@@ -2026,6 +2082,33 @@ pub(crate) mod tests {
             }
             if let Some(program) = parse_font_program(data) {
                 exercise(&program);
+            }
+        }
+    }
+
+    #[cfg(feature = "tools")]
+    #[test]
+    fn retained_programs_draw_only_the_selected_glyphs() {
+        let fonts: [&[u8]; 2] = [
+            include_bytes!("../../../packages/engine/assets/fonts/IBMPlexSans-Italic.otf"),
+            include_bytes!("../../../packages/engine/assets/fonts/IBMPlexSans-Regular.ttf"),
+        ];
+        let draw = |program: &FontProgram, gid: u16| {
+            let mut path = PathData::default();
+            let mut work = usize::MAX;
+            program.outline(gid, &mut path, &mut work).unwrap();
+            path
+        };
+        for bytes in fonts {
+            let source = parse_font_program(bytes.to_vec()).unwrap();
+            let kept = source.gid_for_name(b"A").unwrap();
+            let gone = source.gid_for_name(b"Q").unwrap();
+            for selection in [Selection::Glyphs, Selection::Names] {
+                let output = source.retained(&BTreeSet::from([kept]), selection).unwrap();
+                assert_eq!(draw(&output, kept), draw(&source, kept));
+                assert_eq!(draw(&output, gone), PathData::default());
+                assert_ne!(draw(&source, gone), PathData::default());
+                assert_ne!(output.gid_for_name(b"Q"), Some(gone));
             }
         }
     }

@@ -493,10 +493,18 @@ worker also exposes `mergePdfs`, `redactPdf`, `sanitizePdf`, `decryptPdf` and
 `optimizePdfToTarget`. Each writes a new revision. Pass a Redacted password to
 `decryptPdf` and release output handles after use.
 
-`redactPdf` fails with `pdfTransformFailed` when the engine cannot prove that the
-content under a target is gone. `pdfCode` holds the reason:
-`pdfCore.UNSUPPORTED_FEATURE`, `pdfCore.LIMIT_EXCEEDED` or `pdfCore.INVALID_PDF`.
-Treat it as "not redacted" and keep the original private. The engine README lists
+`redactPdf` writes no revision when it fails. The error is `pdfTransformFailed`, and
+`pdfCode` tells why:
+
+- The engine could not inspect the content: `pdfCore.UNSUPPORTED_FEATURE`,
+  `pdfCore.LIMIT_EXCEEDED` or `pdfCore.INVALID_PDF`. Trying again gives the same result.
+  Treat the document as not redacted and keep the original private.
+- The document needs a decision first: `pdfCore.SIGNED_PDF` (pass
+  `invalidateSignatures: true`) or `pdfCore.ENCRYPTED_PDF` (use `decryptPdf`).
+- The request is wrong: `pdfCore.INVALID_OPTIONS` for a bad rectangle or
+  color, `pdfCore.PAGE_OUT_OF_RANGE` for a page the document does not have.
+
+The engine README lists
 [what redaction removes and what it leaves](../engine/README.md#redacting-pdfs).
 
 ```ts

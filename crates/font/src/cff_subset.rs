@@ -13,9 +13,9 @@ const FD_ARRAY: u16 = 0x0C24;
 const FD_SELECT: u16 = 0x0C25;
 
 #[derive(Debug)]
-struct Private<'data> {
-    bytes: &'data [u8],
-    size: usize,
+pub(crate) struct Private<'data> {
+    pub bytes: &'data [u8],
+    pub size: usize,
 }
 
 #[derive(Debug)]
@@ -30,7 +30,7 @@ struct FontDict<'data> {
     clippy::cast_sign_loss,
     reason = "value is validated as a finite non-negative integer within i32::MAX"
 )]
-fn operand(value: f64) -> Option<usize> {
+pub(crate) fn operand(value: f64) -> Option<usize> {
     if !value.is_finite()
         || value < 0.0_f64
         || value > f64::from(i32::MAX)
@@ -41,11 +41,14 @@ fn operand(value: f64) -> Option<usize> {
     Some(value as usize)
 }
 
-fn offset(dict: &[(u16, Vec<f64>)], operator: u16) -> Option<usize> {
+pub(crate) fn offset(dict: &[(u16, Vec<f64>)], operator: u16) -> Option<usize> {
     operand(*dict_values(dict, operator)?.first()?)
 }
 
-fn private<'data>(bytes: &'data [u8], fields: &[(u16, Vec<f64>)]) -> Option<Private<'data>> {
+pub(crate) fn private<'data>(
+    bytes: &'data [u8],
+    fields: &[(u16, Vec<f64>)],
+) -> Option<Private<'data>> {
     let values = dict_values(fields, PRIVATE)?;
     let size = operand(*values.first()?)?;
     let start = operand(*values.get(1)?)?;
@@ -65,24 +68,21 @@ fn private<'data>(bytes: &'data [u8], fields: &[(u16, Vec<f64>)]) -> Option<Priv
     })
 }
 
-fn raw_entry(bytes: &[u8], operator: u16) -> Option<&[u8]> {
+pub(crate) fn raw_entries(bytes: &[u8]) -> Option<Vec<(u16, &[u8])>> {
+    let mut entries = Vec::new();
     let mut start = 0_usize;
     let mut position = 0_usize;
     while let Some(&byte) = bytes.get(position) {
         position = position.checked_add(1)?;
         match byte {
             12 => {
-                let op = 0x0C00 | u16::from(*bytes.get(position)?);
+                let operator = 0x0C00 | u16::from(*bytes.get(position)?);
                 position = position.checked_add(1)?;
-                if op == operator {
-                    return bytes.get(start..position);
-                }
+                entries.push((operator, bytes.get(start..position)?));
                 start = position;
             }
             0..=27 => {
-                if u16::from(byte) == operator {
-                    return bytes.get(start..position);
-                }
+                entries.push((u16::from(byte), bytes.get(start..position)?));
                 start = position;
             }
             28 => position = position.checked_add(2)?,
@@ -99,10 +99,16 @@ fn raw_entry(bytes: &[u8], operator: u16) -> Option<&[u8]> {
             _ => {}
         }
     }
-    None
+    Some(entries)
 }
 
-fn index(entries: &[&[u8]]) -> Option<Vec<u8>> {
+fn raw_entry(bytes: &[u8], operator: u16) -> Option<&[u8]> {
+    raw_entries(bytes)?
+        .into_iter()
+        .find_map(|(known, entry)| (known == operator).then_some(entry))
+}
+
+pub(crate) fn index(entries: &[&[u8]]) -> Option<Vec<u8>> {
     let mut bytes = u16::try_from(entries.len()).ok()?.to_be_bytes().to_vec();
     if entries.is_empty() {
         return Some(bytes);
@@ -120,7 +126,7 @@ fn index(entries: &[&[u8]]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn integer(dict: &mut Vec<u8>, value: usize) -> Option<()> {
+pub(crate) fn integer(dict: &mut Vec<u8>, value: usize) -> Option<()> {
     dict.push(29);
     dict.extend_from_slice(&i32::try_from(value).ok()?.to_be_bytes());
     Some(())

@@ -871,26 +871,57 @@ The result is `{ bytes, stats }`. Stats include input/output bytes, object and s
 
 `core.redact(pdf, request)` and `PdfEngine.redact` (worker RPC `PdfRedact`, client `redactPdf`) remove the content under each target rectangle, paint `fillColor` over it and rewrite the file. The output holds one revision: earlier incremental updates and unreachable objects are not copied.
 
-When the call succeeds, nothing painted under a target is left in the output bytes: page text, vector outlines, image samples with their soft masks, explicit masks and alternates, inline images, Form XObjects, soft-mask groups, Type 3 glyph procedures, hidden optional content, `/ActualText`, `/Alt`, `/E`, structure elements, the page thumbnail, and annotations with their actions, attachments, replies and popups. Rebuilt pages and forms list only the resources their content still uses. An object that another page or a kept annotation also shows stays there, because that place is outside the target.
+On a targeted page, these are removed when they meet a target: page text, vector outlines, image samples with their soft masks, explicit masks and alternates, inline images, Form XObjects, soft-mask groups, Type 3 glyph procedures, hidden optional content, annotations with their actions, attachments, replies and popups. `/ActualText`, `/Alt` and `/E` go when anything they describe meets a target, even if the shape itself did not change. Rebuilt pages and forms list only the resources their content still uses.
 
-The call fails instead of returning a partly redacted file when it cannot establish that:
+The call fails instead of returning a partly redacted file when it cannot inspect the content:
 
-| Code                          | Cause on a targeted page                                                                                                                                                                                                |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pdfCore.UNSUPPORTED_FEATURE` | text in a font or character map that cannot be measured, content behind a filter that cannot be decoded, an unknown kind of XObject, or a tiling pattern or mesh shading painted inside a target or stroked on the page |
-| `pdfCore.LIMIT_EXCEEDED`      | forms, graphics states or marked content nested too deeply, or decoded content over the stream limit                                                                                                                    |
-| `pdfCore.INVALID_PDF`         | a malformed matrix, resource dictionary or content stream                                                                                                                                                               |
+| Code                          | Cause                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pdfCore.UNSUPPORTED_FEATURE` | text in a font or character map that cannot be measured, text after a character of unknown width on a line that crosses a target, an unreadable embedded font next to a target, content behind a filter that cannot be decoded, an unknown kind of XObject, a tiling pattern or mesh shading painted inside a target or stroked on the page, or shared content whose visibility elsewhere cannot be decided |
+| `pdfCore.LIMIT_EXCEEDED`      | forms, graphics states, marked content, form fields or structure elements nested too deeply, or decoded content over the stream limit                                                                                                                                                                                                                                                                       |
+| `pdfCore.INVALID_PDF`         | a malformed matrix, resource dictionary or content stream                                                                                                                                                                                                                                                                                                                                                   |
 
 `PdfEngine.redact` and `redactPdf` report these as `LocalError` with code `pdfTransformFailed` and the core code in `pdfCode`. No revision is written.
 
+### What counts as under a target
+
+- Edges that only touch are outside. A glyph is under a target when its advance box, from descent to ascent, or its ink meets the rectangle. Ink comes from the outline of an embedded font, or from the published bounds of the standard 14 fonts and their usual aliases. Any other font that is not embedded has no outline, so only the advance box counts: a slanted or decorated glyph that a viewer substitutes can reach past it. Stroked text and lines include half the line width.
+- An outline loses the points and the runs inside the target. A line that only crosses the target keeps both ends, so it is unchanged.
+- Flat colors and axial or radial gradients under a target stay under the painted box.
+
+### Content used in more than one place
+
+Forms, images, masks, glyph procedures and page contents can be drawn again on another page, in a kept annotation or elsewhere on the same page. A target covers one place only, so:
+
+- If the other use shows the removed region, that use keeps it. Add a target there to remove it.
+- If every other use hides it, by a clip, the form `/BBox`, the crop box, or a hidden or off-page annotation, the shared object is rewritten without it. A glyph counts as shown when at least half of its area under the target is visible.
+- If a clip is too complex to decide, such as one made of several outlines, the call fails. An ordinary rectangular or convex clip never causes a failure.
+
+Content covered by other content, on a switched-off layer, or painted in a color that matches the page counts as shown there.
+
+### Fonts
+
+A font that no remaining text uses is replaced by a plain Helvetica entry. In a font that is still used, codes that no longer appear anywhere lose their `/ToUnicode`, `/Differences`, `/Widths`, `/W`, `/CIDToGIDMap` and `/CharProcs` entries, and the embedded program is rebuilt with only the remaining glyphs. These can still tell which characters the document once used:
+
+- an embedded program that cannot be rebuilt with identical outlines, such as one with color or variable glyphs, or Type 1 subroutines, which are kept
+- the widths and program of a composite font that uses a predefined Unicode character map
+- fonts in the `/AcroForm /DR` resources that are not subsets, which lose only `/ToUnicode` because a form may still need every character
+- font names and subset tags
+
+### Over-removal
+
 Where a smaller edit could leave data behind, redaction removes more than the rectangle covers:
 
-- An annotation that touches a target, or has no valid `/Rect`, is removed with its replies and popup. A form widget stays as an empty field: its value, default, options, tooltip, caption, actions and appearance go, on the widget and its parent fields.
+- An annotation that touches a target, or has no valid `/Rect`, is removed with its replies and popup. Highlight, ink, line and polygon points count as well as the `/Rect`. A form widget stays as an empty field: its value, default, options, tooltip, caption, actions and appearance go, on the widget and its parent fields.
 - `/AcroForm /XFA` and every `/PieceInfo` are removed from the document. A redacted page also loses its `/Thumb`, `/Metadata` and `/AF`. Catalog XMP is removed when it embeds thumbnails or cannot be decoded.
-- Structure elements that contain redacted content, and their ancestors, keep only their role, position and language.
-- An image that cannot be decoded, or whose mask cannot, is removed whole. Vector outlines lose every point inside the target, so a shape that enters it is cut along the rectangle.
+- Structure elements that contain redacted content, and their ancestors, keep only their role, position and language. Marked content on a targeted page that paints nothing loses its properties.
+- An image that cannot be decoded, or whose mask cannot, is removed whole.
 
-Redaction works on positions, so it does not look for the same words elsewhere. Outline titles, named destinations, document attachments, JavaScript, field names, and document information or XMP (unless `stripMetadata: true`) are not changed. Remaining text keeps its position, so the width of a removed run can be measured. Embedded fonts keep their glyph subset, and ink that a glyph draws outside its advance and line height, or a stroke outside its path, is covered but not measured. Flat colors and axial or radial gradients under a target stay under the painted box.
+### What stays
+
+Redaction works on positions, so it does not look for the same words elsewhere. Outline titles, named destinations, document attachments, JavaScript, field names, and document information or XMP (unless `stripMetadata: true`) are not changed.
+
+Remaining text on a redacted line keeps its position. The gap therefore shows how wide the removed text was, which can be enough to test a short list of candidates. Cover the whole line, or a fixed width, when that matters.
 
 ## Rendering
 

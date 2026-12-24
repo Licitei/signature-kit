@@ -1,0 +1,59 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R  >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R /F2 8 0 R >>  >> >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 5 0 R  >>
+endobj
+5 0 obj
+<<  /Length 92 >>
+stream
+BT /F2 200 Tf 1 0 0 1 80 600 Tm (a) Tj ET
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 7 0 R  >>
+endobj
+7 0 obj
+<<  /Length 65 >>
+stream
+q 0 0 600 400 re W n BT /F2 200 Tf 1 0 0 1 80 600 Tm (a) Tj ET Q
+
+endstream
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 9 0 R >> /Encoding << /Type /Encoding /Differences [97 /a /b] >> /FirstChar 97 /LastChar 98 /Widths [1000 1000] /Resources << /Font << /F1 3 0 R >>  >> >>
+endobj
+9 0 obj
+<<  /Length 70 >>
+stream
+1000 0 0 0 1000 1000 d1
+BT /F1 100 Tf 0 0 Td (Type3GlyphSecret) Tj ET
+
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000059 00000 n 
+0000000196 00000 n 
+0000000293 00000 n 
+0000000357 00000 n 
+0000000500 00000 n 
+0000000564 00000 n 
+0000000680 00000 n 
+0000000958 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+1079
+%%EOF

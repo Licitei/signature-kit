@@ -62,8 +62,6 @@ use signature_kit_pdf_core::overlay::{
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::png;
 #[cfg(feature = "tools")]
-use signature_kit_pdf_core::redact::{PageRedaction, RedactionReport, RedactionRequest, redact};
-#[cfg(feature = "tools")]
 use signature_kit_pdf_core::render::{self, RenderedPage};
 use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_changes_in};
 use signature_kit_pdf_core::revision::{
@@ -82,6 +80,8 @@ use signature_kit_pdf_core::transform::{
 use signature_kit_pdf_core::write::{Packing, Widgets, create, merge};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::{book, book_index};
+#[cfg(feature = "tools")]
+use signature_kit_redact::redact::{PageRedaction, RedactionReport, RedactionRequest, redact};
 
 #[cfg(feature = "zip-abi")]
 use crate::zip::{

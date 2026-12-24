@@ -25,6 +25,11 @@ while [[ $# -gt 0 ]]; do
       OUT="$OUT_DIR/signature-kit.wasm"
       FEATURES=()
       OPT_LEVEL=3
+      PROFILE=(
+        --config 'profile.release.package.signature-kit-redact.opt-level="z"'
+        --config 'profile.release.package.signature-kit-font.opt-level="z"'
+        --config 'profile.release.package.signature-kit-wasm.opt-level="s"'
+      )
       ;;
     --signing)
       OUT="$OUT_DIR/signature-kit-signing.wasm"

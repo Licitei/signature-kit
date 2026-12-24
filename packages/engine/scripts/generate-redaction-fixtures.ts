@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 
-const OUTPUT = join(import.meta.dirname, "../../../crates/pdf/tests/fixtures/redaction");
+const OUTPUT = join(import.meta.dirname, "../../../crates/redact/tests/fixtures/redaction");
 
 type PdfObject = readonly [number, string];
 
@@ -10,6 +10,7 @@ type Case = {
   readonly name: string;
   readonly finding: string;
   readonly rects: ReadonlyArray<readonly [number, number, number, number]>;
+  readonly secondPageRects?: ReadonlyArray<readonly [number, number, number, number]>;
   readonly expect: "ok" | "invalidPdf" | "limitExceeded" | "unsupportedFeature";
   readonly secrets: ReadonlyArray<string>;
   readonly keeps: ReadonlyArray<string>;
@@ -174,6 +175,97 @@ const TYPE3_FONT = (procs: string, resources = ""): string =>
 
 const OUTLINE =
   "100.125 700.5 m 111.375 722.25 123.625 701.75 131.875 719.5 c 140.625 703.25 l h f\n";
+
+const twoPages = (
+  name: string,
+  finding: string,
+  [first, second]: readonly [string, string],
+  secrets: ReadonlyArray<string>,
+  extra: ReadonlyArray<PdfObject>,
+  options: PageOptions & { readonly second?: string } = {},
+  expect: Case["expect"] = "ok",
+  keeps: ReadonlyArray<string> = ["PublicText"],
+): Case => ({
+  name,
+  finding,
+  rects: [TARGET],
+  expect,
+  secrets,
+  keeps: expect === "ok" ? keeps : [],
+  pdf: file([
+    [1, `<< /Type /Catalog /Pages 2 0 R ${options.catalog ?? ""} >>`],
+    [
+      2,
+      `<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R ${options.pages ?? ""} >> ${options.resources ?? ""} >> >>`,
+    ],
+    [3, FONT],
+    [4, `<< /Type /Page /Parent 2 0 R /Contents 5 0 R ${options.page ?? ""} >>`],
+    [5, stream("", `${first}${CONTROL}`)],
+    [6, `<< /Type /Page /Parent 2 0 R /Contents 7 0 R ${options.second ?? ""} >>`],
+    [7, stream("", second)],
+    ...extra,
+  ]),
+});
+
+const LOW_CLIP = "0 0 600 400 re W n";
+const clipped = (clip: string, body: string): string => `q ${clip} ${body} Q\n`;
+
+const cipher = (data: string, key: number): string =>
+  Array.from(data).reduce(
+    ({ out, state }, character) => {
+      const value = character.charCodeAt(0) ^ (state >> 8);
+      return {
+        out: `${out}${String.fromCharCode(value)}`,
+        state: ((value + state) * 52845 + 22719) & 0xffff,
+      };
+    },
+    { out: "", state: key },
+  ).out;
+
+const type1Program = (glyphs: ReadonlyArray<string>): string => {
+  const draw = cipher("\0\0\0\0\x8b\xf8\x88\x0d\x8b\x8b\x15\xfa\x18\x06\xf7\x8c\x07\x09\x0e", 4330);
+  const entries = [".notdef", ...glyphs].map((name) => `/${name} ${draw.length} RD ${draw} ND\n`);
+  const hidden = `\0\0\0\0dup /Private 4 dict dup begin /lenIV 4 def /CharStrings ${entries.length} dict dup begin\n${entries.join("")}end end mark currentfile closefile\n`;
+  const names = glyphs.map((name, index) => `dup ${97 + index} /${name} put\n`).join("");
+  return `%!PS-AdobeFont-1.0: Tiny\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding 256 array 0 1 255 {1 index exch /.notdef put} for\n${names}readonly def\ncurrentfile eexec\n${cipher(hidden, 55665)}\n${`${"0".repeat(64)}\n`.repeat(8)}cleartomark\n`;
+};
+
+const bfchars = (rows: ReadonlyArray<readonly [string, string]>): string =>
+  stream(
+    "",
+    `begincmap 1 begincodespacerange <00> <FF> endcodespacerange ${rows.length} beginbfchar ${rows
+      .map(
+        ([code, value]) => `<${code}> <${Buffer.from(value, "utf16le").swap16().toString("hex")}>`,
+      )
+      .join(" ")} endbfchar endcmap`,
+  );
+const utf16Hex = (value: string): string => Buffer.from(value, "utf16le").swap16().toString("hex");
+const SPELLING = [
+  ["61", "HiddenA"],
+  ["62", "HiddenB"],
+  ["63", "Kept"],
+] as const;
+const SPELLED = ["HiddenA", "HiddenB"].map(utf16Hex);
+const KEPT_SPELLING = utf16Hex("Kept").toUpperCase();
+const MAPPED_FONT =
+  "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Tiny /FirstChar 97 /LastChar 99 /Widths [600 600 600] /ToUnicode 9 0 R /Encoding << /Type /Encoding /Differences [97 /HiddenGlyphA /HiddenGlyphB /KeptGlyph] >> >>";
+const mapped = (position: string, codes: string): string =>
+  `BT /F2 12 Tf ${position} (${codes}) Tj ET\n`;
+const WIDE_FONT =
+  "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [105 /W] >> >>";
+const ITALIC =
+  "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic /Encoding /WinAnsiEncoding >>";
+const DESCRIBED = "/Span << /ActualText (HiddenActual) /Alt (HiddenAlternate) >> BDC\n";
+const DESCRIPTIONS = ["HiddenActual", "HiddenAlternate"];
+
+const nestedKids = (
+  depth: number,
+  node: (kids: string, number: number) => string,
+): ReadonlyArray<PdfObject> =>
+  Array.from({ length: depth }, (_, index): PdfObject => {
+    const number = 20 + index;
+    return [number, node(index === depth - 1 ? "" : `[${number + 1} 0 R]`, number)];
+  });
 
 const CASES: ReadonlyArray<Case> = [
   content(
@@ -927,17 +1019,566 @@ const CASES: ReadonlyArray<Case> = [
       [10, flate(`${IMAGE} /ColorSpace /DeviceGray`, gray("UnpaintedSecret"))],
     ]),
   },
+  twoPages(
+    "shared-form-clipped-away",
+    "review-1",
+    ["/Fm Do\n", clipped(LOW_CLIP, "/Fm Do")],
+    ["SharedFormSecret"],
+    [
+      [
+        8,
+        stream(
+          `${FORM} ${FORM_FONT}`,
+          `${secret("SharedFormSecret")}${text(PUBLIC_AT, "PublicForm")}`,
+        ),
+      ],
+    ],
+    { resources: "/XObject << /Fm 8 0 R >>" },
+    "ok",
+    ["PublicText", "PublicForm"],
+  ),
+  twoPages(
+    "shared-form-visible",
+    "review-1",
+    ["/Fm Do\n", clipped("50 680 300 60 re W n", "/Fm Do")],
+    ["PageSecret"],
+    [
+      [8, stream(`${FORM} ${FORM_FONT}`, text(SECRET_AT, "VisibleElsewhere"))],
+      [9, "(PageSecret)"],
+    ],
+    { page: "/PieceInfo << /A 9 0 R >>", resources: "/XObject << /Fm 8 0 R >>" },
+    "ok",
+    ["PublicText", "VisibleElsewhere"],
+  ),
+  twoPages(
+    "shared-form-clipped-by-several-outlines",
+    "review-1",
+    ["/Fm Do\n", clipped("0 0 20 800 re 400 0 20 800 re W n", "/Fm Do")],
+    ["SharedFormSecret"],
+    [[8, stream(`${FORM} ${FORM_FONT}`, secret("SharedFormSecret"))]],
+    { resources: "/XObject << /Fm 8 0 R >>" },
+    "unsupportedFeature",
+  ),
+  twoPages(
+    "shared-form-clipped-by-its-own-path",
+    "review-1",
+    ["/Fm Do\n", "/Fm Do\n"],
+    ["SelfClippedSecret"],
+    [
+      [
+        8,
+        stream(
+          `${FORM} ${FORM_FONT}`,
+          `${clipped(LOW_CLIP, secret("SelfClippedSecret"))}${text(PUBLIC_AT, "PublicForm")}`,
+        ),
+      ],
+    ],
+    { resources: "/XObject << /Fm 8 0 R >>" },
+    "ok",
+    ["PublicText", "PublicForm"],
+  ),
+  twoPages(
+    "shared-form-outside-the-crop-box",
+    "review-1",
+    ["/Fm Do\n", "/Fm Do\n"],
+    ["CroppedFormSecret"],
+    [[8, stream(`${FORM} ${FORM_FONT}`, secret("CroppedFormSecret"))]],
+    { resources: "/XObject << /Fm 8 0 R >>", second: "/CropBox [0 0 600 400]" },
+  ),
+  {
+    ...twoPages(
+      "shared-content-outside-the-crop-box",
+      "review-1",
+      [secret("CroppedPageSecret"), ""],
+      ["CroppedPageSecret"],
+      [],
+      {
+        second: "/CropBox [0 0 600 400]",
+      },
+    ),
+    pdf: file([
+      [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+      [
+        2,
+        "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> >>",
+      ],
+      [3, FONT],
+      [4, "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"],
+      [5, stream("", `${secret("CroppedPageSecret")}${CONTROL}`)],
+      [6, "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /CropBox [0 0 600 400] >>"],
+    ]),
+  },
+  twoPages(
+    "shared-image-clipped-away",
+    "review-1",
+    [HALF_IMAGE, clipped("300 690 240 40 re W n 480 0 0 40 60 690 cm", "/Im1 Do")],
+    ["SharedImageSecret"],
+    [
+      [
+        8,
+        flate(`${IMAGE} /ColorSpace /DeviceGray`, rows("SharedImageSecret", "PublicPixelsOutside")),
+      ],
+    ],
+    { resources: "/XObject << /Im1 8 0 R >>" },
+    "ok",
+    ["PublicText", "PublicPixelsOutside"],
+  ),
+  twoPages(
+    "shared-image-in-an-ordinary-clip",
+    "review-1",
+    [HALF_IMAGE, clipped("60 90 480 40 re W n 480 0 0 40 60 90 cm", "/Im1 Do")],
+    ["PageSecret"],
+    [
+      [8, flate(`${IMAGE} /ColorSpace /DeviceGray`, rows("VisibleImage", "PublicPixelsOutside"))],
+      [9, "(PageSecret)"],
+    ],
+    { page: "/PieceInfo << /A 9 0 R >>", resources: "/XObject << /Im1 8 0 R >>" },
+    "ok",
+    ["PublicText", "VisibleImage"],
+  ),
+  twoPages(
+    "shared-image-mask-clipped-away",
+    "review-1",
+    [HALF_IMAGE, clipped("300 690 240 40 re W n 480 0 0 40 60 690 cm", "/Im1 Do")],
+    ["SharedMaskSecret"],
+    [
+      [8, flate(`${IMAGE} /ColorSpace /DeviceRGB /SMask 9 0 R`, rgb)],
+      [9, flate(`${IMAGE} /ColorSpace /DeviceGray`, rows("SharedMaskSecret", "PublicMaskOutside"))],
+    ],
+    { resources: "/XObject << /Im1 8 0 R >>" },
+    "ok",
+    ["PublicText", "PublicMaskOutside"],
+  ),
+  twoPages(
+    "shared-type3-glyph-clipped-away",
+    "review-1",
+    [
+      "BT /F2 200 Tf 1 0 0 1 80 600 Tm (a) Tj ET\n",
+      clipped(LOW_CLIP, "BT /F2 200 Tf 1 0 0 1 80 600 Tm (a) Tj ET"),
+    ],
+    ["Type3GlyphSecret"],
+    [
+      [8, TYPE3_FONT("/a 9 0 R")],
+      [9, stream("", `1000 0 0 0 1000 1000 d1\nBT /F1 100 Tf 0 0 Td (Type3GlyphSecret) Tj ET\n`)],
+    ],
+    { pages: "/F2 8 0 R" },
+  ),
+  twoPages(
+    "shared-soft-mask-clipped-away",
+    "review-1",
+    ["/G1 gs 0 0 600 800 re f\n", clipped(LOW_CLIP, "/G1 gs 0 0 600 800 re f")],
+    ["SharedGroupSecret"],
+    [
+      [8, "<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 9 0 R >> >>"],
+      [
+        9,
+        stream(
+          `${FORM} /Group << /S /Transparency /CS /DeviceGray >> ${FORM_FONT}`,
+          secret("SharedGroupSecret"),
+        ),
+      ],
+    ],
+    { resources: "/ExtGState << /G1 8 0 R >>" },
+  ),
+  twoPages(
+    "removed-appearance-clipped-elsewhere",
+    "review-1",
+    ["", clipped(LOW_CLIP, "/Fm Do")],
+    ["AppearanceFormSecret"],
+    [
+      [8, stream(`${FORM} ${FORM_FONT}`, secret("AppearanceFormSecret"))],
+      [9, `<< /Type /Annot /Subtype /Stamp ${AT_TARGET} /AP << /N 8 0 R >> >>`],
+    ],
+    { page: "/Annots [9 0 R]", resources: "/XObject << /Fm 8 0 R >>" },
+  ),
+  content(
+    "font-widths-from-differences",
+    "review-2",
+    `BT /F2 12 Tf 1 0 0 1 -200 700 Tm (${"i".repeat(36)}) Tj (HiddenByWidths) Tj ET\n`,
+    ["HiddenByWidths"],
+    [[6, WIDE_FONT]],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+  ),
+  content(
+    "font-widths-unknown",
+    "review-2",
+    "BT /F2 12 Tf 1 0 0 1 20 700 Tm (i) Tj (HiddenByWidths) Tj ET\n",
+    ["HiddenByWidths"],
+    [[6, "<< /Type /Font /Subtype /Type1 /BaseFont /Unlisted /Encoding /WinAnsiEncoding >>"]],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+    "unsupportedFeature",
+  ),
+  content(
+    "font-widths-unknown-on-another-line",
+    "review-2",
+    `${secret("PageSecret")}BT /F2 12 Tf 1 0 0 1 20 500 Tm (UnmeasuredLine) Tj ET\n`,
+    ["PageSecret"],
+    [[6, "<< /Type /Font /Subtype /Type1 /BaseFont /Unlisted /Encoding /WinAnsiEncoding >>"]],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+    "ok",
+    ["PublicText", "UnmeasuredLine"],
+  ),
+  content(
+    "font-map-of-removed-text",
+    "review-3",
+    mapped(SECRET_AT, "ab"),
+    [...SPELLED, "HiddenGlyphA", "HiddenGlyphB"],
+    [
+      [6, MAPPED_FONT],
+      [9, bfchars(SPELLING)],
+    ],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+  ),
+  content(
+    "font-map-still-in-use",
+    "review-3",
+    `${mapped(SECRET_AT, "ab")}${mapped("1 0 0 1 72 500 Tm", "c")}`,
+    [...SPELLED, "HiddenGlyphA", "HiddenGlyphB"],
+    [
+      [6, MAPPED_FONT],
+      [9, bfchars(SPELLING)],
+    ],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+    "ok",
+    ["PublicText", KEPT_SPELLING, "KeptGlyph"],
+  ),
+  content(
+    "font-map-of-an-inline-font",
+    "review-3",
+    `${mapped(SECRET_AT, "ab")}${mapped("1 0 0 1 72 500 Tm", "c")}`,
+    [...SPELLED, "HiddenGlyphA", "HiddenGlyphB"],
+    [[9, bfchars(SPELLING)]],
+    { page: `/Resources << /Font << /F1 3 0 R /F2 ${MAPPED_FONT} >> >>`, inherits: true },
+    "ok",
+    ["PublicText", KEPT_SPELLING],
+  ),
+  twoPages(
+    "font-map-shared-between-fonts",
+    "review-3",
+    [mapped(SECRET_AT, "ab"), `${mapped("1 0 0 1 72 500 Tm", "c").replace("/F2", "/F3")}`],
+    SPELLED,
+    [
+      [8, MAPPED_FONT],
+      [9, bfchars(SPELLING)],
+      [10, MAPPED_FONT.replace("ABCDEF", "GHIJKL")],
+    ],
+    { pages: "/F2 8 0 R /F3 10 0 R" },
+    "ok",
+    ["PublicText", KEPT_SPELLING],
+  ),
+  twoPages(
+    "font-map-used-on-another-page",
+    "review-3",
+    [mapped(SECRET_AT, "ab"), mapped("1 0 0 1 72 500 Tm", "abc")],
+    ["PageSecret"],
+    [
+      [8, MAPPED_FONT],
+      [9, bfchars(SPELLING)],
+      [10, "(PageSecret)"],
+    ],
+    { page: "/PieceInfo << /A 10 0 R >>", pages: "/F2 8 0 R" },
+    "ok",
+    ["PublicText", ...SPELLED],
+  ),
+  content(
+    "font-map-in-a-form",
+    "review-3",
+    "/Fm Do\n",
+    [...SPELLED, "HiddenGlyphA"],
+    [
+      [6, MAPPED_FONT],
+      [
+        7,
+        stream(
+          `${FORM} /Resources << /Font << /F2 6 0 R >> >>`,
+          `${mapped(SECRET_AT, "ab")}${mapped("1 0 0 1 72 500 Tm", "c")}`,
+        ),
+      ],
+      [9, bfchars(SPELLING)],
+    ],
+    { resources: "/XObject << /Fm 7 0 R >>" },
+    "ok",
+    ["PublicText", KEPT_SPELLING],
+  ),
+  annotation(
+    "font-map-in-an-appearance",
+    "review-3",
+    [
+      [
+        6,
+        `<< /Type /Annot /Subtype /Widget /FT /Tx /T (field) /V (FieldSecret) ${AT_TARGET} /AP << /N 7 0 R >> >>`,
+      ],
+      [7, stream(`${FORM} /Resources << /Font << /F2 8 0 R >> >>`, mapped(SECRET_AT, "ab"))],
+      [8, MAPPED_FONT],
+      [9, bfchars(SPELLING)],
+    ],
+    ["FieldSecret", ...SPELLED, "HiddenGlyphA"],
+    {
+      catalog:
+        "/AcroForm << /Fields [6 0 R] /DR << /Font << /F2 8 0 R >> >> /DA (/F2 12 Tf 0 g) >>",
+    },
+  ),
+  content(
+    "font-program-glyph-names",
+    "review-3",
+    `${mapped(SECRET_AT, "ab")}${mapped("1 0 0 1 72 500 Tm", "c")}`,
+    ["HiddenGlyphA", "HiddenGlyphB"],
+    [
+      [
+        6,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Tiny /FirstChar 97 /LastChar 99 /Widths [500 500 500] /FontDescriptor 7 0 R >>",
+      ],
+      [
+        7,
+        "<< /Type /FontDescriptor /FontName /ABCDEF+Tiny /Flags 4 /Ascent 800 /Descent -200 /CharSet (/HiddenGlyphA/HiddenGlyphB/KeptGlyph) /FontFile 8 0 R >>",
+      ],
+      [8, flate("", type1Program(["HiddenGlyphA", "HiddenGlyphB", "KeptGlyph"]))],
+    ],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+    "ok",
+    ["PublicText", "KeptGlyph"],
+  ),
+  content(
+    "font-type3-glyph-names",
+    "review-3",
+    "BT /F2 20 Tf 1 0 0 1 80 700 Tm (a) Tj ET\nBT /F2 20 Tf 1 0 0 1 80 500 Tm (b) Tj ET\n",
+    ["HiddenProcedure"],
+    [
+      [
+        6,
+        TYPE3_FONT("/HiddenProcedure 7 0 R /KeptProcedure 8 0 R").replace(
+          "/a /b",
+          "/HiddenProcedure /KeptProcedure",
+        ),
+      ],
+      [7, stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f\n")],
+      [8, stream("", "1000 0 0 0 1000 1000 d1 0 0 500 1000 re f\n")],
+    ],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+    "ok",
+    ["PublicText", "KeptProcedure"],
+  ),
+  content(
+    "described-rectangle-matching-the-target",
+    "review-4",
+    `${DESCRIBED}60 690 240 40 re f\nEMC\n`,
+    DESCRIPTIONS,
+  ),
+  content(
+    "described-strokes-crossing-the-target",
+    "review-4",
+    `${DESCRIBED}110 680 m 110 740 l 140 680 m 140 740 l S\nEMC\n`,
+    DESCRIPTIONS,
+  ),
+  content(
+    "described-wide-stroke-beside-the-target",
+    "review-4",
+    `${DESCRIBED}40 w 50 680 m 50 740 l S\nEMC\n`,
+    DESCRIPTIONS,
+  ),
+  content(
+    "described-gradient",
+    "review-4",
+    `${DESCRIBED}q 60 690 240 40 re W n /Sh1 sh Q\nEMC\n`,
+    DESCRIPTIONS,
+    [
+      [
+        6,
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [60 0 300 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>",
+      ],
+    ],
+    { resources: "/Shading << /Sh1 6 0 R >>" },
+  ),
+  content(
+    "described-image",
+    "review-4",
+    `${DESCRIBED}${HALF_IMAGE}EMC\n`,
+    DESCRIPTIONS,
+    [[6, flate(`${IMAGE} /ColorSpace /DeviceGray`, gray("PublicPixels"))]],
+    { resources: "/XObject << /Im1 6 0 R >>" },
+  ),
+  content(
+    "described-form-around-the-target",
+    "review-4",
+    `${DESCRIBED}/Fm Do\nEMC\n`,
+    DESCRIPTIONS,
+    [[6, stream(FORM, "60 690 240 40 re f\n")]],
+    { resources: "/XObject << /Fm 6 0 R >>" },
+  ),
+  content(
+    "described-type3-glyph",
+    "review-4",
+    `${DESCRIBED}BT /F2 20 Tf 1 0 0 1 80 700 Tm (a) Tj ET\nEMC\n`,
+    DESCRIPTIONS,
+    [
+      [6, TYPE3_FONT("/a 7 0 R")],
+      [7, stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f\n")],
+    ],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+  ),
+  content("described-without-any-paint", "review-4", `${DESCRIBED}EMC\n`, DESCRIPTIONS),
+  content(
+    "described-away-from-the-target",
+    "review-4",
+    `${secret("PageSecret")}/Span << /ActualText (KeptDescription) >> BDC\n60 90 240 40 re f\nEMC\n`,
+    ["PageSecret"],
+    [],
+    {},
+    "ok",
+    ["PublicText", "KeptDescription"],
+  ),
+  {
+    ...content(
+      "italic-ink-past-the-advance",
+      "review-5",
+      "BT /F2 80 Tf 1 0 0 1 277 660 Tm <66> Tj ET\n",
+      ["<66>"],
+      [[6, ITALIC]],
+      { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+    ),
+    rects: [[300, 695, 314, 720]],
+  },
+  {
+    ...content(
+      "italic-ink-before-the-origin",
+      "review-5",
+      "BT /F2 80 Tf 1 0 0 1 100 700 Tm <6A> Tj ET\n",
+      ["<6A>"],
+      [[6, ITALIC]],
+      { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+    ),
+    rects: [[83, 680, 99.9, 705]],
+  },
+  content(
+    "embedded-ink-past-the-advance",
+    "review-5",
+    "BT /F2 20 Tf 1 0 0 1 50 700 Tm <61> Tj ET\nBT /F2 20 Tf 1 0 0 1 40 700 Tm <63> Tj ET\n",
+    ["<61>"],
+    [
+      [
+        6,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Tiny /FirstChar 97 /LastChar 99 /Widths [250 250 250] /FontDescriptor 7 0 R >>",
+      ],
+      [
+        7,
+        "<< /Type /FontDescriptor /FontName /ABCDEF+Tiny /Flags 4 /Ascent 800 /Descent -200 /FontFile 8 0 R >>",
+      ],
+      [8, flate("", type1Program(["a", "b", "c"]))],
+    ],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+    "ok",
+    ["PublicText", "<63>"],
+  ),
+  content(
+    "unreadable-font-beside-the-target",
+    "review-5",
+    "BT /F2 20 Tf 1 0 0 1 45 700 Tm (l) Tj ET\n",
+    ["PageSecret"],
+    [
+      [
+        6,
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Tiny /FirstChar 108 /LastChar 108 /Widths [250] /FontDescriptor 7 0 R >>",
+      ],
+      [
+        7,
+        "<< /Type /FontDescriptor /FontName /ABCDEF+Tiny /Flags 4 /Ascent 800 /Descent -200 /FontFile2 8 0 R >>",
+      ],
+      [8, stream("", "PageSecret")],
+    ],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+    "unsupportedFeature",
+  ),
+  twoPages(
+    "widget-on-another-page",
+    "review-6",
+    [secret("PageSecret"), CONTROL],
+    ["PageSecret"],
+    [
+      [
+        8,
+        `<< /Type /Annot /Subtype /Widget /FT /Tx /T (city) /V (PublicValue) ${AT_TARGET} /AP << /N 9 0 R >> >>`,
+      ],
+      [9, stream(`${FORM} ${FORM_FONT}`, secret("PublicAppearance"))],
+    ],
+    { catalog: "/AcroForm << /Fields [8 0 R] >>", second: "/Annots [8 0 R]" },
+    "ok",
+    ["PublicText", "PublicValue", "PublicAppearance"],
+  ),
+  {
+    ...twoPages(
+      "widget-on-both-pages",
+      "review-6",
+      ["", CONTROL],
+      ["BothSecret"],
+      [[8, `<< /Type /Annot /Subtype /Widget /FT /Tx /T (city) /V (BothSecret) ${AT_TARGET} >>`]],
+      { catalog: "/AcroForm << /Fields [8 0 R] >>", second: "/Annots [8 0 R]" },
+    ),
+    rects: [[400, 100, 410, 110]],
+    secondPageRects: [TARGET],
+  },
+  annotation(
+    "markup-drawn-outside-its-rectangle",
+    "sibling",
+    [
+      [
+        6,
+        "<< /Type /Annot /Subtype /Highlight /Rect [10 10 20 20] /QuadPoints [70 725 280 725 70 695 280 695] /Contents (QuadSecret) >>",
+      ],
+      [
+        7,
+        "<< /Type /Annot /Subtype /Ink /Rect [10 10 20 20] /InkList [[10 10 20 20] [70 700 90 720]] /Contents (InkSecret) >>",
+      ],
+      [
+        8,
+        "<< /Type /Annot /Subtype /Highlight /Rect [10 10 20 20] /QuadPoints [10 20 20 20 10 10 20 10] /Contents (PublicNote) >>",
+      ],
+    ],
+    ["QuadSecret", "InkSecret"],
+    {},
+    ["PublicText", "PublicNote"],
+  ),
+  content(
+    "structure-depth-limit",
+    "review-8",
+    secret("PageSecret"),
+    ["PageSecret"],
+    [
+      [6, "<< /Type /StructTreeRoot /K 20 0 R >>"],
+      ...nestedKids(
+        400,
+        (kids) => `<< /Type /StructElem /S /Div ${kids === "" ? "" : `/K ${kids}`} >>`,
+      ),
+    ],
+    { catalog: "/StructTreeRoot 6 0 R" },
+    "limitExceeded",
+  ),
+  content(
+    "field-depth-limit",
+    "review-8",
+    secret("PageSecret"),
+    ["PageSecret"],
+    nestedKids(
+      400,
+      (kids, number) => `<< /T (f${number}) ${kids === "" ? "/FT /Tx" : `/Kids ${kids}`} >>`,
+    ),
+    { catalog: "/AcroForm << /Fields [20 0 R] >>" },
+    "limitExceeded",
+  ),
 ];
 
-const manifest = CASES.map(({ name, finding, rects, expect, secrets, keeps }) =>
-  [
-    `${name}.pdf`,
-    finding,
-    rects.map((rect) => rect.join(" ")).join(";"),
-    expect,
-    secrets.join("|"),
-    keeps.join("|"),
-  ].join("\t"),
+const manifest = CASES.map(
+  ({ name, finding, rects, secondPageRects = [], expect, secrets, keeps }) =>
+    [
+      `${name}.pdf`,
+      finding,
+      [
+        ...rects.map((rect) => rect.join(" ")),
+        ...secondPageRects.map((rect) => `1:${rect.join(" ")}`),
+      ].join(";"),
+      expect,
+      secrets.join("|"),
+      keeps.join("|"),
+    ].join("\t"),
 );
 
 mkdirSync(OUTPUT, { recursive: true });
@@ -946,5 +1587,5 @@ for (const { name, pdf } of CASES) {
 }
 writeFileSync(
   join(OUTPUT, "cases.tsv"),
-  `${["file", "finding", "page 0 rects", "expect", "secrets", "keeps"].join("\t")}\n${manifest.join("\n")}\n`,
+  `${["file", "finding", "rects", "expect", "secrets", "keeps"].join("\t")}\n${manifest.join("\n")}\n`,
 );

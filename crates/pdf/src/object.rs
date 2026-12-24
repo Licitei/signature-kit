@@ -14,8 +14,12 @@ pub struct ObjRef {
     pub generation: u16,
 }
 
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "PDF defines a fixed closed set and the redaction crate matches it exhaustively"
+)]
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Object {
+pub enum Object {
     Array(Vec<Self>),
     Bool(bool),
     Dict(Dict),
@@ -29,12 +33,12 @@ pub(crate) enum Object {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Dict {
+pub struct Dict {
     pub entries: Vec<(Vec<u8>, Object)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Stream {
+pub struct Stream {
     pub data: Range<usize>,
     pub decrypted: Option<Rc<[u8]>>,
     pub dict: Dict,
@@ -55,14 +59,15 @@ impl Stream {
 }
 
 impl Dict {
-    pub(crate) fn get(&self, key: &[u8]) -> Option<&Object> {
+    #[must_use]
+    pub fn get(&self, key: &[u8]) -> Option<&Object> {
         self.entries
             .iter()
             .find(|(name, _)| name.as_slice() == key)
             .map(|(_, value)| value)
     }
 
-    pub(crate) fn insert(&mut self, key: &[u8], value: Object) {
+    pub fn insert(&mut self, key: &[u8], value: Object) {
         match self
             .entries
             .iter_mut()
@@ -75,7 +80,8 @@ impl Dict {
 }
 
 impl Object {
-    pub(crate) fn as_array(&self) -> Option<&[Self]> {
+    #[must_use]
+    pub fn as_array(&self) -> Option<&[Self]> {
         if let Self::Array(value) = self {
             Some(value)
         } else {
@@ -91,7 +97,8 @@ impl Object {
         }
     }
 
-    pub(crate) const fn as_dict(&self) -> Option<&Dict> {
+    #[must_use]
+    pub const fn as_dict(&self) -> Option<&Dict> {
         match self {
             Self::Dict(value) => Some(value),
             Self::Stream(stream) => Some(&stream.dict),
@@ -106,7 +113,7 @@ impl Object {
         }
     }
 
-    pub(crate) const fn as_dict_mut(&mut self) -> Option<&mut Dict> {
+    pub const fn as_dict_mut(&mut self) -> Option<&mut Dict> {
         match self {
             Self::Dict(value) => Some(value),
             Self::Stream(stream) => Some(&mut stream.dict),
@@ -121,7 +128,8 @@ impl Object {
         }
     }
 
-    pub(crate) const fn as_integer(&self) -> Option<i64> {
+    #[must_use]
+    pub const fn as_integer(&self) -> Option<i64> {
         if let Self::Integer(value) = self {
             Some(*value)
         } else {
@@ -129,7 +137,8 @@ impl Object {
         }
     }
 
-    pub(crate) fn as_name(&self) -> Option<&[u8]> {
+    #[must_use]
+    pub fn as_name(&self) -> Option<&[u8]> {
         if let Self::Name(value) = self {
             Some(value)
         } else {
@@ -137,7 +146,8 @@ impl Object {
         }
     }
 
-    pub(crate) const fn as_number(&self) -> Option<f64> {
+    #[must_use]
+    pub const fn as_number(&self) -> Option<f64> {
         match self {
             Self::Integer(value) => Some(i64_to_f64(*value)),
             Self::Real(value) => Some(*value),
@@ -152,7 +162,8 @@ impl Object {
         }
     }
 
-    pub(crate) const fn as_reference(&self) -> Option<ObjRef> {
+    #[must_use]
+    pub const fn as_reference(&self) -> Option<ObjRef> {
         if let Self::Ref(value) = self {
             Some(*value)
         } else {
@@ -160,7 +171,8 @@ impl Object {
         }
     }
 
-    pub(crate) const fn as_stream(&self) -> Option<&Stream> {
+    #[must_use]
+    pub const fn as_stream(&self) -> Option<&Stream> {
         if let Self::Stream(value) = self {
             Some(value)
         } else {
@@ -168,7 +180,8 @@ impl Object {
         }
     }
 
-    pub(crate) fn as_string(&self) -> Option<&[u8]> {
+    #[must_use]
+    pub fn as_string(&self) -> Option<&[u8]> {
         if let Self::String(value) = self {
             Some(value)
         } else {
@@ -176,12 +189,13 @@ impl Object {
         }
     }
 
-    pub(crate) const fn is_ref(&self) -> bool {
+    #[must_use]
+    pub const fn is_ref(&self) -> bool {
         matches!(self, Self::Ref(_))
     }
 }
 
-pub(crate) trait Resolver {
+pub trait Resolver {
     fn resolve(&self, object: &Object) -> Outcome<Rc<Object>>;
     fn stream_data(&self, stream: &Stream) -> Outcome<Vec<u8>>;
     fn stream_prefix(&self, stream: &Stream, _len: usize) -> Outcome<Vec<u8>> {
@@ -189,7 +203,11 @@ pub(crate) trait Resolver {
     }
 }
 
-pub(crate) fn object_numbers(object: Option<&Object>) -> Vec<f64> {
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+pub fn object_numbers(object: Option<&Object>) -> Vec<f64> {
     object
         .and_then(Object::as_array)
         .map(|items| items.iter().filter_map(Object::as_number).collect())

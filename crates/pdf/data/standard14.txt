@@ -5,2668 +5,4204 @@
 # files are not distributed without this file; that all modifications to this
 # file or any of the AFM files are prominently noted in the modified file(s);
 # and that this paragraph is not modified.
-# Modified: only glyphs reachable through WinAnsiEncoding are kept, as `glyph-name width`.
+# Modified: only the character metrics are kept, as `glyph-name width llx lly urx ury`.
 
 [Courier]
-space 600
-exclam 600
-quotedbl 600
-numbersign 600
-dollar 600
-percent 600
-ampersand 600
-quoteright 600
-parenleft 600
-parenright 600
-asterisk 600
-plus 600
-comma 600
-hyphen 600
-period 600
-slash 600
-zero 600
-one 600
-two 600
-three 600
-four 600
-five 600
-six 600
-seven 600
-eight 600
-nine 600
-colon 600
-semicolon 600
-less 600
-equal 600
-greater 600
-question 600
-at 600
-A 600
-B 600
-C 600
-D 600
-E 600
-F 600
-G 600
-H 600
-I 600
-J 600
-K 600
-L 600
-M 600
-N 600
-O 600
-P 600
-Q 600
-R 600
-S 600
-T 600
-U 600
-V 600
-W 600
-X 600
-Y 600
-Z 600
-bracketleft 600
-backslash 600
-bracketright 600
-asciicircum 600
-underscore 600
-quoteleft 600
-a 600
-b 600
-c 600
-d 600
-e 600
-f 600
-g 600
-h 600
-i 600
-j 600
-k 600
-l 600
-m 600
-n 600
-o 600
-p 600
-q 600
-r 600
-s 600
-t 600
-u 600
-v 600
-w 600
-x 600
-y 600
-z 600
-braceleft 600
-bar 600
-braceright 600
-asciitilde 600
-exclamdown 600
-cent 600
-sterling 600
-yen 600
-florin 600
-section 600
-currency 600
-quotesingle 600
-quotedblleft 600
-guillemotleft 600
-guilsinglleft 600
-guilsinglright 600
-endash 600
-dagger 600
-daggerdbl 600
-periodcentered 600
-paragraph 600
-bullet 600
-quotesinglbase 600
-quotedblbase 600
-quotedblright 600
-guillemotright 600
-ellipsis 600
-perthousand 600
-questiondown 600
-grave 600
-acute 600
-circumflex 600
-tilde 600
-macron 600
-dieresis 600
-cedilla 600
-emdash 600
-AE 600
-ordfeminine 600
-Oslash 600
-OE 600
-ordmasculine 600
-ae 600
-oslash 600
-oe 600
-germandbls 600
-Idieresis 600
-eacute 600
-Ydieresis 600
-divide 600
-Yacute 600
-Acircumflex 600
-aacute 600
-Ucircumflex 600
-yacute 600
-ecircumflex 600
-Udieresis 600
-Uacute 600
-Edieresis 600
-copyright 600
-aring 600
-agrave 600
-atilde 600
-scaron 600
-iacute 600
-ucircumflex 600
-acircumflex 600
-ccedilla 600
-Thorn 600
-threesuperior 600
-Ograve 600
-Agrave 600
-multiply 600
-uacute 600
-ydieresis 600
-icircumflex 600
-Ecircumflex 600
-adieresis 600
-edieresis 600
-Iacute 600
-plusminus 600
-brokenbar 600
-registered 600
-Egrave 600
-Zcaron 600
-Eth 600
-Ccedilla 600
-Aacute 600
-Adieresis 600
-egrave 600
-Oacute 600
-oacute 600
-idieresis 600
-Ocircumflex 600
-Ugrave 600
-thorn 600
-twosuperior 600
-Odieresis 600
-mu 600
-igrave 600
-threequarters 600
-trademark 600
-Igrave 600
-onehalf 600
-ocircumflex 600
-ntilde 600
-Eacute 600
-onequarter 600
-Scaron 600
-degree 600
-ograve 600
-ugrave 600
-Ntilde 600
-otilde 600
-Atilde 600
-Aring 600
-Otilde 600
-Icircumflex 600
-logicalnot 600
-odieresis 600
-udieresis 600
-eth 600
-zcaron 600
-onesuperior 600
-Euro 600
+space 600 0 0 0 0
+exclam 600 236 -15 364 572
+quotedbl 600 187 328 413 562
+numbersign 600 93 -32 507 639
+dollar 600 105 -126 496 662
+percent 600 81 -15 518 622
+ampersand 600 63 -15 538 543
+quoteright 600 213 328 376 562
+parenleft 600 269 -108 440 622
+parenright 600 160 -108 331 622
+asterisk 600 116 257 484 607
+plus 600 80 44 520 470
+comma 600 181 -112 344 122
+hyphen 600 103 231 497 285
+period 600 229 -15 371 109
+slash 600 125 -80 475 629
+zero 600 106 -15 494 622
+one 600 96 0 505 622
+two 600 70 0 471 622
+three 600 75 -15 466 622
+four 600 78 0 500 622
+five 600 92 -15 497 607
+six 600 111 -15 497 622
+seven 600 82 0 483 607
+eight 600 102 -15 498 622
+nine 600 96 -15 489 622
+colon 600 229 -15 371 385
+semicolon 600 181 -112 371 385
+less 600 41 42 519 472
+equal 600 80 138 520 376
+greater 600 66 42 544 472
+question 600 129 -15 492 572
+at 600 77 -15 533 622
+A 600 3 0 597 562
+B 600 43 0 559 562
+C 600 41 -18 540 580
+D 600 43 0 574 562
+E 600 53 0 550 562
+F 600 53 0 545 562
+G 600 31 -18 575 580
+H 600 32 0 568 562
+I 600 96 0 504 562
+J 600 34 -18 566 562
+K 600 38 0 582 562
+L 600 47 0 554 562
+M 600 4 0 596 562
+N 600 7 -13 593 562
+O 600 43 -18 557 580
+P 600 79 0 558 562
+Q 600 43 -138 557 580
+R 600 38 0 588 562
+S 600 72 -20 529 580
+T 600 38 0 563 562
+U 600 17 -18 583 562
+V 600 -4 -13 604 562
+W 600 -3 -13 603 562
+X 600 23 0 577 562
+Y 600 24 0 576 562
+Z 600 86 0 514 562
+bracketleft 600 269 -108 442 622
+backslash 600 118 -80 482 629
+bracketright 600 158 -108 331 622
+asciicircum 600 94 354 506 622
+underscore 600 0 -125 600 -75
+quoteleft 600 224 328 387 562
+a 600 53 -15 559 441
+b 600 14 -15 575 629
+c 600 66 -15 529 441
+d 600 45 -15 591 629
+e 600 66 -15 548 441
+f 600 114 0 531 629
+g 600 45 -157 566 441
+h 600 18 0 582 629
+i 600 95 0 505 657
+j 600 82 -157 410 657
+k 600 43 0 580 629
+l 600 95 0 505 629
+m 600 -5 0 605 441
+n 600 26 0 575 441
+o 600 62 -15 538 441
+p 600 9 -157 555 441
+q 600 45 -157 591 441
+r 600 60 0 559 441
+s 600 80 -15 513 441
+t 600 87 -15 530 561
+u 600 21 -15 562 426
+v 600 10 -10 590 426
+w 600 -4 -10 604 426
+x 600 20 0 580 426
+y 600 7 -157 592 426
+z 600 99 0 502 426
+braceleft 600 182 -108 437 622
+bar 600 275 -250 326 750
+braceright 600 163 -108 418 622
+asciitilde 600 63 197 540 320
+exclamdown 600 236 -157 364 430
+cent 600 96 -49 500 614
+sterling 600 84 -21 521 611
+fraction 600 92 -57 509 665
+yen 600 26 0 574 562
+florin 600 4 -143 539 622
+section 600 113 -78 488 580
+currency 600 73 58 527 506
+quotesingle 600 259 328 341 562
+quotedblleft 600 143 328 471 562
+guillemotleft 600 37 70 563 446
+guilsinglleft 600 149 70 451 446
+guilsinglright 600 149 70 451 446
+fi 600 3 0 597 629
+fl 600 3 0 597 629
+endash 600 75 231 525 285
+dagger 600 141 -78 459 580
+daggerdbl 600 141 -78 459 580
+periodcentered 600 222 189 378 327
+paragraph 600 50 -78 511 562
+bullet 600 172 130 428 383
+quotesinglbase 600 213 -134 376 100
+quotedblbase 600 143 -134 457 100
+quotedblright 600 143 328 457 562
+guillemotright 600 37 70 563 446
+ellipsis 600 37 -15 563 111
+perthousand 600 3 -15 600 622
+questiondown 600 108 -157 471 430
+grave 600 151 497 378 672
+acute 600 242 497 469 672
+circumflex 600 124 477 476 654
+tilde 600 105 489 503 606
+macron 600 120 525 480 565
+breve 600 153 501 447 609
+dotaccent 600 249 537 352 640
+dieresis 600 148 537 453 640
+ring 600 218 463 382 627
+cedilla 600 224 -151 362 10
+hungarumlaut 600 133 497 540 672
+ogonek 600 211 -172 407 4
+caron 600 124 492 476 669
+emdash 600 0 231 600 285
+AE 600 3 0 550 562
+ordfeminine 600 156 249 442 580
+Lslash 600 47 0 554 562
+Oslash 600 43 -80 557 629
+OE 600 7 0 567 562
+ordmasculine 600 157 249 443 580
+ae 600 19 -15 570 441
+dotlessi 600 95 0 505 426
+lslash 600 95 0 505 629
+oslash 600 62 -80 538 506
+oe 600 19 -15 559 441
+germandbls 600 48 -15 588 629
+Idieresis 600 96 0 504 753
+eacute 600 66 -15 548 672
+abreve 600 53 -15 559 609
+uhungarumlaut 600 21 -15 580 672
+ecaron 600 66 -15 548 669
+Ydieresis 600 24 0 576 753
+divide 600 87 48 513 467
+Yacute 600 24 0 576 805
+Acircumflex 600 3 0 597 787
+aacute 600 53 -15 559 672
+Ucircumflex 600 17 -18 583 787
+yacute 600 7 -157 592 672
+scommaaccent 600 80 -250 513 441
+ecircumflex 600 66 -15 548 654
+Uring 600 17 -18 583 760
+Udieresis 600 17 -18 583 753
+aogonek 600 53 -172 587 441
+Uacute 600 17 -18 583 805
+uogonek 600 21 -172 590 426
+Edieresis 600 53 0 550 753
+Dcroat 600 30 0 574 562
+commaaccent 600 198 -250 335 -58
+copyright 600 0 -18 600 580
+Emacron 600 53 0 550 698
+ccaron 600 66 -15 529 669
+aring 600 53 -15 559 627
+Ncommaaccent 600 7 -250 593 562
+lacute 600 95 0 505 805
+agrave 600 53 -15 559 672
+Tcommaaccent 600 38 -250 563 562
+Cacute 600 41 -18 540 805
+atilde 600 53 -15 559 606
+Edotaccent 600 53 0 550 753
+scaron 600 80 -15 513 669
+scedilla 600 80 -151 513 441
+iacute 600 95 0 505 672
+lozenge 600 18 0 443 706
+Rcaron 600 38 0 588 802
+Gcommaaccent 600 31 -250 575 580
+ucircumflex 600 21 -15 562 654
+acircumflex 600 53 -15 559 654
+Amacron 600 3 0 597 698
+rcaron 600 60 0 559 669
+ccedilla 600 66 -151 529 441
+Zdotaccent 600 86 0 514 753
+Thorn 600 79 0 538 562
+Omacron 600 43 -18 557 698
+Racute 600 38 0 588 805
+Sacute 600 72 -20 529 805
+dcaron 600 45 -15 715 629
+Umacron 600 17 -18 583 698
+uring 600 21 -15 562 627
+threesuperior 600 155 240 406 622
+Ograve 600 43 -18 557 805
+Agrave 600 3 0 597 805
+Abreve 600 3 0 597 732
+multiply 600 87 43 515 470
+uacute 600 21 -15 562 672
+Tcaron 600 38 0 563 802
+partialdiff 600 17 -38 459 710
+ydieresis 600 7 -157 592 620
+Nacute 600 7 -13 593 805
+icircumflex 600 94 0 505 654
+Ecircumflex 600 53 0 550 787
+adieresis 600 53 -15 559 620
+edieresis 600 66 -15 548 620
+cacute 600 66 -15 529 672
+nacute 600 26 0 575 672
+umacron 600 21 -15 562 565
+Ncaron 600 7 -13 593 802
+Iacute 600 96 0 504 805
+plusminus 600 87 44 513 558
+brokenbar 600 275 -175 326 675
+registered 600 0 -18 600 580
+Gbreve 600 31 -18 575 732
+Idotaccent 600 96 0 504 753
+summation 600 15 -10 585 706
+Egrave 600 53 0 550 805
+racute 600 60 0 559 672
+omacron 600 62 -15 538 565
+Zacute 600 86 0 514 805
+Zcaron 600 86 0 514 802
+greaterequal 600 98 0 502 710
+Eth 600 30 0 574 562
+Ccedilla 600 41 -151 540 580
+lcommaaccent 600 95 -250 505 629
+tcaron 600 87 -15 530 717
+eogonek 600 66 -172 548 441
+Uogonek 600 17 -172 583 562
+Aacute 600 3 0 597 805
+Adieresis 600 3 0 597 753
+egrave 600 66 -15 548 672
+zacute 600 99 0 502 672
+iogonek 600 95 -172 505 657
+Oacute 600 43 -18 557 805
+oacute 600 62 -15 538 672
+amacron 600 53 -15 559 565
+sacute 600 80 -15 513 672
+idieresis 600 95 0 505 620
+Ocircumflex 600 43 -18 557 787
+Ugrave 600 17 -18 583 805
+Delta 600 6 0 598 688
+thorn 600 -6 -157 555 629
+twosuperior 600 177 249 424 622
+Odieresis 600 43 -18 557 753
+mu 600 21 -157 562 426
+igrave 600 95 0 505 672
+ohungarumlaut 600 62 -15 580 672
+Eogonek 600 53 -172 561 562
+dcroat 600 45 -15 591 629
+threequarters 600 8 -56 593 666
+Scedilla 600 72 -151 529 580
+lcaron 600 95 0 533 629
+Kcommaaccent 600 38 -250 582 562
+Lacute 600 47 0 554 805
+trademark 600 -23 263 623 562
+edotaccent 600 66 -15 548 620
+Igrave 600 96 0 504 805
+Imacron 600 96 0 504 698
+Lcaron 600 47 0 554 562
+onehalf 600 0 -57 611 665
+lessequal 600 98 0 502 710
+ocircumflex 600 62 -15 538 654
+ntilde 600 26 0 575 606
+Uhungarumlaut 600 17 -18 590 805
+Eacute 600 53 0 550 805
+emacron 600 66 -15 548 565
+gbreve 600 45 -157 566 609
+onequarter 600 0 -57 600 665
+Scaron 600 72 -20 529 802
+Scommaaccent 600 72 -250 529 580
+Ohungarumlaut 600 43 -18 580 805
+degree 600 123 269 477 622
+ograve 600 62 -15 538 672
+Ccaron 600 41 -18 540 802
+ugrave 600 21 -15 562 672
+radical 600 3 -15 597 792
+Dcaron 600 43 0 574 802
+rcommaaccent 600 60 -250 559 441
+Ntilde 600 7 -13 593 729
+otilde 600 62 -15 538 606
+Rcommaaccent 600 38 -250 588 562
+Lcommaaccent 600 47 -250 554 562
+Atilde 600 3 0 597 729
+Aogonek 600 3 -172 608 562
+Aring 600 3 0 597 750
+Otilde 600 43 -18 557 729
+zdotaccent 600 99 0 502 620
+Ecaron 600 53 0 550 802
+Iogonek 600 96 -172 504 562
+kcommaaccent 600 43 -250 580 629
+minus 600 80 232 520 283
+Icircumflex 600 96 0 504 787
+ncaron 600 26 0 575 669
+tcommaaccent 600 87 -250 530 561
+logicalnot 600 87 108 513 369
+odieresis 600 62 -15 538 620
+udieresis 600 21 -15 562 620
+notequal 600 15 -16 540 529
+gcommaaccent 600 45 -157 566 708
+eth 600 62 -15 538 629
+zcaron 600 99 0 502 669
+ncommaaccent 600 26 -250 575 441
+onesuperior 600 172 249 428 622
+imacron 600 95 0 505 565
+Euro 600 0 0 0 0
 
 [Courier-Bold]
-space 600
-exclam 600
-quotedbl 600
-numbersign 600
-dollar 600
-percent 600
-ampersand 600
-quoteright 600
-parenleft 600
-parenright 600
-asterisk 600
-plus 600
-comma 600
-hyphen 600
-period 600
-slash 600
-zero 600
-one 600
-two 600
-three 600
-four 600
-five 600
-six 600
-seven 600
-eight 600
-nine 600
-colon 600
-semicolon 600
-less 600
-equal 600
-greater 600
-question 600
-at 600
-A 600
-B 600
-C 600
-D 600
-E 600
-F 600
-G 600
-H 600
-I 600
-J 600
-K 600
-L 600
-M 600
-N 600
-O 600
-P 600
-Q 600
-R 600
-S 600
-T 600
-U 600
-V 600
-W 600
-X 600
-Y 600
-Z 600
-bracketleft 600
-backslash 600
-bracketright 600
-asciicircum 600
-underscore 600
-quoteleft 600
-a 600
-b 600
-c 600
-d 600
-e 600
-f 600
-g 600
-h 600
-i 600
-j 600
-k 600
-l 600
-m 600
-n 600
-o 600
-p 600
-q 600
-r 600
-s 600
-t 600
-u 600
-v 600
-w 600
-x 600
-y 600
-z 600
-braceleft 600
-bar 600
-braceright 600
-asciitilde 600
-exclamdown 600
-cent 600
-sterling 600
-yen 600
-florin 600
-section 600
-currency 600
-quotesingle 600
-quotedblleft 600
-guillemotleft 600
-guilsinglleft 600
-guilsinglright 600
-endash 600
-dagger 600
-daggerdbl 600
-periodcentered 600
-paragraph 600
-bullet 600
-quotesinglbase 600
-quotedblbase 600
-quotedblright 600
-guillemotright 600
-ellipsis 600
-perthousand 600
-questiondown 600
-grave 600
-acute 600
-circumflex 600
-tilde 600
-macron 600
-dieresis 600
-cedilla 600
-emdash 600
-AE 600
-ordfeminine 600
-Oslash 600
-OE 600
-ordmasculine 600
-ae 600
-oslash 600
-oe 600
-germandbls 600
-Idieresis 600
-eacute 600
-Ydieresis 600
-divide 600
-Yacute 600
-Acircumflex 600
-aacute 600
-Ucircumflex 600
-yacute 600
-ecircumflex 600
-Udieresis 600
-Uacute 600
-Edieresis 600
-copyright 600
-aring 600
-agrave 600
-atilde 600
-scaron 600
-iacute 600
-ucircumflex 600
-acircumflex 600
-ccedilla 600
-Thorn 600
-threesuperior 600
-Ograve 600
-Agrave 600
-multiply 600
-uacute 600
-ydieresis 600
-icircumflex 600
-Ecircumflex 600
-adieresis 600
-edieresis 600
-Iacute 600
-plusminus 600
-brokenbar 600
-registered 600
-Egrave 600
-Zcaron 600
-Eth 600
-Ccedilla 600
-Aacute 600
-Adieresis 600
-egrave 600
-Oacute 600
-oacute 600
-idieresis 600
-Ocircumflex 600
-Ugrave 600
-thorn 600
-twosuperior 600
-Odieresis 600
-mu 600
-igrave 600
-threequarters 600
-trademark 600
-Igrave 600
-onehalf 600
-ocircumflex 600
-ntilde 600
-Eacute 600
-onequarter 600
-Scaron 600
-degree 600
-ograve 600
-ugrave 600
-Ntilde 600
-otilde 600
-Atilde 600
-Aring 600
-Otilde 600
-Icircumflex 600
-logicalnot 600
-odieresis 600
-udieresis 600
-eth 600
-zcaron 600
-onesuperior 600
-Euro 600
+space 600 0 0 0 0
+exclam 600 202 -15 398 572
+quotedbl 600 135 277 465 562
+numbersign 600 56 -45 544 651
+dollar 600 82 -126 519 666
+percent 600 5 -15 595 616
+ampersand 600 36 -15 546 543
+quoteright 600 171 277 423 562
+parenleft 600 219 -102 461 616
+parenright 600 139 -102 381 616
+asterisk 600 91 219 509 601
+plus 600 71 39 529 478
+comma 600 123 -111 393 174
+hyphen 600 100 203 500 313
+period 600 192 -15 408 171
+slash 600 98 -77 502 626
+zero 600 87 -15 513 616
+one 600 81 0 539 616
+two 600 61 0 499 616
+three 600 63 -15 501 616
+four 600 53 0 507 616
+five 600 70 -15 521 601
+six 600 90 -15 521 616
+seven 600 55 0 494 601
+eight 600 83 -15 517 616
+nine 600 79 -15 510 616
+colon 600 191 -15 407 425
+semicolon 600 123 -111 408 425
+less 600 66 15 523 501
+equal 600 71 118 529 398
+greater 600 77 15 534 501
+question 600 98 -14 501 580
+at 600 16 -15 584 616
+A 600 -9 0 609 562
+B 600 30 0 573 562
+C 600 22 -18 560 580
+D 600 30 0 594 562
+E 600 25 0 560 562
+F 600 39 0 570 562
+G 600 22 -18 594 580
+H 600 20 0 580 562
+I 600 77 0 523 562
+J 600 37 -18 601 562
+K 600 21 0 599 562
+L 600 39 0 578 562
+M 600 -2 0 602 562
+N 600 8 -12 610 562
+O 600 22 -18 578 580
+P 600 48 0 559 562
+Q 600 32 -138 578 580
+R 600 24 0 599 562
+S 600 47 -22 553 582
+T 600 21 0 579 562
+U 600 4 -18 596 562
+V 600 -13 0 613 562
+W 600 -18 0 618 562
+X 600 12 0 588 562
+Y 600 12 0 589 562
+Z 600 62 0 539 562
+bracketleft 600 245 -102 475 616
+backslash 600 99 -77 503 626
+bracketright 600 125 -102 355 616
+asciicircum 600 108 250 492 616
+underscore 600 0 -125 600 -75
+quoteleft 600 178 277 428 562
+a 600 35 -15 570 454
+b 600 0 -15 584 626
+c 600 40 -15 545 459
+d 600 20 -15 591 626
+e 600 40 -15 563 454
+f 600 83 0 547 626
+g 600 30 -146 580 454
+h 600 5 0 592 626
+i 600 77 0 523 658
+j 600 63 -146 440 658
+k 600 20 0 585 626
+l 600 77 0 523 626
+m 600 -22 0 626 454
+n 600 18 0 592 454
+o 600 30 -15 570 454
+p 600 -1 -142 570 454
+q 600 20 -142 591 454
+r 600 47 0 580 454
+s 600 68 -17 535 459
+t 600 47 -15 532 562
+u 600 -1 -15 569 439
+v 600 -1 0 601 439
+w 600 -18 0 618 439
+x 600 6 0 594 439
+y 600 -4 -142 601 439
+z 600 81 0 520 439
+braceleft 600 160 -102 464 616
+bar 600 255 -250 345 750
+braceright 600 136 -102 440 616
+asciitilde 600 71 153 530 356
+exclamdown 600 202 -146 398 449
+cent 600 66 -49 518 614
+sterling 600 72 -28 558 611
+fraction 600 25 -60 576 661
+yen 600 10 0 590 562
+florin 600 -30 -131 572 616
+section 600 83 -70 517 580
+currency 600 54 49 546 517
+quotesingle 600 227 277 373 562
+quotedblleft 600 71 277 535 562
+guillemotleft 600 8 70 553 446
+guilsinglleft 600 141 70 459 446
+guilsinglright 600 141 70 459 446
+fi 600 12 0 593 626
+fl 600 12 0 593 626
+endash 600 65 203 535 313
+dagger 600 106 -70 494 580
+daggerdbl 600 106 -70 494 580
+periodcentered 600 196 165 404 351
+paragraph 600 6 -70 576 580
+bullet 600 140 132 460 430
+quotesinglbase 600 175 -142 427 143
+quotedblbase 600 65 -142 529 143
+quotedblright 600 61 277 525 562
+guillemotright 600 47 70 592 446
+ellipsis 600 26 -15 574 116
+perthousand 600 -113 -15 713 616
+questiondown 600 99 -146 502 449
+grave 600 132 508 395 661
+acute 600 205 508 468 661
+circumflex 600 103 483 497 657
+tilde 600 89 493 512 636
+macron 600 88 505 512 585
+breve 600 83 468 517 631
+dotaccent 600 230 498 370 638
+dieresis 600 128 498 472 638
+ring 600 198 481 402 678
+cedilla 600 205 -206 387 0
+hungarumlaut 600 68 488 588 661
+ogonek 600 169 -199 400 0
+caron 600 103 493 497 667
+emdash 600 -10 203 610 313
+AE 600 -29 0 602 562
+ordfeminine 600 147 196 453 580
+Lslash 600 39 0 578 562
+Oslash 600 22 -22 578 584
+OE 600 -25 0 595 562
+ordmasculine 600 147 196 453 580
+ae 600 -4 -15 601 454
+dotlessi 600 77 0 523 439
+lslash 600 77 0 523 626
+oslash 600 30 -24 570 463
+oe 600 -18 -15 611 454
+germandbls 600 22 -15 596 626
+Idieresis 600 77 0 523 761
+eacute 600 40 -15 563 661
+abreve 600 35 -15 570 661
+uhungarumlaut 600 -1 -15 628 661
+ecaron 600 40 -15 563 667
+Ydieresis 600 12 0 589 761
+divide 600 71 16 529 500
+Yacute 600 12 0 589 784
+Acircumflex 600 -9 0 609 780
+aacute 600 35 -15 570 661
+Ucircumflex 600 4 -18 596 780
+yacute 600 -4 -142 601 661
+scommaaccent 600 68 -250 535 459
+ecircumflex 600 40 -15 563 657
+Uring 600 4 -18 596 801
+Udieresis 600 4 -18 596 761
+aogonek 600 35 -199 586 454
+Uacute 600 4 -18 596 784
+uogonek 600 -1 -199 585 439
+Edieresis 600 25 0 560 761
+Dcroat 600 30 0 594 562
+commaaccent 600 205 -250 397 -57
+copyright 600 0 -18 600 580
+Emacron 600 25 0 560 708
+ccaron 600 40 -15 545 667
+aring 600 35 -15 570 678
+Ncommaaccent 600 8 -250 610 562
+lacute 600 77 0 523 801
+agrave 600 35 -15 570 661
+Tcommaaccent 600 21 -250 579 562
+Cacute 600 22 -18 560 784
+atilde 600 35 -15 570 636
+Edotaccent 600 25 0 560 761
+scaron 600 68 -17 535 667
+scedilla 600 68 -206 535 459
+iacute 600 77 0 523 661
+lozenge 600 66 0 534 740
+Rcaron 600 24 0 599 790
+Gcommaaccent 600 22 -250 594 580
+ucircumflex 600 -1 -15 569 657
+acircumflex 600 35 -15 570 657
+Amacron 600 -9 0 609 708
+rcaron 600 47 0 580 667
+ccedilla 600 40 -206 545 459
+Zdotaccent 600 62 0 539 761
+Thorn 600 48 0 557 562
+Omacron 600 22 -18 578 708
+Racute 600 24 0 599 784
+Sacute 600 47 -22 553 784
+dcaron 600 20 -15 727 626
+Umacron 600 4 -18 596 708
+uring 600 -1 -15 569 678
+threesuperior 600 138 222 433 616
+Ograve 600 22 -18 578 784
+Agrave 600 -9 0 609 784
+Abreve 600 -9 0 609 784
+multiply 600 81 39 520 478
+uacute 600 -1 -15 569 661
+Tcaron 600 21 0 579 790
+partialdiff 600 63 -38 537 728
+ydieresis 600 -4 -142 601 638
+Nacute 600 8 -12 610 784
+icircumflex 600 73 0 523 657
+Ecircumflex 600 25 0 560 780
+adieresis 600 35 -15 570 638
+edieresis 600 40 -15 563 638
+cacute 600 40 -15 545 661
+nacute 600 18 0 592 661
+umacron 600 -1 -15 569 585
+Ncaron 600 8 -12 610 790
+Iacute 600 77 0 523 784
+plusminus 600 71 24 529 515
+brokenbar 600 255 -175 345 675
+registered 600 0 -18 600 580
+Gbreve 600 22 -18 594 784
+Idotaccent 600 77 0 523 761
+summation 600 15 -10 586 706
+Egrave 600 25 0 560 784
+racute 600 47 0 580 661
+omacron 600 30 -15 570 585
+Zacute 600 62 0 539 784
+Zcaron 600 62 0 539 790
+greaterequal 600 26 0 523 696
+Eth 600 30 0 594 562
+Ccedilla 600 22 -206 560 580
+lcommaaccent 600 77 -250 523 626
+tcaron 600 47 -15 532 703
+eogonek 600 40 -199 563 454
+Uogonek 600 4 -199 596 562
+Aacute 600 -9 0 609 784
+Adieresis 600 -9 0 609 761
+egrave 600 40 -15 563 661
+zacute 600 81 0 520 661
+iogonek 600 77 -199 523 658
+Oacute 600 22 -18 578 784
+oacute 600 30 -15 570 661
+amacron 600 35 -15 570 585
+sacute 600 68 -17 535 661
+idieresis 600 77 0 523 618
+Ocircumflex 600 22 -18 578 780
+Ugrave 600 4 -18 596 784
+Delta 600 6 0 594 688
+thorn 600 -14 -142 570 626
+twosuperior 600 143 230 436 616
+Odieresis 600 22 -18 578 761
+mu 600 -1 -142 569 439
+igrave 600 77 0 523 661
+ohungarumlaut 600 30 -15 668 661
+Eogonek 600 25 -199 576 562
+dcroat 600 20 -15 591 626
+threequarters 600 -47 -60 648 661
+Scedilla 600 47 -206 553 582
+lcaron 600 77 0 597 626
+Kcommaaccent 600 21 -250 599 562
+Lacute 600 39 0 578 784
+trademark 600 -9 230 749 562
+edotaccent 600 40 -15 563 638
+Igrave 600 77 0 523 784
+Imacron 600 77 0 523 708
+Lcaron 600 39 0 637 562
+onehalf 600 -47 -60 648 661
+lessequal 600 26 0 523 696
+ocircumflex 600 30 -15 570 657
+ntilde 600 18 0 592 636
+Uhungarumlaut 600 4 -18 638 784
+Eacute 600 25 0 560 784
+emacron 600 40 -15 563 585
+gbreve 600 30 -146 580 661
+onequarter 600 -56 -60 656 661
+Scaron 600 47 -22 553 790
+Scommaaccent 600 47 -250 553 582
+Ohungarumlaut 600 22 -18 628 784
+degree 600 86 243 474 616
+ograve 600 30 -15 570 661
+Ccaron 600 22 -18 560 790
+ugrave 600 -1 -15 569 661
+radical 600 -19 -104 473 778
+Dcaron 600 30 0 594 790
+rcommaaccent 600 47 -250 580 454
+Ntilde 600 8 -12 610 759
+otilde 600 30 -15 570 636
+Rcommaaccent 600 24 -250 599 562
+Lcommaaccent 600 39 -250 578 562
+Atilde 600 -9 0 609 759
+Aogonek 600 -9 -199 625 562
+Aring 600 -9 0 609 801
+Otilde 600 22 -18 578 759
+zdotaccent 600 81 0 520 638
+Ecaron 600 25 0 560 790
+Iogonek 600 77 -199 523 562
+kcommaaccent 600 20 -250 585 626
+minus 600 71 203 529 313
+Icircumflex 600 77 0 523 780
+ncaron 600 18 0 592 667
+tcommaaccent 600 47 -250 532 562
+logicalnot 600 71 103 529 413
+odieresis 600 30 -15 570 638
+udieresis 600 -1 -15 569 638
+notequal 600 12 -47 537 563
+gcommaaccent 600 30 -146 580 714
+eth 600 58 -27 543 626
+zcaron 600 81 0 520 667
+ncommaaccent 600 18 -250 592 454
+onesuperior 600 153 230 447 616
+imacron 600 77 0 523 585
+Euro 600 0 0 0 0
 
 [Courier-BoldOblique]
-space 600
-exclam 600
-quotedbl 600
-numbersign 600
-dollar 600
-percent 600
-ampersand 600
-quoteright 600
-parenleft 600
-parenright 600
-asterisk 600
-plus 600
-comma 600
-hyphen 600
-period 600
-slash 600
-zero 600
-one 600
-two 600
-three 600
-four 600
-five 600
-six 600
-seven 600
-eight 600
-nine 600
-colon 600
-semicolon 600
-less 600
-equal 600
-greater 600
-question 600
-at 600
-A 600
-B 600
-C 600
-D 600
-E 600
-F 600
-G 600
-H 600
-I 600
-J 600
-K 600
-L 600
-M 600
-N 600
-O 600
-P 600
-Q 600
-R 600
-S 600
-T 600
-U 600
-V 600
-W 600
-X 600
-Y 600
-Z 600
-bracketleft 600
-backslash 600
-bracketright 600
-asciicircum 600
-underscore 600
-quoteleft 600
-a 600
-b 600
-c 600
-d 600
-e 600
-f 600
-g 600
-h 600
-i 600
-j 600
-k 600
-l 600
-m 600
-n 600
-o 600
-p 600
-q 600
-r 600
-s 600
-t 600
-u 600
-v 600
-w 600
-x 600
-y 600
-z 600
-braceleft 600
-bar 600
-braceright 600
-asciitilde 600
-exclamdown 600
-cent 600
-sterling 600
-yen 600
-florin 600
-section 600
-currency 600
-quotesingle 600
-quotedblleft 600
-guillemotleft 600
-guilsinglleft 600
-guilsinglright 600
-endash 600
-dagger 600
-daggerdbl 600
-periodcentered 600
-paragraph 600
-bullet 600
-quotesinglbase 600
-quotedblbase 600
-quotedblright 600
-guillemotright 600
-ellipsis 600
-perthousand 600
-questiondown 600
-grave 600
-acute 600
-circumflex 600
-tilde 600
-macron 600
-dieresis 600
-cedilla 600
-emdash 600
-AE 600
-ordfeminine 600
-Oslash 600
-OE 600
-ordmasculine 600
-ae 600
-oslash 600
-oe 600
-germandbls 600
-Idieresis 600
-eacute 600
-Ydieresis 600
-divide 600
-Yacute 600
-Acircumflex 600
-aacute 600
-Ucircumflex 600
-yacute 600
-ecircumflex 600
-Udieresis 600
-Uacute 600
-Edieresis 600
-copyright 600
-aring 600
-agrave 600
-atilde 600
-scaron 600
-iacute 600
-ucircumflex 600
-acircumflex 600
-ccedilla 600
-Thorn 600
-threesuperior 600
-Ograve 600
-Agrave 600
-multiply 600
-uacute 600
-ydieresis 600
-icircumflex 600
-Ecircumflex 600
-adieresis 600
-edieresis 600
-Iacute 600
-plusminus 600
-brokenbar 600
-registered 600
-Egrave 600
-Zcaron 600
-Eth 600
-Ccedilla 600
-Aacute 600
-Adieresis 600
-egrave 600
-Oacute 600
-oacute 600
-idieresis 600
-Ocircumflex 600
-Ugrave 600
-thorn 600
-twosuperior 600
-Odieresis 600
-mu 600
-igrave 600
-threequarters 600
-trademark 600
-Igrave 600
-onehalf 600
-ocircumflex 600
-ntilde 600
-Eacute 600
-onequarter 600
-Scaron 600
-degree 600
-ograve 600
-ugrave 600
-Ntilde 600
-otilde 600
-Atilde 600
-Aring 600
-Otilde 600
-Icircumflex 600
-logicalnot 600
-odieresis 600
-udieresis 600
-eth 600
-zcaron 600
-onesuperior 600
-Euro 600
+space 600 0 0 0 0
+exclam 600 215 -15 495 572
+quotedbl 600 211 277 585 562
+numbersign 600 88 -45 641 651
+dollar 600 87 -126 630 666
+percent 600 101 -15 625 616
+ampersand 600 61 -15 595 543
+quoteright 600 229 277 543 562
+parenleft 600 265 -102 592 616
+parenright 600 117 -102 444 616
+asterisk 600 179 219 598 601
+plus 600 114 39 596 478
+comma 600 99 -111 430 174
+hyphen 600 143 203 567 313
+period 600 206 -15 427 171
+slash 600 90 -77 626 626
+zero 600 135 -15 593 616
+one 600 93 0 562 616
+two 600 61 0 594 616
+three 600 71 -15 571 616
+four 600 81 0 559 616
+five 600 77 -15 621 601
+six 600 135 -15 652 616
+seven 600 147 0 622 601
+eight 600 115 -15 604 616
+nine 600 75 -15 592 616
+colon 600 205 -15 480 425
+semicolon 600 99 -111 481 425
+less 600 120 15 613 501
+equal 600 96 118 614 398
+greater 600 97 15 589 501
+question 600 183 -14 592 580
+at 600 65 -15 642 616
+A 600 -9 0 632 562
+B 600 30 0 630 562
+C 600 74 -18 675 580
+D 600 30 0 664 562
+E 600 25 0 670 562
+F 600 39 0 684 562
+G 600 74 -18 675 580
+H 600 20 0 700 562
+I 600 77 0 643 562
+J 600 58 -18 721 562
+K 600 21 0 692 562
+L 600 39 0 636 562
+M 600 -2 0 722 562
+N 600 8 -12 730 562
+O 600 74 -18 645 580
+P 600 48 0 643 562
+Q 600 83 -138 636 580
+R 600 24 0 617 562
+S 600 54 -22 673 582
+T 600 86 0 679 562
+U 600 101 -18 716 562
+V 600 84 0 733 562
+W 600 79 0 738 562
+X 600 12 0 690 562
+Y 600 109 0 709 562
+Z 600 62 0 637 562
+bracketleft 600 223 -102 606 616
+backslash 600 222 -77 496 626
+bracketright 600 103 -102 486 616
+asciicircum 600 171 250 556 616
+underscore 600 -27 -125 585 -75
+quoteleft 600 297 277 487 562
+a 600 61 -15 593 454
+b 600 13 -15 636 626
+c 600 81 -15 631 459
+d 600 60 -15 645 626
+e 600 81 -15 605 454
+f 600 83 0 677 626
+g 600 40 -146 674 454
+h 600 18 0 615 626
+i 600 77 0 546 658
+j 600 36 -146 580 658
+k 600 33 0 643 626
+l 600 77 0 546 626
+m 600 -22 0 649 454
+n 600 18 0 615 454
+o 600 71 -15 622 454
+p 600 -32 -142 622 454
+q 600 60 -142 685 454
+r 600 47 0 655 454
+s 600 66 -17 608 459
+t 600 118 -15 567 562
+u 600 70 -15 592 439
+v 600 70 0 695 439
+w 600 53 0 712 439
+x 600 6 0 671 439
+y 600 -21 -142 695 439
+z 600 81 0 614 439
+braceleft 600 203 -102 595 616
+bar 600 201 -250 505 750
+braceright 600 114 -102 506 616
+asciitilde 600 120 153 590 356
+exclamdown 600 196 -146 477 449
+cent 600 121 -49 605 614
+sterling 600 106 -28 650 611
+fraction 600 22 -60 708 661
+yen 600 98 0 710 562
+florin 600 -57 -131 702 616
+section 600 74 -70 620 580
+currency 600 77 49 644 517
+quotesingle 600 303 277 493 562
+quotedblleft 600 190 277 594 562
+guillemotleft 600 62 70 639 446
+guilsinglleft 600 195 70 545 446
+guilsinglright 600 165 70 514 446
+fi 600 12 0 644 626
+fl 600 12 0 644 626
+endash 600 108 203 602 313
+dagger 600 175 -70 586 580
+daggerdbl 600 121 -70 587 580
+periodcentered 600 248 165 461 351
+paragraph 600 61 -70 700 580
+bullet 600 196 132 523 430
+quotesinglbase 600 144 -142 458 143
+quotedblbase 600 34 -142 560 143
+quotedblright 600 119 277 645 562
+guillemotright 600 71 70 647 446
+ellipsis 600 35 -15 587 116
+perthousand 600 -45 -15 743 616
+questiondown 600 100 -146 509 449
+grave 600 272 508 503 661
+acute 600 312 508 609 661
+circumflex 600 212 483 607 657
+tilde 600 199 493 643 636
+macron 600 195 505 637 585
+breve 600 217 468 652 631
+dotaccent 600 348 498 493 638
+dieresis 600 246 498 595 638
+ring 600 319 481 528 678
+cedilla 600 168 -206 368 0
+hungarumlaut 600 171 488 729 661
+ogonek 600 143 -199 367 0
+caron 600 238 493 633 667
+emdash 600 33 203 677 313
+AE 600 -29 0 708 562
+ordfeminine 600 188 196 526 580
+Lslash 600 39 0 636 562
+Oslash 600 48 -22 673 584
+OE 600 26 0 701 562
+ordmasculine 600 188 196 543 580
+ae 600 21 -15 652 454
+dotlessi 600 77 0 546 439
+lslash 600 77 0 587 626
+oslash 600 54 -24 638 463
+oe 600 18 -15 662 454
+germandbls 600 22 -15 629 626
+Idieresis 600 77 0 643 761
+eacute 600 81 -15 609 661
+abreve 600 61 -15 658 661
+uhungarumlaut 600 70 -15 769 661
+ecaron 600 81 -15 633 667
+Ydieresis 600 109 0 709 761
+divide 600 114 16 596 500
+Yacute 600 109 0 709 784
+Acircumflex 600 -9 0 632 780
+aacute 600 61 -15 609 661
+Ucircumflex 600 101 -18 716 780
+yacute 600 -21 -142 695 661
+scommaaccent 600 66 -250 608 459
+ecircumflex 600 81 -15 607 657
+Uring 600 101 -18 716 801
+Udieresis 600 101 -18 716 761
+aogonek 600 61 -199 593 454
+Uacute 600 101 -18 716 784
+uogonek 600 70 -199 592 439
+Edieresis 600 25 0 670 761
+Dcroat 600 30 0 664 562
+commaaccent 600 151 -250 385 -57
+copyright 600 53 -18 667 580
+Emacron 600 25 0 670 708
+ccaron 600 81 -15 633 667
+aring 600 61 -15 593 678
+Ncommaaccent 600 8 -250 730 562
+lacute 600 77 0 639 801
+agrave 600 61 -15 593 661
+Tcommaaccent 600 86 -250 679 562
+Cacute 600 74 -18 675 784
+atilde 600 61 -15 643 636
+Edotaccent 600 25 0 670 761
+scaron 600 66 -17 633 667
+scedilla 600 66 -206 608 459
+iacute 600 77 0 609 661
+lozenge 600 145 0 614 740
+Rcaron 600 24 0 659 790
+Gcommaaccent 600 74 -250 675 580
+ucircumflex 600 70 -15 597 657
+acircumflex 600 61 -15 607 657
+Amacron 600 -9 0 633 708
+rcaron 600 47 0 655 667
+ccedilla 600 81 -206 631 459
+Zdotaccent 600 62 0 637 761
+Thorn 600 48 0 620 562
+Omacron 600 74 -18 663 708
+Racute 600 24 0 665 784
+Sacute 600 54 -22 673 784
+dcaron 600 60 -15 861 626
+Umacron 600 101 -18 716 708
+uring 600 70 -15 592 678
+threesuperior 600 193 222 526 616
+Ograve 600 74 -18 645 784
+Agrave 600 -9 0 632 784
+Abreve 600 -9 0 684 784
+multiply 600 104 39 606 478
+uacute 600 70 -15 599 661
+Tcaron 600 86 0 679 790
+partialdiff 600 91 -38 627 728
+ydieresis 600 -21 -142 695 638
+Nacute 600 8 -12 730 784
+icircumflex 600 77 0 577 657
+Ecircumflex 600 25 0 670 780
+adieresis 600 61 -15 595 638
+edieresis 600 81 -15 605 638
+cacute 600 81 -15 649 661
+nacute 600 18 0 639 661
+umacron 600 70 -15 637 585
+Ncaron 600 8 -12 730 790
+Iacute 600 77 0 643 784
+plusminus 600 76 24 614 515
+brokenbar 600 217 -175 489 675
+registered 600 53 -18 667 580
+Gbreve 600 74 -18 684 784
+Idotaccent 600 77 0 643 761
+summation 600 15 -10 672 706
+Egrave 600 25 0 670 784
+racute 600 47 0 655 661
+omacron 600 71 -15 637 585
+Zacute 600 62 0 665 784
+Zcaron 600 62 0 659 790
+greaterequal 600 26 0 627 696
+Eth 600 30 0 664 562
+Ccedilla 600 74 -206 675 580
+lcommaaccent 600 77 -250 546 626
+tcaron 600 118 -15 627 703
+eogonek 600 81 -199 605 454
+Uogonek 600 101 -199 716 562
+Aacute 600 -9 0 655 784
+Adieresis 600 -9 0 632 761
+egrave 600 81 -15 605 661
+zacute 600 81 0 614 661
+iogonek 600 77 -199 546 658
+Oacute 600 74 -18 645 784
+oacute 600 71 -15 649 661
+amacron 600 61 -15 637 585
+sacute 600 66 -17 609 661
+idieresis 600 77 0 561 618
+Ocircumflex 600 74 -18 645 780
+Ugrave 600 101 -18 716 784
+Delta 600 6 0 594 688
+thorn 600 -32 -142 622 626
+twosuperior 600 191 230 542 616
+Odieresis 600 74 -18 645 761
+mu 600 49 -142 592 439
+igrave 600 77 0 546 661
+ohungarumlaut 600 71 -15 809 661
+Eogonek 600 25 -199 670 562
+dcroat 600 60 -15 712 626
+threequarters 600 8 -60 699 661
+Scedilla 600 54 -206 673 582
+lcaron 600 77 0 731 626
+Kcommaaccent 600 21 -250 692 562
+Lacute 600 39 0 636 784
+trademark 600 86 230 869 562
+edotaccent 600 81 -15 605 638
+Igrave 600 77 0 643 784
+Imacron 600 77 0 663 708
+Lcaron 600 39 0 757 562
+onehalf 600 22 -60 716 661
+lessequal 600 26 0 671 696
+ocircumflex 600 71 -15 622 657
+ntilde 600 18 0 643 636
+Uhungarumlaut 600 101 -18 805 784
+Eacute 600 25 0 670 784
+emacron 600 81 -15 637 585
+gbreve 600 40 -146 674 661
+onequarter 600 13 -60 707 661
+Scaron 600 54 -22 689 790
+Scommaaccent 600 54 -250 673 582
+Ohungarumlaut 600 74 -18 795 784
+degree 600 173 243 570 616
+ograve 600 71 -15 622 661
+Ccaron 600 74 -18 689 790
+ugrave 600 70 -15 592 661
+radical 600 67 -104 635 778
+Dcaron 600 30 0 664 790
+rcommaaccent 600 47 -250 655 454
+Ntilde 600 8 -12 730 759
+otilde 600 71 -15 643 636
+Rcommaaccent 600 24 -250 617 562
+Lcommaaccent 600 39 -250 636 562
+Atilde 600 -9 0 669 759
+Aogonek 600 -9 -199 632 562
+Aring 600 -9 0 632 801
+Otilde 600 74 -18 669 759
+zdotaccent 600 81 0 614 638
+Ecaron 600 25 0 670 790
+Iogonek 600 77 -199 643 562
+kcommaaccent 600 33 -250 643 626
+minus 600 114 203 596 313
+Icircumflex 600 77 0 643 780
+ncaron 600 18 0 633 667
+tcommaaccent 600 118 -250 567 562
+logicalnot 600 135 103 617 413
+odieresis 600 71 -15 622 638
+udieresis 600 70 -15 595 638
+notequal 600 30 -47 626 563
+gcommaaccent 600 40 -146 674 714
+eth 600 93 -27 661 626
+zcaron 600 81 0 643 667
+ncommaaccent 600 18 -250 615 454
+onesuperior 600 212 230 514 616
+imacron 600 77 0 575 585
+Euro 600 0 0 0 0
 
 [Courier-Oblique]
-space 600
-exclam 600
-quotedbl 600
-numbersign 600
-dollar 600
-percent 600
-ampersand 600
-quoteright 600
-parenleft 600
-parenright 600
-asterisk 600
-plus 600
-comma 600
-hyphen 600
-period 600
-slash 600
-zero 600
-one 600
-two 600
-three 600
-four 600
-five 600
-six 600
-seven 600
-eight 600
-nine 600
-colon 600
-semicolon 600
-less 600
-equal 600
-greater 600
-question 600
-at 600
-A 600
-B 600
-C 600
-D 600
-E 600
-F 600
-G 600
-H 600
-I 600
-J 600
-K 600
-L 600
-M 600
-N 600
-O 600
-P 600
-Q 600
-R 600
-S 600
-T 600
-U 600
-V 600
-W 600
-X 600
-Y 600
-Z 600
-bracketleft 600
-backslash 600
-bracketright 600
-asciicircum 600
-underscore 600
-quoteleft 600
-a 600
-b 600
-c 600
-d 600
-e 600
-f 600
-g 600
-h 600
-i 600
-j 600
-k 600
-l 600
-m 600
-n 600
-o 600
-p 600
-q 600
-r 600
-s 600
-t 600
-u 600
-v 600
-w 600
-x 600
-y 600
-z 600
-braceleft 600
-bar 600
-braceright 600
-asciitilde 600
-exclamdown 600
-cent 600
-sterling 600
-yen 600
-florin 600
-section 600
-currency 600
-quotesingle 600
-quotedblleft 600
-guillemotleft 600
-guilsinglleft 600
-guilsinglright 600
-endash 600
-dagger 600
-daggerdbl 600
-periodcentered 600
-paragraph 600
-bullet 600
-quotesinglbase 600
-quotedblbase 600
-quotedblright 600
-guillemotright 600
-ellipsis 600
-perthousand 600
-questiondown 600
-grave 600
-acute 600
-circumflex 600
-tilde 600
-macron 600
-dieresis 600
-cedilla 600
-emdash 600
-AE 600
-ordfeminine 600
-Oslash 600
-OE 600
-ordmasculine 600
-ae 600
-oslash 600
-oe 600
-germandbls 600
-Idieresis 600
-eacute 600
-Ydieresis 600
-divide 600
-Yacute 600
-Acircumflex 600
-aacute 600
-Ucircumflex 600
-yacute 600
-ecircumflex 600
-Udieresis 600
-Uacute 600
-Edieresis 600
-copyright 600
-aring 600
-agrave 600
-atilde 600
-scaron 600
-iacute 600
-ucircumflex 600
-acircumflex 600
-ccedilla 600
-Thorn 600
-threesuperior 600
-Ograve 600
-Agrave 600
-multiply 600
-uacute 600
-ydieresis 600
-icircumflex 600
-Ecircumflex 600
-adieresis 600
-edieresis 600
-Iacute 600
-plusminus 600
-brokenbar 600
-registered 600
-Egrave 600
-Zcaron 600
-Eth 600
-Ccedilla 600
-Aacute 600
-Adieresis 600
-egrave 600
-Oacute 600
-oacute 600
-idieresis 600
-Ocircumflex 600
-Ugrave 600
-thorn 600
-twosuperior 600
-Odieresis 600
-mu 600
-igrave 600
-threequarters 600
-trademark 600
-Igrave 600
-onehalf 600
-ocircumflex 600
-ntilde 600
-Eacute 600
-onequarter 600
-Scaron 600
-degree 600
-ograve 600
-ugrave 600
-Ntilde 600
-otilde 600
-Atilde 600
-Aring 600
-Otilde 600
-Icircumflex 600
-logicalnot 600
-odieresis 600
-udieresis 600
-eth 600
-zcaron 600
-onesuperior 600
-Euro 600
+space 600 0 0 0 0
+exclam 600 243 -15 464 572
+quotedbl 600 273 328 532 562
+numbersign 600 133 -32 596 639
+dollar 600 108 -126 596 662
+percent 600 134 -15 599 622
+ampersand 600 87 -15 580 543
+quoteright 600 283 328 495 562
+parenleft 600 313 -108 572 622
+parenright 600 137 -108 396 622
+asterisk 600 212 257 580 607
+plus 600 129 44 580 470
+comma 600 157 -112 370 122
+hyphen 600 152 231 558 285
+period 600 238 -15 382 109
+slash 600 112 -80 604 629
+zero 600 154 -15 575 622
+one 600 98 0 515 622
+two 600 70 0 568 622
+three 600 82 -15 538 622
+four 600 108 0 541 622
+five 600 99 -15 589 607
+six 600 155 -15 629 622
+seven 600 182 0 612 607
+eight 600 132 -15 588 622
+nine 600 93 -15 574 622
+colon 600 238 -15 441 385
+semicolon 600 157 -112 441 385
+less 600 96 42 610 472
+equal 600 109 138 600 376
+greater 600 85 42 599 472
+question 600 222 -15 583 572
+at 600 127 -15 582 622
+A 600 3 0 607 562
+B 600 43 0 616 562
+C 600 93 -18 655 580
+D 600 43 0 645 562
+E 600 53 0 660 562
+F 600 53 0 660 562
+G 600 83 -18 645 580
+H 600 32 0 687 562
+I 600 96 0 623 562
+J 600 52 -18 685 562
+K 600 38 0 671 562
+L 600 47 0 607 562
+M 600 4 0 715 562
+N 600 7 -13 712 562
+O 600 94 -18 625 580
+P 600 79 0 644 562
+Q 600 95 -138 625 580
+R 600 38 0 598 562
+S 600 76 -20 650 580
+T 600 108 0 665 562
+U 600 125 -18 702 562
+V 600 105 -13 723 562
+W 600 106 -13 722 562
+X 600 23 0 675 562
+Y 600 133 0 695 562
+Z 600 86 0 610 562
+bracketleft 600 246 -108 574 622
+backslash 600 249 -80 468 629
+bracketright 600 135 -108 463 622
+asciicircum 600 175 354 587 622
+underscore 600 -27 -125 584 -75
+quoteleft 600 343 328 457 562
+a 600 76 -15 569 441
+b 600 29 -15 625 629
+c 600 106 -15 608 441
+d 600 85 -15 640 629
+e 600 106 -15 598 441
+f 600 114 0 662 629
+g 600 61 -157 657 441
+h 600 33 0 592 629
+i 600 95 0 515 657
+j 600 52 -157 550 657
+k 600 58 0 633 629
+l 600 95 0 515 629
+m 600 -5 0 615 441
+n 600 26 0 585 441
+o 600 102 -15 588 441
+p 600 -24 -157 605 441
+q 600 85 -157 682 441
+r 600 60 0 636 441
+s 600 78 -15 584 441
+t 600 167 -15 561 561
+u 600 101 -15 572 426
+v 600 90 -10 681 426
+w 600 76 -10 695 426
+x 600 20 0 655 426
+y 600 -4 -157 683 426
+z 600 99 0 593 426
+braceleft 600 233 -108 569 622
+bar 600 222 -250 485 750
+braceright 600 140 -108 477 622
+asciitilde 600 116 197 600 320
+exclamdown 600 225 -157 445 430
+cent 600 151 -49 588 614
+sterling 600 124 -21 621 611
+fraction 600 84 -57 646 665
+yen 600 120 0 693 562
+florin 600 -26 -143 671 622
+section 600 104 -78 590 580
+currency 600 94 58 628 506
+quotesingle 600 345 328 460 562
+quotedblleft 600 262 328 541 562
+guillemotleft 600 92 70 652 446
+guilsinglleft 600 204 70 540 446
+guilsinglright 600 170 70 506 446
+fi 600 3 0 619 629
+fl 600 3 0 619 629
+endash 600 124 231 586 285
+dagger 600 217 -78 546 580
+daggerdbl 600 163 -78 546 580
+periodcentered 600 275 189 434 327
+paragraph 600 100 -78 630 562
+bullet 600 224 130 485 383
+quotesinglbase 600 185 -134 397 100
+quotedblbase 600 115 -134 478 100
+quotedblright 600 213 328 576 562
+guillemotright 600 58 70 618 446
+ellipsis 600 46 -15 575 111
+perthousand 600 59 -15 627 622
+questiondown 600 105 -157 466 430
+grave 600 294 497 484 672
+acute 600 348 497 612 672
+circumflex 600 229 477 581 654
+tilde 600 212 489 629 606
+macron 600 232 525 600 565
+breve 600 279 501 576 609
+dotaccent 600 373 537 478 640
+dieresis 600 272 537 579 640
+ring 600 332 463 500 627
+cedilla 600 197 -151 344 10
+hungarumlaut 600 239 497 683 672
+ogonek 600 189 -172 377 4
+caron 600 262 492 614 669
+emdash 600 49 231 661 285
+AE 600 3 0 655 562
+ordfeminine 600 209 249 512 580
+Lslash 600 47 0 607 562
+Oslash 600 94 -80 625 629
+OE 600 59 0 672 562
+ordmasculine 600 210 249 535 580
+ae 600 41 -15 626 441
+dotlessi 600 95 0 515 426
+lslash 600 95 0 587 629
+oslash 600 102 -80 588 506
+oe 600 54 -15 615 441
+germandbls 600 48 -15 617 629
+Idieresis 600 96 0 623 753
+eacute 600 106 -15 612 672
+abreve 600 76 -15 576 609
+uhungarumlaut 600 101 -15 723 672
+ecaron 600 106 -15 614 669
+Ydieresis 600 133 0 695 753
+divide 600 136 48 573 467
+Yacute 600 133 0 695 805
+Acircumflex 600 3 0 607 787
+aacute 600 76 -15 612 672
+Ucircumflex 600 125 -18 702 787
+yacute 600 -4 -157 683 672
+scommaaccent 600 78 -250 584 441
+ecircumflex 600 106 -15 598 654
+Uring 600 125 -18 702 760
+Udieresis 600 125 -18 702 753
+aogonek 600 76 -172 569 441
+Uacute 600 125 -18 702 805
+uogonek 600 101 -172 572 426
+Edieresis 600 53 0 660 753
+Dcroat 600 43 0 645 562
+commaaccent 600 145 -250 323 -58
+copyright 600 53 -18 667 580
+Emacron 600 53 0 660 698
+ccaron 600 106 -15 614 669
+aring 600 76 -15 569 627
+Ncommaaccent 600 7 -250 712 562
+lacute 600 95 0 640 805
+agrave 600 76 -15 569 672
+Tcommaaccent 600 108 -250 665 562
+Cacute 600 93 -18 655 805
+atilde 600 76 -15 629 606
+Edotaccent 600 53 0 660 753
+scaron 600 78 -15 614 669
+scedilla 600 78 -151 584 441
+iacute 600 95 0 612 672
+lozenge 600 94 0 519 706
+Rcaron 600 38 0 642 802
+Gcommaaccent 600 83 -250 645 580
+ucircumflex 600 101 -15 572 654
+acircumflex 600 76 -15 581 654
+Amacron 600 3 0 607 698
+rcaron 600 60 0 636 669
+ccedilla 600 106 -151 614 441
+Zdotaccent 600 86 0 610 753
+Thorn 600 79 0 606 562
+Omacron 600 94 -18 628 698
+Racute 600 38 0 670 805
+Sacute 600 76 -20 650 805
+dcaron 600 85 -15 849 629
+Umacron 600 125 -18 702 698
+uring 600 101 -15 572 627
+threesuperior 600 213 240 501 622
+Ograve 600 94 -18 625 805
+Agrave 600 3 0 607 805
+Abreve 600 3 0 607 732
+multiply 600 103 43 607 470
+uacute 600 101 -15 602 672
+Tcaron 600 108 0 665 802
+partialdiff 600 45 -38 546 710
+ydieresis 600 -4 -157 683 620
+Nacute 600 7 -13 712 805
+icircumflex 600 95 0 551 654
+Ecircumflex 600 53 0 660 787
+adieresis 600 76 -15 575 620
+edieresis 600 106 -15 598 620
+cacute 600 106 -15 612 672
+nacute 600 26 0 602 672
+umacron 600 101 -15 600 565
+Ncaron 600 7 -13 712 802
+Iacute 600 96 0 640 805
+plusminus 600 96 44 594 558
+brokenbar 600 238 -175 469 675
+registered 600 53 -18 667 580
+Gbreve 600 83 -18 645 732
+Idotaccent 600 96 0 623 753
+summation 600 15 -10 670 706
+Egrave 600 53 0 660 805
+racute 600 60 0 636 672
+omacron 600 102 -15 600 565
+Zacute 600 86 0 670 805
+Zcaron 600 86 0 642 802
+greaterequal 600 98 0 594 710
+Eth 600 43 0 645 562
+Ccedilla 600 93 -151 658 580
+lcommaaccent 600 95 -250 515 629
+tcaron 600 167 -15 587 717
+eogonek 600 106 -172 598 441
+Uogonek 600 124 -172 702 562
+Aacute 600 3 0 660 805
+Adieresis 600 3 0 607 753
+egrave 600 106 -15 598 672
+zacute 600 99 0 612 672
+iogonek 600 95 -172 515 657
+Oacute 600 94 -18 640 805
+oacute 600 102 -15 612 672
+amacron 600 76 -15 600 565
+sacute 600 78 -15 612 672
+idieresis 600 95 0 545 620
+Ocircumflex 600 94 -18 625 787
+Ugrave 600 125 -18 702 805
+Delta 600 6 0 598 688
+thorn 600 -24 -157 605 629
+twosuperior 600 230 249 535 622
+Odieresis 600 94 -18 625 753
+mu 600 72 -157 572 426
+igrave 600 95 0 515 672
+ohungarumlaut 600 102 -15 723 672
+Eogonek 600 53 -172 660 562
+dcroat 600 85 -15 704 629
+threequarters 600 73 -56 659 666
+Scedilla 600 76 -151 650 580
+lcaron 600 95 0 667 629
+Kcommaaccent 600 38 -250 671 562
+Lacute 600 47 0 607 805
+trademark 600 75 263 742 562
+edotaccent 600 106 -15 598 620
+Igrave 600 96 0 623 805
+Imacron 600 96 0 628 698
+Lcaron 600 47 0 632 562
+onehalf 600 65 -57 669 665
+lessequal 600 98 0 645 710
+ocircumflex 600 102 -15 588 654
+ntilde 600 26 0 629 606
+Uhungarumlaut 600 125 -18 761 805
+Eacute 600 53 0 670 805
+emacron 600 106 -15 600 565
+gbreve 600 61 -157 657 609
+onequarter 600 65 -57 674 665
+Scaron 600 76 -20 672 802
+Scommaaccent 600 76 -250 650 580
+Ohungarumlaut 600 94 -18 751 805
+degree 600 214 269 576 622
+ograve 600 102 -15 588 672
+Ccaron 600 93 -18 672 802
+ugrave 600 101 -15 572 672
+radical 600 85 -15 765 792
+Dcaron 600 43 0 645 802
+rcommaaccent 600 60 -250 636 441
+Ntilde 600 7 -13 712 729
+otilde 600 102 -15 629 606
+Rcommaaccent 600 38 -250 598 562
+Lcommaaccent 600 47 -250 607 562
+Atilde 600 3 0 655 729
+Aogonek 600 3 -172 607 562
+Aring 600 3 0 607 750
+Otilde 600 94 -18 655 729
+zdotaccent 600 99 0 593 620
+Ecaron 600 53 0 660 802
+Iogonek 600 96 -172 623 562
+kcommaaccent 600 58 -250 633 629
+minus 600 129 232 580 283
+Icircumflex 600 96 0 623 787
+ncaron 600 26 0 614 669
+tcommaaccent 600 165 -250 561 561
+logicalnot 600 155 108 591 369
+odieresis 600 102 -15 588 620
+udieresis 600 101 -15 575 620
+notequal 600 43 -16 621 529
+gcommaaccent 600 61 -157 657 708
+eth 600 102 -15 639 629
+zcaron 600 99 0 624 669
+ncommaaccent 600 26 -250 585 441
+onesuperior 600 231 249 491 622
+imacron 600 95 0 543 565
+Euro 600 0 0 0 0
 
 [Helvetica]
-space 278
-exclam 278
-quotedbl 355
-numbersign 556
-dollar 556
-percent 889
-ampersand 667
-quoteright 222
-parenleft 333
-parenright 333
-asterisk 389
-plus 584
-comma 278
-hyphen 333
-period 278
-slash 278
-zero 556
-one 556
-two 556
-three 556
-four 556
-five 556
-six 556
-seven 556
-eight 556
-nine 556
-colon 278
-semicolon 278
-less 584
-equal 584
-greater 584
-question 556
-at 1015
-A 667
-B 667
-C 722
-D 722
-E 667
-F 611
-G 778
-H 722
-I 278
-J 500
-K 667
-L 556
-M 833
-N 722
-O 778
-P 667
-Q 778
-R 722
-S 667
-T 611
-U 722
-V 667
-W 944
-X 667
-Y 667
-Z 611
-bracketleft 278
-backslash 278
-bracketright 278
-asciicircum 469
-underscore 556
-quoteleft 222
-a 556
-b 556
-c 500
-d 556
-e 556
-f 278
-g 556
-h 556
-i 222
-j 222
-k 500
-l 222
-m 833
-n 556
-o 556
-p 556
-q 556
-r 333
-s 500
-t 278
-u 556
-v 500
-w 722
-x 500
-y 500
-z 500
-braceleft 334
-bar 260
-braceright 334
-asciitilde 584
-exclamdown 333
-cent 556
-sterling 556
-yen 556
-florin 556
-section 556
-currency 556
-quotesingle 191
-quotedblleft 333
-guillemotleft 556
-guilsinglleft 333
-guilsinglright 333
-endash 556
-dagger 556
-daggerdbl 556
-periodcentered 278
-paragraph 537
-bullet 350
-quotesinglbase 222
-quotedblbase 333
-quotedblright 333
-guillemotright 556
-ellipsis 1000
-perthousand 1000
-questiondown 611
-grave 333
-acute 333
-circumflex 333
-tilde 333
-macron 333
-dieresis 333
-cedilla 333
-emdash 1000
-AE 1000
-ordfeminine 370
-Oslash 778
-OE 1000
-ordmasculine 365
-ae 889
-oslash 611
-oe 944
-germandbls 611
-Idieresis 278
-eacute 556
-Ydieresis 667
-divide 584
-Yacute 667
-Acircumflex 667
-aacute 556
-Ucircumflex 722
-yacute 500
-ecircumflex 556
-Udieresis 722
-Uacute 722
-Edieresis 667
-copyright 737
-aring 556
-agrave 556
-atilde 556
-scaron 500
-iacute 278
-ucircumflex 556
-acircumflex 556
-ccedilla 500
-Thorn 667
-threesuperior 333
-Ograve 778
-Agrave 667
-multiply 584
-uacute 556
-ydieresis 500
-icircumflex 278
-Ecircumflex 667
-adieresis 556
-edieresis 556
-Iacute 278
-plusminus 584
-brokenbar 260
-registered 737
-Egrave 667
-Zcaron 611
-Eth 722
-Ccedilla 722
-Aacute 667
-Adieresis 667
-egrave 556
-Oacute 778
-oacute 556
-idieresis 278
-Ocircumflex 778
-Ugrave 722
-thorn 556
-twosuperior 333
-Odieresis 778
-mu 556
-igrave 278
-threequarters 834
-trademark 1000
-Igrave 278
-onehalf 834
-ocircumflex 556
-ntilde 556
-Eacute 667
-onequarter 834
-Scaron 667
-degree 400
-ograve 556
-ugrave 556
-Ntilde 722
-otilde 556
-Atilde 667
-Aring 667
-Otilde 778
-Icircumflex 278
-logicalnot 584
-odieresis 556
-udieresis 556
-eth 556
-zcaron 500
-onesuperior 333
-Euro 556
+space 278 0 0 0 0
+exclam 278 90 0 187 718
+quotedbl 355 70 463 285 718
+numbersign 556 28 0 529 688
+dollar 556 32 -115 520 775
+percent 889 39 -19 850 703
+ampersand 667 44 -15 645 718
+quoteright 222 53 463 157 718
+parenleft 333 68 -207 299 733
+parenright 333 34 -207 265 733
+asterisk 389 39 431 349 718
+plus 584 39 0 545 505
+comma 278 87 -147 191 106
+hyphen 333 44 232 289 322
+period 278 87 0 191 106
+slash 278 -17 -19 295 737
+zero 556 37 -19 519 703
+one 556 101 0 359 703
+two 556 26 0 507 703
+three 556 34 -19 522 703
+four 556 25 0 523 703
+five 556 32 -19 514 688
+six 556 38 -19 518 703
+seven 556 37 0 523 688
+eight 556 38 -19 517 703
+nine 556 42 -19 514 703
+colon 278 87 0 191 516
+semicolon 278 87 -147 191 516
+less 584 48 11 536 495
+equal 584 39 115 545 390
+greater 584 48 11 536 495
+question 556 56 0 492 727
+at 1015 147 -19 868 737
+A 667 14 0 654 718
+B 667 74 0 627 718
+C 722 44 -19 681 737
+D 722 81 0 674 718
+E 667 86 0 616 718
+F 611 86 0 583 718
+G 778 48 -19 704 737
+H 722 77 0 646 718
+I 278 91 0 188 718
+J 500 17 -19 428 718
+K 667 76 0 663 718
+L 556 76 0 537 718
+M 833 73 0 761 718
+N 722 76 0 646 718
+O 778 39 -19 739 737
+P 667 86 0 622 718
+Q 778 39 -56 739 737
+R 722 88 0 684 718
+S 667 49 -19 620 737
+T 611 14 0 597 718
+U 722 79 -19 644 718
+V 667 20 0 647 718
+W 944 16 0 928 718
+X 667 19 0 648 718
+Y 667 14 0 653 718
+Z 611 23 0 588 718
+bracketleft 278 63 -196 250 722
+backslash 278 -17 -19 295 737
+bracketright 278 28 -196 215 722
+asciicircum 469 -14 264 483 688
+underscore 556 0 -125 556 -75
+quoteleft 222 65 470 169 725
+a 556 36 -15 530 538
+b 556 58 -15 517 718
+c 500 30 -15 477 538
+d 556 35 -15 499 718
+e 556 40 -15 516 538
+f 278 14 0 262 728
+g 556 40 -220 499 538
+h 556 65 0 491 718
+i 222 67 0 155 718
+j 222 -16 -210 155 718
+k 500 67 0 501 718
+l 222 67 0 155 718
+m 833 65 0 769 538
+n 556 65 0 491 538
+o 556 35 -14 521 538
+p 556 58 -207 517 538
+q 556 35 -207 494 538
+r 333 77 0 332 538
+s 500 32 -15 464 538
+t 278 14 -7 257 669
+u 556 68 -15 489 523
+v 500 8 0 492 523
+w 722 14 0 709 523
+x 500 11 0 490 523
+y 500 11 -214 489 523
+z 500 31 0 469 523
+braceleft 334 42 -196 292 722
+bar 260 94 -225 167 775
+braceright 334 42 -196 292 722
+asciitilde 584 61 180 523 326
+exclamdown 333 118 -195 215 523
+cent 556 51 -115 513 623
+sterling 556 33 -16 539 718
+fraction 167 -166 -19 333 703
+yen 556 3 0 553 688
+florin 556 -11 -207 501 737
+section 556 43 -191 512 737
+currency 556 28 99 528 603
+quotesingle 191 59 463 132 718
+quotedblleft 333 38 470 307 725
+guillemotleft 556 97 108 459 446
+guilsinglleft 333 88 108 245 446
+guilsinglright 333 88 108 245 446
+fi 500 14 0 434 728
+fl 500 14 0 432 728
+endash 556 0 240 556 313
+dagger 556 43 -159 514 718
+daggerdbl 556 43 -159 514 718
+periodcentered 278 77 190 202 315
+paragraph 537 18 -173 497 718
+bullet 350 18 202 333 517
+quotesinglbase 222 53 -149 157 106
+quotedblbase 333 26 -149 295 106
+quotedblright 333 26 463 295 718
+guillemotright 556 97 108 459 446
+ellipsis 1000 115 0 885 106
+perthousand 1000 7 -19 994 703
+questiondown 611 91 -201 527 525
+grave 333 14 593 211 734
+acute 333 122 593 319 734
+circumflex 333 21 593 312 734
+tilde 333 -4 606 337 722
+macron 333 10 627 323 684
+breve 333 13 595 321 731
+dotaccent 333 121 604 212 706
+dieresis 333 40 604 293 706
+ring 333 75 572 259 756
+cedilla 333 45 -225 259 0
+hungarumlaut 333 31 593 409 734
+ogonek 333 73 -225 287 0
+caron 333 21 593 312 734
+emdash 1000 0 240 1000 313
+AE 1000 8 0 951 718
+ordfeminine 370 24 405 346 737
+Lslash 556 -20 0 537 718
+Oslash 778 39 -19 740 737
+OE 1000 36 -19 965 737
+ordmasculine 365 25 405 341 737
+ae 889 36 -15 847 538
+dotlessi 278 95 0 183 523
+lslash 222 -20 0 242 718
+oslash 611 28 -22 537 545
+oe 944 35 -15 902 538
+germandbls 611 67 -15 571 728
+Idieresis 278 13 0 266 901
+eacute 556 40 -15 516 734
+abreve 556 36 -15 530 731
+uhungarumlaut 556 68 -15 521 734
+ecaron 556 40 -15 516 734
+Ydieresis 667 14 0 653 901
+divide 584 39 -19 545 524
+Yacute 667 14 0 653 929
+Acircumflex 667 14 0 654 929
+aacute 556 36 -15 530 734
+Ucircumflex 722 79 -19 644 929
+yacute 500 11 -214 489 734
+scommaaccent 500 32 -225 464 538
+ecircumflex 556 40 -15 516 734
+Uring 722 79 -19 644 931
+Udieresis 722 79 -19 644 901
+aogonek 556 36 -220 547 538
+Uacute 722 79 -19 644 929
+uogonek 556 68 -225 519 523
+Edieresis 667 86 0 616 901
+Dcroat 722 0 0 674 718
+commaaccent 250 87 -225 181 -40
+copyright 737 -14 -19 752 737
+Emacron 667 86 0 616 879
+ccaron 500 30 -15 477 734
+aring 556 36 -15 530 756
+Ncommaaccent 722 76 -225 646 718
+lacute 222 67 0 264 929
+agrave 556 36 -15 530 734
+Tcommaaccent 611 14 -225 597 718
+Cacute 722 44 -19 681 929
+atilde 556 36 -15 530 722
+Edotaccent 667 86 0 616 901
+scaron 500 32 -15 464 734
+scedilla 500 32 -225 464 538
+iacute 278 95 0 292 734
+lozenge 471 10 0 462 728
+Rcaron 722 88 0 684 929
+Gcommaaccent 778 48 -225 704 737
+ucircumflex 556 68 -15 489 734
+acircumflex 556 36 -15 530 734
+Amacron 667 14 0 654 879
+rcaron 333 61 0 352 734
+ccedilla 500 30 -225 477 538
+Zdotaccent 611 23 0 588 901
+Thorn 667 86 0 622 718
+Omacron 778 39 -19 739 879
+Racute 722 88 0 684 929
+Sacute 667 49 -19 620 929
+dcaron 643 35 -15 655 718
+Umacron 722 79 -19 644 879
+uring 556 68 -15 489 756
+threesuperior 333 5 270 325 703
+Ograve 778 39 -19 739 929
+Agrave 667 14 0 654 929
+Abreve 667 14 0 654 926
+multiply 584 39 0 545 506
+uacute 556 68 -15 489 734
+Tcaron 611 14 0 597 929
+partialdiff 476 13 -38 463 714
+ydieresis 500 11 -214 489 706
+Nacute 722 76 0 646 929
+icircumflex 278 -6 0 285 734
+Ecircumflex 667 86 0 616 929
+adieresis 556 36 -15 530 706
+edieresis 556 40 -15 516 706
+cacute 500 30 -15 477 734
+nacute 556 65 0 491 734
+umacron 556 68 -15 489 684
+Ncaron 722 76 0 646 929
+Iacute 278 91 0 292 929
+plusminus 584 39 0 545 506
+brokenbar 260 94 -150 167 700
+registered 737 -14 -19 752 737
+Gbreve 778 48 -19 704 926
+Idotaccent 278 91 0 188 901
+summation 600 15 -10 586 706
+Egrave 667 86 0 616 929
+racute 333 77 0 332 734
+omacron 556 35 -14 521 684
+Zacute 611 23 0 588 929
+Zcaron 611 23 0 588 929
+greaterequal 549 26 0 523 674
+Eth 722 0 0 674 718
+Ccedilla 722 44 -225 681 737
+lcommaaccent 222 67 -225 167 718
+tcaron 317 14 -7 329 808
+eogonek 556 40 -225 516 538
+Uogonek 722 79 -225 644 718
+Aacute 667 14 0 654 929
+Adieresis 667 14 0 654 901
+egrave 556 40 -15 516 734
+zacute 500 31 0 469 734
+iogonek 222 -31 -225 183 718
+Oacute 778 39 -19 739 929
+oacute 556 35 -14 521 734
+amacron 556 36 -15 530 684
+sacute 500 32 -15 464 734
+idieresis 278 13 0 266 706
+Ocircumflex 778 39 -19 739 929
+Ugrave 722 79 -19 644 929
+Delta 612 6 0 608 688
+thorn 556 58 -207 517 718
+twosuperior 333 4 281 323 703
+Odieresis 778 39 -19 739 901
+mu 556 68 -207 489 523
+igrave 278 -13 0 184 734
+ohungarumlaut 556 35 -14 521 734
+Eogonek 667 86 -220 633 718
+dcroat 556 35 -15 550 718
+threequarters 834 45 -19 810 703
+Scedilla 667 49 -225 620 737
+lcaron 299 67 0 311 718
+Kcommaaccent 667 76 -225 663 718
+Lacute 556 76 0 537 929
+trademark 1000 46 306 903 718
+edotaccent 556 40 -15 516 706
+Igrave 278 -13 0 188 929
+Imacron 278 -17 0 296 879
+Lcaron 556 76 0 537 718
+onehalf 834 43 -19 773 703
+lessequal 549 26 0 523 674
+ocircumflex 556 35 -14 521 734
+ntilde 556 65 0 491 722
+Uhungarumlaut 722 79 -19 644 929
+Eacute 667 86 0 616 929
+emacron 556 40 -15 516 684
+gbreve 556 40 -220 499 731
+onequarter 834 73 -19 756 703
+Scaron 667 49 -19 620 929
+Scommaaccent 667 49 -225 620 737
+Ohungarumlaut 778 39 -19 739 929
+degree 400 54 411 346 703
+ograve 556 35 -14 521 734
+Ccaron 722 44 -19 681 929
+ugrave 556 68 -15 489 734
+radical 453 -4 -80 458 762
+Dcaron 722 81 0 674 929
+rcommaaccent 333 77 -225 332 538
+Ntilde 722 76 0 646 917
+otilde 556 35 -14 521 722
+Rcommaaccent 722 88 -225 684 718
+Lcommaaccent 556 76 -225 537 718
+Atilde 667 14 0 654 917
+Aogonek 667 14 -225 654 718
+Aring 667 14 0 654 931
+Otilde 778 39 -19 739 917
+zdotaccent 500 31 0 469 706
+Ecaron 667 86 0 616 929
+Iogonek 278 -3 -225 211 718
+kcommaaccent 500 67 -225 501 718
+minus 584 39 216 545 289
+Icircumflex 278 -6 0 285 929
+ncaron 556 65 0 491 734
+tcommaaccent 278 14 -225 257 669
+logicalnot 584 39 108 545 390
+odieresis 556 35 -14 521 706
+udieresis 556 68 -15 489 706
+notequal 549 12 -35 537 551
+gcommaaccent 556 40 -220 499 822
+eth 556 35 -15 522 737
+zcaron 500 31 0 469 734
+ncommaaccent 556 65 -225 491 538
+onesuperior 333 43 281 222 703
+imacron 278 5 0 272 684
+Euro 556 0 0 0 0
 
 [Helvetica-Bold]
-space 278
-exclam 333
-quotedbl 474
-numbersign 556
-dollar 556
-percent 889
-ampersand 722
-quoteright 278
-parenleft 333
-parenright 333
-asterisk 389
-plus 584
-comma 278
-hyphen 333
-period 278
-slash 278
-zero 556
-one 556
-two 556
-three 556
-four 556
-five 556
-six 556
-seven 556
-eight 556
-nine 556
-colon 333
-semicolon 333
-less 584
-equal 584
-greater 584
-question 611
-at 975
-A 722
-B 722
-C 722
-D 722
-E 667
-F 611
-G 778
-H 722
-I 278
-J 556
-K 722
-L 611
-M 833
-N 722
-O 778
-P 667
-Q 778
-R 722
-S 667
-T 611
-U 722
-V 667
-W 944
-X 667
-Y 667
-Z 611
-bracketleft 333
-backslash 278
-bracketright 333
-asciicircum 584
-underscore 556
-quoteleft 278
-a 556
-b 611
-c 556
-d 611
-e 556
-f 333
-g 611
-h 611
-i 278
-j 278
-k 556
-l 278
-m 889
-n 611
-o 611
-p 611
-q 611
-r 389
-s 556
-t 333
-u 611
-v 556
-w 778
-x 556
-y 556
-z 500
-braceleft 389
-bar 280
-braceright 389
-asciitilde 584
-exclamdown 333
-cent 556
-sterling 556
-yen 556
-florin 556
-section 556
-currency 556
-quotesingle 238
-quotedblleft 500
-guillemotleft 556
-guilsinglleft 333
-guilsinglright 333
-endash 556
-dagger 556
-daggerdbl 556
-periodcentered 278
-paragraph 556
-bullet 350
-quotesinglbase 278
-quotedblbase 500
-quotedblright 500
-guillemotright 556
-ellipsis 1000
-perthousand 1000
-questiondown 611
-grave 333
-acute 333
-circumflex 333
-tilde 333
-macron 333
-dieresis 333
-cedilla 333
-emdash 1000
-AE 1000
-ordfeminine 370
-Oslash 778
-OE 1000
-ordmasculine 365
-ae 889
-oslash 611
-oe 944
-germandbls 611
-Idieresis 278
-eacute 556
-Ydieresis 667
-divide 584
-Yacute 667
-Acircumflex 722
-aacute 556
-Ucircumflex 722
-yacute 556
-ecircumflex 556
-Udieresis 722
-Uacute 722
-Edieresis 667
-copyright 737
-aring 556
-agrave 556
-atilde 556
-scaron 556
-iacute 278
-ucircumflex 611
-acircumflex 556
-ccedilla 556
-Thorn 667
-threesuperior 333
-Ograve 778
-Agrave 722
-multiply 584
-uacute 611
-ydieresis 556
-icircumflex 278
-Ecircumflex 667
-adieresis 556
-edieresis 556
-Iacute 278
-plusminus 584
-brokenbar 280
-registered 737
-Egrave 667
-Zcaron 611
-Eth 722
-Ccedilla 722
-Aacute 722
-Adieresis 722
-egrave 556
-Oacute 778
-oacute 611
-idieresis 278
-Ocircumflex 778
-Ugrave 722
-thorn 611
-twosuperior 333
-Odieresis 778
-mu 611
-igrave 278
-threequarters 834
-trademark 1000
-Igrave 278
-onehalf 834
-ocircumflex 611
-ntilde 611
-Eacute 667
-onequarter 834
-Scaron 667
-degree 400
-ograve 611
-ugrave 611
-Ntilde 722
-otilde 611
-Atilde 722
-Aring 722
-Otilde 778
-Icircumflex 278
-logicalnot 584
-odieresis 611
-udieresis 611
-eth 611
-zcaron 500
-onesuperior 333
-Euro 556
+space 278 0 0 0 0
+exclam 333 90 0 244 718
+quotedbl 474 98 447 376 718
+numbersign 556 18 0 538 698
+dollar 556 30 -115 523 775
+percent 889 28 -19 861 710
+ampersand 722 54 -19 701 718
+quoteright 278 69 445 209 718
+parenleft 333 35 -208 314 734
+parenright 333 19 -208 298 734
+asterisk 389 27 387 362 718
+plus 584 40 0 544 506
+comma 278 64 -168 214 146
+hyphen 333 27 215 306 345
+period 278 64 0 214 146
+slash 278 -33 -19 311 737
+zero 556 32 -19 524 710
+one 556 69 0 378 710
+two 556 26 0 511 710
+three 556 27 -19 516 710
+four 556 27 0 526 710
+five 556 27 -19 516 698
+six 556 31 -19 520 710
+seven 556 25 0 528 698
+eight 556 32 -19 524 710
+nine 556 30 -19 522 710
+colon 333 92 0 242 512
+semicolon 333 92 -168 242 512
+less 584 38 -8 546 514
+equal 584 40 87 544 419
+greater 584 38 -8 546 514
+question 611 60 0 556 727
+at 975 118 -19 856 737
+A 722 20 0 702 718
+B 722 76 0 669 718
+C 722 44 -19 684 737
+D 722 76 0 685 718
+E 667 76 0 621 718
+F 611 76 0 587 718
+G 778 44 -19 713 737
+H 722 71 0 651 718
+I 278 64 0 214 718
+J 556 22 -18 484 718
+K 722 87 0 722 718
+L 611 76 0 583 718
+M 833 69 0 765 718
+N 722 69 0 654 718
+O 778 44 -19 734 737
+P 667 76 0 627 718
+Q 778 44 -52 737 737
+R 722 76 0 677 718
+S 667 39 -19 629 737
+T 611 14 0 598 718
+U 722 72 -19 651 718
+V 667 19 0 648 718
+W 944 16 0 929 718
+X 667 14 0 653 718
+Y 667 15 0 653 718
+Z 611 25 0 586 718
+bracketleft 333 63 -196 309 722
+backslash 278 -33 -19 311 737
+bracketright 333 24 -196 270 722
+asciicircum 584 62 323 522 698
+underscore 556 0 -125 556 -75
+quoteleft 278 69 454 209 727
+a 556 29 -14 527 546
+b 611 61 -14 578 718
+c 556 34 -14 524 546
+d 611 34 -14 551 718
+e 556 23 -14 528 546
+f 333 10 0 318 727
+g 611 40 -217 553 546
+h 611 65 0 546 718
+i 278 69 0 209 725
+j 278 3 -214 209 725
+k 556 69 0 562 718
+l 278 69 0 209 718
+m 889 64 0 826 546
+n 611 65 0 546 546
+o 611 34 -14 578 546
+p 611 62 -207 578 546
+q 611 34 -207 552 546
+r 389 64 0 373 546
+s 556 30 -14 519 546
+t 333 10 -6 309 676
+u 611 66 -14 545 532
+v 556 13 0 543 532
+w 778 10 0 769 532
+x 556 15 0 541 532
+y 556 10 -214 539 532
+z 500 20 0 480 532
+braceleft 389 48 -196 365 722
+bar 280 84 -225 196 775
+braceright 389 24 -196 341 722
+asciitilde 584 61 163 523 343
+exclamdown 333 90 -186 244 532
+cent 556 34 -118 524 628
+sterling 556 28 -16 541 718
+fraction 167 -170 -19 336 710
+yen 556 -9 0 565 698
+florin 556 -10 -210 516 737
+section 556 34 -184 522 727
+currency 556 -3 76 559 636
+quotesingle 238 70 447 168 718
+quotedblleft 500 64 454 436 727
+guillemotleft 556 88 76 468 484
+guilsinglleft 333 83 76 250 484
+guilsinglright 333 83 76 250 484
+fi 611 10 0 542 727
+fl 611 10 0 542 727
+endash 556 0 227 556 333
+dagger 556 36 -171 520 718
+daggerdbl 556 36 -171 520 718
+periodcentered 278 58 172 220 334
+paragraph 556 -8 -191 539 700
+bullet 350 10 194 340 524
+quotesinglbase 278 69 -146 209 127
+quotedblbase 500 64 -146 436 127
+quotedblright 500 64 445 436 718
+guillemotright 556 88 76 468 484
+ellipsis 1000 92 0 908 146
+perthousand 1000 -3 -19 1003 710
+questiondown 611 55 -195 551 532
+grave 333 -23 604 225 750
+acute 333 108 604 356 750
+circumflex 333 -10 604 343 750
+tilde 333 -17 610 350 737
+macron 333 -6 604 339 678
+breve 333 -2 604 335 750
+dotaccent 333 104 614 230 729
+dieresis 333 6 614 327 729
+ring 333 59 568 275 776
+cedilla 333 6 -228 245 0
+hungarumlaut 333 9 604 486 750
+ogonek 333 71 -228 304 0
+caron 333 -10 604 343 750
+emdash 1000 0 227 1000 333
+AE 1000 5 0 954 718
+ordfeminine 370 22 401 347 737
+Lslash 611 -20 0 583 718
+Oslash 778 33 -27 744 745
+OE 1000 37 -19 961 737
+ordmasculine 365 6 401 360 737
+ae 889 29 -14 858 546
+dotlessi 278 69 0 209 532
+lslash 278 -18 0 296 718
+oslash 611 22 -29 589 560
+oe 944 34 -14 912 546
+germandbls 611 69 -14 579 731
+Idieresis 278 -21 0 300 915
+eacute 556 23 -14 528 750
+abreve 556 29 -14 527 750
+uhungarumlaut 611 66 -14 625 750
+ecaron 556 23 -14 528 750
+Ydieresis 667 15 0 653 915
+divide 584 40 -42 544 548
+Yacute 667 15 0 653 936
+Acircumflex 722 20 0 702 936
+aacute 556 29 -14 527 750
+Ucircumflex 722 72 -19 651 936
+yacute 556 10 -214 539 750
+scommaaccent 556 30 -228 519 546
+ecircumflex 556 23 -14 528 750
+Uring 722 72 -19 651 962
+Udieresis 722 72 -19 651 915
+aogonek 556 29 -224 545 546
+Uacute 722 72 -19 651 936
+uogonek 611 66 -228 545 532
+Edieresis 667 76 0 621 915
+Dcroat 722 -5 0 685 718
+commaaccent 250 64 -228 199 -50
+copyright 737 -11 -19 749 737
+Emacron 667 76 0 621 864
+ccaron 556 34 -14 524 750
+aring 556 29 -14 527 776
+Ncommaaccent 722 69 -228 654 718
+lacute 278 69 0 329 936
+agrave 556 29 -14 527 750
+Tcommaaccent 611 14 -228 598 718
+Cacute 722 44 -19 684 936
+atilde 556 29 -14 527 737
+Edotaccent 667 76 0 621 915
+scaron 556 30 -14 519 750
+scedilla 556 30 -228 519 546
+iacute 278 69 0 329 750
+lozenge 494 10 0 484 745
+Rcaron 722 76 0 677 936
+Gcommaaccent 778 44 -228 713 737
+ucircumflex 611 66 -14 545 750
+acircumflex 556 29 -14 527 750
+Amacron 722 20 0 702 864
+rcaron 389 18 0 373 750
+ccedilla 556 34 -228 524 546
+Zdotaccent 611 25 0 586 915
+Thorn 667 76 0 627 718
+Omacron 778 44 -19 734 864
+Racute 722 76 0 677 936
+Sacute 667 39 -19 629 936
+dcaron 743 34 -14 750 718
+Umacron 722 72 -19 651 864
+uring 611 66 -14 545 776
+threesuperior 333 8 271 326 710
+Ograve 778 44 -19 734 936
+Agrave 722 20 0 702 936
+Abreve 722 20 0 702 936
+multiply 584 40 1 545 505
+uacute 611 66 -14 545 750
+Tcaron 611 14 0 598 936
+partialdiff 494 11 -21 494 750
+ydieresis 556 10 -214 539 729
+Nacute 722 69 0 654 936
+icircumflex 278 -37 0 316 750
+Ecircumflex 667 76 0 621 936
+adieresis 556 29 -14 527 729
+edieresis 556 23 -14 528 729
+cacute 556 34 -14 524 750
+nacute 611 65 0 546 750
+umacron 611 66 -14 545 678
+Ncaron 722 69 0 654 936
+Iacute 278 64 0 329 936
+plusminus 584 40 0 544 506
+brokenbar 280 84 -150 196 700
+registered 737 -11 -19 748 737
+Gbreve 778 44 -19 713 936
+Idotaccent 278 64 0 214 915
+summation 600 14 -10 585 706
+Egrave 667 76 0 621 936
+racute 389 64 0 384 750
+omacron 611 34 -14 578 678
+Zacute 611 25 0 586 936
+Zcaron 611 25 0 586 936
+greaterequal 549 26 0 523 704
+Eth 722 -5 0 685 718
+Ccedilla 722 44 -228 684 737
+lcommaaccent 278 69 -228 213 718
+tcaron 389 10 -6 421 878
+eogonek 556 23 -228 528 546
+Uogonek 722 72 -228 651 718
+Aacute 722 20 0 702 936
+Adieresis 722 20 0 702 915
+egrave 556 23 -14 528 750
+zacute 500 20 0 480 750
+iogonek 278 16 -224 249 725
+Oacute 778 44 -19 734 936
+oacute 611 34 -14 578 750
+amacron 556 29 -14 527 678
+sacute 556 30 -14 519 750
+idieresis 278 -21 0 300 729
+Ocircumflex 778 44 -19 734 936
+Ugrave 722 72 -19 651 936
+Delta 612 6 0 608 688
+thorn 611 62 -208 578 718
+twosuperior 333 9 283 324 710
+Odieresis 778 44 -19 734 915
+mu 611 66 -207 545 532
+igrave 278 -50 0 209 750
+ohungarumlaut 611 34 -14 625 750
+Eogonek 667 76 -224 639 718
+dcroat 611 34 -14 650 718
+threequarters 834 16 -19 799 710
+Scedilla 667 39 -228 629 737
+lcaron 400 69 0 408 718
+Kcommaaccent 722 87 -228 722 718
+Lacute 611 76 0 583 936
+trademark 1000 44 306 956 718
+edotaccent 556 23 -14 528 729
+Igrave 278 -50 0 214 936
+Imacron 278 -33 0 312 864
+Lcaron 611 76 0 583 718
+onehalf 834 26 -19 794 710
+lessequal 549 29 0 526 704
+ocircumflex 611 34 -14 578 750
+ntilde 611 65 0 546 737
+Uhungarumlaut 722 72 -19 681 936
+Eacute 667 76 0 621 936
+emacron 556 23 -14 528 678
+gbreve 611 40 -217 553 750
+onequarter 834 26 -19 766 710
+Scaron 667 39 -19 629 936
+Scommaaccent 667 39 -228 629 737
+Ohungarumlaut 778 44 -19 734 936
+degree 400 57 426 343 712
+ograve 611 34 -14 578 750
+Ccaron 722 44 -19 684 936
+ugrave 611 66 -14 545 750
+radical 549 10 -46 512 850
+Dcaron 722 76 0 685 936
+rcommaaccent 389 64 -228 373 546
+Ntilde 722 69 0 654 923
+otilde 611 34 -14 578 737
+Rcommaaccent 722 76 -228 677 718
+Lcommaaccent 611 76 -228 583 718
+Atilde 722 20 0 702 923
+Aogonek 722 20 -224 742 718
+Aring 722 20 0 702 962
+Otilde 778 44 -19 734 923
+zdotaccent 500 20 0 480 729
+Ecaron 667 76 0 621 936
+Iogonek 278 -11 -228 222 718
+kcommaaccent 556 69 -228 562 718
+minus 584 40 197 544 309
+Icircumflex 278 -37 0 316 936
+ncaron 611 65 0 546 750
+tcommaaccent 333 10 -228 309 676
+logicalnot 584 40 108 544 419
+odieresis 611 34 -14 578 729
+udieresis 611 66 -14 545 729
+notequal 549 15 -49 540 570
+gcommaaccent 611 40 -217 553 850
+eth 611 34 -14 578 737
+zcaron 500 20 0 480 750
+ncommaaccent 611 65 -228 546 546
+onesuperior 333 26 283 237 710
+imacron 278 -8 0 285 678
+Euro 556 0 0 0 0
 
 [Helvetica-BoldOblique]
-space 278
-exclam 333
-quotedbl 474
-numbersign 556
-dollar 556
-percent 889
-ampersand 722
-quoteright 278
-parenleft 333
-parenright 333
-asterisk 389
-plus 584
-comma 278
-hyphen 333
-period 278
-slash 278
-zero 556
-one 556
-two 556
-three 556
-four 556
-five 556
-six 556
-seven 556
-eight 556
-nine 556
-colon 333
-semicolon 333
-less 584
-equal 584
-greater 584
-question 611
-at 975
-A 722
-B 722
-C 722
-D 722
-E 667
-F 611
-G 778
-H 722
-I 278
-J 556
-K 722
-L 611
-M 833
-N 722
-O 778
-P 667
-Q 778
-R 722
-S 667
-T 611
-U 722
-V 667
-W 944
-X 667
-Y 667
-Z 611
-bracketleft 333
-backslash 278
-bracketright 333
-asciicircum 584
-underscore 556
-quoteleft 278
-a 556
-b 611
-c 556
-d 611
-e 556
-f 333
-g 611
-h 611
-i 278
-j 278
-k 556
-l 278
-m 889
-n 611
-o 611
-p 611
-q 611
-r 389
-s 556
-t 333
-u 611
-v 556
-w 778
-x 556
-y 556
-z 500
-braceleft 389
-bar 280
-braceright 389
-asciitilde 584
-exclamdown 333
-cent 556
-sterling 556
-yen 556
-florin 556
-section 556
-currency 556
-quotesingle 238
-quotedblleft 500
-guillemotleft 556
-guilsinglleft 333
-guilsinglright 333
-endash 556
-dagger 556
-daggerdbl 556
-periodcentered 278
-paragraph 556
-bullet 350
-quotesinglbase 278
-quotedblbase 500
-quotedblright 500
-guillemotright 556
-ellipsis 1000
-perthousand 1000
-questiondown 611
-grave 333
-acute 333
-circumflex 333
-tilde 333
-macron 333
-dieresis 333
-cedilla 333
-emdash 1000
-AE 1000
-ordfeminine 370
-Oslash 778
-OE 1000
-ordmasculine 365
-ae 889
-oslash 611
-oe 944
-germandbls 611
-Idieresis 278
-eacute 556
-Ydieresis 667
-divide 584
-Yacute 667
-Acircumflex 722
-aacute 556
-Ucircumflex 722
-yacute 556
-ecircumflex 556
-Udieresis 722
-Uacute 722
-Edieresis 667
-copyright 737
-aring 556
-agrave 556
-atilde 556
-scaron 556
-iacute 278
-ucircumflex 611
-acircumflex 556
-ccedilla 556
-Thorn 667
-threesuperior 333
-Ograve 778
-Agrave 722
-multiply 584
-uacute 611
-ydieresis 556
-icircumflex 278
-Ecircumflex 667
-adieresis 556
-edieresis 556
-Iacute 278
-plusminus 584
-brokenbar 280
-registered 737
-Egrave 667
-Zcaron 611
-Eth 722
-Ccedilla 722
-Aacute 722
-Adieresis 722
-egrave 556
-Oacute 778
-oacute 611
-idieresis 278
-Ocircumflex 778
-Ugrave 722
-thorn 611
-twosuperior 333
-Odieresis 778
-mu 611
-igrave 278
-threequarters 834
-trademark 1000
-Igrave 278
-onehalf 834
-ocircumflex 611
-ntilde 611
-Eacute 667
-onequarter 834
-Scaron 667
-degree 400
-ograve 611
-ugrave 611
-Ntilde 722
-otilde 611
-Atilde 722
-Aring 722
-Otilde 778
-Icircumflex 278
-logicalnot 584
-odieresis 611
-udieresis 611
-eth 611
-zcaron 500
-onesuperior 333
-Euro 556
+space 278 0 0 0 0
+exclam 333 94 0 397 718
+quotedbl 474 193 447 529 718
+numbersign 556 60 0 644 698
+dollar 556 67 -115 622 775
+percent 889 136 -19 901 710
+ampersand 722 89 -19 732 718
+quoteright 278 167 445 362 718
+parenleft 333 76 -208 470 734
+parenright 333 -25 -208 369 734
+asterisk 389 146 387 481 718
+plus 584 82 0 610 506
+comma 278 28 -168 245 146
+hyphen 333 73 215 379 345
+period 278 64 0 245 146
+slash 278 -37 -19 468 737
+zero 556 86 -19 617 710
+one 556 173 0 529 710
+two 556 26 0 619 710
+three 556 65 -19 608 710
+four 556 60 0 598 710
+five 556 64 -19 636 698
+six 556 85 -19 619 710
+seven 556 125 0 676 698
+eight 556 69 -19 616 710
+nine 556 78 -19 615 710
+colon 333 92 0 351 512
+semicolon 333 56 -168 351 512
+less 584 82 -8 655 514
+equal 584 58 87 633 419
+greater 584 36 -8 609 514
+question 611 165 0 671 727
+at 975 186 -19 954 737
+A 722 20 0 702 718
+B 722 76 0 764 718
+C 722 107 -19 789 737
+D 722 76 0 777 718
+E 667 76 0 757 718
+F 611 76 0 740 718
+G 778 108 -19 817 737
+H 722 71 0 804 718
+I 278 64 0 367 718
+J 556 60 -18 637 718
+K 722 87 0 858 718
+L 611 76 0 611 718
+M 833 69 0 918 718
+N 722 69 0 807 718
+O 778 107 -19 823 737
+P 667 76 0 738 718
+Q 778 107 -52 823 737
+R 722 76 0 778 718
+S 667 81 -19 718 737
+T 611 140 0 751 718
+U 722 116 -19 804 718
+V 667 172 0 801 718
+W 944 169 0 1082 718
+X 667 14 0 791 718
+Y 667 168 0 806 718
+Z 611 25 0 737 718
+bracketleft 333 21 -196 462 722
+backslash 278 124 -19 307 737
+bracketright 333 -18 -196 423 722
+asciicircum 584 131 323 591 698
+underscore 556 -27 -125 540 -75
+quoteleft 278 165 454 361 727
+a 556 55 -14 583 546
+b 611 61 -14 645 718
+c 556 79 -14 599 546
+d 611 82 -14 704 718
+e 556 70 -14 593 546
+f 333 87 0 469 727
+g 611 38 -217 666 546
+h 611 65 0 629 718
+i 278 69 0 363 725
+j 278 -42 -214 363 725
+k 556 69 0 670 718
+l 278 69 0 362 718
+m 889 64 0 909 546
+n 611 65 0 629 546
+o 611 82 -14 643 546
+p 611 18 -207 645 546
+q 611 80 -207 665 546
+r 389 64 0 489 546
+s 556 63 -14 584 546
+t 333 100 -6 422 676
+u 611 98 -14 658 532
+v 556 126 0 656 532
+w 778 123 0 882 532
+x 556 15 0 648 532
+y 556 42 -214 652 532
+z 500 20 0 583 532
+braceleft 389 94 -196 518 722
+bar 280 36 -225 361 775
+braceright 389 -18 -196 407 722
+asciitilde 584 115 163 577 343
+exclamdown 333 50 -186 353 532
+cent 556 79 -118 599 628
+sterling 556 50 -16 635 718
+fraction 167 -174 -19 487 710
+yen 556 60 0 713 698
+florin 556 -50 -210 669 737
+section 556 61 -184 598 727
+currency 556 27 76 680 636
+quotesingle 238 165 447 321 718
+quotedblleft 500 160 454 588 727
+guillemotleft 556 135 76 571 484
+guilsinglleft 333 130 76 353 484
+guilsinglright 333 99 76 322 484
+fi 611 87 0 696 727
+fl 611 87 0 695 727
+endash 556 48 227 627 333
+dagger 556 118 -171 626 718
+daggerdbl 556 46 -171 628 718
+periodcentered 278 110 172 276 334
+paragraph 556 98 -191 688 700
+bullet 350 83 194 420 524
+quotesinglbase 278 41 -146 236 127
+quotedblbase 500 36 -146 463 127
+quotedblright 500 162 445 589 718
+guillemotright 556 104 76 540 484
+ellipsis 1000 92 0 939 146
+perthousand 1000 76 -19 1038 710
+questiondown 611 53 -195 559 532
+grave 333 136 604 353 750
+acute 333 236 604 515 750
+circumflex 333 118 604 471 750
+tilde 333 113 610 507 737
+macron 333 122 604 483 678
+breve 333 156 604 494 750
+dotaccent 333 235 614 385 729
+dieresis 333 137 614 482 729
+ring 333 200 568 420 776
+cedilla 333 -37 -228 220 0
+hungarumlaut 333 137 604 645 750
+ogonek 333 41 -228 264 0
+caron 333 149 604 502 750
+emdash 1000 48 227 1071 333
+AE 1000 5 0 1100 718
+ordfeminine 370 125 401 465 737
+Lslash 611 34 0 611 718
+Oslash 778 35 -27 894 745
+OE 1000 99 -19 1114 737
+ordmasculine 365 123 401 485 737
+ae 889 56 -14 923 546
+dotlessi 278 69 0 322 532
+lslash 278 40 0 407 718
+oslash 611 22 -29 701 560
+oe 944 82 -14 977 546
+germandbls 611 69 -14 657 731
+Idieresis 278 64 0 494 915
+eacute 556 70 -14 627 750
+abreve 556 55 -14 606 750
+uhungarumlaut 611 98 -14 784 750
+ecaron 556 70 -14 614 750
+Ydieresis 667 168 0 806 915
+divide 584 82 -42 610 548
+Yacute 667 168 0 806 936
+Acircumflex 722 20 0 706 936
+aacute 556 55 -14 627 750
+Ucircumflex 722 116 -19 804 936
+yacute 556 42 -214 652 750
+scommaaccent 556 63 -228 584 546
+ecircumflex 556 70 -14 593 750
+Uring 722 116 -19 804 962
+Udieresis 722 116 -19 804 915
+aogonek 556 55 -224 583 546
+Uacute 722 116 -19 804 936
+uogonek 611 98 -228 658 532
+Edieresis 667 76 0 757 915
+Dcroat 722 62 0 777 718
+commaaccent 250 16 -228 188 -50
+copyright 737 56 -19 835 737
+Emacron 667 76 0 757 864
+ccaron 556 79 -14 614 750
+aring 556 55 -14 583 776
+Ncommaaccent 722 69 -228 807 718
+lacute 278 69 0 528 936
+agrave 556 55 -14 583 750
+Tcommaaccent 611 140 -228 751 718
+Cacute 722 107 -19 789 936
+atilde 556 55 -14 619 737
+Edotaccent 667 76 0 757 915
+scaron 556 63 -14 614 750
+scedilla 556 63 -228 584 546
+iacute 278 69 0 488 750
+lozenge 494 90 0 564 745
+Rcaron 722 76 0 778 936
+Gcommaaccent 778 108 -228 817 737
+ucircumflex 611 98 -14 658 750
+acircumflex 556 55 -14 583 750
+Amacron 722 20 0 718 864
+rcaron 389 64 0 530 750
+ccedilla 556 79 -228 599 546
+Zdotaccent 611 25 0 737 915
+Thorn 667 76 0 716 718
+Omacron 778 107 -19 823 864
+Racute 722 76 0 778 936
+Sacute 667 81 -19 722 936
+dcaron 743 82 -14 903 718
+Umacron 722 116 -19 804 864
+uring 611 98 -14 658 776
+threesuperior 333 91 271 441 710
+Ograve 778 107 -19 823 936
+Agrave 722 20 0 702 936
+Abreve 722 20 0 729 936
+multiply 584 57 1 635 505
+uacute 611 98 -14 658 750
+Tcaron 611 140 0 751 936
+partialdiff 494 43 -21 585 750
+ydieresis 556 42 -214 652 729
+Nacute 722 69 0 807 936
+icircumflex 278 69 0 444 750
+Ecircumflex 667 76 0 757 936
+adieresis 556 55 -14 594 729
+edieresis 556 70 -14 594 729
+cacute 556 79 -14 627 750
+nacute 611 65 0 654 750
+umacron 611 98 -14 658 678
+Ncaron 722 69 0 807 936
+Iacute 278 64 0 528 936
+plusminus 584 40 0 625 506
+brokenbar 280 52 -150 345 700
+registered 737 55 -19 834 737
+Gbreve 778 108 -19 817 936
+Idotaccent 278 64 0 397 915
+summation 600 14 -10 670 706
+Egrave 667 76 0 757 936
+racute 389 64 0 543 750
+omacron 611 82 -14 643 678
+Zacute 611 25 0 737 936
+Zcaron 611 25 0 737 936
+greaterequal 549 26 0 629 704
+Eth 722 62 0 777 718
+Ccedilla 722 107 -228 789 737
+lcommaaccent 278 30 -228 362 718
+tcaron 389 100 -6 608 878
+eogonek 556 70 -228 593 546
+Uogonek 722 116 -228 804 718
+Aacute 722 20 0 750 936
+Adieresis 722 20 0 716 915
+egrave 556 70 -14 593 750
+zacute 500 20 0 599 750
+iogonek 278 -14 -224 363 725
+Oacute 778 107 -19 823 936
+oacute 611 82 -14 654 750
+amacron 556 55 -14 595 678
+sacute 556 63 -14 627 750
+idieresis 278 69 0 455 729
+Ocircumflex 778 107 -19 823 936
+Ugrave 722 116 -19 804 936
+Delta 612 6 0 608 688
+thorn 611 18 -208 645 718
+twosuperior 333 69 283 449 710
+Odieresis 778 107 -19 823 915
+mu 611 22 -207 658 532
+igrave 278 69 0 326 750
+ohungarumlaut 611 82 -14 784 750
+Eogonek 667 76 -224 757 718
+dcroat 611 82 -14 789 718
+threequarters 834 99 -19 839 710
+Scedilla 667 81 -228 718 737
+lcaron 400 69 0 561 718
+Kcommaaccent 722 87 -228 858 718
+Lacute 611 76 0 611 936
+trademark 1000 179 306 1109 718
+edotaccent 556 70 -14 593 729
+Igrave 278 64 0 367 936
+Imacron 278 64 0 496 864
+Lcaron 611 76 0 643 718
+onehalf 834 132 -19 858 710
+lessequal 549 29 0 676 704
+ocircumflex 611 82 -14 643 750
+ntilde 611 65 0 646 737
+Uhungarumlaut 722 116 -19 880 936
+Eacute 667 76 0 757 936
+emacron 556 70 -14 595 678
+gbreve 611 38 -217 666 750
+onequarter 834 132 -19 806 710
+Scaron 667 81 -19 718 936
+Scommaaccent 667 81 -228 718 737
+Ohungarumlaut 778 107 -19 908 936
+degree 400 175 426 467 712
+ograve 611 82 -14 643 750
+Ccaron 722 107 -19 789 936
+ugrave 611 98 -14 658 750
+radical 549 112 -46 689 850
+Dcaron 722 76 0 777 936
+rcommaaccent 389 26 -228 489 546
+Ntilde 722 69 0 807 923
+otilde 611 82 -14 646 737
+Rcommaaccent 722 76 -228 778 718
+Lcommaaccent 611 76 -228 611 718
+Atilde 722 20 0 741 923
+Aogonek 722 20 -224 702 718
+Aring 722 20 0 702 962
+Otilde 778 107 -19 823 923
+zdotaccent 500 20 0 583 729
+Ecaron 667 76 0 757 936
+Iogonek 278 -41 -228 367 718
+kcommaaccent 556 69 -228 670 718
+minus 584 82 197 610 309
+Icircumflex 278 64 0 484 936
+ncaron 611 65 0 641 750
+tcommaaccent 333 58 -228 422 676
+logicalnot 584 105 108 633 419
+odieresis 611 82 -14 643 729
+udieresis 611 98 -14 658 729
+notequal 549 32 -49 630 570
+gcommaaccent 611 38 -217 666 850
+eth 611 82 -14 670 737
+zcaron 500 20 0 586 750
+ncommaaccent 611 65 -228 629 546
+onesuperior 333 148 283 388 710
+imacron 278 69 0 429 678
+Euro 556 0 0 0 0
 
 [Helvetica-Oblique]
-space 278
-exclam 278
-quotedbl 355
-numbersign 556
-dollar 556
-percent 889
-ampersand 667
-quoteright 222
-parenleft 333
-parenright 333
-asterisk 389
-plus 584
-comma 278
-hyphen 333
-period 278
-slash 278
-zero 556
-one 556
-two 556
-three 556
-four 556
-five 556
-six 556
-seven 556
-eight 556
-nine 556
-colon 278
-semicolon 278
-less 584
-equal 584
-greater 584
-question 556
-at 1015
-A 667
-B 667
-C 722
-D 722
-E 667
-F 611
-G 778
-H 722
-I 278
-J 500
-K 667
-L 556
-M 833
-N 722
-O 778
-P 667
-Q 778
-R 722
-S 667
-T 611
-U 722
-V 667
-W 944
-X 667
-Y 667
-Z 611
-bracketleft 278
-backslash 278
-bracketright 278
-asciicircum 469
-underscore 556
-quoteleft 222
-a 556
-b 556
-c 500
-d 556
-e 556
-f 278
-g 556
-h 556
-i 222
-j 222
-k 500
-l 222
-m 833
-n 556
-o 556
-p 556
-q 556
-r 333
-s 500
-t 278
-u 556
-v 500
-w 722
-x 500
-y 500
-z 500
-braceleft 334
-bar 260
-braceright 334
-asciitilde 584
-exclamdown 333
-cent 556
-sterling 556
-yen 556
-florin 556
-section 556
-currency 556
-quotesingle 191
-quotedblleft 333
-guillemotleft 556
-guilsinglleft 333
-guilsinglright 333
-endash 556
-dagger 556
-daggerdbl 556
-periodcentered 278
-paragraph 537
-bullet 350
-quotesinglbase 222
-quotedblbase 333
-quotedblright 333
-guillemotright 556
-ellipsis 1000
-perthousand 1000
-questiondown 611
-grave 333
-acute 333
-circumflex 333
-tilde 333
-macron 333
-dieresis 333
-cedilla 333
-emdash 1000
-AE 1000
-ordfeminine 370
-Oslash 778
-OE 1000
-ordmasculine 365
-ae 889
-oslash 611
-oe 944
-germandbls 611
-Idieresis 278
-eacute 556
-Ydieresis 667
-divide 584
-Yacute 667
-Acircumflex 667
-aacute 556
-Ucircumflex 722
-yacute 500
-ecircumflex 556
-Udieresis 722
-Uacute 722
-Edieresis 667
-copyright 737
-aring 556
-agrave 556
-atilde 556
-scaron 500
-iacute 278
-ucircumflex 556
-acircumflex 556
-ccedilla 500
-Thorn 667
-threesuperior 333
-Ograve 778
-Agrave 667
-multiply 584
-uacute 556
-ydieresis 500
-icircumflex 278
-Ecircumflex 667
-adieresis 556
-edieresis 556
-Iacute 278
-plusminus 584
-brokenbar 260
-registered 737
-Egrave 667
-Zcaron 611
-Eth 722
-Ccedilla 722
-Aacute 667
-Adieresis 667
-egrave 556
-Oacute 778
-oacute 556
-idieresis 278
-Ocircumflex 778
-Ugrave 722
-thorn 556
-twosuperior 333
-Odieresis 778
-mu 556
-igrave 278
-threequarters 834
-trademark 1000
-Igrave 278
-onehalf 834
-ocircumflex 556
-ntilde 556
-Eacute 667
-onequarter 834
-Scaron 667
-degree 400
-ograve 556
-ugrave 556
-Ntilde 722
-otilde 556
-Atilde 667
-Aring 667
-Otilde 778
-Icircumflex 278
-logicalnot 584
-odieresis 556
-udieresis 556
-eth 556
-zcaron 500
-onesuperior 333
-Euro 556
+space 278 0 0 0 0
+exclam 278 90 0 340 718
+quotedbl 355 168 463 438 718
+numbersign 556 73 0 631 688
+dollar 556 69 -115 617 775
+percent 889 147 -19 889 703
+ampersand 667 77 -15 647 718
+quoteright 222 151 463 310 718
+parenleft 333 108 -207 454 733
+parenright 333 -9 -207 337 733
+asterisk 389 165 431 475 718
+plus 584 85 0 606 505
+comma 278 56 -147 214 106
+hyphen 333 93 232 357 322
+period 278 87 0 214 106
+slash 278 -21 -19 452 737
+zero 556 93 -19 608 703
+one 556 207 0 508 703
+two 556 26 0 617 703
+three 556 75 -19 610 703
+four 556 61 0 576 703
+five 556 68 -19 621 688
+six 556 91 -19 615 703
+seven 556 137 0 669 688
+eight 556 74 -19 607 703
+nine 556 82 -19 609 703
+colon 278 87 0 301 516
+semicolon 278 56 -147 301 516
+less 584 94 11 641 495
+equal 584 63 115 628 390
+greater 584 50 11 597 495
+question 556 161 0 610 727
+at 1015 215 -19 965 737
+A 667 14 0 654 718
+B 667 74 0 712 718
+C 722 108 -19 782 737
+D 722 81 0 764 718
+E 667 86 0 762 718
+F 611 86 0 736 718
+G 778 111 -19 799 737
+H 722 77 0 799 718
+I 278 91 0 341 718
+J 500 47 -19 581 718
+K 667 76 0 808 718
+L 556 76 0 555 718
+M 833 73 0 914 718
+N 722 76 0 799 718
+O 778 105 -19 826 737
+P 667 86 0 737 718
+Q 778 105 -56 826 737
+R 722 88 0 773 718
+S 667 90 -19 713 737
+T 611 148 0 750 718
+U 722 123 -19 797 718
+V 667 173 0 800 718
+W 944 169 0 1081 718
+X 667 19 0 790 718
+Y 667 167 0 806 718
+Z 611 23 0 741 718
+bracketleft 278 21 -196 403 722
+backslash 278 140 -19 291 737
+bracketright 278 -14 -196 368 722
+asciicircum 469 42 264 539 688
+underscore 556 -27 -125 540 -75
+quoteleft 222 165 470 323 725
+a 556 61 -15 559 538
+b 556 58 -15 584 718
+c 500 74 -15 553 538
+d 556 84 -15 652 718
+e 556 84 -15 578 538
+f 278 86 0 416 728
+g 556 42 -220 610 538
+h 556 65 0 573 718
+i 222 67 0 308 718
+j 222 -60 -210 308 718
+k 500 67 0 600 718
+l 222 67 0 308 718
+m 833 65 0 852 538
+n 556 65 0 573 538
+o 556 83 -14 585 538
+p 556 14 -207 584 538
+q 556 84 -207 605 538
+r 333 77 0 446 538
+s 500 63 -15 529 538
+t 278 102 -7 368 669
+u 556 94 -15 600 523
+v 500 119 0 603 523
+w 722 125 0 820 523
+x 500 11 0 594 523
+y 500 15 -214 600 523
+z 500 31 0 571 523
+braceleft 334 92 -196 445 722
+bar 260 46 -225 332 775
+braceright 334 0 -196 354 722
+asciitilde 584 111 180 580 326
+exclamdown 333 77 -195 326 523
+cent 556 95 -115 584 623
+sterling 556 49 -16 634 718
+fraction 167 -170 -19 482 703
+yen 556 81 0 699 688
+florin 556 -52 -207 654 737
+section 556 76 -191 584 737
+currency 556 60 99 646 603
+quotesingle 191 157 463 285 718
+quotedblleft 333 138 470 461 725
+guillemotleft 556 146 108 554 446
+guilsinglleft 333 137 108 340 446
+guilsinglright 333 111 108 314 446
+fi 500 86 0 587 728
+fl 500 86 0 585 728
+endash 556 51 240 623 313
+dagger 556 135 -159 622 718
+daggerdbl 556 52 -159 623 718
+periodcentered 278 129 190 257 315
+paragraph 537 126 -173 650 718
+bullet 350 91 202 413 517
+quotesinglbase 222 21 -149 180 106
+quotedblbase 333 -6 -149 318 106
+quotedblright 333 124 463 448 718
+guillemotright 556 120 108 528 446
+ellipsis 1000 115 0 908 106
+perthousand 1000 88 -19 1029 703
+questiondown 611 85 -201 534 525
+grave 333 170 593 337 734
+acute 333 248 593 475 734
+circumflex 333 147 593 438 734
+tilde 333 125 606 490 722
+macron 333 143 627 468 684
+breve 333 167 595 476 731
+dotaccent 333 249 604 362 706
+dieresis 333 168 604 443 706
+ring 333 214 572 402 756
+cedilla 333 2 -225 232 0
+hungarumlaut 333 157 593 565 734
+ogonek 333 43 -225 249 0
+caron 333 177 593 468 734
+emdash 1000 51 240 1067 313
+AE 1000 8 0 1097 718
+ordfeminine 370 127 405 449 737
+Lslash 556 41 0 555 718
+Oslash 778 43 -19 890 737
+OE 1000 98 -19 1116 737
+ordmasculine 365 141 405 468 737
+ae 889 61 -15 909 538
+dotlessi 278 95 0 294 523
+lslash 222 41 0 347 718
+oslash 611 29 -22 647 545
+oe 944 83 -15 964 538
+germandbls 611 67 -15 658 728
+Idieresis 278 91 0 458 901
+eacute 556 84 -15 587 734
+abreve 556 61 -15 578 731
+uhungarumlaut 556 94 -15 677 734
+ecaron 556 84 -15 580 734
+Ydieresis 667 167 0 806 901
+divide 584 85 -19 606 524
+Yacute 667 167 0 806 929
+Acircumflex 667 14 0 654 929
+aacute 556 61 -15 587 734
+Ucircumflex 722 123 -19 797 929
+yacute 500 15 -214 600 734
+scommaaccent 500 63 -225 529 538
+ecircumflex 556 84 -15 578 734
+Uring 722 123 -19 797 931
+Udieresis 722 123 -19 797 901
+aogonek 556 61 -220 559 538
+Uacute 722 123 -19 797 929
+uogonek 556 94 -225 600 523
+Edieresis 667 86 0 762 901
+Dcroat 722 69 0 764 718
+commaaccent 250 39 -225 172 -40
+copyright 737 54 -19 837 737
+Emacron 667 86 0 762 879
+ccaron 500 74 -15 553 734
+aring 556 61 -15 559 756
+Ncommaaccent 722 76 -225 799 718
+lacute 222 67 0 461 929
+agrave 556 61 -15 559 734
+Tcommaaccent 611 148 -225 750 718
+Cacute 722 108 -19 782 929
+atilde 556 61 -15 592 722
+Edotaccent 667 86 0 762 901
+scaron 500 63 -15 552 734
+scedilla 500 63 -225 529 538
+iacute 278 95 0 448 734
+lozenge 471 88 0 540 728
+Rcaron 722 88 0 773 929
+Gcommaaccent 778 111 -225 799 737
+ucircumflex 556 94 -15 600 734
+acircumflex 556 61 -15 559 734
+Amacron 667 14 0 677 879
+rcaron 333 77 0 508 734
+ccedilla 500 74 -225 553 538
+Zdotaccent 611 23 0 741 901
+Thorn 667 86 0 712 718
+Omacron 778 105 -19 826 879
+Racute 722 88 0 773 929
+Sacute 667 90 -19 713 929
+dcaron 643 84 -15 808 718
+Umacron 722 123 -19 797 879
+uring 556 94 -15 600 756
+threesuperior 333 90 270 436 703
+Ograve 778 105 -19 826 929
+Agrave 667 14 0 654 929
+Abreve 667 14 0 685 926
+multiply 584 50 0 642 506
+uacute 556 94 -15 600 734
+Tcaron 611 148 0 750 929
+partialdiff 476 41 -38 550 714
+ydieresis 500 15 -214 600 706
+Nacute 722 76 0 799 929
+icircumflex 278 95 0 411 734
+Ecircumflex 667 86 0 762 929
+adieresis 556 61 -15 559 706
+edieresis 556 84 -15 578 706
+cacute 500 74 -15 559 734
+nacute 556 65 0 587 734
+umacron 556 94 -15 600 684
+Ncaron 722 76 0 799 929
+Iacute 278 91 0 489 929
+plusminus 584 39 0 618 506
+brokenbar 260 62 -150 316 700
+registered 737 54 -19 837 737
+Gbreve 778 111 -19 799 926
+Idotaccent 278 91 0 377 901
+summation 600 15 -10 671 706
+Egrave 667 86 0 762 929
+racute 333 77 0 475 734
+omacron 556 83 -14 585 684
+Zacute 611 23 0 741 929
+Zcaron 611 23 0 741 929
+greaterequal 549 26 0 620 674
+Eth 722 69 0 764 718
+Ccedilla 722 108 -225 782 737
+lcommaaccent 222 25 -225 308 718
+tcaron 317 102 -7 501 808
+eogonek 556 84 -225 578 538
+Uogonek 722 123 -225 797 718
+Aacute 667 14 0 683 929
+Adieresis 667 14 0 654 901
+egrave 556 84 -15 578 734
+zacute 500 31 0 571 734
+iogonek 222 -61 -225 308 718
+Oacute 778 105 -19 826 929
+oacute 556 83 -14 587 734
+amacron 556 61 -15 580 684
+sacute 500 63 -15 559 734
+idieresis 278 95 0 416 706
+Ocircumflex 778 105 -19 826 929
+Ugrave 722 123 -19 797 929
+Delta 612 6 0 608 688
+thorn 556 14 -207 584 718
+twosuperior 333 64 281 449 703
+Odieresis 778 105 -19 826 901
+mu 556 24 -207 600 523
+igrave 278 95 0 310 734
+ohungarumlaut 556 83 -14 677 734
+Eogonek 667 86 -220 762 718
+dcroat 556 84 -15 689 718
+threequarters 834 130 -19 861 703
+Scedilla 667 90 -225 713 737
+lcaron 299 67 0 464 718
+Kcommaaccent 667 76 -225 808 718
+Lacute 556 76 0 555 929
+trademark 1000 186 306 1056 718
+edotaccent 556 84 -15 578 706
+Igrave 278 91 0 351 929
+Imacron 278 91 0 483 879
+Lcaron 556 76 0 570 718
+onehalf 834 114 -19 839 703
+lessequal 549 26 0 666 674
+ocircumflex 556 83 -14 585 734
+ntilde 556 65 0 592 722
+Uhungarumlaut 722 123 -19 801 929
+Eacute 667 86 0 762 929
+emacron 556 84 -15 580 684
+gbreve 556 42 -220 610 731
+onequarter 834 150 -19 802 703
+Scaron 667 90 -19 713 929
+Scommaaccent 667 90 -225 713 737
+Ohungarumlaut 778 105 -19 829 929
+degree 400 169 411 468 703
+ograve 556 83 -14 585 734
+Ccaron 722 108 -19 782 929
+ugrave 556 94 -15 600 734
+radical 453 79 -80 617 762
+Dcaron 722 81 0 764 929
+rcommaaccent 333 30 -225 446 538
+Ntilde 722 76 0 799 917
+otilde 556 83 -14 602 722
+Rcommaaccent 722 88 -225 773 718
+Lcommaaccent 556 76 -225 555 718
+Atilde 667 14 0 699 917
+Aogonek 667 14 -225 654 718
+Aring 667 14 0 654 931
+Otilde 778 105 -19 826 917
+zdotaccent 500 31 0 571 706
+Ecaron 667 86 0 762 929
+Iogonek 278 -33 -225 341 718
+kcommaaccent 500 67 -225 600 718
+minus 584 85 216 606 289
+Icircumflex 278 91 0 452 929
+ncaron 556 65 0 580 734
+tcommaaccent 278 63 -225 368 669
+logicalnot 584 106 108 628 390
+odieresis 556 83 -14 585 706
+udieresis 556 94 -15 600 706
+notequal 549 34 -35 623 551
+gcommaaccent 556 42 -220 610 822
+eth 556 81 -15 617 737
+zcaron 500 31 0 571 734
+ncommaaccent 556 65 -225 573 538
+onesuperior 333 166 281 371 703
+imacron 278 95 0 417 684
+Euro 556 0 0 0 0
 
 [Symbol]
-space 250
-exclam 333
-numbersign 500
-percent 833
-ampersand 778
-parenleft 333
-parenright 333
-plus 549
-comma 250
-period 250
-slash 278
-zero 500
-one 500
-two 500
-three 500
-four 500
-five 500
-six 500
-seven 500
-eight 500
-nine 500
-colon 278
-semicolon 278
-less 549
-equal 549
-greater 549
-question 444
-bracketleft 333
-bracketright 333
-underscore 500
-mu 576
-braceleft 480
-bar 200
-braceright 480
-Euro 750
-florin 500
-degree 400
-plusminus 549
-multiply 549
-bullet 460
-divide 549
-ellipsis 1000
-logicalnot 713
+space 250 0 0 0 0
+exclam 333 128 -17 240 672
+universal 713 31 0 681 705
+numbersign 500 20 -16 481 673
+existential 549 25 0 478 707
+percent 833 63 -36 771 655
+ampersand 778 41 -18 750 661
+suchthat 439 48 -17 414 500
+parenleft 333 53 -191 300 673
+parenright 333 30 -191 277 673
+asteriskmath 500 65 134 427 551
+plus 549 10 0 539 533
+comma 250 56 -152 194 104
+minus 549 11 233 535 288
+period 250 69 -17 181 95
+slash 278 0 -18 254 646
+zero 500 24 -14 476 685
+one 500 117 0 390 673
+two 500 25 0 475 685
+three 500 43 -14 435 685
+four 500 15 0 469 685
+five 500 32 -14 445 690
+six 500 34 -14 468 685
+seven 500 24 -16 448 673
+eight 500 56 -14 445 685
+nine 500 30 -18 459 685
+colon 278 81 -17 193 460
+semicolon 278 83 -152 221 460
+less 549 26 0 523 522
+equal 549 11 141 537 390
+greater 549 26 0 523 522
+question 444 70 -17 412 686
+congruent 549 11 0 537 475
+Alpha 722 4 0 684 673
+Beta 667 29 0 592 673
+Chi 722 -9 0 704 673
+Delta 612 6 0 608 688
+Epsilon 611 32 0 617 673
+Phi 763 26 0 741 673
+Gamma 603 24 0 609 673
+Eta 722 39 0 729 673
+Iota 333 32 0 316 673
+theta1 631 18 -18 623 689
+Kappa 722 35 0 722 673
+Lambda 686 6 0 680 688
+Mu 889 28 0 887 673
+Nu 722 29 -8 720 673
+Omicron 722 41 -17 715 685
+Pi 768 25 0 745 673
+Theta 741 41 -17 715 685
+Rho 556 28 0 563 673
+Sigma 592 5 0 589 673
+Tau 611 33 0 607 673
+Upsilon 690 -8 0 694 673
+sigma1 439 40 -233 436 500
+Omega 768 34 0 736 688
+Xi 645 40 0 599 673
+Psi 795 15 0 781 684
+Zeta 611 44 0 636 673
+bracketleft 333 86 -155 299 674
+therefore 863 163 0 701 487
+bracketright 333 33 -155 246 674
+perpendicular 658 15 0 652 674
+underscore 500 -2 -125 502 -75
+radicalex 500 480 881 1090 917
+alpha 631 41 -18 622 500
+beta 549 61 -223 515 741
+chi 549 12 -231 522 499
+delta 494 40 -19 481 740
+epsilon 439 22 -19 427 502
+phi 521 28 -224 492 673
+gamma 411 5 -225 484 499
+eta 603 0 -202 527 514
+iota 329 0 -17 301 503
+phi1 603 36 -224 587 499
+kappa 549 33 0 558 501
+lambda 549 24 -17 548 739
+mu 576 33 -223 567 500
+nu 521 -9 -16 475 507
+omicron 549 35 -19 501 499
+pi 549 10 -19 530 487
+theta 521 43 -17 485 690
+rho 549 50 -230 490 499
+sigma 603 30 -21 588 500
+tau 439 10 -19 418 500
+upsilon 576 7 -18 535 507
+omega1 713 12 -18 671 583
+omega 686 42 -17 684 500
+xi 493 27 -224 469 766
+psi 686 12 -228 701 500
+zeta 494 60 -225 467 756
+braceleft 480 58 -183 397 673
+bar 200 65 -293 135 707
+braceright 480 79 -183 418 673
+similar 549 17 203 529 307
+Euro 750 20 -12 714 685
+Upsilon1 620 -2 0 610 685
+minute 247 27 459 228 735
+lessequal 549 29 0 526 639
+fraction 167 -180 -12 340 677
+infinity 713 26 124 688 404
+florin 500 2 -193 494 686
+club 753 86 -26 660 533
+diamond 753 142 -36 600 550
+heart 753 117 -33 631 532
+spade 753 113 -36 629 548
+arrowboth 1042 24 -15 1024 511
+arrowleft 987 32 -15 942 511
+arrowup 603 45 0 571 910
+arrowright 987 49 -15 959 511
+arrowdown 603 45 -22 571 888
+degree 400 50 385 350 685
+plusminus 549 10 0 539 645
+second 411 20 459 413 737
+greaterequal 549 29 0 526 639
+multiply 549 17 8 533 524
+proportional 713 27 123 639 404
+partialdiff 494 26 -20 462 746
+bullet 460 50 113 410 473
+divide 549 10 71 536 456
+notequal 549 15 -25 540 549
+equivalence 549 14 82 538 443
+approxequal 549 14 135 527 394
+ellipsis 1000 111 -17 889 95
+arrowvertex 603 280 -120 336 1010
+arrowhorizex 1000 -60 220 1050 276
+carriagereturn 658 15 -16 602 629
+aleph 823 175 -18 661 658
+Ifraktur 686 10 -53 578 740
+Rfraktur 795 26 -15 759 734
+weierstrass 987 159 -211 870 573
+circlemultiply 768 43 -17 733 673
+circleplus 768 43 -15 733 675
+emptyset 823 39 -24 781 719
+intersection 768 40 0 732 509
+union 768 40 -17 732 492
+propersuperset 713 20 0 673 470
+reflexsuperset 713 20 -125 673 470
+notsubset 713 36 -70 690 540
+propersubset 713 37 0 690 470
+reflexsubset 713 37 -125 690 470
+element 713 45 0 505 468
+notelement 713 45 -58 505 555
+angle 768 26 0 738 673
+gradient 713 36 -19 681 718
+registerserif 790 50 -17 740 673
+copyrightserif 790 51 -15 741 675
+trademarkserif 890 18 293 855 673
+product 823 25 -101 803 751
+radical 549 10 -38 515 917
+dotmath 250 69 210 169 310
+logicalnot 713 15 0 680 288
+logicaland 603 23 0 583 454
+logicalor 603 30 0 578 477
+arrowdblboth 1042 27 -20 1023 510
+arrowdblleft 987 30 -15 939 513
+arrowdblup 603 39 2 567 911
+arrowdblright 987 45 -20 954 508
+arrowdbldown 603 44 -19 572 890
+lozenge 494 18 0 466 745
+angleleft 329 25 -198 306 746
+registersans 790 50 -20 740 670
+copyrightsans 790 49 -15 739 675
+trademarksans 786 5 293 725 673
+summation 713 14 -108 695 752
+parenlefttp 384 24 -293 436 926
+parenleftex 384 24 -85 108 925
+parenleftbt 384 24 -293 436 926
+bracketlefttp 384 0 -80 349 926
+bracketleftex 384 0 -79 77 925
+bracketleftbt 384 0 -80 349 926
+bracelefttp 494 209 -85 445 925
+braceleftmid 494 20 -85 284 935
+braceleftbt 494 209 -75 445 935
+braceex 494 209 -85 284 935
+angleright 329 21 -198 302 746
+integral 274 2 -107 291 916
+integraltp 686 308 -88 675 920
+integralex 686 308 -88 378 975
+integralbt 686 11 -87 378 921
+parenrighttp 384 54 -293 466 926
+parenrightex 384 382 -85 466 925
+parenrightbt 384 54 -293 466 926
+bracketrighttp 384 22 -80 371 926
+bracketrightex 384 294 -79 371 925
+bracketrightbt 384 22 -80 371 926
+bracerighttp 494 48 -85 284 925
+bracerightmid 494 209 -85 473 935
+bracerightbt 494 48 -75 284 935
+apple 790 56 -3 733 808
 
 [Times-Bold]
-space 250
-exclam 333
-quotedbl 555
-numbersign 500
-dollar 500
-percent 1000
-ampersand 833
-quoteright 333
-parenleft 333
-parenright 333
-asterisk 500
-plus 570
-comma 250
-hyphen 333
-period 250
-slash 278
-zero 500
-one 500
-two 500
-three 500
-four 500
-five 500
-six 500
-seven 500
-eight 500
-nine 500
-colon 333
-semicolon 333
-less 570
-equal 570
-greater 570
-question 500
-at 930
-A 722
-B 667
-C 722
-D 722
-E 667
-F 611
-G 778
-H 778
-I 389
-J 500
-K 778
-L 667
-M 944
-N 722
-O 778
-P 611
-Q 778
-R 722
-S 556
-T 667
-U 722
-V 722
-W 1000
-X 722
-Y 722
-Z 667
-bracketleft 333
-backslash 278
-bracketright 333
-asciicircum 581
-underscore 500
-quoteleft 333
-a 500
-b 556
-c 444
-d 556
-e 444
-f 333
-g 500
-h 556
-i 278
-j 333
-k 556
-l 278
-m 833
-n 556
-o 500
-p 556
-q 556
-r 444
-s 389
-t 333
-u 556
-v 500
-w 722
-x 500
-y 500
-z 444
-braceleft 394
-bar 220
-braceright 394
-asciitilde 520
-exclamdown 333
-cent 500
-sterling 500
-yen 500
-florin 500
-section 500
-currency 500
-quotesingle 278
-quotedblleft 500
-guillemotleft 500
-guilsinglleft 333
-guilsinglright 333
-endash 500
-dagger 500
-daggerdbl 500
-periodcentered 250
-paragraph 540
-bullet 350
-quotesinglbase 333
-quotedblbase 500
-quotedblright 500
-guillemotright 500
-ellipsis 1000
-perthousand 1000
-questiondown 500
-grave 333
-acute 333
-circumflex 333
-tilde 333
-macron 333
-dieresis 333
-cedilla 333
-emdash 1000
-AE 1000
-ordfeminine 300
-Oslash 778
-OE 1000
-ordmasculine 330
-ae 722
-oslash 500
-oe 722
-germandbls 556
-Idieresis 389
-eacute 444
-Ydieresis 722
-divide 570
-Yacute 722
-Acircumflex 722
-aacute 500
-Ucircumflex 722
-yacute 500
-ecircumflex 444
-Udieresis 722
-Uacute 722
-Edieresis 667
-copyright 747
-aring 500
-agrave 500
-atilde 500
-scaron 389
-iacute 278
-ucircumflex 556
-acircumflex 500
-ccedilla 444
-Thorn 611
-threesuperior 300
-Ograve 778
-Agrave 722
-multiply 570
-uacute 556
-ydieresis 500
-icircumflex 278
-Ecircumflex 667
-adieresis 500
-edieresis 444
-Iacute 389
-plusminus 570
-brokenbar 220
-registered 747
-Egrave 667
-Zcaron 667
-Eth 722
-Ccedilla 722
-Aacute 722
-Adieresis 722
-egrave 444
-Oacute 778
-oacute 500
-idieresis 278
-Ocircumflex 778
-Ugrave 722
-thorn 556
-twosuperior 300
-Odieresis 778
-mu 556
-igrave 278
-threequarters 750
-trademark 1000
-Igrave 389
-onehalf 750
-ocircumflex 500
-ntilde 556
-Eacute 667
-onequarter 750
-Scaron 556
-degree 400
-ograve 500
-ugrave 556
-Ntilde 722
-otilde 500
-Atilde 722
-Aring 722
-Otilde 778
-Icircumflex 389
-logicalnot 570
-odieresis 500
-udieresis 556
-eth 500
-zcaron 444
-onesuperior 300
-Euro 500
+space 250 0 0 0 0
+exclam 333 81 -13 251 691
+quotedbl 555 83 404 472 691
+numbersign 500 4 0 496 700
+dollar 500 29 -99 472 750
+percent 1000 124 -14 877 692
+ampersand 833 62 -16 787 691
+quoteright 333 79 356 263 691
+parenleft 333 46 -168 306 694
+parenright 333 27 -168 287 694
+asterisk 500 56 255 447 691
+plus 570 33 0 537 506
+comma 250 39 -180 223 155
+hyphen 333 44 171 287 287
+period 250 41 -13 210 156
+slash 278 -24 -19 302 691
+zero 500 24 -13 476 688
+one 500 65 0 442 688
+two 500 17 0 478 688
+three 500 16 -14 468 688
+four 500 19 0 475 688
+five 500 22 -8 470 676
+six 500 28 -13 475 688
+seven 500 17 0 477 676
+eight 500 28 -13 472 688
+nine 500 26 -13 473 688
+colon 333 82 -13 251 472
+semicolon 333 82 -180 266 472
+less 570 31 -8 539 514
+equal 570 33 107 537 399
+greater 570 31 -8 539 514
+question 500 57 -13 445 689
+at 930 108 -19 822 691
+A 722 9 0 689 690
+B 667 16 0 619 676
+C 722 49 -19 687 691
+D 722 14 0 690 676
+E 667 16 0 641 676
+F 611 16 0 583 676
+G 778 37 -19 755 691
+H 778 21 0 759 676
+I 389 20 0 370 676
+J 500 3 -96 479 676
+K 778 30 0 769 676
+L 667 19 0 638 676
+M 944 14 0 921 676
+N 722 16 -18 701 676
+O 778 35 -19 743 691
+P 611 16 0 600 676
+Q 778 35 -176 743 691
+R 722 26 0 715 676
+S 556 35 -19 513 692
+T 667 31 0 636 676
+U 722 16 -19 701 676
+V 722 16 -18 701 676
+W 1000 19 -15 981 676
+X 722 16 0 699 676
+Y 722 15 0 699 676
+Z 667 28 0 634 676
+bracketleft 333 67 -149 301 678
+backslash 278 -25 -19 303 691
+bracketright 333 32 -149 266 678
+asciicircum 581 73 311 509 676
+underscore 500 0 -125 500 -75
+quoteleft 333 70 356 254 691
+a 500 25 -14 488 473
+b 556 17 -14 521 676
+c 444 25 -14 430 473
+d 556 25 -14 534 676
+e 444 25 -14 426 473
+f 333 14 0 389 691
+g 500 28 -206 483 473
+h 556 16 0 534 676
+i 278 16 0 255 691
+j 333 -57 -203 263 691
+k 556 22 0 543 676
+l 278 16 0 255 676
+m 833 16 0 814 473
+n 556 21 0 539 473
+o 500 25 -14 476 473
+p 556 19 -205 524 473
+q 556 34 -205 536 473
+r 444 29 0 434 473
+s 389 25 -14 361 473
+t 333 20 -12 332 630
+u 556 16 -14 537 461
+v 500 21 -14 485 461
+w 722 23 -14 707 461
+x 500 12 0 484 461
+y 500 16 -205 480 461
+z 444 21 0 420 461
+braceleft 394 22 -175 340 698
+bar 220 66 -218 154 782
+braceright 394 54 -175 372 698
+asciitilde 520 29 173 491 333
+exclamdown 333 82 -203 252 501
+cent 500 53 -140 458 588
+sterling 500 21 -14 477 684
+fraction 167 -168 -12 329 688
+yen 500 -64 0 547 676
+florin 500 0 -155 498 706
+section 500 57 -132 443 691
+currency 500 -26 61 526 613
+quotesingle 278 75 404 204 691
+quotedblleft 500 32 356 486 691
+guillemotleft 500 23 36 473 415
+guilsinglleft 333 51 36 305 415
+guilsinglright 333 28 36 282 415
+fi 556 14 0 536 691
+fl 556 14 0 536 691
+endash 500 0 181 500 271
+dagger 500 47 -134 453 691
+daggerdbl 500 45 -132 456 691
+periodcentered 250 41 248 210 417
+paragraph 540 0 -186 519 676
+bullet 350 35 198 315 478
+quotesinglbase 333 79 -180 263 155
+quotedblbase 500 14 -180 468 155
+quotedblright 500 14 356 468 691
+guillemotright 500 27 36 477 415
+ellipsis 1000 82 -13 917 156
+perthousand 1000 7 -29 995 706
+questiondown 500 55 -201 443 501
+grave 333 8 528 246 713
+acute 333 86 528 324 713
+circumflex 333 -2 528 335 704
+tilde 333 -16 547 349 674
+macron 333 1 565 331 637
+breve 333 15 528 318 691
+dotaccent 333 103 536 258 691
+dieresis 333 -2 537 335 667
+ring 333 60 527 273 740
+cedilla 333 68 -218 294 0
+hungarumlaut 333 -13 528 425 713
+ogonek 333 90 -193 319 24
+caron 333 -2 528 335 704
+emdash 1000 0 181 1000 271
+AE 1000 4 0 951 676
+ordfeminine 300 -1 397 301 688
+Lslash 667 19 0 638 676
+Oslash 778 35 -74 743 737
+OE 1000 22 -5 981 684
+ordmasculine 330 18 397 312 688
+ae 722 33 -14 693 473
+dotlessi 278 16 0 255 461
+lslash 278 -22 0 303 676
+oslash 500 25 -92 476 549
+oe 722 22 -14 696 473
+germandbls 556 19 -12 517 691
+Idieresis 389 20 0 370 877
+eacute 444 25 -14 426 713
+abreve 500 25 -14 488 691
+uhungarumlaut 556 16 -14 557 713
+ecaron 444 25 -14 426 704
+Ydieresis 722 15 0 699 877
+divide 570 33 -31 537 537
+Yacute 722 15 0 699 923
+Acircumflex 722 9 0 689 914
+aacute 500 25 -14 488 713
+Ucircumflex 722 16 -19 701 914
+yacute 500 16 -205 480 713
+scommaaccent 389 25 -218 361 473
+ecircumflex 444 25 -14 426 704
+Uring 722 16 -19 701 935
+Udieresis 722 16 -19 701 877
+aogonek 500 25 -193 504 473
+Uacute 722 16 -19 701 923
+uogonek 556 16 -193 539 461
+Edieresis 667 16 0 641 877
+Dcroat 722 6 0 690 676
+commaaccent 250 47 -218 203 -50
+copyright 747 26 -19 721 691
+Emacron 667 16 0 641 847
+ccaron 444 25 -14 430 704
+aring 500 25 -14 488 740
+Ncommaaccent 722 16 -188 701 676
+lacute 278 16 0 297 923
+agrave 500 25 -14 488 713
+Tcommaaccent 667 31 -218 636 676
+Cacute 722 49 -19 687 923
+atilde 500 25 -14 488 674
+Edotaccent 667 16 0 641 901
+scaron 389 25 -14 363 704
+scedilla 389 25 -218 361 473
+iacute 278 16 0 289 713
+lozenge 494 10 0 484 745
+Rcaron 722 26 0 715 914
+Gcommaaccent 778 37 -218 755 691
+ucircumflex 556 16 -14 537 704
+acircumflex 500 25 -14 488 704
+Amacron 722 9 0 689 847
+rcaron 444 29 0 434 704
+ccedilla 444 25 -218 430 473
+Zdotaccent 667 28 0 634 901
+Thorn 611 16 0 600 676
+Omacron 778 35 -19 743 847
+Racute 722 26 0 715 923
+Sacute 556 35 -19 513 923
+dcaron 672 25 -14 681 682
+Umacron 722 16 -19 701 847
+uring 556 16 -14 537 740
+threesuperior 300 3 268 297 688
+Ograve 778 35 -19 743 923
+Agrave 722 9 0 689 923
+Abreve 722 9 0 689 901
+multiply 570 48 16 522 490
+uacute 556 16 -14 537 713
+Tcaron 667 31 0 636 914
+partialdiff 494 11 -21 494 750
+ydieresis 500 16 -205 480 667
+Nacute 722 16 -18 701 923
+icircumflex 278 -37 0 300 704
+Ecircumflex 667 16 0 641 914
+adieresis 500 25 -14 488 667
+edieresis 444 25 -14 426 667
+cacute 444 25 -14 430 713
+nacute 556 21 0 539 713
+umacron 556 16 -14 537 637
+Ncaron 722 16 -18 701 914
+Iacute 389 20 0 370 923
+plusminus 570 33 0 537 506
+brokenbar 220 66 -143 154 707
+registered 747 26 -19 721 691
+Gbreve 778 37 -19 755 901
+Idotaccent 389 20 0 370 901
+summation 600 14 -10 585 706
+Egrave 667 16 0 641 923
+racute 444 29 0 434 713
+omacron 500 25 -14 476 637
+Zacute 667 28 0 634 923
+Zcaron 667 28 0 634 914
+greaterequal 549 26 0 523 704
+Eth 722 6 0 690 676
+Ccedilla 722 49 -218 687 691
+lcommaaccent 278 16 -218 255 676
+tcaron 416 20 -12 425 815
+eogonek 444 25 -193 426 473
+Uogonek 722 16 -193 701 676
+Aacute 722 9 0 689 923
+Adieresis 722 9 0 689 877
+egrave 444 25 -14 426 713
+zacute 444 21 0 420 713
+iogonek 278 16 -193 274 691
+Oacute 778 35 -19 743 923
+oacute 500 25 -14 476 713
+amacron 500 25 -14 488 637
+sacute 389 25 -14 361 713
+idieresis 278 -37 0 300 667
+Ocircumflex 778 35 -19 743 914
+Ugrave 722 16 -19 701 923
+Delta 612 6 0 608 688
+thorn 556 19 -205 524 676
+twosuperior 300 0 275 300 688
+Odieresis 778 35 -19 743 877
+mu 556 33 -206 536 461
+igrave 278 -27 0 255 713
+ohungarumlaut 500 25 -14 529 713
+Eogonek 667 16 -193 644 676
+dcroat 556 25 -14 534 676
+threequarters 750 23 -12 733 688
+Scedilla 556 35 -218 513 692
+lcaron 394 16 0 412 682
+Kcommaaccent 778 30 -218 769 676
+Lacute 667 19 0 638 923
+trademark 1000 24 271 977 676
+edotaccent 444 25 -14 426 691
+Igrave 389 20 0 370 923
+Imacron 389 20 0 370 847
+Lcaron 667 19 0 652 682
+onehalf 750 -7 -12 775 688
+lessequal 549 29 0 526 704
+ocircumflex 500 25 -14 476 704
+ntilde 556 21 0 539 674
+Uhungarumlaut 722 16 -19 701 923
+Eacute 667 16 0 641 923
+emacron 444 25 -14 426 637
+gbreve 500 28 -206 483 691
+onequarter 750 28 -12 743 688
+Scaron 556 35 -19 513 914
+Scommaaccent 556 35 -218 513 692
+Ohungarumlaut 778 35 -19 743 923
+degree 400 57 402 343 688
+ograve 500 25 -14 476 713
+Ccaron 722 49 -19 687 914
+ugrave 556 16 -14 537 713
+radical 549 10 -46 512 850
+Dcaron 722 14 0 690 914
+rcommaaccent 444 29 -218 434 473
+Ntilde 722 16 -18 701 884
+otilde 500 25 -14 476 674
+Rcommaaccent 722 26 -218 715 676
+Lcommaaccent 667 19 -218 638 676
+Atilde 722 9 0 689 884
+Aogonek 722 9 -193 699 690
+Aring 722 9 0 689 935
+Otilde 778 35 -19 743 884
+zdotaccent 444 21 0 420 691
+Ecaron 667 16 0 641 914
+Iogonek 389 20 -193 370 676
+kcommaaccent 556 22 -218 543 676
+minus 570 33 209 537 297
+Icircumflex 389 20 0 370 914
+ncaron 556 21 0 539 704
+tcommaaccent 333 20 -218 332 630
+logicalnot 570 33 108 537 399
+odieresis 500 25 -14 476 667
+udieresis 556 16 -14 537 667
+notequal 549 15 -49 540 570
+gcommaaccent 500 28 -206 483 829
+eth 500 25 -14 476 691
+zcaron 444 21 0 420 704
+ncommaaccent 556 21 -218 539 473
+onesuperior 300 28 275 273 688
+imacron 278 -8 0 272 637
+Euro 500 0 0 0 0
 
 [Times-BoldItalic]
-space 250
-exclam 389
-quotedbl 555
-numbersign 500
-dollar 500
-percent 833
-ampersand 778
-quoteright 333
-parenleft 333
-parenright 333
-asterisk 500
-plus 570
-comma 250
-hyphen 333
-period 250
-slash 278
-zero 500
-one 500
-two 500
-three 500
-four 500
-five 500
-six 500
-seven 500
-eight 500
-nine 500
-colon 333
-semicolon 333
-less 570
-equal 570
-greater 570
-question 500
-at 832
-A 667
-B 667
-C 667
-D 722
-E 667
-F 667
-G 722
-H 778
-I 389
-J 500
-K 667
-L 611
-M 889
-N 722
-O 722
-P 611
-Q 722
-R 667
-S 556
-T 611
-U 722
-V 667
-W 889
-X 667
-Y 611
-Z 611
-bracketleft 333
-backslash 278
-bracketright 333
-asciicircum 570
-underscore 500
-quoteleft 333
-a 500
-b 500
-c 444
-d 500
-e 444
-f 333
-g 500
-h 556
-i 278
-j 278
-k 500
-l 278
-m 778
-n 556
-o 500
-p 500
-q 500
-r 389
-s 389
-t 278
-u 556
-v 444
-w 667
-x 500
-y 444
-z 389
-braceleft 348
-bar 220
-braceright 348
-asciitilde 570
-exclamdown 389
-cent 500
-sterling 500
-yen 500
-florin 500
-section 500
-currency 500
-quotesingle 278
-quotedblleft 500
-guillemotleft 500
-guilsinglleft 333
-guilsinglright 333
-endash 500
-dagger 500
-daggerdbl 500
-periodcentered 250
-paragraph 500
-bullet 350
-quotesinglbase 333
-quotedblbase 500
-quotedblright 500
-guillemotright 500
-ellipsis 1000
-perthousand 1000
-questiondown 500
-grave 333
-acute 333
-circumflex 333
-tilde 333
-macron 333
-dieresis 333
-cedilla 333
-emdash 1000
-AE 944
-ordfeminine 266
-Oslash 722
-OE 944
-ordmasculine 300
-ae 722
-oslash 500
-oe 722
-germandbls 500
-Idieresis 389
-eacute 444
-Ydieresis 611
-divide 570
-Yacute 611
-Acircumflex 667
-aacute 500
-Ucircumflex 722
-yacute 444
-ecircumflex 444
-Udieresis 722
-Uacute 722
-Edieresis 667
-copyright 747
-aring 500
-agrave 500
-atilde 500
-scaron 389
-iacute 278
-ucircumflex 556
-acircumflex 500
-ccedilla 444
-Thorn 611
-threesuperior 300
-Ograve 722
-Agrave 667
-multiply 570
-uacute 556
-ydieresis 444
-icircumflex 278
-Ecircumflex 667
-adieresis 500
-edieresis 444
-Iacute 389
-plusminus 570
-brokenbar 220
-registered 747
-Egrave 667
-Zcaron 611
-Eth 722
-Ccedilla 667
-Aacute 667
-Adieresis 667
-egrave 444
-Oacute 722
-oacute 500
-idieresis 278
-Ocircumflex 722
-Ugrave 722
-thorn 500
-twosuperior 300
-Odieresis 722
-mu 576
-igrave 278
-threequarters 750
-trademark 1000
-Igrave 389
-onehalf 750
-ocircumflex 500
-ntilde 556
-Eacute 667
-onequarter 750
-Scaron 556
-degree 400
-ograve 500
-ugrave 556
-Ntilde 722
-otilde 500
-Atilde 667
-Aring 667
-Otilde 722
-Icircumflex 389
-logicalnot 606
-odieresis 500
-udieresis 556
-eth 500
-zcaron 389
-onesuperior 300
-Euro 500
+space 250 0 0 0 0
+exclam 389 67 -13 370 684
+quotedbl 555 136 398 536 685
+numbersign 500 -33 0 533 700
+dollar 500 -20 -100 497 733
+percent 833 39 -10 793 692
+ampersand 778 5 -19 699 682
+quoteright 333 98 369 302 685
+parenleft 333 28 -179 344 685
+parenright 333 -44 -179 271 685
+asterisk 500 65 249 456 685
+plus 570 33 0 537 506
+comma 250 -60 -182 144 134
+hyphen 333 2 166 271 282
+period 250 -9 -13 139 135
+slash 278 -64 -18 342 685
+zero 500 17 -14 477 683
+one 500 5 0 419 683
+two 500 -27 0 446 683
+three 500 -15 -13 450 683
+four 500 -15 0 503 683
+five 500 -11 -13 487 669
+six 500 23 -15 509 679
+seven 500 52 0 525 669
+eight 500 3 -13 476 683
+nine 500 -12 -10 475 683
+colon 333 23 -13 264 459
+semicolon 333 -25 -183 264 459
+less 570 31 -8 539 514
+equal 570 33 107 537 399
+greater 570 31 -8 539 514
+question 500 79 -13 470 684
+at 832 63 -18 770 685
+A 667 -67 0 593 683
+B 667 -24 0 624 669
+C 667 32 -18 677 685
+D 722 -46 0 685 669
+E 667 -27 0 653 669
+F 667 -13 0 660 669
+G 722 21 -18 706 685
+H 778 -24 0 799 669
+I 389 -32 0 406 669
+J 500 -46 -99 524 669
+K 667 -21 0 702 669
+L 611 -22 0 590 669
+M 889 -29 -12 917 669
+N 722 -27 -15 748 669
+O 722 27 -18 691 685
+P 611 -27 0 613 669
+Q 722 27 -208 691 685
+R 667 -29 0 623 669
+S 556 2 -18 526 685
+T 611 50 0 650 669
+U 722 67 -18 744 669
+V 667 65 -18 715 669
+W 889 65 -18 940 669
+X 667 -24 0 694 669
+Y 611 73 0 659 669
+Z 611 -11 0 590 669
+bracketleft 333 -37 -159 362 674
+backslash 278 -1 -18 279 685
+bracketright 333 -56 -157 343 674
+asciicircum 570 67 304 503 669
+underscore 500 0 -125 500 -75
+quoteleft 333 128 369 332 685
+a 500 -21 -14 455 462
+b 500 -14 -13 444 699
+c 444 -5 -13 392 462
+d 500 -21 -13 517 699
+e 444 5 -13 398 462
+f 333 -169 -205 446 698
+g 500 -52 -203 478 462
+h 556 -13 -9 498 699
+i 278 2 -9 263 684
+j 278 -189 -207 279 684
+k 500 -23 -8 483 699
+l 278 2 -9 290 699
+m 778 -14 -9 722 462
+n 556 -6 -9 493 462
+o 500 -3 -13 441 462
+p 500 -120 -205 446 462
+q 500 1 -205 471 462
+r 389 -21 0 389 462
+s 389 -19 -13 333 462
+t 278 -11 -9 281 594
+u 556 15 -9 492 462
+v 444 16 -13 401 462
+w 667 16 -13 614 462
+x 500 -46 -13 469 462
+y 444 -94 -205 392 462
+z 389 -43 -78 368 449
+braceleft 348 5 -187 436 686
+bar 220 66 -218 154 782
+braceright 348 -129 -187 302 686
+asciitilde 570 54 173 516 333
+exclamdown 389 19 -205 322 492
+cent 500 42 -143 439 576
+sterling 500 -32 -12 510 683
+fraction 167 -169 -14 324 683
+yen 500 33 0 628 669
+florin 500 -87 -156 537 707
+section 500 36 -143 459 685
+currency 500 -26 34 526 586
+quotesingle 278 128 398 268 685
+quotedblleft 500 53 369 513 685
+guillemotleft 500 12 32 468 415
+guilsinglleft 333 32 32 303 415
+guilsinglright 333 10 32 281 415
+fi 556 -188 -205 514 703
+fl 556 -186 -205 553 704
+endash 500 -40 178 477 269
+dagger 500 91 -145 494 685
+daggerdbl 500 10 -139 493 685
+periodcentered 250 51 257 199 405
+paragraph 500 -57 -193 562 669
+bullet 350 0 175 350 525
+quotesinglbase 333 -5 -182 199 134
+quotedblbase 500 -57 -182 403 134
+quotedblright 500 53 369 513 685
+guillemotright 500 12 32 468 415
+ellipsis 1000 40 -13 852 135
+perthousand 1000 7 -29 996 706
+questiondown 500 30 -205 421 492
+grave 333 85 516 297 697
+acute 333 139 516 379 697
+circumflex 333 40 516 367 690
+tilde 333 48 536 407 655
+macron 333 51 553 393 623
+breve 333 71 516 387 678
+dotaccent 333 163 550 298 684
+dieresis 333 55 550 402 684
+ring 333 127 516 340 729
+cedilla 333 -80 -218 156 5
+hungarumlaut 333 69 516 498 697
+ogonek 333 15 -183 244 34
+caron 333 79 516 411 690
+emdash 1000 -40 178 977 269
+AE 944 -64 0 918 669
+ordfeminine 266 16 399 330 685
+Lslash 611 -22 0 590 669
+Oslash 722 27 -125 691 764
+OE 944 23 -8 946 677
+ordmasculine 300 56 400 347 685
+ae 722 -5 -13 673 462
+dotlessi 278 2 -9 238 462
+lslash 278 -7 -9 307 699
+oslash 500 -3 -119 441 560
+oe 722 6 -13 674 462
+germandbls 500 -200 -200 473 705
+Idieresis 389 -32 0 450 862
+eacute 444 5 -13 435 697
+abreve 500 -21 -14 471 678
+uhungarumlaut 556 15 -9 610 697
+ecaron 444 5 -13 467 690
+Ydieresis 611 73 0 659 862
+divide 570 33 -29 537 535
+Yacute 611 73 0 659 904
+Acircumflex 667 -67 0 593 897
+aacute 500 -21 -14 463 697
+Ucircumflex 722 67 -18 744 897
+yacute 444 -94 -205 435 697
+scommaaccent 389 -19 -218 333 462
+ecircumflex 444 5 -13 423 690
+Uring 722 67 -18 744 921
+Udieresis 722 67 -18 744 862
+aogonek 500 -21 -183 455 462
+Uacute 722 67 -18 744 904
+uogonek 556 15 -183 492 462
+Edieresis 667 -27 0 653 862
+Dcroat 722 -31 0 700 669
+commaaccent 250 -36 -218 131 -50
+copyright 747 30 -18 718 685
+Emacron 667 -27 0 653 830
+ccaron 444 -5 -13 467 690
+aring 500 -21 -14 455 729
+Ncommaaccent 722 -27 -218 748 669
+lacute 278 2 -9 392 904
+agrave 500 -21 -14 455 697
+Tcommaaccent 611 50 -218 650 669
+Cacute 667 32 -18 677 904
+atilde 500 -21 -14 491 655
+Edotaccent 667 -27 0 653 862
+scaron 389 -19 -13 424 690
+scedilla 389 -19 -218 333 462
+iacute 278 2 -9 352 697
+lozenge 494 10 0 484 745
+Rcaron 667 -29 0 623 897
+Gcommaaccent 722 21 -218 706 685
+ucircumflex 556 15 -9 492 690
+acircumflex 500 -21 -14 455 690
+Amacron 667 -67 0 593 830
+rcaron 389 -21 0 424 690
+ccedilla 444 -5 -218 392 462
+Zdotaccent 611 -11 0 590 862
+Thorn 611 -27 0 573 669
+Omacron 722 27 -18 691 830
+Racute 667 -29 0 623 904
+Sacute 556 2 -18 531 904
+dcaron 608 -21 -13 675 708
+Umacron 722 67 -18 744 830
+uring 556 15 -9 492 729
+threesuperior 300 17 265 321 683
+Ograve 722 27 -18 691 904
+Agrave 667 -67 0 593 904
+Abreve 667 -67 0 593 885
+multiply 570 48 16 522 490
+uacute 556 15 -9 492 697
+Tcaron 611 50 0 650 897
+partialdiff 494 11 -21 494 750
+ydieresis 444 -94 -205 443 655
+Nacute 722 -27 -15 748 904
+icircumflex 278 -3 -9 324 690
+Ecircumflex 667 -27 0 653 897
+adieresis 500 -21 -14 476 655
+edieresis 444 5 -13 448 655
+cacute 444 -5 -13 435 697
+nacute 556 -6 -9 493 697
+umacron 556 15 -9 492 623
+Ncaron 722 -27 -15 748 897
+Iacute 389 -32 0 432 904
+plusminus 570 33 0 537 506
+brokenbar 220 66 -143 154 707
+registered 747 30 -18 718 685
+Gbreve 722 21 -18 706 885
+Idotaccent 389 -32 0 406 862
+summation 600 14 -10 585 706
+Egrave 667 -27 0 653 904
+racute 389 -21 0 407 697
+omacron 500 -3 -13 462 623
+Zacute 611 -11 0 590 904
+Zcaron 611 -11 0 590 897
+greaterequal 549 26 0 523 704
+Eth 722 -31 0 700 669
+Ccedilla 667 32 -218 677 685
+lcommaaccent 278 -42 -218 290 699
+tcaron 366 -11 -9 434 754
+eogonek 444 5 -183 398 462
+Uogonek 722 67 -183 744 669
+Aacute 667 -67 0 593 904
+Adieresis 667 -67 0 593 862
+egrave 444 5 -13 398 697
+zacute 389 -43 -78 407 697
+iogonek 278 -20 -183 263 684
+Oacute 722 27 -18 691 904
+oacute 500 -3 -13 463 697
+amacron 500 -21 -14 467 623
+sacute 389 -19 -13 407 697
+idieresis 278 2 -9 364 655
+Ocircumflex 722 27 -18 691 897
+Ugrave 722 67 -18 744 904
+Delta 612 6 0 608 688
+thorn 500 -120 -205 446 699
+twosuperior 300 2 274 313 683
+Odieresis 722 27 -18 691 862
+mu 576 -60 -207 516 449
+igrave 278 2 -9 259 697
+ohungarumlaut 500 -3 -13 582 697
+Eogonek 667 -27 -183 653 669
+dcroat 500 -21 -13 552 699
+threequarters 750 7 -14 726 683
+Scedilla 556 2 -218 526 685
+lcaron 382 2 -9 448 708
+Kcommaaccent 667 -21 -218 702 669
+Lacute 611 -22 0 590 904
+trademark 1000 32 263 968 669
+edotaccent 444 5 -13 398 655
+Igrave 389 -32 0 406 904
+Imacron 389 -32 0 461 830
+Lcaron 611 -22 0 671 718
+onehalf 750 -9 -14 723 683
+lessequal 549 29 0 526 704
+ocircumflex 500 -3 -13 451 690
+ntilde 556 -6 -9 504 655
+Uhungarumlaut 722 67 -18 744 904
+Eacute 667 -27 0 653 904
+emacron 444 5 -13 439 623
+gbreve 500 -52 -203 478 678
+onequarter 750 7 -14 721 683
+Scaron 556 2 -18 553 897
+Scommaaccent 556 2 -218 526 685
+Ohungarumlaut 722 27 -18 723 904
+degree 400 83 397 369 683
+ograve 500 -3 -13 441 697
+Ccaron 667 32 -18 677 897
+ugrave 556 15 -9 492 697
+radical 549 10 -46 512 850
+Dcaron 722 -46 0 685 897
+rcommaaccent 389 -67 -218 389 462
+Ntilde 722 -27 -15 748 862
+otilde 500 -3 -13 491 655
+Rcommaaccent 667 -29 -218 623 669
+Lcommaaccent 611 -22 -218 590 669
+Atilde 667 -67 0 593 862
+Aogonek 667 -67 -183 604 683
+Aring 667 -67 0 593 921
+Otilde 722 27 -18 691 862
+zdotaccent 389 -43 -78 368 655
+Ecaron 667 -27 0 653 897
+Iogonek 389 -32 -183 406 669
+kcommaaccent 500 -23 -218 483 699
+minus 606 51 209 555 297
+Icircumflex 389 -32 0 450 897
+ncaron 556 -6 -9 523 690
+tcommaaccent 278 -62 -218 281 594
+logicalnot 606 51 108 555 399
+odieresis 500 -3 -13 471 655
+udieresis 556 15 -9 499 655
+notequal 549 15 -49 540 570
+gcommaaccent 500 -52 -203 478 767
+eth 500 -3 -13 454 699
+zcaron 389 -43 -78 424 690
+ncommaaccent 556 -6 -218 493 462
+onesuperior 300 30 274 301 683
+imacron 278 2 -9 294 623
+Euro 500 0 0 0 0
 
 [Times-Italic]
-space 250
-exclam 333
-quotedbl 420
-numbersign 500
-dollar 500
-percent 833
-ampersand 778
-quoteright 333
-parenleft 333
-parenright 333
-asterisk 500
-plus 675
-comma 250
-hyphen 333
-period 250
-slash 278
-zero 500
-one 500
-two 500
-three 500
-four 500
-five 500
-six 500
-seven 500
-eight 500
-nine 500
-colon 333
-semicolon 333
-less 675
-equal 675
-greater 675
-question 500
-at 920
-A 611
-B 611
-C 667
-D 722
-E 611
-F 611
-G 722
-H 722
-I 333
-J 444
-K 667
-L 556
-M 833
-N 667
-O 722
-P 611
-Q 722
-R 611
-S 500
-T 556
-U 722
-V 611
-W 833
-X 611
-Y 556
-Z 556
-bracketleft 389
-backslash 278
-bracketright 389
-asciicircum 422
-underscore 500
-quoteleft 333
-a 500
-b 500
-c 444
-d 500
-e 444
-f 278
-g 500
-h 500
-i 278
-j 278
-k 444
-l 278
-m 722
-n 500
-o 500
-p 500
-q 500
-r 389
-s 389
-t 278
-u 500
-v 444
-w 667
-x 444
-y 444
-z 389
-braceleft 400
-bar 275
-braceright 400
-asciitilde 541
-exclamdown 389
-cent 500
-sterling 500
-yen 500
-florin 500
-section 500
-currency 500
-quotesingle 214
-quotedblleft 556
-guillemotleft 500
-guilsinglleft 333
-guilsinglright 333
-endash 500
-dagger 500
-daggerdbl 500
-periodcentered 250
-paragraph 523
-bullet 350
-quotesinglbase 333
-quotedblbase 556
-quotedblright 556
-guillemotright 500
-ellipsis 889
-perthousand 1000
-questiondown 500
-grave 333
-acute 333
-circumflex 333
-tilde 333
-macron 333
-dieresis 333
-cedilla 333
-emdash 889
-AE 889
-ordfeminine 276
-Oslash 722
-OE 944
-ordmasculine 310
-ae 667
-oslash 500
-oe 667
-germandbls 500
-Idieresis 333
-eacute 444
-Ydieresis 556
-divide 675
-Yacute 556
-Acircumflex 611
-aacute 500
-Ucircumflex 722
-yacute 444
-ecircumflex 444
-Udieresis 722
-Uacute 722
-Edieresis 611
-copyright 760
-aring 500
-agrave 500
-atilde 500
-scaron 389
-iacute 278
-ucircumflex 500
-acircumflex 500
-ccedilla 444
-Thorn 611
-threesuperior 300
-Ograve 722
-Agrave 611
-multiply 675
-uacute 500
-ydieresis 444
-icircumflex 278
-Ecircumflex 611
-adieresis 500
-edieresis 444
-Iacute 333
-plusminus 675
-brokenbar 275
-registered 760
-Egrave 611
-Zcaron 556
-Eth 722
-Ccedilla 667
-Aacute 611
-Adieresis 611
-egrave 444
-Oacute 722
-oacute 500
-idieresis 278
-Ocircumflex 722
-Ugrave 722
-thorn 500
-twosuperior 300
-Odieresis 722
-mu 500
-igrave 278
-threequarters 750
-trademark 980
-Igrave 333
-onehalf 750
-ocircumflex 500
-ntilde 500
-Eacute 611
-onequarter 750
-Scaron 500
-degree 400
-ograve 500
-ugrave 500
-Ntilde 667
-otilde 500
-Atilde 611
-Aring 611
-Otilde 722
-Icircumflex 333
-logicalnot 675
-odieresis 500
-udieresis 500
-eth 500
-zcaron 389
-onesuperior 300
-Euro 500
+space 250 0 0 0 0
+exclam 333 39 -11 302 667
+quotedbl 420 144 421 432 666
+numbersign 500 2 0 540 676
+dollar 500 31 -89 497 731
+percent 833 79 -13 790 676
+ampersand 778 76 -18 723 666
+quoteright 333 151 436 290 666
+parenleft 333 42 -181 315 669
+parenright 333 16 -180 289 669
+asterisk 500 128 255 492 666
+plus 675 86 0 590 506
+comma 250 -4 -129 135 101
+hyphen 333 49 192 282 255
+period 250 27 -11 138 100
+slash 278 -65 -18 386 666
+zero 500 32 -7 497 676
+one 500 49 0 409 676
+two 500 12 0 452 676
+three 500 15 -7 465 676
+four 500 1 0 479 676
+five 500 15 -7 491 666
+six 500 30 -7 521 686
+seven 500 75 -8 537 666
+eight 500 30 -7 493 676
+nine 500 23 -17 492 676
+colon 333 50 -11 261 441
+semicolon 333 27 -129 261 441
+less 675 84 -8 592 514
+equal 675 86 120 590 386
+greater 675 84 -8 592 514
+question 500 132 -12 472 664
+at 920 118 -18 806 666
+A 611 -51 0 564 668
+B 611 -8 0 588 653
+C 667 66 -18 689 666
+D 722 -8 0 700 653
+E 611 -1 0 634 653
+F 611 8 0 645 653
+G 722 52 -18 722 666
+H 722 -8 0 767 653
+I 333 -8 0 384 653
+J 444 -6 -18 491 653
+K 667 7 0 722 653
+L 556 -8 0 559 653
+M 833 -18 0 873 653
+N 667 -20 -15 727 653
+O 722 60 -18 699 666
+P 611 0 0 605 653
+Q 722 59 -182 699 666
+R 611 -13 0 588 653
+S 500 17 -18 508 667
+T 556 59 0 633 653
+U 722 102 -18 765 653
+V 611 76 -18 688 653
+W 833 71 -18 906 653
+X 611 -29 0 655 653
+Y 556 78 0 633 653
+Z 556 -6 0 606 653
+bracketleft 389 21 -153 391 663
+backslash 278 -41 -18 319 666
+bracketright 389 12 -153 382 663
+asciicircum 422 0 301 422 666
+underscore 500 0 -125 500 -75
+quoteleft 333 171 436 310 666
+a 500 17 -11 476 441
+b 500 23 -11 473 683
+c 444 30 -11 425 441
+d 500 15 -13 527 683
+e 444 31 -11 412 441
+f 278 -147 -207 424 678
+g 500 8 -206 472 441
+h 500 19 -9 478 683
+i 278 49 -11 264 654
+j 278 -124 -207 276 654
+k 444 14 -11 461 683
+l 278 41 -11 279 683
+m 722 12 -9 704 441
+n 500 14 -9 474 441
+o 500 27 -11 468 441
+p 500 -75 -205 469 441
+q 500 25 -209 483 441
+r 389 45 0 412 441
+s 389 16 -13 366 442
+t 278 37 -11 296 546
+u 500 42 -11 475 441
+v 444 21 -18 426 441
+w 667 16 -18 648 441
+x 444 -27 -11 447 441
+y 444 -24 -206 426 441
+z 389 -2 -81 380 428
+braceleft 400 51 -177 407 687
+bar 275 105 -217 171 783
+braceright 400 -7 -177 349 687
+asciitilde 541 40 183 502 323
+exclamdown 389 59 -205 322 473
+cent 500 77 -143 472 560
+sterling 500 10 -6 517 670
+fraction 167 -169 -10 337 676
+yen 500 27 0 603 653
+florin 500 25 -182 507 682
+section 500 53 -162 461 666
+currency 500 -22 53 522 597
+quotesingle 214 132 421 241 666
+quotedblleft 556 166 436 514 666
+guillemotleft 500 53 37 445 403
+guilsinglleft 333 51 37 281 403
+guilsinglright 333 52 37 282 403
+fi 500 -141 -207 481 681
+fl 500 -141 -204 518 682
+endash 500 -6 197 505 243
+dagger 500 101 -159 488 666
+daggerdbl 500 22 -143 491 666
+periodcentered 250 70 199 181 310
+paragraph 523 55 -123 616 653
+bullet 350 40 191 310 461
+quotesinglbase 333 44 -129 183 101
+quotedblbase 556 57 -129 405 101
+quotedblright 556 151 436 499 666
+guillemotright 500 55 37 447 403
+ellipsis 889 57 -11 762 100
+perthousand 1000 25 -19 1010 706
+questiondown 500 28 -205 368 471
+grave 333 121 492 311 664
+acute 333 180 494 403 664
+circumflex 333 91 492 385 661
+tilde 333 100 517 427 624
+macron 333 99 532 411 583
+breve 333 117 492 418 650
+dotaccent 333 207 548 305 646
+dieresis 333 107 548 405 646
+ring 333 155 492 355 691
+cedilla 333 -30 -217 182 0
+hungarumlaut 333 93 494 486 664
+ogonek 333 20 -169 203 40
+caron 333 121 492 426 661
+emdash 889 -6 197 894 243
+AE 889 -27 0 911 653
+ordfeminine 276 42 406 352 676
+Lslash 556 -8 0 559 653
+Oslash 722 60 -105 699 722
+OE 944 49 -8 964 666
+ordmasculine 310 67 406 362 676
+ae 667 23 -11 640 441
+dotlessi 278 49 -11 235 441
+lslash 278 41 -11 312 683
+oslash 500 28 -135 469 554
+oe 667 20 -12 646 441
+germandbls 500 -168 -207 493 679
+Idieresis 333 -8 0 435 818
+eacute 444 31 -11 459 664
+abreve 500 17 -11 502 650
+uhungarumlaut 500 42 -11 580 664
+ecaron 444 31 -11 482 661
+Ydieresis 556 78 0 633 818
+divide 675 86 -11 590 517
+Yacute 556 78 0 633 876
+Acircumflex 611 -51 0 564 873
+aacute 500 17 -11 487 664
+Ucircumflex 722 102 -18 765 873
+yacute 444 -24 -206 459 664
+scommaaccent 389 16 -217 366 442
+ecircumflex 444 31 -11 441 661
+Uring 722 102 -18 765 883
+Udieresis 722 102 -18 765 818
+aogonek 500 17 -169 476 441
+Uacute 722 102 -18 765 876
+uogonek 500 42 -169 477 441
+Edieresis 611 -1 0 634 818
+Dcroat 722 -8 0 700 653
+commaaccent 250 8 -217 133 -50
+copyright 760 41 -18 719 666
+Emacron 611 -1 0 634 795
+ccaron 444 30 -11 482 661
+aring 500 17 -11 476 691
+Ncommaaccent 667 -20 -187 727 653
+lacute 278 41 -11 395 876
+agrave 500 17 -11 476 664
+Tcommaaccent 556 59 -217 633 653
+Cacute 667 66 -18 690 876
+atilde 500 17 -11 511 624
+Edotaccent 611 -1 0 634 818
+scaron 389 16 -13 454 661
+scedilla 389 16 -217 366 442
+iacute 278 49 -11 355 664
+lozenge 471 13 0 459 724
+Rcaron 611 -13 0 588 873
+Gcommaaccent 722 52 -217 722 666
+ucircumflex 500 42 -11 475 661
+acircumflex 500 17 -11 476 661
+Amacron 611 -51 0 564 795
+rcaron 389 45 0 434 661
+ccedilla 444 30 -217 425 441
+Zdotaccent 556 -6 0 606 818
+Thorn 611 0 0 569 653
+Omacron 722 60 -18 699 795
+Racute 611 -13 0 588 876
+Sacute 500 17 -18 508 876
+dcaron 544 15 -13 658 683
+Umacron 722 102 -18 765 795
+uring 500 42 -11 475 691
+threesuperior 300 43 268 339 676
+Ograve 722 60 -18 699 876
+Agrave 611 -51 0 564 876
+Abreve 611 -51 0 564 862
+multiply 675 93 8 582 497
+uacute 500 42 -11 477 664
+Tcaron 556 59 0 633 873
+partialdiff 476 17 -38 459 710
+ydieresis 444 -24 -206 441 606
+Nacute 667 -20 -15 727 876
+icircumflex 278 33 -11 327 661
+Ecircumflex 611 -1 0 634 873
+adieresis 500 17 -11 489 606
+edieresis 444 31 -11 451 606
+cacute 444 30 -11 459 664
+nacute 500 14 -9 477 664
+umacron 500 42 -11 485 583
+Ncaron 667 -20 -15 727 873
+Iacute 333 -8 0 433 876
+plusminus 675 86 0 590 506
+brokenbar 275 105 -142 171 708
+registered 760 41 -18 719 666
+Gbreve 722 52 -18 722 862
+Idotaccent 333 -8 0 384 818
+summation 600 15 -10 585 706
+Egrave 611 -1 0 634 876
+racute 389 45 0 431 664
+omacron 500 27 -11 495 583
+Zacute 556 -6 0 606 876
+Zcaron 556 -6 0 606 873
+greaterequal 549 26 0 523 658
+Eth 722 -8 0 700 653
+Ccedilla 667 66 -217 689 666
+lcommaaccent 278 22 -217 279 683
+tcaron 300 37 -11 407 681
+eogonek 444 31 -169 412 441
+Uogonek 722 102 -184 765 653
+Aacute 611 -51 0 564 876
+Adieresis 611 -51 0 564 818
+egrave 444 31 -11 412 664
+zacute 389 -2 -81 431 664
+iogonek 278 49 -169 264 654
+Oacute 722 60 -18 699 876
+oacute 500 27 -11 487 664
+amacron 500 17 -11 495 583
+sacute 389 16 -13 431 664
+idieresis 278 49 -11 352 606
+Ocircumflex 722 60 -18 699 873
+Ugrave 722 102 -18 765 876
+Delta 612 6 0 608 688
+thorn 500 -75 -205 469 683
+twosuperior 300 33 271 324 676
+Odieresis 722 60 -18 699 818
+mu 500 -30 -209 497 428
+igrave 278 49 -11 284 664
+ohungarumlaut 500 27 -11 590 664
+Eogonek 611 -1 -169 634 653
+dcroat 500 15 -13 572 683
+threequarters 750 23 -10 736 676
+Scedilla 500 17 -217 508 667
+lcaron 300 41 -11 407 683
+Kcommaaccent 667 7 -217 722 653
+Lacute 556 -8 0 559 876
+trademark 980 30 247 957 653
+edotaccent 444 31 -11 412 606
+Igrave 333 -8 0 384 876
+Imacron 333 -8 0 441 795
+Lcaron 611 -8 0 586 653
+onehalf 750 34 -10 749 676
+lessequal 549 26 0 523 658
+ocircumflex 500 27 -11 468 661
+ntilde 500 14 -9 476 624
+Uhungarumlaut 722 102 -18 765 876
+Eacute 611 -1 0 634 876
+emacron 444 31 -11 457 583
+gbreve 500 8 -206 487 650
+onequarter 750 33 -10 736 676
+Scaron 500 17 -18 520 873
+Scommaaccent 500 17 -217 508 667
+Ohungarumlaut 722 60 -18 699 876
+degree 400 101 390 387 676
+ograve 500 27 -11 468 664
+Ccaron 667 66 -18 689 873
+ugrave 500 42 -11 475 664
+radical 453 2 -60 452 768
+Dcaron 722 -8 0 700 873
+rcommaaccent 389 -3 -217 412 441
+Ntilde 667 -20 -15 727 836
+otilde 500 27 -11 496 624
+Rcommaaccent 611 -13 -187 588 653
+Lcommaaccent 556 -8 -217 559 653
+Atilde 611 -51 0 566 836
+Aogonek 611 -51 -169 566 668
+Aring 611 -51 0 564 883
+Otilde 722 60 -18 699 836
+zdotaccent 389 -2 -81 380 606
+Ecaron 611 -1 0 634 873
+Iogonek 333 -8 -169 384 653
+kcommaaccent 444 14 -187 461 683
+minus 675 86 220 590 286
+Icircumflex 333 -8 0 425 873
+ncaron 500 14 -9 510 661
+tcommaaccent 278 2 -217 296 546
+logicalnot 675 86 108 590 386
+odieresis 500 27 -11 489 606
+udieresis 500 42 -11 479 606
+notequal 549 12 -29 537 541
+gcommaaccent 500 8 -206 472 706
+eth 500 27 -11 482 683
+zcaron 389 -2 -81 434 661
+ncommaaccent 500 14 -187 474 441
+onesuperior 300 43 271 284 676
+imacron 278 46 -11 311 583
+Euro 500 0 0 0 0
 
 [Times-Roman]
-space 250
-exclam 333
-quotedbl 408
-numbersign 500
-dollar 500
-percent 833
-ampersand 778
-quoteright 333
-parenleft 333
-parenright 333
-asterisk 500
-plus 564
-comma 250
-hyphen 333
-period 250
-slash 278
-zero 500
-one 500
-two 500
-three 500
-four 500
-five 500
-six 500
-seven 500
-eight 500
-nine 500
-colon 278
-semicolon 278
-less 564
-equal 564
-greater 564
-question 444
-at 921
-A 722
-B 667
-C 667
-D 722
-E 611
-F 556
-G 722
-H 722
-I 333
-J 389
-K 722
-L 611
-M 889
-N 722
-O 722
-P 556
-Q 722
-R 667
-S 556
-T 611
-U 722
-V 722
-W 944
-X 722
-Y 722
-Z 611
-bracketleft 333
-backslash 278
-bracketright 333
-asciicircum 469
-underscore 500
-quoteleft 333
-a 444
-b 500
-c 444
-d 500
-e 444
-f 333
-g 500
-h 500
-i 278
-j 278
-k 500
-l 278
-m 778
-n 500
-o 500
-p 500
-q 500
-r 333
-s 389
-t 278
-u 500
-v 500
-w 722
-x 500
-y 500
-z 444
-braceleft 480
-bar 200
-braceright 480
-asciitilde 541
-exclamdown 333
-cent 500
-sterling 500
-yen 500
-florin 500
-section 500
-currency 500
-quotesingle 180
-quotedblleft 444
-guillemotleft 500
-guilsinglleft 333
-guilsinglright 333
-endash 500
-dagger 500
-daggerdbl 500
-periodcentered 250
-paragraph 453
-bullet 350
-quotesinglbase 333
-quotedblbase 444
-quotedblright 444
-guillemotright 500
-ellipsis 1000
-perthousand 1000
-questiondown 444
-grave 333
-acute 333
-circumflex 333
-tilde 333
-macron 333
-dieresis 333
-cedilla 333
-emdash 1000
-AE 889
-ordfeminine 276
-Oslash 722
-OE 889
-ordmasculine 310
-ae 667
-oslash 500
-oe 722
-germandbls 500
-Idieresis 333
-eacute 444
-Ydieresis 722
-divide 564
-Yacute 722
-Acircumflex 722
-aacute 444
-Ucircumflex 722
-yacute 500
-ecircumflex 444
-Udieresis 722
-Uacute 722
-Edieresis 611
-copyright 760
-aring 444
-agrave 444
-atilde 444
-scaron 389
-iacute 278
-ucircumflex 500
-acircumflex 444
-ccedilla 444
-Thorn 556
-threesuperior 300
-Ograve 722
-Agrave 722
-multiply 564
-uacute 500
-ydieresis 500
-icircumflex 278
-Ecircumflex 611
-adieresis 444
-edieresis 444
-Iacute 333
-plusminus 564
-brokenbar 200
-registered 760
-Egrave 611
-Zcaron 611
-Eth 722
-Ccedilla 667
-Aacute 722
-Adieresis 722
-egrave 444
-Oacute 722
-oacute 500
-idieresis 278
-Ocircumflex 722
-Ugrave 722
-thorn 500
-twosuperior 300
-Odieresis 722
-mu 500
-igrave 278
-threequarters 750
-trademark 980
-Igrave 333
-onehalf 750
-ocircumflex 500
-ntilde 500
-Eacute 611
-onequarter 750
-Scaron 556
-degree 400
-ograve 500
-ugrave 500
-Ntilde 722
-otilde 500
-Atilde 722
-Aring 722
-Otilde 722
-Icircumflex 333
-logicalnot 564
-odieresis 500
-udieresis 500
-eth 500
-zcaron 444
-onesuperior 300
-Euro 500
+space 250 0 0 0 0
+exclam 333 130 -9 238 676
+quotedbl 408 77 431 331 676
+numbersign 500 5 0 496 662
+dollar 500 44 -87 457 727
+percent 833 61 -13 772 676
+ampersand 778 42 -13 750 676
+quoteright 333 79 433 218 676
+parenleft 333 48 -177 304 676
+parenright 333 29 -177 285 676
+asterisk 500 69 265 432 676
+plus 564 30 0 534 506
+comma 250 56 -141 195 102
+hyphen 333 39 194 285 257
+period 250 70 -11 181 100
+slash 278 -9 -14 287 676
+zero 500 24 -14 476 676
+one 500 111 0 394 676
+two 500 30 0 475 676
+three 500 43 -14 431 676
+four 500 12 0 472 676
+five 500 32 -14 438 688
+six 500 34 -14 468 684
+seven 500 20 -8 449 662
+eight 500 56 -14 445 676
+nine 500 30 -22 459 676
+colon 278 81 -11 192 459
+semicolon 278 80 -141 219 459
+less 564 28 -8 536 514
+equal 564 30 120 534 386
+greater 564 28 -8 536 514
+question 444 68 -8 414 676
+at 921 116 -14 809 676
+A 722 15 0 706 674
+B 667 17 0 593 662
+C 667 28 -14 633 676
+D 722 16 0 685 662
+E 611 12 0 597 662
+F 556 12 0 546 662
+G 722 32 -14 709 676
+H 722 19 0 702 662
+I 333 18 0 315 662
+J 389 10 -14 370 662
+K 722 34 0 723 662
+L 611 12 0 598 662
+M 889 12 0 863 662
+N 722 12 -11 707 662
+O 722 34 -14 688 676
+P 556 16 0 542 662
+Q 722 34 -178 701 676
+R 667 17 0 659 662
+S 556 42 -14 491 676
+T 611 17 0 593 662
+U 722 14 -14 705 662
+V 722 16 -11 697 662
+W 944 5 -11 932 662
+X 722 10 0 704 662
+Y 722 22 0 703 662
+Z 611 9 0 597 662
+bracketleft 333 88 -156 299 662
+backslash 278 -9 -14 287 676
+bracketright 333 34 -156 245 662
+asciicircum 469 24 297 446 662
+underscore 500 0 -125 500 -75
+quoteleft 333 115 433 254 676
+a 444 37 -10 442 460
+b 500 3 -10 468 683
+c 444 25 -10 412 460
+d 500 27 -10 491 683
+e 444 25 -10 424 460
+f 333 20 0 383 683
+g 500 28 -218 470 460
+h 500 9 0 487 683
+i 278 16 0 253 683
+j 278 -70 -218 194 683
+k 500 7 0 505 683
+l 278 19 0 257 683
+m 778 16 0 775 460
+n 500 16 0 485 460
+o 500 29 -10 470 460
+p 500 5 -217 470 460
+q 500 24 -217 488 460
+r 333 5 0 335 460
+s 389 51 -10 348 460
+t 278 13 -10 279 579
+u 500 9 -10 479 450
+v 500 19 -14 477 450
+w 722 21 -14 694 450
+x 500 17 0 479 450
+y 500 14 -218 475 450
+z 444 27 0 418 450
+braceleft 480 100 -181 350 680
+bar 200 67 -218 133 782
+braceright 480 130 -181 380 680
+asciitilde 541 40 183 502 323
+exclamdown 333 97 -218 205 467
+cent 500 53 -138 448 579
+sterling 500 12 -8 490 676
+fraction 167 -168 -14 331 676
+yen 500 -53 0 512 662
+florin 500 7 -189 490 676
+section 500 70 -148 426 676
+currency 500 -22 58 522 602
+quotesingle 180 48 431 133 676
+quotedblleft 444 43 433 414 676
+guillemotleft 500 42 33 456 416
+guilsinglleft 333 63 33 285 416
+guilsinglright 333 48 33 270 416
+fi 556 31 0 521 683
+fl 556 32 0 521 683
+endash 500 0 201 500 250
+dagger 500 59 -149 442 676
+daggerdbl 500 58 -153 442 676
+periodcentered 250 70 199 181 310
+paragraph 453 -22 -154 450 662
+bullet 350 40 196 310 466
+quotesinglbase 333 79 -141 218 102
+quotedblbase 444 45 -141 416 102
+quotedblright 444 30 433 401 676
+guillemotright 500 44 33 458 416
+ellipsis 1000 111 -11 888 100
+perthousand 1000 7 -19 994 706
+questiondown 444 30 -218 376 466
+grave 333 19 507 242 678
+acute 333 93 507 317 678
+circumflex 333 11 507 322 674
+tilde 333 1 532 331 638
+macron 333 11 547 322 601
+breve 333 26 507 307 664
+dotaccent 333 118 581 216 681
+dieresis 333 18 581 315 681
+ring 333 67 512 266 711
+cedilla 333 52 -215 261 0
+hungarumlaut 333 -3 507 377 678
+ogonek 333 62 -165 243 0
+caron 333 11 507 322 674
+emdash 1000 0 201 1000 250
+AE 889 0 0 863 662
+ordfeminine 276 4 394 270 676
+Lslash 611 12 0 598 662
+Oslash 722 34 -80 688 734
+OE 889 30 -6 885 668
+ordmasculine 310 6 394 304 676
+ae 667 38 -10 632 460
+dotlessi 278 16 0 253 460
+lslash 278 19 0 259 683
+oslash 500 29 -112 470 551
+oe 722 30 -10 690 460
+germandbls 500 12 -9 468 683
+Idieresis 333 18 0 315 835
+eacute 444 25 -10 424 678
+abreve 444 37 -10 442 664
+uhungarumlaut 500 9 -10 501 678
+ecaron 444 25 -10 424 674
+Ydieresis 722 22 0 703 835
+divide 564 30 -10 534 516
+Yacute 722 22 0 703 890
+Acircumflex 722 15 0 706 886
+aacute 444 37 -10 442 678
+Ucircumflex 722 14 -14 705 886
+yacute 500 14 -218 475 678
+scommaaccent 389 51 -218 348 460
+ecircumflex 444 25 -10 424 674
+Uring 722 14 -14 705 898
+Udieresis 722 14 -14 705 835
+aogonek 444 37 -165 469 460
+Uacute 722 14 -14 705 890
+uogonek 500 9 -155 487 450
+Edieresis 611 12 0 597 835
+Dcroat 722 16 0 685 662
+commaaccent 250 59 -218 184 -50
+copyright 760 38 -14 722 676
+Emacron 611 12 0 597 813
+ccaron 444 25 -10 412 674
+aring 444 37 -10 442 711
+Ncommaaccent 722 12 -198 707 662
+lacute 278 19 0 290 890
+agrave 444 37 -10 442 678
+Tcommaaccent 611 17 -218 593 662
+Cacute 667 28 -14 633 890
+atilde 444 37 -10 442 638
+Edotaccent 611 12 0 597 835
+scaron 389 39 -10 350 674
+scedilla 389 51 -215 348 460
+iacute 278 16 0 290 678
+lozenge 471 13 0 459 724
+Rcaron 667 17 0 659 886
+Gcommaaccent 722 32 -218 709 676
+ucircumflex 500 9 -10 479 674
+acircumflex 444 37 -10 442 674
+Amacron 722 15 0 706 813
+rcaron 333 5 0 335 674
+ccedilla 444 25 -215 412 460
+Zdotaccent 611 9 0 597 835
+Thorn 556 16 0 542 662
+Omacron 722 34 -14 688 813
+Racute 667 17 0 659 890
+Sacute 556 42 -14 491 890
+dcaron 588 27 -10 589 695
+Umacron 722 14 -14 705 813
+uring 500 9 -10 479 711
+threesuperior 300 15 262 291 676
+Ograve 722 34 -14 688 890
+Agrave 722 15 0 706 890
+Abreve 722 15 0 706 876
+multiply 564 38 8 527 497
+uacute 500 9 -10 479 678
+Tcaron 611 17 0 593 886
+partialdiff 476 17 -38 459 710
+ydieresis 500 14 -218 475 623
+Nacute 722 12 -11 707 890
+icircumflex 278 -16 0 295 674
+Ecircumflex 611 12 0 597 886
+adieresis 444 37 -10 442 623
+edieresis 444 25 -10 424 623
+cacute 444 25 -10 413 678
+nacute 500 16 0 485 678
+umacron 500 9 -10 479 601
+Ncaron 722 12 -11 707 886
+Iacute 333 18 0 317 890
+plusminus 564 30 0 534 506
+brokenbar 200 67 -143 133 707
+registered 760 38 -14 722 676
+Gbreve 722 32 -14 709 876
+Idotaccent 333 18 0 315 835
+summation 600 15 -10 585 706
+Egrave 611 12 0 597 890
+racute 333 5 0 335 678
+omacron 500 29 -10 470 601
+Zacute 611 9 0 597 890
+Zcaron 611 9 0 597 886
+greaterequal 549 26 0 523 666
+Eth 722 16 0 685 662
+Ccedilla 667 28 -215 633 676
+lcommaaccent 278 19 -218 257 683
+tcaron 326 13 -10 318 722
+eogonek 444 25 -165 424 460
+Uogonek 722 14 -165 705 662
+Aacute 722 15 0 706 890
+Adieresis 722 15 0 706 835
+egrave 444 25 -10 424 678
+zacute 444 27 0 418 678
+iogonek 278 16 -165 265 683
+Oacute 722 34 -14 688 890
+oacute 500 29 -10 470 678
+amacron 444 37 -10 442 601
+sacute 389 51 -10 348 678
+idieresis 278 -9 0 288 623
+Ocircumflex 722 34 -14 688 886
+Ugrave 722 14 -14 705 890
+Delta 612 6 0 608 688
+thorn 500 5 -217 470 683
+twosuperior 300 1 270 296 676
+Odieresis 722 34 -14 688 835
+mu 500 36 -218 512 450
+igrave 278 -8 0 253 678
+ohungarumlaut 500 29 -10 491 678
+Eogonek 611 12 -165 597 662
+dcroat 500 27 -10 500 683
+threequarters 750 15 -14 718 676
+Scedilla 556 42 -215 491 676
+lcaron 344 19 0 347 695
+Kcommaaccent 722 34 -198 723 662
+Lacute 611 12 0 598 890
+trademark 980 30 256 957 662
+edotaccent 444 25 -10 424 623
+Igrave 333 18 0 315 890
+Imacron 333 11 0 322 813
+Lcaron 611 12 0 598 676
+onehalf 750 31 -14 746 676
+lessequal 549 26 0 523 666
+ocircumflex 500 29 -10 470 674
+ntilde 500 16 0 485 638
+Uhungarumlaut 722 14 -14 705 890
+Eacute 611 12 0 597 890
+emacron 444 25 -10 424 601
+gbreve 500 28 -218 470 664
+onequarter 750 37 -14 718 676
+Scaron 556 42 -14 491 886
+Scommaaccent 556 42 -218 491 676
+Ohungarumlaut 722 34 -14 688 890
+degree 400 57 390 343 676
+ograve 500 29 -10 470 678
+Ccaron 667 28 -14 633 886
+ugrave 500 9 -10 479 678
+radical 453 2 -60 452 768
+Dcaron 722 16 0 685 886
+rcommaaccent 333 5 -218 335 460
+Ntilde 722 12 -11 707 850
+otilde 500 29 -10 470 638
+Rcommaaccent 667 17 -198 659 662
+Lcommaaccent 611 12 -218 598 662
+Atilde 722 15 0 706 850
+Aogonek 722 15 -165 738 674
+Aring 722 15 0 706 898
+Otilde 722 34 -14 688 850
+zdotaccent 444 27 0 418 623
+Ecaron 611 12 0 597 886
+Iogonek 333 18 -165 315 662
+kcommaaccent 500 7 -218 505 683
+minus 564 30 220 534 286
+Icircumflex 333 11 0 322 886
+ncaron 500 16 0 485 674
+tcommaaccent 278 13 -218 279 579
+logicalnot 564 30 108 534 386
+odieresis 500 29 -10 470 623
+udieresis 500 9 -10 479 623
+notequal 549 12 -31 537 547
+gcommaaccent 500 28 -218 470 749
+eth 500 29 -10 471 686
+zcaron 444 27 0 418 674
+ncommaaccent 500 16 -218 485 460
+onesuperior 300 57 270 248 676
+imacron 278 6 0 271 601
+Euro 500 0 0 0 0
 
 [ZapfDingbats]
-space 278
+space 278 0 0 0 0
+a1 974 35 72 939 621
+a2 961 35 81 927 611
+a202 974 35 72 939 621
+a3 980 35 0 945 692
+a4 719 34 139 685 566
+a5 789 35 -14 755 705
+a119 790 35 -14 755 705
+a118 791 35 -13 761 705
+a117 690 34 138 655 553
+a11 960 35 123 925 568
+a12 939 35 134 904 559
+a13 549 29 -11 516 705
+a14 855 34 59 820 632
+a15 911 35 50 876 642
+a16 933 35 139 899 550
+a105 911 35 50 876 642
+a17 945 35 139 909 553
+a18 974 35 104 938 587
+a19 755 34 -13 721 705
+a20 846 36 -14 811 705
+a21 762 35 0 727 692
+a22 761 35 0 727 692
+a23 571 -1 -68 571 661
+a24 677 36 -13 642 705
+a25 763 35 0 728 692
+a26 760 35 0 726 692
+a27 759 35 0 725 692
+a28 754 35 0 720 692
+a6 494 35 0 460 692
+a7 552 35 0 517 692
+a8 537 35 0 503 692
+a9 577 35 96 542 596
+a10 692 35 -14 657 705
+a29 786 35 -14 751 705
+a30 788 35 -14 752 705
+a31 788 35 -14 753 705
+a32 790 35 -14 756 705
+a33 793 35 -13 759 705
+a34 794 35 -13 759 705
+a35 816 35 -14 782 705
+a36 823 35 -14 787 705
+a37 789 35 -14 754 705
+a38 841 35 -14 807 705
+a39 823 35 -14 789 705
+a40 833 35 -14 798 705
+a41 816 35 -13 782 705
+a42 831 35 -14 796 705
+a43 923 35 -14 888 705
+a44 744 35 0 710 692
+a45 723 35 0 688 692
+a46 749 35 0 714 692
+a47 790 34 -14 756 705
+a48 792 35 -14 758 705
+a49 695 35 -14 661 706
+a50 776 35 -6 741 699
+a51 768 35 -7 734 699
+a52 792 35 -14 757 705
+a53 759 35 0 725 692
+a54 707 35 -13 672 704
+a55 708 35 -14 672 705
+a56 682 35 -14 647 705
+a57 701 35 -14 666 705
+a58 826 35 -14 791 705
+a59 815 35 -14 780 705
+a60 789 35 -14 754 705
+a61 789 35 -14 754 705
+a62 707 34 -14 673 705
+a63 687 36 0 651 692
+a64 696 35 0 661 691
+a65 689 35 0 655 692
+a66 786 34 -14 751 705
+a67 787 35 -14 752 705
+a68 713 35 -14 678 705
+a69 791 35 -14 756 705
+a70 785 36 -14 751 705
+a71 791 35 -14 757 705
+a72 873 35 -14 838 705
+a73 761 35 0 726 692
+a74 762 35 0 727 692
+a203 762 35 0 727 692
+a75 759 35 0 725 692
+a204 759 35 0 725 692
+a76 892 35 0 858 705
+a77 892 35 -14 858 692
+a78 788 35 -14 754 705
+a79 784 35 -14 749 705
+a81 438 35 -14 403 705
+a82 138 35 0 104 692
+a83 277 35 0 242 692
+a84 415 35 0 380 692
+a97 392 35 263 357 705
+a98 392 34 263 357 705
+a99 668 35 263 633 705
+a100 668 36 263 634 705
+a89 390 35 -14 356 705
+a90 390 35 -14 355 705
+a93 317 35 0 283 692
+a94 317 35 0 283 692
+a91 276 35 0 242 692
+a92 276 35 0 242 692
+a205 509 35 0 475 692
+a85 509 35 0 475 692
+a206 410 35 0 375 692
+a86 410 35 0 375 692
+a87 234 35 -14 199 705
+a88 234 35 -14 199 705
+a95 334 35 0 299 692
+a96 334 35 0 299 692
+a101 732 35 -143 697 806
+a102 544 56 -14 488 706
+a103 544 34 -14 508 705
+a104 910 35 40 875 651
+a106 667 35 -14 633 705
+a107 760 35 -14 726 705
+a108 760 0 121 758 569
+a112 776 35 0 741 705
+a111 595 34 -14 560 705
+a110 694 35 -14 659 705
+a109 626 34 0 591 705
+a120 788 35 -14 754 705
+a121 788 35 -14 754 705
+a122 788 35 -14 754 705
+a123 788 35 -14 754 705
+a124 788 35 -14 754 705
+a125 788 35 -14 754 705
+a126 788 35 -14 754 705
+a127 788 35 -14 754 705
+a128 788 35 -14 754 705
+a129 788 35 -14 754 705
+a130 788 35 -14 754 705
+a131 788 35 -14 754 705
+a132 788 35 -14 754 705
+a133 788 35 -14 754 705
+a134 788 35 -14 754 705
+a135 788 35 -14 754 705
+a136 788 35 -14 754 705
+a137 788 35 -14 754 705
+a138 788 35 -14 754 705
+a139 788 35 -14 754 705
+a140 788 35 -14 754 705
+a141 788 35 -14 754 705
+a142 788 35 -14 754 705
+a143 788 35 -14 754 705
+a144 788 35 -14 754 705
+a145 788 35 -14 754 705
+a146 788 35 -14 754 705
+a147 788 35 -14 754 705
+a148 788 35 -14 754 705
+a149 788 35 -14 754 705
+a150 788 35 -14 754 705
+a151 788 35 -14 754 705
+a152 788 35 -14 754 705
+a153 788 35 -14 754 705
+a154 788 35 -14 754 705
+a155 788 35 -14 754 705
+a156 788 35 -14 754 705
+a157 788 35 -14 754 705
+a158 788 35 -14 754 705
+a159 788 35 -14 754 705
+a160 894 35 58 860 634
+a161 838 35 152 803 540
+a163 1016 34 152 981 540
+a164 458 35 -127 422 820
+a196 748 35 94 698 597
+a165 924 35 140 890 552
+a192 748 35 94 698 597
+a166 918 35 166 884 526
+a167 927 35 32 892 660
+a168 928 35 129 891 562
+a169 928 35 128 893 563
+a170 834 35 155 799 537
+a171 873 35 93 838 599
+a172 828 35 104 791 588
+a173 924 35 98 889 594
+a162 924 35 98 889 594
+a174 917 35 0 882 692
+a175 930 35 84 896 608
+a176 931 35 84 896 608
+a177 463 35 -99 429 791
+a178 883 35 71 848 623
+a179 836 35 44 802 648
+a193 836 35 44 802 648
+a180 867 35 101 832 591
+a199 867 35 101 832 591
+a181 696 35 44 661 648
+a200 696 35 44 661 648
+a182 874 35 77 840 619
+a201 874 35 73 840 615
+a183 760 35 0 725 692
+a184 946 35 160 911 533
+a197 771 34 37 736 655
+a185 865 35 207 830 481
+a194 771 34 37 736 655
+a198 888 34 -19 853 712
+a186 967 35 124 932 568
+a195 888 34 -19 853 712
+a187 831 35 113 796 579
+a188 873 36 118 838 578
+a189 927 35 150 891 542
+a190 970 35 76 931 616
+a191 918 34 99 884 593

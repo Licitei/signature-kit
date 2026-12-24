@@ -8,7 +8,7 @@ import { Effect, Layer, Result, Schema } from "effect";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 
-const FIXTURES = join(import.meta.dirname, "../../../../crates/pdf/tests/fixtures/redaction");
+const FIXTURES = join(import.meta.dirname, "../../../../crates/redact/tests/fixtures/redaction");
 const testLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 
 const ERROR_CODES = {
@@ -28,7 +28,10 @@ const split = (field: string): ReadonlyArray<string> =>
 type RedactionCase = {
   readonly name: string;
   readonly finding: string;
-  readonly rects: ReadonlyArray<readonly [number, number, number, number]>;
+  readonly targets: ReadonlyArray<{
+    readonly pageIndex: number;
+    readonly rects: ReadonlyArray<readonly [number, number, number, number]>;
+  }>;
   readonly expected: keyof typeof ERROR_CODES;
   readonly secrets: ReadonlyArray<string>;
   readonly keeps: ReadonlyArray<string>;
@@ -47,9 +50,10 @@ const cases: ReadonlyArray<RedactionCase> = readFileSync(join(FIXTURES, "cases.t
     return {
       name,
       finding,
-      rects: rects.split(";").map((rect) => {
+      targets: rects.split(";").map((part) => {
+        const [rect = "", page = "0"] = part.split(":").reverse();
         const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = rect.split(" ").map(Number);
-        return [x0, y0, x1, y1] as const;
+        return { pageIndex: Number(page), rects: [[x0, y0, x1, y1] as const] };
       }),
       expected,
       secrets: split(secrets),
@@ -76,9 +80,7 @@ layer(testLayer)("redaction corpus over the WASM ABI", (it) => {
     Effect.gen(function* () {
       const core = yield* PdfCore;
       const pdf = new Uint8Array(readFileSync(join(FIXTURES, testCase.name)));
-      const outcome = yield* Effect.result(
-        core.redact(pdf, { targets: [{ pageIndex: 0, rects: testCase.rects }] }),
-      );
+      const outcome = yield* Effect.result(core.redact(pdf, { targets: testCase.targets }));
       if (testCase.expected !== "ok") {
         expect(Result.isFailure(outcome) ? outcome.failure.code : "ok").toBe(
           ERROR_CODES[testCase.expected],

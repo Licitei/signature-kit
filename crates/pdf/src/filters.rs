@@ -51,7 +51,7 @@ impl Samples {
     }
 }
 
-pub(crate) fn decode_stream(
+pub fn decode_stream(
     dict: &Dict,
     raw: &[u8],
     max_output: usize,

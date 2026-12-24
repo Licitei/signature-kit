@@ -114,7 +114,8 @@ pub struct Inspection {
     pub text: Vec<PageText>,
 }
 
-pub(crate) const fn visual_frame(visible_box: [f64; 4], rotate: i32) -> (f64, f64, [f64; 6]) {
+#[must_use]
+pub const fn visual_frame(visible_box: [f64; 4], rotate: i32) -> (f64, f64, [f64; 6]) {
     let [x0, y0, x1, y1] = visible_box;
     let width = x1 - x0;
     let height = y1 - y0;

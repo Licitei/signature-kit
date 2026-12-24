@@ -290,6 +290,7 @@
           "{workspaceRoot}/crates/x509/**/*",
           "{workspaceRoot}/crates/cms/**/*",
           "{workspaceRoot}/crates/pkcs12/**/*",
+          "{workspaceRoot}/crates/redact/**/*",
           "{workspaceRoot}/crates/csv/**/*",
           "{workspaceRoot}/crates/docx/**/*",
           "{workspaceRoot}/crates/rtf/**/*",

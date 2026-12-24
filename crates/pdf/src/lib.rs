@@ -8,8 +8,8 @@ pub mod book;
 pub mod book_index;
 mod ccitt;
 mod cff;
-mod cmap;
-mod color;
+pub mod cmap;
+pub mod color;
 #[cfg(feature = "tools")]
 mod columns;
 pub mod deflate;
@@ -21,14 +21,14 @@ pub mod document;
 pub mod edit;
 mod encryption;
 pub mod failure;
-mod filters;
-mod font;
+pub mod filters;
+pub mod font;
 pub mod font_tables;
-mod fontprog;
-mod function;
+pub mod fontprog;
+pub mod function;
 mod glyph;
 pub mod glyph_path;
-mod image;
+pub mod image;
 pub mod inflate;
 pub mod inspection;
 mod jpeg_dct;
@@ -54,18 +54,14 @@ pub mod overlay;
 pub mod photo;
 pub mod photo_encode;
 pub mod png;
-#[cfg(feature = "tools")]
-pub mod redact;
-#[cfg(feature = "tools")]
-mod redact_path;
 pub mod render;
 mod resample;
 pub mod revision;
 mod shading;
-mod syntax;
+pub mod syntax;
 #[cfg(feature = "tools")]
 pub mod table;
-mod text;
+pub mod text;
 pub mod text_find;
 pub mod transform;
 #[cfg(feature = "tools")]
@@ -74,8 +70,6 @@ pub mod write;
 
 #[cfg(test)]
 mod fixture_corpus;
-#[cfg(all(test, feature = "tools"))]
-mod redaction_corpus;
 #[cfg(test)]
 mod test_pdf;
 

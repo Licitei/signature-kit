@@ -6,9 +6,19 @@ use signature_kit_trace::{self as trace, Counter, Span};
 use crate::{read_u16, read_u32, sfnt::Face};
 
 #[derive(Clone, Copy)]
-enum LocaFormat {
+pub(crate) enum LocaFormat {
     Long,
     Short,
+}
+
+impl LocaFormat {
+    pub(crate) fn of(head: &[u8]) -> Option<Self> {
+        Some(if read_u16(head, 50)? == 0 {
+            Self::Short
+        } else {
+            Self::Long
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -146,11 +156,7 @@ fn to_unicode(entries: &[(String, u16)]) -> Option<String> {
 
 fn subset_glyf(face: &Face<'_>, entries: &[(String, u16)], name: &str) -> Option<Vec<u8>> {
     let mut head = face.table(*b"head")?.to_vec();
-    let format = if read_u16(&head, 50)? == 0 {
-        LocaFormat::Short
-    } else {
-        LocaFormat::Long
-    };
+    let format = LocaFormat::of(&head)?;
     let old_loca = face.table(*b"loca")?;
     let old_glyf = face.table(*b"glyf")?;
     let glyph_data = |glyph: u16| {
@@ -202,7 +208,7 @@ fn subset_glyf(face: &Face<'_>, entries: &[(String, u16)], name: &str) -> Option
     post.get_mut(..4)?
         .copy_from_slice(&0x0003_0000_u32.to_be_bytes());
     drop(tables.insert(*b"post", post));
-    encode_sfnt(&tables)
+    encode_sfnt(&tables, 0x0001_0000)
 }
 
 fn subset_cmap(entries: &[(String, u16)]) -> Option<Vec<u8>> {
@@ -257,14 +263,14 @@ fn subset_name(name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn loca_offset(bytes: &[u8], format: LocaFormat, index: usize) -> Option<usize> {
+pub(crate) fn loca_offset(bytes: &[u8], format: LocaFormat, index: usize) -> Option<usize> {
     match format {
         LocaFormat::Long => usize::try_from(read_u32(bytes, index.checked_mul(4)?)?).ok(),
         LocaFormat::Short => usize::from(read_u16(bytes, index.checked_mul(2)?)?).checked_mul(2),
     }
 }
 
-fn visit_components(glyph: &[u8], visit: &mut dyn FnMut(u16)) -> Option<()> {
+pub(crate) fn visit_components(glyph: &[u8], visit: &mut dyn FnMut(u16)) -> Option<()> {
     if glyph.is_empty() || read_u16(glyph, 0)?.cast_signed() >= 0 {
         return Some(());
     }
@@ -290,7 +296,7 @@ fn visit_components(glyph: &[u8], visit: &mut dyn FnMut(u16)) -> Option<()> {
     None
 }
 
-fn encode_sfnt(tables: &BTreeMap<[u8; 4], Vec<u8>>) -> Option<Vec<u8>> {
+pub(crate) fn encode_sfnt(tables: &BTreeMap<[u8; 4], Vec<u8>>, version: u32) -> Option<Vec<u8>> {
     let count = u16::try_from(tables.len()).ok()?;
     let power = count.checked_next_power_of_two()?;
     let floor = if power == count {
@@ -299,7 +305,7 @@ fn encode_sfnt(tables: &BTreeMap<[u8; 4], Vec<u8>>) -> Option<Vec<u8>> {
         power >> 1_i32
     };
     let search_range = floor.checked_mul(16)?;
-    let mut output = 0x0001_0000_u32.to_be_bytes().to_vec();
+    let mut output = version.to_be_bytes().to_vec();
     for value in [
         count,
         search_range,

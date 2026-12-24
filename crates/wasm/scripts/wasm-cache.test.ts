@@ -116,6 +116,8 @@ const initialFiles = [
   "crates/der/src/lib.rs",
   "crates/pkcs12/Cargo.toml",
   "crates/pkcs12/src/lib.rs",
+  "crates/redact/Cargo.toml",
+  "crates/redact/src/lib.rs",
   "crates/x509/Cargo.toml",
   "crates/x509/src/lib.rs",
   "crates/zip/Cargo.toml",

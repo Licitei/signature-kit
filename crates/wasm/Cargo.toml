@@ -19,7 +19,7 @@ default = ["tools"]
 pdf-abi = ["dep:signature-kit-crypto", "dep:signature-kit-pdf-core"]
 zip-abi = ["pdf-abi", "dep:signature-kit-zip"]
 signing = ["pdf-abi", "compose"]
-tools = ["zip-abi", "trace", "signature-kit-pdf-core/tools"]
+tools = ["zip-abi", "trace", "dep:signature-kit-redact", "signature-kit-pdf-core/tools"]
 compose = ["dep:signature-kit-compose", "trace"]
 art = ["compose", "signature-kit-compose/art", "signature-kit-compose/photo"]
 parsers = ["trace", "dep:signature-kit-csv", "dep:signature-kit-xlsx", "dep:signature-kit-xml", "dep:signature-kit-docx", "dep:signature-kit-rtf", "dep:signature-kit-zip"]
@@ -41,6 +41,7 @@ signature-kit-der = { path = "../der", optional = true }
 signature-kit-docx = { path = "../docx", optional = true }
 signature-kit-pdf-core = { path = "../pdf", optional = true, default-features = false }
 signature-kit-pkcs12 = { path = "../pkcs12", optional = true }
+signature-kit-redact = { path = "../redact", optional = true }
 signature-kit-rtf = { path = "../rtf", optional = true }
 signature-kit-trace = { path = "../trace", optional = true }
 signature-kit-x509 = { path = "../x509", optional = true }

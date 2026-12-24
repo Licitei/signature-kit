@@ -1,0 +1,49 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R  >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1  >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R  /Resources << /Font << /F1 3 0 R /F2 6 0 R >> >> >>
+endobj
+5 0 obj
+<<  /Length 91 >>
+stream
+BT /F2 20 Tf 1 0 0 1 45 700 Tm (l) Tj ET
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Tiny /FirstChar 108 /LastChar 108 /Widths [250] /FontDescriptor 7 0 R >>
+endobj
+7 0 obj
+<< /Type /FontDescriptor /FontName /ABCDEF+Tiny /Flags 4 /Ascent 800 /Descent -200 /FontFile2 8 0 R >>
+endobj
+8 0 obj
+<<  /Length 10 >>
+stream
+PageSecret
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000059 00000 n 
+0000000117 00000 n 
+0000000214 00000 n 
+0000000351 00000 n 
+0000000493 00000 n 
+0000000633 00000 n 
+0000000751 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+812
+%%EOF

@@ -86,7 +86,7 @@ impl Failure {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn new<R>(code: FailureCode, reason: R) -> Self
+    pub fn new<R>(code: FailureCode, reason: R) -> Self
     where
         R: Into<String>,
     {
@@ -98,7 +98,8 @@ impl Failure {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn page_out_of_range() -> Self {
+    #[must_use]
+    pub fn page_out_of_range() -> Self {
         Self::new(FailureCode::PageOutOfRange, "page index out of range")
     }
 

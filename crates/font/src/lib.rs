@@ -7,6 +7,7 @@ mod cff_subset;
 pub mod cmap;
 mod gpos;
 pub mod gsub;
+pub mod retain;
 pub mod sfnt;
 pub mod subset;
 
