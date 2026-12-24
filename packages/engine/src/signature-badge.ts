@@ -1,11 +1,20 @@
 import { Cache, Effect, Equal, Exit, Hash, SynchronizedRef } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
+import { badgeSize } from "./badge-size.js";
+import { Image, Link, Row, Stack, Text } from "./composition/nodes.js";
 import { composeSignatureBadge } from "./composition/runtime.js";
 import type { ComposeRuntimeService } from "./composition/runtime.js";
-import type { ComposeDocument, ComposeNode, Style, TextStyle } from "./composition/schemas.js";
+import type { ComposeDocument, ComposeNode } from "./composition/schemas.js";
 import { LocalError } from "./rpc-signing.js";
-import { freeTextClaims, maskDocument, stampText, stampTime, stampType } from "./stamp-facts.js";
+import {
+  freeTextClaims,
+  maskDocument,
+  signerFacts,
+  stampText,
+  stampTime,
+  stampType,
+} from "./stamp-facts.js";
 import type { StampLevel } from "./stamp-facts.js";
 import type { A1SigningProfile } from "./a1-certificate.js";
 import type { A1SessionBinding, PdfSignatureBadge } from "./rpc-signing.js";
@@ -24,35 +33,6 @@ export const badgeVariant = (
   if (requested === "full" || requested === "compact") return requested;
   return width + 0.001 >= 170 && height + 0.001 >= 56 ? "full" : "compact";
 };
-
-const copy = stampText;
-
-const Stack = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
-  kind: "view",
-  style: { ...style, direction: "column" },
-  children,
-});
-const Row = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
-  kind: "view",
-  style: { ...style, direction: "row" },
-  children,
-});
-const Text = (text: string, style: TextStyle & Style = {}): ComposeNode => ({
-  kind: "text",
-  style,
-  runs: [text],
-});
-const Image = (
-  bytes: Uint8Array,
-  style: Style = {},
-  fit: "contain" | "cover" = "contain",
-): ComposeNode => ({ kind: "image", style, bytes, fit });
-const Link = (uri: string, children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
-  kind: "link",
-  style,
-  uri,
-  children,
-});
 
 export const BADGE_MIN_FONT_SIZE = 4;
 
@@ -128,16 +108,21 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
     level: StampLevel,
   ) {
     if (width < 18 || height < 10) return yield* new LocalError({ code: "pdfPrepareFailed" });
-    const full = badgeVariant(badge.variant, width, height) === "full";
-    const scale = Math.min(1, width / (full ? 220 : 155), height / (full ? 70 : 48));
-    const name = copy(profile.subjectName);
-    const id = formatBadgeDocumentId(profile.brazilian.cnpj ?? profile.brazilian.cpf ?? "");
-    const organization = copy(profile.organization ?? "");
-    const issuer = copy(profile.issuerName);
-    const time = stampTime(preparedAt);
+    const variant = badgeVariant(badge.variant, width, height);
+    const full = variant === "full";
+    const natural = badgeSize(variant);
+    const scale = Math.min(1, width / natural.width, height / natural.height);
+    const {
+      name,
+      document: id,
+      organization,
+      issuer,
+      signedAt,
+    } = signerFacts(profile, preparedAt, level === "icpBrasil");
+    const time = stampTime(signedAt);
     const basis = level === "icpBrasil" ? legalBasis : "Assinatura eletrônica";
     const url = badge.content?.verificationUrl ?? verificationUrl;
-    const label = copy(`Verifique em ${url.replace(/^https:\/\//, "").replace(/\/$/, "")}`);
+    const label = stampText(`Verifique em ${url.replace(/^https:\/\//, "").replace(/\/$/, "")}`);
     if (freeTextClaims(label, level)) {
       return yield* new LocalError({ code: "stampIdentityMismatch", detail: "verificationUrl" });
     }
@@ -171,7 +156,7 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
       const lines = [
         badgeLine(`Signatário · ${name}`, legible((full ? stampType.name : 7.0) * scale), "accent"),
         ...(id === undefined ? [] : [badgeLine(id, detail, "ink")]),
-        ...(organization === ""
+        ...(organization === undefined
           ? []
           : [Text(organization, { color: "ink", fontSize: detail, lineHeight: 1.12 })]),
         badgeLine(`Assinado em ${time}`, detail),

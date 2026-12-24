@@ -1,7 +1,6 @@
 import type { DitherArt } from "../compose.js";
 import type { Brand } from "../letterheads.js";
 import {
-  Art,
   at,
   brief,
   Disc,
@@ -39,7 +38,7 @@ export const stipple = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
     blend: "multiply",
   });
   const ground = [
-    Art(h, at(page.edge, page.footTop(dome), page.wide, dome), {
+    h.dither.style(at(page.edge, page.footTop(dome), page.wide, dome)).art({
       ...dust(ink.primary, 1.1),
       source: { kind: "linear", angle: 270 },
       ...moon("up", 0.58, 0.05),

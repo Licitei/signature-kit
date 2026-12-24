@@ -3,7 +3,6 @@ import type { Brand } from "../letterheads.js";
 import {
   brief,
   Disc,
-  halves,
   Imprint,
   inks,
   INNER,
@@ -19,6 +18,7 @@ import {
 } from "../pdf-letterhead-parts.js";
 import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
+import { splitName } from "../stamp.js";
 
 const DOME = 90;
 
@@ -55,7 +55,7 @@ export const riso = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
           Disc(h, page, [WIDE - 150, -14], 170, print(ink.primary, 15)),
           Disc(h, page, [WIDE - 330, -8], 124, print(ink.second, 75)),
           h.view.style({ ...at(SIDE, 168, 380), gap: 14 }).children(
-            Poster(h, halves(shown), 380, 60, {
+            Poster(h, splitName(shown), 380, 60, {
               family: "Geist",
               color: ink.night,
               letterSpacing: -2.2,

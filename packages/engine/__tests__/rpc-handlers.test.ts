@@ -25,6 +25,9 @@ import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { describe, expect, it } from "vitest";
 import { composeDocumentInput } from "../dist/compose-input.js";
 import { Document, Page, Text } from "../dist/compose.js";
+import type { Theme } from "../dist/compose.js";
+import type { Brand } from "../dist/contracts/letterheads.js";
+import { brandTheme } from "../dist/letterheads.js";
 import { LocalServerRpcs } from "../dist/rpc.js";
 import type { Handle } from "../dist/contracts/signing.js";
 import type { PdfReceipt, PreparationId, RegisteredFont } from "../dist/rpc.js";
@@ -83,6 +86,31 @@ describe("composeDocumentInput", () => {
     expect(text.text).toContain("Cláusula primeira");
     expect(text.text).toContain("Primeiro");
     expect(text.text).toContain("Segundo");
+  });
+
+  it("keeps the brand palette when options only override part of the theme", async () => {
+    await using runtime = ManagedRuntime.make(nodeComposeLayer);
+    const brand: Brand = {
+      name: "Exemplo",
+      colors: { primary: "#7a1f5c", neutral: "#445566" },
+    };
+    const render = (theme: Theme | undefined) =>
+      runtime.runPromise(
+        composeDocumentInput(
+          {
+            markdown: "# Proposta\n\n[Detalhes](https://example.org/)",
+            letterhead: { design: "topBand", brand },
+            options: { theme },
+          },
+          [],
+        ),
+      );
+    const branded = await render(brandTheme(brand));
+    expect(await render(undefined)).toEqual(branded);
+    const serif = { fontFamily: "Plex Serif" };
+    const merged = await render({ ...brandTheme(brand), ...serif });
+    expect(merged).not.toEqual(branded);
+    expect(await render(serif)).toEqual(merged);
   });
 });
 

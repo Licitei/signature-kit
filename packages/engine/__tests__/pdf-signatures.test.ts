@@ -36,6 +36,7 @@ import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
 import type { PdfCoreNewSignatureFields } from "../src/wasm/config.js";
 import type { PdfCoreEditOperation } from "../src/wasm/tool-schemas.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
+import { plainText } from "./fixtures/signable.js";
 
 const wasm = pdfBackendTestLayer;
 const baseLayer = Layer.mergeAll(
@@ -1306,6 +1307,45 @@ layer(baseLayer, { buildPerTest: true })("local PDF signatures", (it) => {
           expect(yield* draw(3)).toBe(next);
           expect(yield* draw(2)).not.toBe(current);
         }),
+    );
+
+    it.effect("prints the holder name without its document and follows the certificate kind", () =>
+      Effect.gen(function* () {
+        const render = yield* makeSignatureBadge(yield* ComposeRuntime);
+        const session = yield* (yield* A1Sessions).open({
+          pfx: yield* fixture("ecpf"),
+          password,
+        });
+        const { profile } = yield* (yield* A1Keys).certificate(session);
+        const shown = Effect.fn(function* (holder: Partial<typeof profile>) {
+          const pdf = yield* render(
+            session,
+            [220, 70],
+            { kind: "badge", variant: "full" },
+            { ...profile, ...holder },
+            now,
+            "electronic",
+          );
+          return (yield* plainText(pdf)).replace(/\s+/g, " ");
+        });
+        const brazilian = { ...profile.brazilian, cpf: "12345678909", cnpj: "12345678000195" };
+        const person = yield* shown({
+          holderKind: "e-cpf",
+          subjectName: "MARIA DE SOUZA:12345678909",
+          brazilian,
+        });
+        expect(person).toContain("MARIA DE SOUZA");
+        expect(person.match(/456\.789/g)).toHaveLength(1);
+        expect(person).not.toContain("12.345.678/0001-95");
+        const company = yield* shown({
+          holderKind: "e-cnpj",
+          subjectName: "ACME LTDA:12345678000195",
+          brazilian,
+        });
+        expect(company).toContain("ACME LTDA");
+        expect(company).not.toContain("12345678000195");
+        expect(company).toContain("12.345.678/0001-95");
+      }),
     );
 
     it.effect("snapshots the session binding and signing time at preparation", () =>

@@ -17,3 +17,17 @@ export class Cursor {
     this.#position = position;
   }
 }
+
+export const lowerBound = <A>(
+  items: ReadonlyArray<A>,
+  below: (item: A) => boolean,
+  from = 0,
+  to = items.length,
+): number => {
+  if (from >= to) return from;
+  const middle = (from + to) >> 1;
+  const item = items[middle];
+  return item !== undefined && below(item)
+    ? lowerBound(items, below, middle + 1, to)
+    : lowerBound(items, below, from, middle);
+};

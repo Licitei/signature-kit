@@ -151,7 +151,7 @@ const messageList = <M>(
   h.view
     .style({ gap: 4 })
     .children(
-      ...messages.map(({ severity, text }) =>
+      messages.map(({ severity, text }) =>
         h.row
           .style({ gap: 8, align: "start", keepTogether: true })
           .children(
@@ -216,7 +216,7 @@ const signatureCard = <M>(
         h.view
           .style({ borderTopWidth: 0.5, borderColor: "line", padding: [8, 0, 0, 0], gap: 7 })
           .children(
-            ...rows.map((row) =>
+            rows.map((row) =>
               h.row
                 .style({ gap: 12 })
                 .children(
@@ -230,16 +230,14 @@ const signatureCard = <M>(
       ),
     chain.length === 0
       ? undefined
-      : h.view
-          .style({ gap: 2 })
-          .children(
-            h.text.style({ ...caption, keepWithNext: true }).children(text.chain.toUpperCase()),
-            ...chain.map((entry, depth) =>
-              h.text
-                .style({ fontSize: 8.2, color: "ink", margin: [0, 0, 0, Math.min(depth, 5) * 8] })
-                .children(`${depth === 0 ? "" : "↳ "}${entry}`),
-            ),
+      : h.view.style({ gap: 2 }).children(
+          h.text.style({ ...caption, keepWithNext: true }).children(text.chain.toUpperCase()),
+          chain.map((entry, depth) =>
+            h.text
+              .style({ fontSize: 8.2, color: "ink", margin: [0, 0, 0, Math.min(depth, 5) * 8] })
+              .children(`${depth === 0 ? "" : "↳ "}${entry}`),
           ),
+        ),
     summary.messages.length === 0
       ? undefined
       : h.view
@@ -382,7 +380,7 @@ const ValidationReportView = component({
             h.text
               .style({ fontSize: 13, fontWeight: 700, color: "ink", keepWithNext: true })
               .children(text.signatures),
-            ...(report.signatures.length === 0
+            report.signatures.length === 0
               ? [h.text.style({ fontSize: 9.4, color: "muted" }).children(text.none)]
               : report.signatures.map((signature) =>
                   signatureCard(
@@ -391,12 +389,12 @@ const ValidationReportView = component({
                     signature.chain.map((entry) => entry.commonName ?? entry.subject),
                     text,
                   ),
-                )),
+                ),
             h.text
               .style({ fontSize: 13, fontWeight: 700, color: "ink", keepWithNext: true })
               .children(text.timeline),
             h.view.style({ gap: 0 }).children(
-              ...timeline.map((entry) =>
+              timeline.map((entry) =>
                 h.row
                   .style({
                     gap: 10,

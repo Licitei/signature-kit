@@ -7,7 +7,6 @@ import {
   Imprint,
   inks,
   INNER,
-  Lines,
   Poster,
   Running,
   sheet,
@@ -50,9 +49,7 @@ export const horizon = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
       -1,
     );
   const range = [
-    Lines(
-      h,
-      at(page.edge + pitch * 0.5, page.footTop(rise), columns * pitch, rise),
+    h.drawing.style(at(page.edge + pitch * 0.5, page.footTop(rise), columns * pitch, rise)).shapes(
       ranges.flatMap(({ color }, index) =>
         PixelGrid({
           columns,
@@ -66,9 +63,7 @@ export const horizon = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
     Imprint(h, brand, at(SIDE, page.textTop(foot), INNER)),
   ];
   const sun = (x: number, radius: number) =>
-    Lines(
-      h,
-      at(x - radius * pitch, page.edge, radius * 2 * pitch, radius * pitch),
+    h.drawing.style(at(x - radius * pitch, page.edge, radius * 2 * pitch, radius * pitch)).shapes(
       PixelGrid({
         columns: radius * 2,
         rows: radius,

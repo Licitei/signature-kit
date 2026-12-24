@@ -1,7 +1,6 @@
 import type { DitherArt, Style } from "../compose.js";
 import type { Brand } from "../letterheads.js";
 import {
-  Art,
   at,
   brief,
   Imprint,
@@ -35,7 +34,7 @@ export const bitmap = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => 
   const { hero, foot } = bitmapZone(brand);
   const crisp = (rise: "up" | "down") => moon(rise, 0.5, 0.985);
   const bits = (box: Style, art: Partial<DitherArt> & Pick<DitherArt, "source">) =>
-    Art(h, box, {
+    h.dither.style(box).art({
       palette: [ink.primary, WHITE],
       method: "bayer4",
       cell: 2,

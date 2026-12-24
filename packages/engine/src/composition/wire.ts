@@ -10,14 +10,16 @@ export const color = (colors: ReadonlyMap<string, number>, value: string): numbe
 export class Wire {
   private buffer: Uint8Array<ArrayBuffer>;
   private view: DataView<ArrayBuffer>;
-  private offset = 0;
+  private offset: number;
   private exceeded = false;
 
   constructor(
     private readonly limit: number = composeLimits.requestBytes,
     capacity = 4096,
+    private readonly prefix = 0,
   ) {
-    this.buffer = new Uint8Array(Math.min(capacity, limit));
+    this.offset = prefix;
+    this.buffer = new Uint8Array(prefix + Math.min(capacity, limit));
     this.view = new DataView(this.buffer.buffer);
   }
 
@@ -26,7 +28,7 @@ export class Wire {
   }
 
   get length(): number {
-    return this.offset;
+    return this.offset - this.prefix;
   }
 
   private grow(capacity: number): void {
@@ -38,7 +40,7 @@ export class Wire {
 
   reserve(additional: number): void {
     const end = this.offset + additional;
-    if (end > this.limit) {
+    if (end - this.prefix > this.limit) {
       this.exceeded = true;
       return;
     }
@@ -48,12 +50,12 @@ export class Wire {
   private take(length: number): number {
     const start = this.offset;
     const end = start + length;
-    if (this.exceeded || end > this.limit) {
+    if (this.exceeded || end - this.prefix > this.limit) {
       this.exceeded = true;
       return -1;
     }
     if (end > this.buffer.length) {
-      this.grow(Math.min(this.limit, Math.max(end, this.buffer.length * 2)));
+      this.grow(Math.min(this.prefix + this.limit, Math.max(end, this.buffer.length * 2)));
     }
     this.offset = end;
     return start;
@@ -85,10 +87,20 @@ export class Wire {
   }
 
   text(value: string): void {
-    this.blob(utf8.encode(value));
+    if (!this.exceeded) this.blob(utf8.encode(value));
   }
 
-  finish(): Uint8Array<ArrayBuffer> {
-    return this.buffer.subarray(0, this.offset);
+  openBlob(): number {
+    return this.take(4);
+  }
+
+  closeBlob(start: number): void {
+    if (start >= 0) this.view.setUint32(start, this.offset - start - 4, true);
+  }
+
+  finish(header: Uint8Array = new Uint8Array()): Uint8Array<ArrayBuffer> {
+    const start = this.prefix - header.length;
+    this.buffer.set(header, start);
+    return this.buffer.subarray(start, this.offset);
   }
 }

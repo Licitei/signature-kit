@@ -123,23 +123,17 @@ export const DocumentHeader = <M>(h: H<M>, props: DocumentHeaderProps) => {
   return h.view.style({ gap: 10, margin: [0, 0, 22, 0] }).children(
     issuer === undefined
       ? undefined
-      : h.row
-          .style({ gap: 14, align: "center", margin: [0, 0, 6, 0] })
-          .children(
-            issuer.logo === undefined
-              ? undefined
-              : h.image
-                  .src(issuer.logo.bytes)
-                  .style({ ...fitLogo(issuer.logo, 120, 40), shrink: 0 }),
-            h.view
-              .style({ basis: 1, grow: 1, gap: 1 })
-              .children(
-                h.text.style({ fontSize: 11, fontWeight: 700, color: "ink" }).children(issuer.name),
-                ...(issuer.details ?? []).map((line) =>
-                  h.text.style({ fontSize: 8, color: "muted" }).children(line),
-                ),
-              ),
+      : h.row.style({ gap: 14, align: "center", margin: [0, 0, 6, 0] }).children(
+          issuer.logo === undefined
+            ? undefined
+            : h.image.src(issuer.logo.bytes).style({ ...fitLogo(issuer.logo, 120, 40), shrink: 0 }),
+          h.view.style({ basis: 1, grow: 1, gap: 1 }).children(
+            h.text.style({ fontSize: 11, fontWeight: 700, color: "ink" }).children(issuer.name),
+            (issuer.details ?? []).map((line) =>
+              h.text.style({ fontSize: 8, color: "muted" }).children(line),
+            ),
           ),
+        ),
     props.reference === undefined
       ? undefined
       : h.text.style({ ...caption, color: "accent" }).children(props.reference),
@@ -152,7 +146,7 @@ export const DocumentHeader = <M>(h: H<M>, props: DocumentHeaderProps) => {
     pairs.length === 0
       ? undefined
       : h.view.style({ borderTopWidth: 0.6, borderColor: "line", margin: [4, 0, 0, 0] }).children(
-          ...pairs.map((pair) =>
+          pairs.map((pair) =>
             h.row
               .style({ borderBottomWidth: 0.6, borderColor: "line", keepTogether: true })
               .children(
@@ -295,7 +289,7 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
             ),
           ),
       ),
-      ...props.items.flatMap((item, row) => {
+      props.items.flatMap((item, row) => {
         const { unit, total } = lineAmounts(item, digits, props.unitPriceDigits);
         const parts = descriptionFragments(item.description);
         return parts.map((part, index) => {

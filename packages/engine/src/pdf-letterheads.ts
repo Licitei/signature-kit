@@ -28,7 +28,6 @@ import {
   centered,
   Note,
   Hairline,
-  Bar,
   PageOf,
   ContactLines,
   Logo,
@@ -201,7 +200,7 @@ const classic = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
 
 const topBand = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
   const primary = brandPrimary(brand);
-  const bar = Bar(h, { background: primary, height: 4, width: WIDE });
+  const bar = h.shape.style({ background: primary, height: 4, width: WIDE });
   const heading = { ...brand, displayName: brief(brand) };
   return {
     ...classicMargins.topBand,
@@ -262,12 +261,16 @@ const sideStripe = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
   const on = textOn(fill, "#1b2226");
   const second = brand.colors?.secondary ?? mixColor(fill, WHITE, 0.55);
   const stripe = (width: number) =>
-    h.row
-      .style({ height: "100%" })
-      .children(
-        Bar(h, { background: fill, width, height: "100%", shrink: 0 }),
-        Bar(h, { background: second, width: 2.5, height: "100%", shrink: 0, margin: [0, 0, 0, 3] }),
-      );
+    h.row.style({ height: "100%" }).children(
+      h.shape.style({ background: fill, width, height: "100%", shrink: 0 }),
+      h.shape.style({
+        background: second,
+        width: 2.5,
+        height: "100%",
+        shrink: 0,
+        margin: [0, 0, 0, 3],
+      }),
+    );
   return {
     ...classicMargins.sideStripe,
     bands: [
@@ -461,7 +464,7 @@ const editorial = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
                 ...ContactLines(h, brand, { textAlign: "right", color: "ink" }),
               ),
           ),
-        Bar(h, { background: "accent", height: 1.2, margin: [16, 0, 0, 0] }),
+        h.shape.style({ background: "accent", height: 1.2, margin: [16, 0, 0, 0] }),
       ),
     foot.children(Hairline(h, { margin: [0, 0, 8, 0] }), Footer(h, brand)),
   ],
@@ -709,7 +712,7 @@ const photographic = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
   });
   const band = (height: number, bottom: number) =>
     brand.photo === undefined
-      ? Bar(h, { background: fill, ...bleed(height, bottom) })
+      ? h.shape.style({ background: fill, ...bleed(height, bottom) })
       : BrandPhotoBand(h, brand.photo, bleed(height, bottom));
   return {
     ...classicMargins.photo,
@@ -725,7 +728,7 @@ const photographic = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
       ),
       h.firstHeader.children(
         band(150, 0),
-        Bar(h, { background: fill, ...bleed(3, 0) }),
+        h.shape.style({ background: fill, ...bleed(3, 0) }),
         h.row
           .style({ gap: 18, align: "center", padding: [18, 0, 14, 0] })
           .children(

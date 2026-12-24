@@ -7,6 +7,7 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Box, compose, Document, Page, Text } from "../../dist/compose.js";
+import type { ComposeNode } from "../../dist/compose.js";
 import {
   Barcode,
   Chart,
@@ -14,6 +15,8 @@ import {
   formatDate,
   formatNumber,
   QrCode,
+  Sparkline,
+  SparklineSchema,
   Svg,
 } from "../../dist/graphics.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
@@ -62,6 +65,45 @@ describe("chart specs", () => {
     expect(
       Exit.isSuccess(decode({ type: "pie", slices: [{ label: "A", value: 1 }], title: "Ok" })),
     ).toBe(true);
+  });
+
+  it("keeps palette colors in sparklines and rejects malformed ones up front", () => {
+    const decode = Schema.decodeUnknownExit(SparklineSchema);
+    const values = [1, 3, 2];
+    for (const color of ["ink", "muted", "#0b6e4f"] satisfies ReadonlyArray<string>) {
+      expect(Exit.isSuccess(decode({ values, color }))).toBe(true);
+      expect(Sparkline({ values, color, area: true })).toMatchObject({
+        marks: [{ fill: color }, { color }, { fill: color }],
+      });
+    }
+    expect(Sparkline({ values })).toMatchObject({ marks: [{ color: "accent" }, {}] });
+    for (const color of ["#fff", "red"])
+      expect(Exit.isFailure(decode({ values, color }))).toBe(true);
+  });
+
+  it("starts multi-decade time axes inside the plot", () => {
+    const chart = Chart({
+      type: "line",
+      x: { kind: "time", dates: ["2020-07-01", "2060-01-01", "2100-01-01"] },
+      series: [{ name: "Saldo", values: [1, 2, 3] }],
+    });
+    const plots = (node: ComposeNode): ReadonlyArray<Extract<ComposeNode, { kind: "plot" }>> =>
+      node.kind === "plot" ? [node] : "children" in node ? node.children.flatMap(plots) : [];
+    const ticks = plots(chart).flatMap(({ bottom }) => bottom.ticks);
+    expect(ticks.map(({ label }) => label)).toEqual([
+      "2030",
+      "2040",
+      "2050",
+      "2060",
+      "2070",
+      "2080",
+      "2090",
+      "2100",
+    ]);
+    for (const { position } of ticks) {
+      expect(position).toBeGreaterThanOrEqual(0);
+      expect(position).toBeLessThanOrEqual(1);
+    }
   });
 
   it("lowers a bar chart to nice ticks and labelled marks", () => {

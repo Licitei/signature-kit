@@ -1,12 +1,11 @@
 import { Component, Renderer, View } from "effect/ui";
 import { Duration, Effect, Option, Predicate, Schema, SchemaIssue } from "effect";
 import { DocumentSchema } from "./compose.js";
-import { ComposeRuntime, renderComposition } from "./composition/runtime.js";
-import { ComposeOptionsSchema } from "./composition/schemas.js";
-import { observeCompose } from "./events.js";
+import { composeDecoded } from "./compose-decoded.js";
+import { uniqueHeading } from "./composition/headings.js";
+import { PageStyleSchema } from "./composition/schemas.js";
 import type {
   BookMaster,
-  ComposeDocument,
   ComposeNode,
   ComposeOptions,
   DitherArt,
@@ -24,7 +23,6 @@ import type {
 } from "./compose.js";
 import { ComposeError } from "./composition/config.js";
 import type { ErrorCorrection, Symbology } from "./composition/schemas.js";
-import { withFonts } from "./fonts.js";
 import * as Traced from "./tracing.js";
 
 export class PdfVoid<
@@ -451,6 +449,9 @@ const record = (value: unknown): Record_ => (Predicate.isReadonlyObject(value) ?
 const flatten = (nodes: ReadonlyArray<Tree>): Tree[] =>
   nodes.flatMap((node) => (node._tag === "Range" ? flatten(node.children) : [node]));
 
+const elements = (nodes: ReadonlyArray<Tree>) =>
+  flatten(nodes).filter((node) => node._tag === "Element");
+
 const invalid = (reason: string) => new ComposeError({ code: "invalidDocument", reason });
 
 const optional = (key: string, value: unknown) => (value === undefined ? {} : { [key]: value });
@@ -537,9 +538,11 @@ const inlines = (
     }
   });
 
-const lowerAll = (nodes: ReadonlyArray<Tree>): Effect.Effect<unknown[], ComposeError> =>
+const lowerAll = (
+  nodes: ReadonlyArray<Tree>,
+  out: unknown[] = [],
+): Effect.Effect<unknown[], ComposeError> =>
   Effect.gen(function* () {
-    const out: unknown[] = [];
     for (const node of flatten(nodes)) {
       if (node._tag === "Text") {
         if (node.text.trim().length > 0) out.push({ kind: "text", style: {}, runs: [node.text] });
@@ -548,7 +551,7 @@ const lowerAll = (nodes: ReadonlyArray<Tree>): Effect.Effect<unknown[], ComposeE
       if (node._tag !== "Element") continue;
       if (node.tag === "fragment") {
         const nodes: unknown = node.props.nodes;
-        if (Array.isArray(nodes)) out.push(...nodes);
+        if (Array.isArray(nodes)) for (const item of nodes) out.push(item);
         continue;
       }
       out.push(yield* lower(node));
@@ -608,18 +611,14 @@ const lower = (
       case "table": {
         const header: unknown[] = [];
         const rows: unknown[] = [];
-        for (const child of flatten(node.children)) {
-          if (child._tag !== "Element") continue;
-          if (child.tag === "thead") header.push(...(yield* lowerAll(child.children)));
-          else rows.push(yield* lower(child));
+        for (const child of elements(node.children)) {
+          if (child.tag === "thead") yield* lowerAll(child.children, header);
+          else yield* lowerAll([child], rows);
         }
         return { kind: "table", style, header, rows };
       }
       case "list": {
-        const items: unknown[] = [];
-        for (const child of flatten(node.children)) {
-          if (child._tag === "Element") items.push(yield* lower(child));
-        }
+        const items = yield* lowerAll(elements(node.children));
         return {
           kind: "list",
           style,
@@ -697,14 +696,20 @@ const lower = (
           typeof props.outline === "string"
             ? props.outline
             : runs.map((run) => (typeof run === "string" ? run : text(run))).join("");
+        const { breakBefore, ...look } = style;
         return {
           kind: "view",
-          style: { direction: "column", keepTogether: true, keepWithNext: true },
+          style: {
+            direction: "column",
+            keepTogether: true,
+            keepWithNext: true,
+            ...optional("breakBefore", breakBefore),
+          },
           children: [
             {
               kind: "mark",
               style: {},
-              id: props.id ?? slug(title),
+              ...optional("id", props.id),
               level,
               title: title.trim(),
               [headingMark]:
@@ -714,7 +719,7 @@ const lower = (
                     ? "style"
                     : "anchor",
             },
-            { kind: "text", style: { ...headingStyle(level), ...style }, runs },
+            { kind: "text", style: { ...headingStyle(level), ...look }, runs },
           ],
         };
       }
@@ -739,6 +744,8 @@ const lower = (
         return yield* invalid(`<${node.tag}> is not a block element`);
     }
   });
+
+const pageStyleKeys: ReadonlySet<string> = new Set(Object.keys(PageStyleSchema.fields));
 
 const section = (
   page: Extract<Tree, { readonly _tag: "Element" }>,
@@ -769,12 +776,18 @@ const section = (
       ...optional("background", bands.firstBackground),
       ...optional("margins", page.props.firstMargins),
     };
+    const style = Object.entries(record(page.props.style));
+    const inherited = style.filter(([key]) => pageStyleKeys.has(key));
     return {
       size: page.props.size ?? "A4",
       margins: page.props.margins ?? 52,
       header: bands.header ?? stack({}, []),
       footer: bands.footer ?? stack({}, []),
-      body: stack(page.props.style, yield* lowerAll(body)),
+      body: stack(
+        Object.fromEntries(style.filter(([key]) => !pageStyleKeys.has(key))),
+        yield* lowerAll(body),
+      ),
+      ...(inherited.length === 0 ? {} : { style: Object.fromEntries(inherited) }),
       ...optional("background", bands.background),
       ...optional("printSafe", page.props.printSafe),
       ...optional("book", page.props.book),
@@ -871,24 +884,44 @@ const fillToc = (value: unknown, entries: readonly Entry[]): unknown => {
 const headingMark = "~heading";
 const nested = ["children", "items", "header", "rows", "body", "footer", "background", "firstPage"];
 
-const hasToc = (value: unknown): boolean => {
-  if (Array.isArray(value)) return value.some(hasToc);
+const survey = (value: unknown, ids: Map<string, number>): boolean => {
+  if (Array.isArray(value)) return value.map((item) => survey(item, ids)).includes(true);
   if (!Predicate.isReadonlyObject(value)) return false;
   const node = record(value);
-  return node.kind === "toc" || nested.some((key) => hasToc(node[key]));
+  if (node.kind === "mark" && typeof node.id === "string") ids.set(node.id, 0);
+  return nested.map((key) => survey(node[key], ids)).includes(true) || node.kind === "toc";
 };
 
-const settle = (value: unknown, toc: boolean): unknown => {
+type Destinations = { readonly ids: Map<string, number>; readonly used: Set<string> };
+
+const destinationId = (node: Record_, { ids, used }: Destinations): unknown => {
+  if (typeof node.id !== "string") return node.id;
+  const id = used.has(node.id) ? uniqueHeading(ids, node.id) : node.id;
+  used.add(id);
+  return id;
+};
+
+const settle = (value: unknown, toc: boolean, destinations: Destinations): unknown => {
   if (Array.isArray(value)) {
-    return value.map((item) => settle(item, toc)).filter((item) => item !== undefined);
+    return value
+      .map((item) => settle(item, toc, destinations))
+      .filter((item) => item !== undefined);
   }
   if (!Predicate.isReadonlyObject(value)) return value;
   const { [headingMark]: role, ...node } = record(value);
   if (role === "style" && !toc) return undefined;
-  if (role === "anchor" && !toc) return { ...node, level: 0 };
+  if (node.kind === "mark")
+    return {
+      ...node,
+      id:
+        role !== undefined && node.id === undefined
+          ? uniqueHeading(destinations.ids, slug(String(node.title)))
+          : destinationId(node, destinations),
+      ...(role === "anchor" && !toc ? { level: 0 } : {}),
+    };
   const next: Record<string, unknown> = { ...node };
   for (const key of nested) {
-    if (key in node) next[key] = settle(node[key], toc);
+    if (key in node) next[key] = settle(node[key], toc, destinations);
   }
   return next;
 };
@@ -905,8 +938,10 @@ export const lowerTree = Effect.fn(function* (nodes: ReadonlyArray<Tree>) {
     if (node.tag !== "page") return yield* invalid(`<${node.tag}> must be inside a page`);
     pages.push(yield* section(node));
   }
-  const toc = hasToc(pages);
-  const settled = pages.map((page) => settle(page, toc));
+  const ids = new Map<string, number>();
+  const toc = survey(pages, ids);
+  const destinations = { ids, used: new Set<string>() };
+  const settled = pages.map((page) => settle(page, toc, destinations));
   const entries: Entry[] = [];
   for (const page of settled) visit(record(page).body, entries);
   return yield* Schema.decodeUnknownEffect(DocumentSchema, { onExcessProperty: "error" })({
@@ -1011,24 +1046,13 @@ export const renderDocument = Effect.fn(function* <
   return yield* lowerTree(rendered.nodes);
 }, Traced.withSpan("renderDocument"));
 
-const composeRendered = Effect.fn(
-  function* (document: ComposeDocument, options: ComposeOptions) {
-    const runtime = yield* ComposeRuntime;
-    const settings = yield* Schema.decodeUnknownEffect(ComposeOptionsSchema, {
-      onExcessProperty: "error",
-    })(options).pipe(Effect.mapError(({ issue }) => invalid(formatIssue(issue))));
-    return yield* renderComposition(runtime, document, settings, runtime.fonts);
-  },
-  (effect, _document, options) => observeCompose(effect, "view", options.conformance),
-);
-
 export const composeView = Effect.fn(function* <Name extends string, Props, Model, Msg, Events, R>(
   view: Component.Members<Name, Props, Model, Msg, Events, R, Elements, unknown>,
   props: Component.PropsInput<Props>,
   options: ComposeOptions = {},
 ) {
   const document = yield* renderDocument(view, props);
-  return yield* composeRendered(document, yield* withFonts(document, options));
+  return yield* composeDecoded(document, options, "view");
 }, Traced.withSpan("composeView"));
 
 const StaticModel = Schema.Struct({});

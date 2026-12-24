@@ -22,7 +22,9 @@ import {
   EllipseShape,
   LinearGradient,
   RectShape,
+  Text,
 } from "../../dist/compose.js";
+import type { ComposeNode } from "../../dist/compose.js";
 import {
   component,
   composeView,
@@ -36,6 +38,7 @@ import { SignaturePanel } from "../../dist/pdf-stamps.js";
 import { richText } from "../../dist/rich-text.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
+import { fontsFor } from "../../dist/fonts.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { wideLogo } from "./letterhead-fixtures.js";
@@ -212,6 +215,146 @@ layer(testLayer)((it) => {
       expect(pages[1]?.trim()).toBe("");
       expect(pages[2]).toContain("Terceira");
       expect(pages[3]).toContain("Quarta");
+    }),
+  );
+
+  it.effect(
+    "refuses more children than a node can hold with a typed error",
+    () =>
+      Effect.gen(function* () {
+        const breaks = Array.from({ length: 150_000 }, (): ComposeNode => ({
+          kind: "pageBreak",
+          style: {},
+        }));
+        for (const Flat of [
+          view((h) => h.page(h.fragment.nodes(breaks))),
+          view((h) => h.page(h.table(h.thead(h.fragment.nodes(breaks))))),
+        ]) {
+          const error = yield* Effect.flip(composeView(Flat, {}));
+          expect(error).toMatchObject({ _tag: "ComposeError", code: "invalidDocument" });
+          expect(error.message).toContain("150000 children");
+        }
+      }),
+    30_000,
+  );
+
+  it.effect("inherits the page text style in every band and keeps box styles on the body", () =>
+    Effect.gen(function* () {
+      const Styled = view((h) =>
+        h.page
+          .style({ family: "Plex Serif", lang: "pt-BR", hyphens: "auto", lineHeight: 1.6, gap: 9 })
+          .children(h.header(h.text("Cabecalho")), h.footer(h.text("Rodape")), h.text("Corpo")),
+      );
+      const document = yield* renderDocument(Styled, {});
+      expect(document.pages[0]?.style).toEqual({
+        family: "Plex Serif",
+        lang: "pt-BR",
+        hyphens: "auto",
+        lineHeight: 1.6,
+      });
+      expect(document.pages[0]?.body.style).toEqual({ gap: 9, direction: "column" });
+      const fonts = yield* fontsFor(document);
+      expect(fonts.map(({ family, weight }) => [family, weight])).toEqual([["Plex Serif", 400]]);
+      yield* composeView(Styled, {});
+    }),
+  );
+
+  it.effect("gives repeated headings their own destinations", () =>
+    Effect.gen(function* () {
+      const Report = view((h) =>
+        h.page.children(
+          h.toc.depth(1),
+          h.heading("Resumo"),
+          h.pageBreak,
+          h.heading.id("h-resumo-1").children("Resumo executivo"),
+          h.pageBreak,
+          h.heading("Resumo"),
+          h.pageBreak,
+          h.heading("Resumo"),
+        ),
+      );
+      const document = yield* renderDocument(Report, {});
+      const marks = (node: ComposeNode): ReadonlyArray<string> =>
+        node.kind === "mark" ? [node.id] : "children" in node ? node.children.flatMap(marks) : [];
+      expect(document.pages.flatMap(({ body }) => marks(body))).toEqual([
+        "h-resumo",
+        "h-resumo-1",
+        "h-resumo-2",
+        "h-resumo-3",
+      ]);
+      const pdf = yield* composeView(Report, {});
+      const [toc = ""] = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+      const targets = [...toc.matchAll(/^Resumo(?: executivo)?[\s.]+(\d+)$/gm)];
+      expect(targets.map(([, page]) => page)).toEqual(["1", "2", "3", "4"]);
+    }),
+  );
+
+  it.effect("keeps the first of two equal explicit ids and renames the later one", () =>
+    Effect.gen(function* () {
+      const pdf = yield* composeView(
+        view((h) =>
+          h.page.children(
+            h.toc.depth(1),
+            h.heading.id("abc").children("Primeiro"),
+            h.pageBreak,
+            h.heading.id("abc").children("Segundo"),
+            h.pageBreak,
+            h.heading.id("abc-1").children("Terceiro"),
+          ),
+        ),
+        {},
+      );
+      const [toc = ""] = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+      const targets = [...toc.matchAll(/^(?:Primeiro|Segundo|Terceiro)[\s.]+(\d+)$/gm)];
+      expect(targets.map(([, page]) => page)).toEqual(["1", "2", "3"]);
+    }),
+  );
+
+  it.effect("moves a heading and its destination together when it opens an odd page", () =>
+    Effect.gen(function* () {
+      const Chapter = view((h) =>
+        h.page.children(
+          h.text("Capa"),
+          h.heading.outline(true).style({ breakBefore: "odd" }).children("Capitulo"),
+        ),
+      );
+      const pdf = yield* composeView(Chapter, {});
+      const { text } = yield* (yield* PdfCore).inspect(pdf, { text: true, links: false });
+      expect(text.map((page) => page.text.trim())).toEqual(["Capa", "", "Capitulo"]);
+      const document = yield* renderDocument(Chapter, {});
+      const heading = document.pages[0]?.body;
+      const box = heading !== undefined && "children" in heading ? heading.children[1] : undefined;
+      expect(box).toMatchObject({
+        style: { breakBefore: "odd" },
+        children: [{ kind: "mark" }, { kind: "text" }],
+      });
+    }),
+  );
+
+  it.effect("accepts compose fragments as table rows and list items", () =>
+    Effect.gen(function* () {
+      const Mixed = view((h) =>
+        h.page.children(
+          h.table.children(
+            h.thead(h.fragment.nodes([Text("Titulo")])),
+            h.fragment.nodes([Text("Linha A"), Text("Linha B")]),
+            h.row(h.text("Linha C")),
+          ),
+          h.list
+            .marker("decimal")
+            .children(h.fragment.nodes([Text("Item A"), Text("Item B")]), h.item(h.text("Item C"))),
+        ),
+      );
+      const { pages } = yield* renderDocument(Mixed, {});
+      const body = pages[0]?.body;
+      const [table, list] = body !== undefined && "children" in body ? body.children : [];
+      expect(table?.kind === "table" ? [table.header.length, table.rows.length] : []).toEqual([
+        1, 3,
+      ]);
+      expect(list?.kind === "list" ? list.items.length : 0).toBe(3);
+      const pdf = yield* composeView(Mixed, {});
+      const [page] = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+      expect(page).toMatch(/3\.\s*Item C/);
     }),
   );
 

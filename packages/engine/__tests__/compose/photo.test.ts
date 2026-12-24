@@ -10,6 +10,7 @@ import {
   compose,
   detectPhotoFormat,
   Document,
+  Image,
   Page,
   Photo,
   PhotoSource,
@@ -99,6 +100,36 @@ layer(testLayer)("photo rendering", (it) => {
         expect(["rgb", "index"]).toContain(photo?.color);
         expect(photo?.width).toBeGreaterThan(0);
       }
+    }),
+  );
+
+  it.effect("refuses truncated photos", () =>
+    Effect.gen(function* () {
+      for (const path of [
+        "compose/tests/fixtures/webp/lossy.webp",
+        "pdf/tests/fixtures/photo/palette.png",
+      ]) {
+        const { bytes, format } = yield* photoSource(yield* fixture(path));
+        const cut = { bytes: bytes.slice(0, bytes.length / 2), format };
+        const failure = yield* Effect.flip(compose(photoPage(cut, 20)));
+        expect(failure.code).toBe("unsupportedImage");
+      }
+    }),
+  );
+
+  it.effect("prints a JPEG that only lacks its end marker and refuses one cut in half", () =>
+    Effect.gen(function* () {
+      const { bytes, format } = yield* photoSource(
+        yield* fixture("pdf/tests/fixtures/jpeg/color_420.jpg"),
+      );
+      expect([bytes.at(-2), bytes.at(-1)]).toEqual([0xff, 0xd9]);
+      const unmarked = { bytes: bytes.slice(0, -2), format };
+      const whole = yield* compose(photoPage({ bytes, format }, 20));
+      expect(yield* compose(photoPage(unmarked, 20))).toEqual(whole);
+      const image = yield* compose(Document(Page([Image(unmarked.bytes, { width: 40 })])));
+      expect(image.length).toBeGreaterThan(unmarked.bytes.length);
+      const cut = { bytes: bytes.slice(0, bytes.length / 2), format };
+      expect((yield* Effect.flip(compose(photoPage(cut, 20)))).code).toBe("composeFailed");
     }),
   );
 

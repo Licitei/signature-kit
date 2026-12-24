@@ -256,6 +256,32 @@ describe("autoPlace", () => {
     expect(overlapping(placed?.placement.rect ?? [0, 0, 0, 0], [300, 100, 500, 160])).toBe(false);
   });
 
+  it("compares fields and text lines in one space when a rotated page keeps upright text", () => {
+    const lineBox: PlacementBox = [60, 392, 270, 440];
+    const farBox: PlacementBox = [330, 560, 530, 610];
+    const withField = (rotate: number, rect: PlacementBox): PlacementContext => ({
+      ...sideBySide,
+      pages: sideBySide.pages.map((page) => ({ ...page, rotate })),
+      fields: [{ name: "Assinatura1", signed: false, page: 1, rect }],
+      zones: [{ kind: "signature", name: "Assinatura1", page: 1, rect }],
+    });
+    const signers = [{}, {}, {}];
+    const sources = (context: PlacementContext) =>
+      autoPlace(context, signers).placements.map(({ source }) => source);
+    for (const rotate of [0, 90, 180, 270]) {
+      const under = sources(withField(rotate, lineBox));
+      expect(
+        under.filter((source) => source !== "freeSpace"),
+        `line under the field at ${rotate}`,
+      ).toEqual(["field", "line"]);
+      expect(sources(withField(rotate, farBox)), `lines away from the field at ${rotate}`).toEqual([
+        "field",
+        "line",
+        "line",
+      ]);
+    }
+  });
+
   it("finds the free space below a partial scan and warns about the scanned page", () => {
     const context: PlacementContext = {
       ...empty(1),

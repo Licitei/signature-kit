@@ -1,9 +1,7 @@
 import { mixColor } from "../letterheads.js";
 import type { Brand } from "../letterheads.js";
 import {
-  Art,
   at,
-  Bar,
   BLACK,
   brief,
   Disc,
@@ -44,7 +42,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
   const hero =
     artwork.photo === undefined
       ? [
-          Art(h, box, {
+          h.dither.style(box).art({
             source: { kind: "linear", angle: 90 },
             palette: tones,
             cell,
@@ -52,7 +50,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
             knockout: true,
             ...hang,
           }),
-          Art(h, box, {
+          h.dither.style(box).art({
             source: { kind: "noise", seed: 23, scale: 340, octaves: 5, bands: 5 },
             palette: [sky, WHITE],
             cell,
@@ -70,7 +68,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
           }),
         ]
       : [
-          Art(h, box, {
+          h.dither.style(box).art({
             source: photoSource(artwork.photo),
             palette: tones,
             cell,
@@ -79,7 +77,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
           }),
           artwork.highlights === undefined
             ? undefined
-            : Art(h, box, {
+            : h.dither.style(box).art({
                 source: photoSource(artwork.highlights),
                 palette: [ink.second, WHITE],
                 cell,
@@ -89,7 +87,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
               }),
         ];
   const ground = [
-    Art(h, at(page.edge, page.footTop(dome), page.wide, dome), {
+    h.dither.style(at(page.edge, page.footTop(dome), page.wide, dome)).art({
       source: { kind: "linear", angle: 270 },
       palette: tones,
       cell,
@@ -118,7 +116,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
       ),
       h.background(
         h.layer(
-          Bar(h, { ...at(SIDE, 42, 22, 3), background: ink.second }),
+          h.shape.style({ ...at(SIDE, 42, 22, 3), background: ink.second }),
           Running(
             h,
             { ...brand, name: shown },

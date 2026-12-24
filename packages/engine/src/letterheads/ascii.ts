@@ -7,7 +7,6 @@ import {
   Imprint,
   inks,
   INNER,
-  Lines,
   Running,
   sheet,
   SIDE,
@@ -79,7 +78,7 @@ export const ascii = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
       h.firstBackground(
         h.layer(
           ...(page.edge < TOP - 34 ? [field(page.edge, TOP - 34 - page.edge, true, 4.6)] : []),
-          Lines(h, at(0, 0, WIDE, hero), [marks(frame)]),
+          h.drawing.style(at(0, 0, WIDE, hero)).shapes([marks(frame)]),
           type(at(SIDE, TOP, INNER, height), {
             source: { kind: "text", text: word, family: "Geist", fontWeight: 700, align: "left" },
             marks: { kind: "characters", ramp: INVERSE, family: "Plex Mono", fontWeight: 500 },

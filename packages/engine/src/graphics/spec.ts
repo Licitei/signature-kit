@@ -98,7 +98,7 @@ export type ScatterChartSpec = typeof ScatterChartSchema.Type;
 
 export const SparklineSchema = Schema.Struct({
   values: Schema.Array(Value).check(Schema.isMinLength(2), Schema.isMaxLength(2000)),
-  color: Schema.optional(Schema.String),
+  color: StyleSchema.fields.color,
   area: Schema.optional(Schema.Boolean),
   aspect: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 1 }))),
 });

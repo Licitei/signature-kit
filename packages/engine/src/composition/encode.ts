@@ -5,6 +5,7 @@ import {
   composeLimits,
   detectPhotoFormat,
   DitherMethod,
+  pageSizes,
   resolveSpaceScale,
   resolveTypeScale,
 } from "./config.js";
@@ -26,8 +27,9 @@ import type {
   TextStyle,
 } from "./schemas.js";
 import { AttachmentRelationship } from "./schemas.js";
+import { enclosed, flowing, listItem, withPageBreaks } from "./breaks.js";
 import { textOn } from "./colors.js";
-import { readImageDimensions } from "./images.js";
+import { readableImage } from "./images.js";
 import { drawing, segments } from "./vector.js";
 import { color, noColor, Wire } from "./wire.js";
 import { inputLength } from "../byte-input.js";
@@ -179,8 +181,7 @@ function writeStyle(
   wire.byte(align.indexOf(value.align ?? "stretch"));
   wire.byte(textAlign.indexOf(value.textAlign ?? "left"));
   wire.word(value.background === undefined ? noColor : color(colors, value.background));
-  const border =
-    value.borderColor ?? (value.borderWidth === undefined && !sided ? undefined : "line");
+  const border = value.borderColor ?? ((value.borderWidth ?? 0) > 0 || sided ? "line" : undefined);
   wire.word(border === undefined ? noColor : color(colors, border));
   for (const measure of [
     value.width,
@@ -259,8 +260,12 @@ export const nearestFace = <F extends FaceRequest>(
     );
 };
 
+const maxImages = 256;
+const maxPhotos = 64;
+const headerLength = (assets: number) => 16 + assets * 4;
+
 class Encoder {
-  readonly wire = new Wire();
+  readonly wire: Wire;
   readonly fonts: Uint8Array[] = [];
   readonly images: Uint8Array[] = [];
   art = false;
@@ -284,6 +289,11 @@ class Encoder {
     scales: Scales,
   ) {
     this.catalog = new Map(fonts.map((font) => [faceKey(font), font]));
+    this.wire = new Wire(
+      composeLimits.requestBytes,
+      4096,
+      headerLength(this.catalog.size + maxImages + maxPhotos),
+    );
     this.colors = colors;
     this.family = family;
     this.language = language;
@@ -349,7 +359,7 @@ class Encoder {
     switch (source.kind) {
       case "image":
         wire.byte(0);
-        wire.word(this.image(source.bytes));
+        wire.word(yield* this.asset(this.images, this.imageIndexes, source.bytes));
         wire.byte(source.fit === "contain" ? 0 : 1);
         break;
       case "linear":
@@ -485,40 +495,40 @@ class Encoder {
     wire.text(text);
   }
 
-  private image(bytes: Uint8Array): number {
-    const prior = this.imageIndexes.get(bytes);
+  private *asset(list: Uint8Array[], indexes: Map<Uint8Array, number>, bytes: Uint8Array) {
+    const prior = indexes.get(bytes);
     if (prior !== undefined) return prior;
-    const index = this.images.length;
-    this.images.push(bytes);
-    this.imageIndexes.set(bytes, index);
-    return index;
+    if (!readableImage(bytes))
+      return yield* new ComposeError({
+        code: "unsupportedImage",
+        reason: "Images must be complete PNG, JPEG or WebP files",
+      });
+    indexes.set(bytes, list.length);
+    return list.push(bytes) - 1;
   }
 
-  private photo(bytes: Uint8Array): number {
-    const prior = this.photoIndexes.get(bytes);
-    if (prior !== undefined) return prior;
-    const index = this.photos.length;
-    this.photos.push(bytes);
-    this.photoIndexes.set(bytes, index);
-    return index;
+  private *count(count: number, limit: number, name: string) {
+    if (count > limit)
+      return yield* new ComposeError({
+        code: "invalidDocument",
+        reason: `A node has ${count} ${name}, above the limit of ${limit}`,
+      });
+    return this.wire.word(count);
   }
 
   private *children(nodes: readonly ComposeNode[], parent: Style, depth: number, flow = false) {
-    const breaks = (node: ComposeNode) =>
-      flow && node.kind !== "pageBreak" && node.style.breakBefore !== undefined;
-    this.wire.word(
-      flow ? nodes.reduce((n, node) => n + Number(breaks(node)), nodes.length) : nodes.length,
-    );
-    for (const node of nodes) {
-      const { breakBefore } = node.style;
-      if (breakBefore !== undefined && breaks(node))
-        yield* this.node({ kind: "pageBreak", style: { breakBefore } }, parent, depth);
-      yield* this.node(node, parent, depth);
-    }
+    const placed = flow ? withPageBreaks(nodes) : nodes;
+    yield* this.count(placed.length, composeLimits.children, "children");
+    for (const node of placed) yield* this.node(node, parent, depth, flow);
   }
 
-  *node(node: ComposeNode, parent: Style, depth: number): Effect.fn.Return<void, ComposeError> {
-    if (depth > 48)
+  *node(
+    node: ComposeNode,
+    parent: Style,
+    depth: number,
+    flow = true,
+  ): Effect.fn.Return<void, ComposeError> {
+    if (depth > composeLimits.depth)
       return yield* new ComposeError({
         code: "invalidDocument",
         reason: "Compose tree is too deep",
@@ -529,7 +539,7 @@ class Encoder {
       case "view":
         wire.byte(0);
         this.style(node.style);
-        yield* this.children(node.children, appearance, depth + 1, true);
+        yield* this.children(node.children, appearance, depth + 1, flow && flowing(node));
         return;
       case "text":
         wire.byte(1);
@@ -539,17 +549,11 @@ class Encoder {
             : node.style,
           parent.lineHeight,
         );
-        wire.word(node.runs.length);
+        yield* this.count(node.runs.length, composeLimits.items, "text runs");
         for (const run of node.runs) yield* this.run(run, appearance);
         return;
       case "image":
         if (detectPhotoFormat(node.bytes) === "webp") {
-          if (readImageDimensions(node.bytes) === undefined) {
-            return yield* new ComposeError({
-              code: "unsupportedImage",
-              reason: "The WebP image header could not be read",
-            });
-          }
           return yield* this.node(
             {
               kind: "photo",
@@ -561,21 +565,15 @@ class Encoder {
             depth,
           );
         }
-        if (!rasterImage(node.bytes)) {
-          return yield* new ComposeError({
-            code: "unsupportedImage",
-            reason: "Images must be PNG, JPEG or WebP bytes",
-          });
-        }
         wire.byte(2);
         this.style(node.style);
-        wire.word(this.image(node.bytes));
+        wire.word(yield* this.asset(this.images, this.imageIndexes, node.bytes));
         wire.byte(node.fit === "cover" ? 1 : 0);
         return;
       case "photo": {
         wire.byte(37);
         this.style(node.style);
-        wire.word(this.photo(node.source.bytes));
+        wire.word(yield* this.asset(this.photos, this.photoIndexes, node.source.bytes));
         wire.byte(node.fit === "contain" ? 0 : 1);
         wire.number(node.focus?.x ?? 0.5);
         wire.number(node.focus?.y ?? 0.5);
@@ -767,7 +765,7 @@ class Encoder {
                 ? Math.max(1.6, String(start + node.items.length - 1).length * 0.62 + 1)
                 : 1.5);
         wire.number(width);
-        wire.word(node.items.length);
+        yield* this.count(node.items.length, composeLimits.items, "list items");
         const inherited: TextStyle = {
           ...(appearance.color === undefined ? {} : { color: appearance.color }),
           ...(appearance.family === undefined ? {} : { family: appearance.family }),
@@ -780,13 +778,18 @@ class Encoder {
           padding: [0, ordered.has(node.marker) ? size * 0.45 : 0, 0, 0],
           lineHeight: appearance.lineHeight ?? 1.24,
         };
+        const flows = flow && flowing(node);
         for (const [index, item] of node.items.entries()) {
           yield* this.node(
-            { kind: "text", style: labelStyle, runs: [listLabel(node.marker, start + index)] },
+            {
+              kind: "text",
+              style: labelStyle,
+              runs: [node.markers?.[index] ?? listLabel(node.marker, start + index)],
+            },
             inherited,
             depth + 1,
           );
-          yield* this.node(item, appearance, depth + 1);
+          yield* this.node(flows ? listItem(item) : item, appearance, depth + 1, flows);
         }
         return;
       }
@@ -798,7 +801,7 @@ class Encoder {
         this.art = true;
         wire.byte(20);
         this.style(node.style);
-        wire.blob(yield* this.graphic(node, appearance));
+        yield* this.graphic(node, appearance);
         return;
     }
   }
@@ -807,7 +810,8 @@ class Encoder {
     node: Extract<ComposeNode, { readonly kind: "math" | "diagram" | "svg" | "code" | "plot" }>,
     appearance: TextStyle,
   ) {
-    const payload = new Wire();
+    const payload = this.wire;
+    const start = payload.openBlob();
     switch (node.kind) {
       case "math":
       case "diagram":
@@ -852,7 +856,7 @@ class Encoder {
         reason: `The ${node.kind} graphic exceeds the 128 MiB compose request budget`,
       });
     }
-    return payload.finish();
+    payload.closeBlob(start);
   }
 
   private *label(payload: Wire, label: PlotLabel, parent: TextStyle) {
@@ -1092,14 +1096,13 @@ export const encodeComposition = Effect.fn(function* (
   wire.text(metadata.createdAt ?? "");
   wire.word(document.pages.length);
   for (const page of document.pages) {
-    const dimensions =
-      page.size === "A4" ? [595.2756, 841.8898] : page.size === "Letter" ? [612, 792] : page.size;
+    const dimensions = typeof page.size === "string" ? pageSizes[page.size] : page.size;
     for (const measure of dimensions) wire.number(measure);
     edges(wire, page.margins, encoder.scales);
     const parent = page.style ?? {};
     yield* encoder.node(page.header, parent, 0);
     yield* encoder.node(page.footer, parent, 0);
-    yield* encoder.node(page.body, parent, 0);
+    yield* encoder.node(enclosed(page.body), parent, 0);
     const first = page.firstPage;
     const hasFirst =
       first !== undefined &&
@@ -1149,30 +1152,27 @@ export const encodeComposition = Effect.fn(function* (
     }
   }
   yield* extension(encoder, options.metadata ?? {}, options.attachments ?? [], options.conformance);
-  if (encoder.images.length > 256) {
+  if (encoder.images.length > maxImages) {
     return yield* new ComposeError({ code: "invalidDocument", reason: "Too many image assets" });
   }
-  if (encoder.photos.length > 64) {
+  if (encoder.photos.length > maxPhotos) {
     return yield* new ComposeError({ code: "invalidDocument", reason: "Too many photo assets" });
   }
   const assets = [...encoder.fonts, ...encoder.images, ...encoder.photos];
-  const headerLength = 16 + assets.length * 4;
-  const requestLength = headerLength + wire.length;
   if (wire.overflowed || requestSize(encoder, wire.length) > composeLimits.requestBytes) {
     return yield* new ComposeError({
       code: "invalidDocument",
       reason: "Compose request and its assets exceed 128 MiB",
     });
   }
-  const request = new Uint8Array(requestLength);
-  request.set(utf8.encode("SKC2"));
-  const header = new DataView(request.buffer);
-  header.setUint32(4, encoder.fonts.length, true);
-  header.setUint32(8, encoder.images.length, true);
-  header.setUint32(12, encoder.photos.length, true);
-  request.set(wire.finish(), headerLength);
+  const header = new Uint8Array(headerLength(assets.length));
+  header.set(utf8.encode("SKC2"));
+  const counts = new DataView(header.buffer);
+  counts.setUint32(4, encoder.fonts.length, true);
+  counts.setUint32(8, encoder.images.length, true);
+  counts.setUint32(12, encoder.photos.length, true);
   return {
-    request,
+    request: wire.finish(header),
     assets,
     art: encoder.art || encoder.photos.length > 0,
   };

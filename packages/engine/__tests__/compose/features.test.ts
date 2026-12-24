@@ -14,13 +14,14 @@ import {
   listLabel,
   Page,
   Rect,
+  Row,
   SignatureField,
   Span,
   Table,
   Stack,
   Text,
 } from "../../dist/compose.js";
-import type { ListMarker } from "../../dist/compose.js";
+import type { ComposeNode, ComposePage, ListMarker } from "../../dist/compose.js";
 import { withFonts } from "../../dist/fonts.js";
 import { richText } from "../../dist/rich-text.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
@@ -231,6 +232,65 @@ layer(testLayer)((it) => {
       );
       expect(oversized.length).toBeGreaterThan(2);
       expect(oversized.join(" ")).toContain("linha 30");
+    }),
+  );
+
+  it.effect("honors breakBefore on page bodies, columns children and row children", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const pagesOf = Effect.fn(function* (...pages: ReadonlyArray<ComposePage>) {
+        const pdf = yield* compose(Document(...pages));
+        const { text } = yield* core.inspect(pdf, { text: true, links: false });
+        return text.map((page) =>
+          Array.from(page.offsets, (start, index) =>
+            page.text.slice(start, page.offsets[index + 1]).trim(),
+          ).filter((item) => item !== ""),
+        );
+      });
+      const chapter = Text("Capitulo", { breakBefore: "odd" });
+      const columns = {
+        kind: "columns",
+        count: 2,
+        style: {},
+        children: [Text("Um"), Text("Dois"), chapter, Text("Fim")],
+      } satisfies ComposeNode;
+      expect(yield* pagesOf(Page([Text("Capa"), columns]))).toEqual([
+        ["Capa", "Um", "Dois"],
+        [],
+        ["Capitulo", "Fim"],
+      ]);
+      expect(
+        yield* pagesOf(Page([Text("Capa"), Row([Text("Numero"), chapter], { gap: 4 })])),
+      ).toEqual([["Capa"], [], ["Numero", "Capitulo"]]);
+      const inside = [
+        List([Text("Um"), chapter], { marker: "decimal" }),
+        Table([Text("Titulo")], [Text("Um"), Row([chapter])]),
+        Stack([Text("Um"), Stack([chapter])], { keepTogether: true }),
+        Stack([Text("Um"), Stack([chapter])]),
+        List([List([Text("Um"), chapter], { marker: "decimal" }), Text("Fim")], { marker: "dash" }),
+        List([List([chapter, Text("Um")], { marker: "decimal" })], { marker: "dash" }),
+        List([Stack([Text("Um"), chapter])], { marker: "dash", style: { background: "paper" } }),
+        List([Text("Um"), chapter], { marker: "dash", style: { padding: 4 } }),
+        List([Stack([Text("Um"), chapter])], { marker: "dash", style: { borderWidth: 0 } }),
+      ];
+      expect(yield* Effect.forEach(inside, (node) => pagesOf(Page([Text("Capa"), node])))).toEqual([
+        [["Capa", "1. Um"], [], ["2. Capitulo"]],
+        [["Capa", "Titulo", "Um"], [], ["Titulo", "Capitulo"]],
+        [["Capa"], [], ["Um", "Capitulo"]],
+        [["Capa", "Um"], [], ["Capitulo"]],
+        [["Capa", "1. Um"], [], ["2. Capitulo", "– Fim"]],
+        [["Capa"], [], ["1. Capitulo", "2. Um"]],
+        [["Capa"], [], ["– Um", "Capitulo"]],
+        [["Capa"], [], ["– Um", "– Capitulo"]],
+        [["Capa", "– Um"], [], ["Capitulo"]],
+      ]);
+      const second = Page([Text("Capitulo")]);
+      expect(
+        yield* pagesOf(Page([Text("Capa")]), {
+          ...second,
+          body: { ...second.body, style: { ...second.body.style, breakBefore: "odd" } },
+        }),
+      ).toEqual([["Capa"], [], ["Capitulo"]]);
     }),
   );
 

@@ -616,7 +616,7 @@ export const Sparkline = (spec: SparklineSpec, style: Style = {}): ComposeNode =
     index / Math.max(1, spec.values.length - 1),
     0.08 + ((value - low) / span) * 0.84,
   ]);
-  const color: Color = spec.color?.startsWith("#") === true ? spec.color : "accent";
+  const color: Color = spec.color ?? "accent";
   const marks: PlotMark[] = [];
   if (spec.area === true)
     marks.push({

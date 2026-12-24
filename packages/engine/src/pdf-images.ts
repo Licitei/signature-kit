@@ -1,6 +1,6 @@
 import { Effect, Match, Schema, SchemaIssue } from "effect";
-import { compose, Document, Page, Photo, photoSource } from "./compose.js";
-import { ComposeError } from "./composition/config.js";
+import { compose, Page, Photo, photoSource } from "./compose.js";
+import { ComposeError, pageSizes } from "./composition/config.js";
 import { ComposeMetadata } from "./composition/schemas.js";
 import type { ComposePage } from "./composition/schemas.js";
 import { readImageDimensions } from "./composition/images.js";
@@ -12,10 +12,6 @@ export { httpResourceLoaderLayer, ResourceLoader } from "./composition/sources.j
 export type { HttpResourceLoaderOptions, ResourceLoaderService } from "./composition/sources.js";
 export { defaultNetworkPolicyLayer, NetworkPolicy, networkPolicyLayer } from "./network-policy.js";
 
-const A4_SHORT = 595.2756;
-const A4_LONG = 841.8898;
-const LETTER_SHORT = 612;
-const LETTER_LONG = 792;
 const MAX_PAGE_SIDE = 14_400;
 
 export const ImagePageSize = Schema.Literals(["a4", "letter", "auto"]);
@@ -94,9 +90,9 @@ const resolvePageSize = (
   dpi: number,
 ): readonly [number, number] =>
   Match.value(pageSize).pipe(
-    Match.when("a4", () => orientFixed(A4_SHORT, A4_LONG, orientation, imageWidth, imageHeight)),
+    Match.when("a4", () => orientFixed(...pageSizes.A4, orientation, imageWidth, imageHeight)),
     Match.when("letter", () =>
-      orientFixed(LETTER_SHORT, LETTER_LONG, orientation, imageWidth, imageHeight),
+      orientFixed(...pageSizes.Letter, orientation, imageWidth, imageHeight),
     ),
     Match.when("auto", (): readonly [number, number] => {
       const pointsWidth = (imageWidth * 72) / dpi;
@@ -184,7 +180,7 @@ export const imagesToPdf = Effect.fn(function* (
     );
   }
   return yield* compose(
-    Document(...pages),
+    { pages },
     settings.metadata === undefined ? {} : { metadata: settings.metadata },
   );
 }, Traced.withSpan("imagesToPdf"));
