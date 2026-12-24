@@ -1,11 +1,12 @@
-use crate::path::{Point, Step, apply, curve_point, path_bounds};
+use crate::path::{Point, Step, curve_point, hull, mapped, path_bounds};
 use signature_kit_pdf_core::display::Matrix;
 
-const ANY_SHARE: f64 = 1e-3;
 const FLAT_PIECES: u32 = 32;
 const MAX_CORNERS: usize = 512;
 const MIN_TURN: f64 = 1e-9;
 const REACH: f64 = 1e7;
+const SLACK: f64 = 0.01;
+const SLIVER: f64 = 0.06;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Sight {
@@ -25,13 +26,6 @@ impl Window {
         self.inner.clear();
     }
 
-    pub(crate) fn cut(&self, shape: &[Point]) -> Self {
-        Self {
-            inner: cut(&self.inner, shape),
-            outer: cut(&self.outer, shape),
-        }
-    }
-
     pub(crate) fn everything() -> Self {
         Self::exactly(corners([-REACH, -REACH, REACH, REACH]))
     }
@@ -43,15 +37,15 @@ impl Window {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        area(&self.outer) <= 0.0_f64
-    }
-
-    pub(crate) fn mapped(&self, matrix: &Matrix) -> Self {
-        Self {
-            inner: mapped(matrix, &self.inner),
-            outer: mapped(matrix, &self.outer),
+    pub(crate) fn limited(&self, sight: Sight) -> Self {
+        let mut window = self.clone();
+        if sight != Sight::Visible {
+            window.blur();
         }
+        if sight == Sight::Hidden {
+            window.outer.clear();
+        }
+        window
     }
 
     pub(crate) fn narrow(&self, matrix: &Matrix, steps: &[Step]) -> Self {
@@ -62,54 +56,57 @@ impl Window {
                     inner: Vec::new(),
                     outer: cut(&self.outer, &corners(path_bounds(matrix, steps))),
                 },
-                |shape| self.cut(&shape),
+                |shape| Self {
+                    inner: cut(&self.inner, &shape),
+                    outer: cut(&self.outer, &shape),
+                },
             )
     }
 
-    pub(crate) const fn nothing() -> Self {
-        Self {
-            inner: Vec::new(),
-            outer: Vec::new(),
-        }
-    }
-
-    pub(crate) fn sees(&self, region: &Self, share: f64) -> Sight {
-        let least = area(&region.outer) * share;
-        let is_enough = |shown: f64| shown > 0.0_f64 && shown >= least;
-        if is_enough(area(&cut(&region.inner, &self.inner))) {
+    pub(crate) fn opening(&self) -> Sight {
+        if area(&self.inner) > 0.0_f64 {
             Sight::Visible
-        } else if is_enough(area(&cut(&region.outer, &self.outer))) {
+        } else if area(&self.outer) > 0.0_f64 {
             Sight::Unclear
         } else {
             Sight::Hidden
         }
     }
 
-    pub(crate) fn shapes(&self) -> [&[Point]; 2] {
-        [&self.outer, &self.inner]
+    pub(crate) fn shapes(&self, matrix: &Matrix) -> [Vec<Point>; 2] {
+        [mapped(matrix, &self.outer), mapped(matrix, &self.inner)]
     }
 
-    pub(crate) fn sight(&self, region: &Self) -> Sight {
-        self.sees(region, ANY_SHARE)
-    }
-
-    pub(crate) fn sight_of_all(&self, region: &Self) -> Sight {
-        let whole = area(&region.inner);
-        if whole > 0.0_f64 && area(&cut(&region.inner, &self.inner)) >= whole * 0.999_f64 {
+    pub(crate) fn sight(&self, region: &[Point], reach: f64) -> Sight {
+        if contains(&self.inner, region, SLACK) {
             return Sight::Visible;
         }
-        self.sight(region).min(Sight::Unclear)
-    }
-
-    pub(crate) fn unclear() -> Self {
-        let mut window = Self::everything();
-        window.blur();
-        window
+        let [x0, y0, x1, y1] = hull(region);
+        let grown = [x0 - reach, y0 - reach, x1 + reach, y1 + reach];
+        let [left, bottom, right, top] = hull(&cut(&corners(grown), &self.outer));
+        if right - left > SLIVER && top - bottom > SLIVER {
+            Sight::Unclear
+        } else {
+            Sight::Hidden
+        }
     }
 }
 
-fn area(shape: &[Point]) -> f64 {
+pub(crate) fn area(shape: &[Point]) -> f64 {
     signed_area(shape).abs()
+}
+
+pub(crate) fn contains(shape: &[Point], region: &[Point], margin: f64) -> bool {
+    let turn = signed_area(shape);
+    turn.abs() > 0.0_f64
+        && !region.is_empty()
+        && edges(shape).all(|(from, to)| {
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let slack = margin * (dx * dx + dy * dy).sqrt();
+            region
+                .iter()
+                .all(|point| turn_of(from, to, *point) * turn.signum() >= -slack)
+        })
 }
 
 pub(crate) fn corners([x0, y0, x1, y1]: [f64; 4]) -> Vec<Point> {
@@ -177,10 +174,6 @@ fn is_convex(shape: &[Point]) -> bool {
             .count()
     };
     shape.len() >= 3 && left != right && reversals(0) <= 2 && reversals(1) <= 2
-}
-
-pub(crate) fn mapped(matrix: &Matrix, shape: &[Point]) -> Vec<Point> {
-    shape.iter().map(|point| apply(matrix, *point)).collect()
 }
 
 fn outline(matrix: &Matrix, steps: &[Step]) -> Option<Vec<Point>> {
@@ -258,8 +251,8 @@ mod tests {
         Window::everything().narrow(&IDENTITY, steps)
     }
 
-    fn region(rect: [f64; 4]) -> Window {
-        Window::exactly(corners(rect))
+    fn sight(window: &Window, rect: [f64; 4]) -> Sight {
+        window.sight(&corners(rect), 0.0_f64)
     }
 
     #[test]
@@ -267,13 +260,14 @@ mod tests {
         let window = clipped(&[Step::Rect([0.0_f64, 0.0_f64, 400.0_f64, 100.0_f64])]);
         for (rect, expected) in [
             ([10.0_f64, 10.0_f64, 20.0_f64, 20.0_f64], Sight::Visible),
-            ([10.0_f64, 90.0_f64, 20.0_f64, 120.0_f64], Sight::Visible),
+            ([10.0_f64, 90.0_f64, 20.0_f64, 120.0_f64], Sight::Unclear),
             ([10.0_f64, 100.0_f64, 20.0_f64, 120.0_f64], Sight::Hidden),
         ] {
-            assert_eq!(window.sight(&region(rect)), expected);
+            assert_eq!(sight(&window, rect), expected);
         }
-        let straddling = region([10.0_f64, 90.0_f64, 20.0_f64, 120.0_f64]);
-        assert_eq!(window.sight_of_all(&straddling), Sight::Unclear);
+        let beyond = corners([10.0_f64, 102.0_f64, 20.0_f64, 120.0_f64]);
+        assert_eq!(window.sight(&beyond, 1.0_f64), Sight::Hidden);
+        assert_eq!(window.sight(&beyond, 3.0_f64), Sight::Unclear);
     }
 
     #[test]
@@ -287,11 +281,11 @@ mod tests {
         ];
         let window = clipped(&diamond);
         assert_eq!(
-            window.sight(&region([0.0_f64, 0.0_f64, 20.0_f64, 20.0_f64])),
+            sight(&window, [0.0_f64, 0.0_f64, 20.0_f64, 20.0_f64]),
             Sight::Hidden
         );
         assert_eq!(
-            window.sight(&region([40.0_f64, 40.0_f64, 60.0_f64, 60.0_f64])),
+            sight(&window, [40.0_f64, 40.0_f64, 60.0_f64, 60.0_f64]),
             Sight::Visible
         );
     }
@@ -341,7 +335,7 @@ mod tests {
             ([0.0_f64, 0.0_f64, 5.0_f64, 5.0_f64], Sight::Hidden),
             ([14.0_f64, 14.0_f64, 14.5_f64, 14.5_f64], Sight::Hidden),
         ] {
-            assert_eq!(window.sight(&region(rect)), expected, "{rect:?}");
+            assert_eq!(sight(&window, rect), expected, "{rect:?}");
         }
     }
 
@@ -352,11 +346,11 @@ mod tests {
             Step::Rect([90.0_f64, 0.0_f64, 10.0_f64, 10.0_f64]),
         ]);
         assert_eq!(
-            window.sight(&region([40.0_f64, 2.0_f64, 50.0_f64, 8.0_f64])),
+            sight(&window, [40.0_f64, 2.0_f64, 50.0_f64, 8.0_f64]),
             Sight::Unclear
         );
         assert_eq!(
-            window.sight(&region([40.0_f64, 20.0_f64, 50.0_f64, 30.0_f64])),
+            sight(&window, [40.0_f64, 20.0_f64, 50.0_f64, 30.0_f64]),
             Sight::Hidden
         );
     }

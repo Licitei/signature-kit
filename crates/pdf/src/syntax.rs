@@ -752,6 +752,11 @@ impl<'data> ContentLexer<'data> {
         }
     }
 
+    #[must_use]
+    pub const fn position(&self) -> usize {
+        self.parser.pos
+    }
+
     fn push_array(&mut self, out: &mut Vec<Operand<'data>>, depth: usize) -> Parsed<()> {
         if depth >= self.parser.max_depth {
             self.parser.pos = self.parser.pos.saturating_add(1);

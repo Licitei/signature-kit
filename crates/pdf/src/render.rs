@@ -15,7 +15,7 @@ use crate::num::{bounded, f64_to_i64, f64_to_usize, unit_to_u8};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream, object_numbers};
 use crate::shading::{GradientPaint, Shading, parse_shading};
 use crate::syntax::{ContentLexer, Operand};
-use crate::text::tail_numbers;
+use crate::text::{tail_numbers, transformed_bounds};
 use alloc::rc::Rc;
 use core::cell::RefCell;
 use core::fmt;
@@ -158,7 +158,7 @@ impl RenderSession {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct OptionalContent {
+pub struct OptionalContent {
     off: HashSet<ObjRef>,
     present: bool,
 }
@@ -353,7 +353,8 @@ impl OptionalContent {
         }
     }
 
-    pub(crate) fn load(document: &Document<'_>) -> Self {
+    #[must_use]
+    pub fn load(document: &Document<'_>) -> Self {
         let mut content = Self::default();
         let Ok(Some(catalog)) = document.catalog() else {
             return content;
@@ -392,9 +393,8 @@ impl OptionalContent {
                 .unwrap_or_default()
         };
         let base_off = config_dict
-            .and_then(|inner| inner.get(b"BaseState"))
-            .and_then(Object::as_name)
-            == Some(b"OFF");
+            .and_then(|inner| document.follow(inner.get(b"BaseState")?).ok())
+            .is_some_and(|state| state.as_name() == Some(b"OFF"));
         if base_off {
             content.off = refs(Some(dict), b"OCGs").into_iter().collect();
             for reference in refs(config_dict, b"ON") {
@@ -412,7 +412,8 @@ impl OptionalContent {
             .is_none_or(|reference| !self.off.contains(&reference))
     }
 
-    fn visible(&self, document: &Document<'_>, entry: &Object, depth: usize) -> bool {
+    #[must_use]
+    pub fn visible(&self, document: &Document<'_>, entry: &Object, depth: usize) -> bool {
         if !self.present || depth > MAX_VISIBILITY_DEPTH {
             return true;
         }
@@ -600,49 +601,9 @@ impl Renderer<'_, '_> {
                 continue;
             };
             let form_matrix = matrix_of(stream.dict.get(b"Matrix")).unwrap_or(IDENTITY);
-            let corners = [
-                (source[0], source[1]),
-                (source[2], source[1]),
-                (source[0], source[3]),
-                (source[2], source[3]),
-            ]
-            .map(|(x, y)| {
-                (
-                    x * form_matrix[0] + y * form_matrix[2] + form_matrix[4],
-                    x * form_matrix[1] + y * form_matrix[3] + form_matrix[5],
-                )
-            });
-            let min_x = corners
-                .iter()
-                .map(|corner| corner.0)
-                .fold(f64::INFINITY, f64::min);
-            let max_x = corners
-                .iter()
-                .map(|corner| corner.0)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let min_y = corners
-                .iter()
-                .map(|corner| corner.1)
-                .fold(f64::INFINITY, f64::min);
-            let max_y = corners
-                .iter()
-                .map(|corner| corner.1)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let width = max_x - min_x;
-            let height = max_y - min_y;
-            if width.abs() < f64::EPSILON || height.abs() < f64::EPSILON {
+            let Some(placement) = appearance_placement(target, source, &form_matrix) else {
                 continue;
-            }
-            let sx = (target[2] - target[0]) / width;
-            let sy = (target[3] - target[1]) / height;
-            let placement = [
-                sx,
-                0.0_f64,
-                0.0_f64,
-                sy,
-                target[0] - min_x * sx,
-                target[1] - min_y * sy,
-            ];
+            };
             let mut state = GState::initial();
             state.ctm = placement;
             self.form(stream, None, &state, frame, 1)?;
@@ -2127,6 +2088,30 @@ impl Renderer<'_, '_> {
             }
         }
     }
+}
+
+#[must_use]
+pub fn appearance_placement(
+    rect: [f64; 4],
+    bbox: [f64; 4],
+    form_matrix: &Matrix,
+) -> Option<Matrix> {
+    let [left, bottom, right, top] =
+        transformed_bounds(form_matrix, bbox[0], bbox[1], bbox[2], bbox[3]);
+    let (width, height) = (right - left, top - bottom);
+    if width.abs() < f64::EPSILON || height.abs() < f64::EPSILON {
+        return None;
+    }
+    let sx = (rect[2] - rect[0]) / width;
+    let sy = (rect[3] - rect[1]) / height;
+    Some([
+        sx,
+        0.0_f64,
+        0.0_f64,
+        sy,
+        rect[0] - left * sx,
+        rect[1] - bottom * sy,
+    ])
 }
 
 fn translate(tx: f64, ty: f64, matrix: &Matrix) -> Matrix {

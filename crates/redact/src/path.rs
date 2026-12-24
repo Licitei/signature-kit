@@ -110,7 +110,7 @@ fn overlaps(bounds: [f64; 4], target: [f64; 4]) -> bool {
     bounds[0] < target[2] && bounds[2] > target[0] && bounds[1] < target[3] && bounds[3] > target[1]
 }
 
-fn hull(matrix: &Matrix, points: &[Point]) -> [f64; 4] {
+pub(crate) fn hull(points: &[Point]) -> [f64; 4] {
     points.iter().fold(
         [
             f64::INFINITY,
@@ -118,11 +118,12 @@ fn hull(matrix: &Matrix, points: &[Point]) -> [f64; 4] {
             f64::NEG_INFINITY,
             f64::NEG_INFINITY,
         ],
-        |[x0, y0, x1, y1], point| {
-            let [x, y] = apply(matrix, *point);
-            [x0.min(x), y0.min(y), x1.max(x), y1.max(y)]
-        },
+        |[x0, y0, x1, y1], &[x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
     )
+}
+
+pub(crate) fn mapped(matrix: &Matrix, shape: &[Point]) -> Vec<Point> {
+    shape.iter().map(|point| apply(matrix, *point)).collect()
 }
 
 pub(crate) fn path_bounds(matrix: &Matrix, steps: &[Step]) -> [f64; 4] {
@@ -142,7 +143,7 @@ pub(crate) fn path_bounds(matrix: &Matrix, steps: &[Step]) -> [f64; 4] {
             ]),
         }
     }
-    hull(matrix, &points)
+    hull(&mapped(matrix, &points))
 }
 
 fn exclude_outline(
@@ -163,7 +164,10 @@ fn exclude_outline(
             Edge::Curve(controls) => {
                 let [x1, y1, x2, y2, x3, y3] = controls;
                 let mut flat: Vec<Point> = vec![from];
-                if overlaps(hull(matrix, &[from, [x1, y1], [x2, y2], [x3, y3]]), target) {
+                if overlaps(
+                    hull(&mapped(matrix, &[from, [x1, y1], [x2, y2], [x3, y3]])),
+                    target,
+                ) {
                     flat.extend((1..=CURVE_PIECES).map(|piece| {
                         curve_point(from, controls, f64::from(piece) / f64::from(CURVE_PIECES))
                     }));

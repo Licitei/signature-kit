@@ -1,0 +1,53 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R  >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R  >> /XObject << /Im1 8 0 R >> >> >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 5 0 R  >>
+endobj
+5 0 obj
+<<  /Length 83 >>
+stream
+q 480 0 0 40 60 690 cm /Im1 Do Q
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 7 0 R  >>
+endobj
+7 0 obj
+<<  /Length 55 >>
+stream
+q 300 690 240 40 re W n 480 0 0 40 60 690 cm /Im1 Do Q
+
+endstream
+endobj
+8 0 obj
+<< /Type /XObject /Subtype /Image /Width 2000000000 /Height 2000000000 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 16 >>
+stream
+ImpossibleSecret
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000059 00000 n 
+0000000212 00000 n 
+0000000309 00000 n 
+0000000373 00000 n 
+0000000507 00000 n 
+0000000571 00000 n 
+0000000677 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+855
+%%EOF

@@ -433,10 +433,15 @@ fn descendant(document: &Document<'_>, dict: &Dict) -> Outcome<Option<Dict>> {
 }
 
 pub(crate) fn descriptor(document: &Document<'_>, dict: &Dict) -> Outcome<Option<Dict>> {
-    if let Some(entry) = dict.get(b"FontDescriptor") {
-        return Ok(document.follow_transient(entry)?.as_dict().cloned());
-    }
-    descendant(document, dict)?.map_or(Ok(None), |font| descriptor(document, &font))
+    let inner = descendant(document, dict)?;
+    let owner = [Some(dict), inner.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(|font| font.get(b"FontDescriptor"));
+    Ok(match owner {
+        Some(entry) => document.follow_transient(entry)?.as_dict().cloned(),
+        None => None,
+    })
 }
 
 pub(crate) fn font_file(document: &Document<'_>, dict: &Dict) -> Outcome<Option<u32>> {

@@ -1,12 +1,14 @@
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 use core::mem;
+use core::ops::Range;
+use core::slice;
 use std::collections::{HashMap, HashSet};
 
 use crate::font::{self, Code, FontRole, FontUse, font_file, font_parts};
-use crate::path::{Point, Step, exclude, path_bounds, same_numbers, subpaths};
-use crate::view::{Sight, Window, corners, cut, mapped};
+use crate::path::{Point, Step, exclude, hull, mapped, path_bounds, same_numbers, subpaths};
+use crate::view::{Sight, Window, area, contains, corners, cut};
 use signature_kit_pdf_core::cmap::CMap;
 use signature_kit_pdf_core::color::ColorSpace;
 use signature_kit_pdf_core::deflate::zlib_compress;
@@ -24,6 +26,7 @@ use signature_kit_pdf_core::num::{f64_to_i64, f64_to_usize, usize_to_f64, widen}
 use signature_kit_pdf_core::object::{Dict, ObjRef, Object, Resolver as _, Stream, object_numbers};
 use signature_kit_pdf_core::photo::jpeg_pixels;
 use signature_kit_pdf_core::photo_encode::encode_jpeg;
+use signature_kit_pdf_core::render::{OptionalContent, appearance_placement};
 use signature_kit_pdf_core::revision::contains_signature;
 use signature_kit_pdf_core::syntax::{ContentLexer, Operand};
 use signature_kit_pdf_core::text::{op, rows, spans, tail_numbers, transformed_bounds};
@@ -32,7 +35,6 @@ use signature_kit_pdf_core::write::{
     write_literal_string, write_operator, write_real,
 };
 
-const ALL_SHARE: f64 = 0.5;
 const ALTERNATE_IMAGE_KEYS: [&[u8]; 3] = [b"SMask", b"Mask", b"Alternates"];
 const ANNOTATION_CONTENT_KEYS: [&[u8]; 11] = [
     b"A",
@@ -47,7 +49,6 @@ const ANNOTATION_CONTENT_KEYS: [&[u8]; 11] = [
     b"3DD",
     b"PA",
 ];
-const ANY_SHARE: f64 = 1e-3;
 const BOLD_ASCENT: f64 = 0.962;
 const BOLD_DESCENT: f64 = 0.227;
 const CATEGORIES: [&[u8]; 7] = [
@@ -72,6 +73,7 @@ const DRAWN_KEYS: [(&[u8], usize); 5] = [
 const EM_BOX: [f64; 4] = [-1.0, -1.0, 2.0, 2.0];
 const EVERYWHERE: [f64; 4] = [-1e9, -1e9, 1e9, 1e9];
 const EXT_G_STATE: u8 = 1;
+const FAINT: f64 = 0.05;
 const FIELD_KEYS: [&[u8]; 19] = [
     b"BS",
     b"Border",
@@ -93,6 +95,7 @@ const FIELD_KEYS: [&[u8]; 19] = [
     b"Type",
     b"C",
 ];
+const FLUSH: f64 = 1e-9;
 const FONT: u8 = 2;
 const FORM_KEYS: [&[u8]; 9] = [
     b"BBox",
@@ -105,7 +108,8 @@ const FORM_KEYS: [&[u8]; 9] = [
     b"Subtype",
     b"Type",
 ];
-const FULL_IMAGE_DROP_COVERAGE: f64 = 0.98;
+const FULL_COVERAGE: f64 = 0.98;
+const GLYPH_ROUNDING: f64 = 0.025;
 const HAIR: f64 = 0.05;
 const HIDDEN_FLAGS: i64 = 0b10_0010;
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -114,8 +118,11 @@ const LINE_REACH: f64 = 1e5;
 const MAX_FORM_DEPTH: usize = 24;
 const MAX_NAME_TRIES: usize = 10_000;
 const MAX_OPERANDS: usize = 4_096;
+const MAX_AREAS: usize = 16;
+const MAX_COPIES: usize = 16;
+const MAX_IMAGE_PIXELS: usize = 1 << 26;
 const MAX_OUTLINE_WORK: usize = 1_000_000;
-const MAX_SETTLE_ROUNDS: usize = 8;
+const MAX_ROW_WORK: usize = 1 << 25;
 const MIN_SCALE: f64 = 1e-9;
 const OP_BDC: u32 = op(b"BDC");
 const OP_BMC: u32 = op(b"BMC");
@@ -197,22 +204,19 @@ const SHARED_KEYS: [&[u8]; 9] = [
 const STRUCTURE_KEYS: [&[u8]; 10] = [
     b"C", b"ID", b"K", b"Lang", b"NS", b"P", b"Pg", b"R", b"S", b"Type",
 ];
-const SPARE_KEYS: [&[u8]; 14] = [
-    b"AF",
-    b"DL",
-    b"DecodeParms",
-    b"F",
-    b"FDecodeParms",
-    b"FFilter",
-    b"Filter",
-    b"LastModified",
-    b"Length",
-    b"Measure",
-    b"Metadata",
-    b"OPI",
-    b"PieceInfo",
-    b"PtData",
+const SAMPLE_KEYS: [&[u8]; 9] = [
+    b"BitsPerComponent",
+    b"ColorSpace",
+    b"Decode",
+    b"Height",
+    b"ImageMask",
+    b"Mask",
+    b"Subtype",
+    b"Type",
+    b"Width",
 ];
+const STRADDLED: usize = usize::MAX;
+const TOUCHED: usize = usize::MAX - 1;
 const UNIT: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
 const XMP_IMAGE_NAMESPACE: &[u8] = b"/xap/1.0/g/img/";
 const X_OBJECT: u8 = 6;
@@ -279,18 +283,10 @@ enum Ink {
     Unreadable,
 }
 
-struct Mask {
-    chain: Vec<Rc<Object>>,
-    ctm: Matrix,
-    group: ObjRef,
-    shown: RefCell<Option<Rc<Window>>>,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pass {
     Discard,
     Redact,
-    Restore,
     Scan,
 }
 
@@ -317,6 +313,15 @@ struct Type3 {
     resources: Option<Rc<Object>>,
 }
 
+impl Type3 {
+    fn procedure(&self, code: u32) -> Option<ObjRef> {
+        self.glyphs
+            .iter()
+            .find(|glyph| glyph.code == code)
+            .map(|glyph| glyph.procedure)
+    }
+}
+
 struct Type3Glyph {
     bounds: Option<[f64; 4]>,
     code: u32,
@@ -325,6 +330,7 @@ struct Type3Glyph {
 
 #[derive(Clone, Copy)]
 enum Paint {
+    Nothing,
     Opaque,
     Plain,
     Tiling(ObjRef),
@@ -336,15 +342,18 @@ struct GState {
     clip: [f64; 4],
     ctm: Matrix,
     fill: Paint,
+    fill_alpha: f64,
     font: Option<Rc<FontEntry>>,
+    is_masked: bool,
     leading: f64,
     line_width: f64,
-    mask: Option<Rc<Mask>>,
     render: i64,
     rise: f64,
     scale: f64,
     size: f64,
     stroke: Paint,
+    stroke_alpha: f64,
+    veil: Sight,
     view: Rc<Window>,
     word_space: f64,
 }
@@ -361,21 +370,30 @@ impl FontEntry {
 }
 
 impl GState {
+    fn clip_to_text(&mut self) {
+        if self.render >= 4 {
+            Rc::make_mut(&mut self.view).blur();
+        }
+    }
+
     fn initial() -> Self {
         Self {
             char_space: 0.0,
             clip: EVERYWHERE,
             ctm: IDENTITY,
             fill: Paint::Plain,
+            fill_alpha: 1.0,
             font: None,
+            is_masked: false,
             leading: 0.0,
             line_width: 1.0,
-            mask: None,
             render: 0,
             rise: 0.0,
             scale: 1.0,
             size: 0.0,
             stroke: Paint::Plain,
+            stroke_alpha: 1.0,
+            veil: Sight::Visible,
             view: Rc::new(Window::everything()),
             word_space: 0.0,
         }
@@ -386,33 +404,41 @@ impl GState {
         self.line_width.abs() / 2.0_f64 * (a * a + b * b).max(c * c + d * d).sqrt()
     }
 
-    fn same_text(&self, other: &Self) -> bool {
-        let numbers = |state: &Self| {
-            [
-                state.char_space,
-                state.leading,
-                state.rise,
-                state.scale,
-                state.size,
-                state.word_space,
-                state.line_width,
-            ]
-        };
-        same_numbers(&numbers(self), &numbers(other))
-            && self.render == other.render
-            && match (&self.font, &other.font) {
-                (None, None) => true,
-                (Some(own), Some(theirs)) => own.dict == theirs.dict,
-                (None, Some(_)) | (Some(_), None) => false,
-            }
-    }
-
-    fn seen_through(ctm: Matrix, view: &Rc<Window>) -> Self {
+    fn seen_through(&self, ctm: Matrix) -> Self {
         Self {
             ctm,
-            view: Rc::clone(view),
+            fill_alpha: self.fill_alpha,
+            is_masked: self.is_masked,
+            stroke_alpha: self.stroke_alpha,
+            veil: self.veil,
+            view: Rc::clone(&self.view),
             ..Self::initial()
         }
+    }
+
+    fn shown(&self, paint: Paint, alpha: f64) -> Sight {
+        let own = if alpha <= 0.0_f64 || matches!(paint, Paint::Nothing) {
+            Sight::Hidden
+        } else if alpha >= FAINT && matches!(paint, Paint::Plain) && !self.is_masked {
+            Sight::Visible
+        } else {
+            Sight::Unclear
+        };
+        own.min(self.veil)
+    }
+
+    fn sight(&self, [fills, strokes]: [bool; 2]) -> Sight {
+        let fill = if fills {
+            self.shown(self.fill, self.fill_alpha)
+        } else {
+            Sight::Hidden
+        };
+        let stroke = if strokes {
+            self.shown(self.stroke, self.stroke_alpha)
+        } else {
+            Sight::Hidden
+        };
+        fill.max(stroke)
     }
 
     const fn strokes_text(&self) -> bool {
@@ -457,8 +483,15 @@ impl TextMatrices {
     }
 }
 
+#[derive(Clone, Default)]
+struct Place {
+    before: Vec<u32>,
+    here: Option<(u32, usize)>,
+}
+
 #[derive(Default)]
 struct MarkedFrame {
+    at: Place,
     had_redaction: bool,
     is_filled: bool,
     named: Option<(Vec<u8>, Object)>,
@@ -466,6 +499,7 @@ struct MarkedFrame {
     prefix: Vec<u8>,
     properties: Option<Dict>,
     tag: Vec<u8>,
+    was_off: bool,
 }
 
 #[derive(Default)]
@@ -546,14 +580,48 @@ impl Allocator {
     }
 }
 
+type Sources = Vec<(usize, u32)>;
+
+struct Cut {
+    areas: Vec<Vec<Point>>,
+    rest: Vec<Step>,
+}
+
+struct Mark {
+    at: (usize, usize),
+    cut: Option<Cut>,
+    met: usize,
+}
+
+#[derive(Default)]
+struct Record {
+    copies: Vec<u32>,
+    covers: Vec<Vec<Point>>,
+    is_left: bool,
+    is_settled: bool,
+    ops: Vec<Mark>,
+    uses: usize,
+}
+
+impl Record {
+    const fn is_marked(&self) -> bool {
+        !(self.covers.is_empty() && self.ops.is_empty())
+    }
+
+    fn span(&self, offset: usize, span: &Range<usize>) -> Range<usize> {
+        let find = |index: usize| self.ops.partition_point(|mark| mark.at < (offset, index));
+        find(span.start)..find(span.end)
+    }
+}
+
 #[derive(Default)]
 struct Ledger {
     fonts: Vec<FontUse>,
     painted: HashSet<u32>,
-    placed: BTreeMap<u32, Placed>,
     properties: Vec<Dict>,
+    records: HashMap<u32, Record>,
     replaced: Vec<(Dict, Dict)>,
-    suspects: HashMap<u32, bool>,
+    stamp: usize,
     tainted: HashSet<u32>,
     watched: BTreeSet<u32>,
 }
@@ -568,48 +636,72 @@ impl Ledger {
         Ok(slot)
     }
 
-    fn open(&mut self, number: u32) {
-        let _: bool = self.painted.insert(number);
-        if let Some(placed) = self.placed.get_mut(&number) {
-            placed.is_open = true;
+    fn is_marked(&self, number: u32) -> bool {
+        self.records.get(&number).is_some_and(Record::is_marked)
+    }
+
+    fn mark(&mut self, number: u32, at: (usize, usize), cut: Option<Cut>) {
+        let met = self.stamp;
+        let ops = &mut self.record(number).ops;
+        let mark = Mark { at, cut, met };
+        let index = ops.partition_point(|known| known.at < at);
+        match ops.get_mut(index) {
+            Some(known) if known.at == at => *known = mark,
+            _ => ops.insert(index, mark),
         }
     }
 
-    fn place(&mut self, number: u32, placement: Placement) {
-        let placed = self.placed.entry(number).or_default();
-        if !placed
-            .placements
-            .iter()
-            .any(|known| known.matches(&placement))
-        {
-            placed.placements.push(placement);
+    fn marks(&self, number: u32, offset: usize, span: Range<usize>) -> &[Mark] {
+        self.records
+            .get(&number)
+            .and_then(|record| record.ops.get(record.span(offset, &span)))
+            .unwrap_or_default()
+    }
+
+    fn meet(&mut self, number: u32, offset: usize) {
+        if let Some(record) = self.records.get_mut(&number) {
+            let span = record.span(offset, &(0..usize::MAX));
+            for mark in record.ops.get_mut(span).unwrap_or_default() {
+                mark.met = self.stamp;
+            }
         }
     }
 
-    fn show(&mut self, number: u32, ctm: Matrix, view: &Rc<Window>, whole: Option<&Window>) {
-        let Some(placed) = self.placed.get_mut(&number) else {
-            return;
+    fn note(&mut self, number: u32, drawn: &Drawn) {
+        let record = self.record(number);
+        record.uses = record.uses.saturating_add(1);
+        record.is_left |= !matches!(drawn, Drawn::Removed);
+    }
+
+    fn record(&mut self, number: u32) -> &mut Record {
+        self.records.entry(number).or_default()
+    }
+
+    fn repeats_marked_content(&self) -> bool {
+        self.records
+            .values()
+            .any(|record| record.uses > 1 && record.is_left && record.is_marked())
+    }
+
+    fn restart(self) -> Self {
+        let marks = |(number, record): (u32, Record)| {
+            let kept = Record {
+                covers: record.covers,
+                ops: record.ops,
+                ..Record::default()
+            };
+            (number, kept)
         };
-        if placed.is_open {
-            return;
+        Self {
+            records: self.records.into_iter().map(marks).collect(),
+            stamp: self.stamp,
+            ..Self::default()
         }
-        if whole.is_some_and(|region| view.sight_of_all(region) == Sight::Visible) {
-            placed.is_open = true;
-            placed.sights.clear();
-        }
-        placed.sights.push(Seen {
-            ctm,
-            view: Rc::clone(view),
-        });
     }
 
     fn start_scan(&mut self) {
+        self.records.clear();
         self.painted.clear();
-        self.suspects.clear();
-        for placed in self.placed.values_mut() {
-            placed.is_open = false;
-            placed.sights.clear();
-        }
         self.watched.clear();
         for font in &mut self.fonts {
             font.shown.clear();
@@ -644,51 +736,10 @@ impl Ledger {
     }
 }
 
-#[derive(Default)]
-struct Placed {
-    is_open: bool,
-    placements: Vec<Placement>,
-    sights: Vec<Seen>,
-}
-
-struct Placement {
-    chain: Vec<Rc<Object>>,
-    depth: usize,
-    matrices: TextMatrices,
-    state: GState,
-    targets: Rc<[[f64; 4]]>,
-}
-
-impl Placement {
-    fn matches(&self, other: &Self) -> bool {
-        self.targets.len() == other.targets.len()
-            && self
-                .targets
-                .iter()
-                .zip(other.targets.iter())
-                .all(|(own, theirs)| same_numbers(own, theirs))
-            && same_numbers(&self.state.ctm, &other.state.ctm)
-            && same_numbers(&self.matrices.tm, &other.matrices.tm)
-            && same_numbers(&self.matrices.tlm, &other.matrices.tlm)
-            && self.state.same_text(&other.state)
-    }
-}
-
-struct Seen {
-    ctm: Matrix,
-    view: Rc<Window>,
-}
-
 struct Rewritten {
     bytes: Vec<u8>,
     scope: Scope,
     trace: Trace,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Names {
-    All,
-    Used,
 }
 
 struct Scope {
@@ -738,7 +789,7 @@ impl Scope {
         Ok(())
     }
 
-    fn finish(&self, document: &Document<'_>, names: Names) -> Outcome<Dict> {
+    fn finish(&self, document: &Document<'_>) -> Outcome<Dict> {
         let mut resources = Dict::default();
         for (tag, key) in (0_u8..).zip(CATEGORIES) {
             let mut kept = Dict::default();
@@ -747,8 +798,7 @@ impl Scope {
                     continue;
                 };
                 for (name, value) in entries.as_dict().into_iter().flat_map(|dict| &dict.entries) {
-                    if (names == Names::All
-                        || self.used.contains(&used_key(tag, name))
+                    if (self.used.contains(&used_key(tag, name))
                         || (rank == 0 && tag == COLOR_SPACE && name.starts_with(b"Default")))
                         && kept.get(name).is_none()
                     {
@@ -846,6 +896,30 @@ struct TextOp<'call, 'data> {
     operands: &'call [Operand<'data>],
 }
 
+type OwnedPlane = (&'static [u8], Option<u32>, Body);
+
+struct Plane {
+    alpha: Option<OwnedPlane>,
+    body: Body,
+    is_wiped: bool,
+    key: &'static [u8],
+}
+
+#[derive(Default)]
+struct Wipe {
+    marked: Vec<Vec<Point>>,
+    own: Vec<Vec<Point>>,
+    view: [Vec<Point>; 2],
+}
+
+impl Wipe {
+    fn is_shown(&self) -> bool {
+        self.marked
+            .iter()
+            .all(|shape| contains(&self.view[1], shape, FLUSH))
+    }
+}
+
 struct DecodedImage {
     channels: usize,
     encode_as_jpeg: bool,
@@ -893,17 +967,17 @@ struct PageContext<'call, 'data> {
     affected: HashSet<u32>,
     allocator: Allocator,
     changes: Changes,
-    contents: Vec<(HashSet<u32>, Vec<[f64; 4]>)>,
+    clean: HashSet<u32>,
     document: &'call Document<'data>,
     fields: HashSet<u32>,
     fonts: FontCache,
     image_ops: u64,
     label_font: Option<ObjRef>,
+    layers: &'call OptionalContent,
     ledger: Ledger,
     limits: &'call Limits,
     on_pages: HashSet<u32>,
     redacted: Vec<RedactedPage>,
-    restored: HashSet<u32>,
     strip_metadata: bool,
     structure: HashSet<u32>,
     text_ops: u64,
@@ -966,11 +1040,11 @@ impl<'data> PageContext<'_, 'data> {
         Ok((!matches!(*loaded, Object::Null)).then(|| dict_body((*loaded).clone())))
     }
 
-    fn check_depth(&self, depth: usize, message: &'static str) -> Outcome<()> {
-        if depth > self.limits.max_nesting {
+    fn check_depth(&self, depth: usize, message: &'static str) -> Outcome<usize> {
+        if depth > self.limits.max_nesting.saturating_mul(2) {
             return Err(Failure::limit(message));
         }
-        Ok(())
+        Ok(depth.saturating_add(1))
     }
 
     fn commit(&self, number: u32) {
@@ -994,14 +1068,18 @@ impl<'data> PageContext<'_, 'data> {
                 number,
                 generation: 0,
             };
-            if is_form(&*self.document.load_transient(reference)?) {
-                self.rewriter(Pass::Discard, &[EVERYWHERE]).visit(
+            let object = self.document.load_transient(reference)?;
+            if is_form(&object) {
+                let _: bool = self.rewriter(Pass::Discard, &[EVERYWHERE]).visit(
                     reference,
                     Pass::Discard,
                     &[],
                     &mut Scope::new(Vec::new()),
                     &GState::initial(),
                 )?;
+            } else if object.as_dict().is_some_and(is_image) {
+                self.ledger.note(number, &Drawn::Removed);
+                gather(&mut self.ledger.record(number).covers, corners(UNIT));
             }
         }
         Ok(())
@@ -1095,15 +1173,39 @@ impl<'data> PageContext<'_, 'data> {
             .any(|record| record.number == number && !record.targets.is_empty())
     }
 
-    fn page_content(&mut self, page: &Page) -> Outcome<(Vec<u8>, HashSet<u32>)> {
+    fn page_content(&self, parts: &[Object]) -> Outcome<(Vec<u8>, Sources)> {
         let mut content = Vec::new();
-        let mut parts = HashSet::new();
-        for part in page_parts(self.document, &page.dict)? {
-            parts.extend(part.as_reference().map(|reference| reference.number));
-            append_part(self.document, &part, self.limits, &mut content)?;
+        let mut sources = Vec::new();
+        for part in parts {
+            sources.extend(
+                part.as_reference()
+                    .map(|reference| (content.len(), reference.number)),
+            );
+            append_part(self.document, part, self.limits, &mut content)?;
         }
-        self.ledger.tainted.extend(&parts);
-        Ok((content, parts))
+        Ok((content, sources))
+    }
+
+    fn reaches(&mut self, roots: &[Object], is_wanted: fn(&Ledger, u32) -> bool) -> Outcome<bool> {
+        let mut queue = Vec::new();
+        for root in roots {
+            collect_refs(root, &mut queue);
+        }
+        let mut visited: HashSet<u32> = HashSet::new();
+        while let Some(reference) = queue.pop() {
+            if is_wanted(&self.ledger, reference.number) {
+                return Ok(true);
+            }
+            if self.clean.contains(&reference.number) || !visited.insert(reference.number) {
+                continue;
+            }
+            let object = self.document.load_transient(reference)?;
+            if !object.as_dict().is_some_and(is_document_node) {
+                collect_refs(&object, &mut queue);
+            }
+        }
+        self.clean.extend(visited);
+        Ok(false)
     }
 
     fn redact_annotations(&mut self, page_dict: &mut Dict, targets: &[[f64; 4]]) -> Outcome<()> {
@@ -1177,7 +1279,7 @@ impl<'data> PageContext<'_, 'data> {
     }
 
     fn redact_fields(&mut self, node: &mut Object, depth: usize) -> Outcome<bool> {
-        self.check_depth(depth, "form fields nest too deeply to redact")?;
+        let next = self.check_depth(depth, "form fields nest too deeply to redact")?;
         let number = node.as_reference().map(|reference| reference.number);
         if let Some(own) = number
             && !self.fields.insert(own)
@@ -1189,7 +1291,7 @@ impl<'data> PageContext<'_, 'data> {
                 if let Object::Array(items) = object {
                     let mut any = false;
                     for item in items {
-                        any |= context.redact_fields(item, depth)?;
+                        any |= context.redact_fields(item, next)?;
                     }
                     return Ok(any);
                 }
@@ -1199,7 +1301,7 @@ impl<'data> PageContext<'_, 'data> {
                 let mut affected = number.is_some_and(|own| context.affected.contains(&own))
                     || context.widget_is_hit(field, number)?;
                 if let Some(kids) = entry_mut(field, b"Kids") {
-                    affected |= context.redact_fields(kids, depth.saturating_add(1))?;
+                    affected |= context.redact_fields(kids, next)?;
                 }
                 if affected {
                     context.discard(contents_of(field))?;
@@ -1221,20 +1323,40 @@ impl<'data> PageContext<'_, 'data> {
         request: &RedactionRequest,
         label: Option<&[u8]>,
     ) -> Outcome<()> {
+        let parts = page_parts(self.document, &page.dict)?;
+        if targets.is_empty() {
+            let mut roots = parts.clone();
+            roots.push((*page.resources).clone());
+            if !self.reaches(&roots, Ledger::is_marked)? {
+                return Ok(());
+            }
+        }
         let page_ref = page
             .obj_ref
             .ok_or_else(|| Failure::invalid("page is missing an indirect reference"))?;
-        let (data, parts) = self.page_content(page)?;
-        self.contents.push((parts, targets.to_vec()));
+        let (data, sources) = self.page_content(&parts)?;
+        let mut state = GState::initial();
+        state.view = Rc::new(Window::exactly(corners(page.info.crop_box)));
+        for (_, number) in &sources {
+            self.ledger.note(*number, &Drawn::Kept);
+        }
         let mut rewriter = self.rewriter(Pass::Redact, targets);
         let mut rewritten = rewriter.rewrite_stream(
             &data,
+            &sources,
             vec![Rc::clone(&page.resources)],
-            &mut GState::initial(),
+            &mut state,
             &mut TextMatrices::START.clone(),
         )?;
+        rewriter.check_met(&sources)?;
+        if targets.is_empty() && !rewritten.trace.is_changed {
+            return Ok(());
+        }
         let counts = (rewriter.redacted_text_ops, rewriter.redacted_image_ops);
         let mcids = rewriter.redacted_mcids;
+        self.ledger
+            .tainted
+            .extend(sources.iter().map(|(_, number)| number));
         self.text_ops = self.text_ops.saturating_add(counts.0);
         self.image_ops = self.image_ops.saturating_add(counts.1);
         self.redacted.push(RedactedPage {
@@ -1282,11 +1404,13 @@ impl<'data> PageContext<'_, 'data> {
             .insert(content_ref.number, flate_body(Dict::default(), &content));
         let mut page_dict = page.dict.clone();
         keep_only(&mut page_dict, &PAGE_KEYS);
-        self.redact_annotations(&mut page_dict, targets)?;
+        if !targets.is_empty() {
+            self.redact_annotations(&mut page_dict, targets)?;
+        }
         page_dict.insert(b"Contents", Object::Ref(content_ref));
         page_dict.insert(
             b"Resources",
-            Object::Dict(rewritten.scope.finish(self.document, Names::Used)?),
+            Object::Dict(rewritten.scope.finish(self.document)?),
         );
         self.changes
             .insert(page_ref.number, dict_body(Object::Dict(page_dict)));
@@ -1323,7 +1447,7 @@ impl<'data> PageContext<'_, 'data> {
         page: Option<u32>,
         depth: usize,
     ) -> Outcome<StructWalk> {
-        self.check_depth(depth, "structure elements nest too deeply to redact")?;
+        let next = self.check_depth(depth, "structure elements nest too deeply to redact")?;
         if let Some(reference) = node.as_reference() {
             if !self.structure.insert(reference.number) {
                 return Ok(StructWalk {
@@ -1348,7 +1472,7 @@ impl<'data> PageContext<'_, 'data> {
             }
             Object::Array(items) => {
                 for item in items {
-                    let child = self.redact_structure(item, page, depth)?;
+                    let child = self.redact_structure(item, page, next)?;
                     result.affected |= child.affected;
                     result.has_content |= child.has_content;
                     result.has_page |= child.has_page;
@@ -1380,7 +1504,7 @@ impl<'data> PageContext<'_, 'data> {
                     return Ok(result);
                 }
                 if let Some(kids) = entry_mut(dict, b"K") {
-                    let child = self.redact_structure(kids, own, depth.saturating_add(1))?;
+                    let child = self.redact_structure(kids, own, next)?;
                     result.affected = child.affected;
                     result.has_content = child.has_content;
                     result.has_page |= child.has_page;
@@ -1420,154 +1544,26 @@ impl<'data> PageContext<'_, 'data> {
         })
     }
 
-    fn restore_object(&mut self, number: u32, placed: &Placed) -> Outcome<bool> {
-        let reference = ObjRef {
-            number,
-            generation: 0,
-        };
-        let object = self.document.load(reference)?;
-        let Some(stream) = object.as_stream() else {
-            return Ok(false);
-        };
-        if is_image(&stream.dict) {
-            if placed.is_open || !self.restored.insert(number) {
-                return Ok(false);
+    fn redact_targets(
+        &mut self,
+        pages: &[Page],
+        grouped: &[Vec<[f64; 4]>],
+        request: &RedactionRequest,
+        label: Option<&[u8]>,
+    ) -> Outcome<()> {
+        for (page, targets) in pages.iter().zip(grouped) {
+            if !targets.is_empty() {
+                self.redact_page(page, targets, request, label)?;
             }
-            let body = self
-                .rewriter(Pass::Restore, &[])
-                .restore_image(stream, placed)?;
-            let is_changed = body.is_some();
-            if let Some(image) = body {
-                self.changes.insert(number, image);
-                self.commit(number);
-            }
-            return Ok(is_changed);
-        }
-        let mut is_changed = false;
-        for placement in &placed.placements {
-            let source = self.document.load(reference)?;
-            let Some(current) = source.as_stream() else {
-                return Ok(is_changed);
-            };
-            let sights = relative_sights(&placement.state.ctm, &placed.sights)?;
-            let mut rewriter = self.rewriter(Pass::Restore, &placement.targets);
-            rewriter.depth = placement.depth;
-            rewriter.sights = sights;
-            let mut state = placement.state.clone();
-            state.mask = None;
-            state.view = Rc::new(Window::everything());
-            let Some(rewritten) = rewriter.nested(
-                current,
-                Some(reference),
-                &placement.chain,
-                &state,
-                &placement.matrices,
-            )?
-            else {
-                continue;
-            };
-            if !rewritten.trace.is_changed {
-                continue;
-            }
-            let mut dict = current.dict.clone();
-            for key in SPARE_KEYS {
-                drop_key(&mut dict, key);
-            }
-            if !rewritten.scope.added.is_empty() {
-                dict.insert(
-                    b"Resources",
-                    Object::Dict(rewritten.scope.finish(self.document, Names::All)?),
-                );
-            }
-            self.changes
-                .insert(number, flate_body(dict, &rewritten.bytes));
-            self.commit(number);
-            is_changed = true;
-        }
-        Ok(is_changed)
-    }
-
-    fn restore_objects(&mut self) -> Outcome<bool> {
-        let numbers: Vec<u32> = self
-            .ledger
-            .placed
-            .keys()
-            .copied()
-            .filter(|number| self.ledger.painted.contains(number))
-            .collect();
-        let mut is_changed = false;
-        for number in numbers {
-            if let Some(placed) = self.ledger.placed.remove(&number) {
-                let outcome = self.restore_object(number, &placed);
-                drop(self.ledger.placed.insert(number, placed));
-                is_changed |= outcome?;
+            if let Some(entry) = page.dict.get(b"Annots") {
+                let annotations = self.document.follow(entry)?;
+                let mut found = Vec::new();
+                collect_refs(&annotations, &mut found);
+                self.on_pages
+                    .extend(found.iter().map(|annotation| annotation.number));
             }
         }
-        Ok(is_changed)
-    }
-
-    fn restore_page(&mut self, page: &Page) -> Outcome<()> {
-        let Some(page_ref) = page.obj_ref else {
-            return Ok(());
-        };
-        if self.contents.is_empty() || self.is_redacted_page(page_ref.number) {
-            return Ok(());
-        }
-        let own: HashSet<u32> = page_parts(self.document, &page.dict)?
-            .iter()
-            .filter_map(Object::as_reference)
-            .map(|part| part.number)
-            .collect();
-        let view = Rc::new(Window::exactly(corners(page.info.crop_box)));
-        let targets: Vec<[f64; 4]> = self
-            .contents
-            .iter()
-            .filter(|(parts, _)| !parts.is_disjoint(&own))
-            .flat_map(|(_, targets)| targets)
-            .copied()
-            .filter(|target| {
-                view.sight_of_all(&Window::exactly(corners(*target))) != Sight::Visible
-            })
-            .collect();
-        if targets.is_empty() {
-            return Ok(());
-        }
-        let (data, _) = self.page_content(page)?;
-        let mut rewriter = self.rewriter(Pass::Restore, &targets);
-        rewriter.sights = vec![Seen {
-            ctm: IDENTITY,
-            view,
-        }];
-        let rewritten = rewriter.rewrite_stream(
-            &data,
-            vec![Rc::clone(&page.resources)],
-            &mut GState::initial(),
-            &mut TextMatrices::START.clone(),
-        )?;
-        let mcids = rewriter.redacted_mcids;
-        if !rewritten.trace.is_changed {
-            return Ok(());
-        }
-        self.redacted.push(RedactedPage {
-            mcids,
-            number: page_ref.number,
-            targets: Vec::new(),
-        });
-        let content = self.allocator.reserve()?;
-        self.changes.insert(
-            content.number,
-            flate_body(Dict::default(), &rewritten.bytes),
-        );
-        let mut dict = page.dict.clone();
-        keep_only(&mut dict, &PAGE_KEYS);
-        dict.insert(b"Contents", Object::Ref(content));
-        dict.insert(
-            b"Resources",
-            Object::Dict(rewritten.scope.finish(self.document, Names::All)?),
-        );
-        self.changes
-            .insert(page_ref.number, dict_body(Object::Dict(dict)));
-        Ok(())
+        self.redact_catalog()
     }
 
     fn rewriter<'page>(
@@ -1575,6 +1571,7 @@ impl<'data> PageContext<'_, 'data> {
         pass: Pass,
         targets: &[[f64; 4]],
     ) -> Rewriter<'page, 'data> {
+        self.ledger.stamp = self.ledger.stamp.saturating_add(1);
         Rewriter {
             active: Vec::new(),
             allocator: &mut self.allocator,
@@ -1583,19 +1580,69 @@ impl<'data> PageContext<'_, 'data> {
             depth: 0,
             document: self.document,
             fonts: &mut self.fonts,
+            is_marked: false,
+            is_off: false,
+            layers: self.layers,
             ledger: &mut self.ledger,
             limits: self.limits,
             max_depth: self.limits.max_nesting.min(MAX_FORM_DEPTH),
             pass,
+            place: Place::default(),
             redacted_image_ops: 0,
             redacted_mcids: HashSet::new(),
             redacted_text_ops: 0,
-            sights: Vec::new(),
+            row_work: MAX_ROW_WORK,
+            shown_bytes: 0,
             targets: Rc::from(targets),
         }
     }
 
-    fn scan_page(&mut self, page: &Page, clean: &mut HashSet<u32>) -> Outcome<()> {
+    fn scan(&mut self, pages: &[Page]) -> Outcome<()> {
+        for number in self.changes.numbers() {
+            self.commit(number);
+        }
+        self.document.restart_budget();
+        self.fonts.clear();
+        self.clean.clear();
+        self.ledger.start_scan();
+        for page in pages {
+            self.scan_page(page)?;
+        }
+        Ok(())
+    }
+
+    fn scan_annotations(&mut self, annotations: &Object) -> Outcome<()> {
+        let resolved = self.document.follow(annotations)?;
+        for item in resolved.as_array().unwrap_or_default() {
+            self.ledger
+                .painted
+                .extend(item.as_reference().map(|reference| reference.number));
+            let annotation = self.document.follow(item)?;
+            let Some(dict) = annotation.as_dict() else {
+                continue;
+            };
+            for number in reachable(self.document, contents_of(dict), FormContents::Skip)? {
+                let reference = ObjRef {
+                    number,
+                    generation: 0,
+                };
+                if is_form(&*self.document.load_transient(reference)?) {
+                    let _: bool = self.rewriter(Pass::Scan, &[]).visit(
+                        reference,
+                        Pass::Scan,
+                        &[],
+                        &mut Scope::new(Vec::new()),
+                        &GState::initial(),
+                    )?;
+                } else {
+                    let _: bool = self.ledger.painted.insert(number);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn scan_page(&mut self, page: &Page) -> Outcome<()> {
         let changed = page
             .obj_ref
             .and_then(|own| self.changes.get(own.number))
@@ -1617,26 +1664,179 @@ impl<'data> PageContext<'_, 'data> {
             .fonts
             .iter()
             .any(|font| font.number.is_none() && !font.gone.is_empty());
-        if !is_changed && !scans_all && !self.touches_tainted(&roots, clean)? {
+        if !is_changed
+            && !scans_all
+            && !self.reaches(&roots, |ledger, number| {
+                ledger.tainted.contains(&number) || ledger.watched.contains(&number)
+            })?
+        {
             return Ok(());
         }
-        let mut data = Vec::new();
-        for part in &parts {
-            self.ledger
-                .painted
-                .extend(part.as_reference().map(|reference| reference.number));
-            append_part(self.document, part, self.limits, &mut data)?;
-        }
-        let crop = page.info.crop_box;
-        let view = Rc::new(Window::exactly(corners(crop)));
-        let mut rewriter = self.rewriter(Pass::Scan, &[]);
-        drop(rewriter.rewrite_stream(
+        let (data, sources) = self.page_content(&parts)?;
+        self.ledger
+            .painted
+            .extend(sources.iter().map(|(_, number)| number));
+        drop(self.rewriter(Pass::Scan, &[]).rewrite_stream(
             &data,
+            &sources,
             vec![resources],
-            &mut GState::seen_through(IDENTITY, &view),
+            &mut GState::initial(),
             &mut TextMatrices::START.clone(),
         )?);
-        rewriter.scan_annotations(&annotations, crop)
+        self.scan_annotations(&annotations)
+    }
+
+    fn settle_annotation(&mut self, dict: &mut Dict, crop: [f64; 4]) -> Outcome<()> {
+        for key in ANNOTATION_CONTENT_KEYS {
+            if key != b"AP"
+                && let Some(value) = dict.get(key).cloned()
+                && self.reaches(&[value], Ledger::is_marked)?
+            {
+                drop_key(dict, key);
+            }
+        }
+        let Some(entry) = dict.get(b"AP").cloned() else {
+            return Ok(());
+        };
+        if !self.reaches(slice::from_ref(&entry), Ledger::is_marked)? {
+            return Ok(());
+        }
+        let Some(mut appearances) = self.document.follow(&entry)?.as_dict().cloned() else {
+            return Ok(());
+        };
+        let flags = match dict.get(b"F") {
+            Some(value) => self.document.follow_transient(value)?.as_integer(),
+            None => None,
+        };
+        let rect = match dict.get(b"Rect") {
+            Some(value) => self.document.rect(value)?,
+            None => None,
+        };
+        let is_shown = flags.unwrap_or(0) & HIDDEN_FLAGS == 0
+            && dict
+                .get(b"OC")
+                .is_none_or(|layer| self.layers.visible(self.document, layer, 0));
+        let is_widget = name_entry(self.document, dict, b"Subtype")? == b"Widget";
+        let chosen = name_entry(self.document, dict, b"AS")?;
+        for (kind, value) in &mut appearances.entries {
+            let veil = if is_shown && (is_widget || kind == b"N") {
+                Sight::Visible
+            } else {
+                Sight::Hidden
+            };
+            let resolved = self.document.follow_transient(value)?;
+            if let Object::Dict(states) = &*resolved {
+                let mut settled = states.clone();
+                for (name, item) in &mut settled.entries {
+                    let is_current = is_widget || *name == chosen;
+                    let own = if is_current { veil } else { Sight::Hidden };
+                    self.settle_appearance(item, rect, crop, own)?;
+                }
+                if settled != *states {
+                    *value = Object::Dict(settled);
+                }
+            } else {
+                self.settle_appearance(value, rect, crop, veil)?;
+            }
+        }
+        dict.insert(b"AP", Object::Dict(appearances));
+        Ok(())
+    }
+
+    fn settle_annotations(&mut self, page: &Page) -> Outcome<()> {
+        let (Some(reference), Some(entry)) = (page.obj_ref, page.dict.get(b"Annots")) else {
+            return Ok(());
+        };
+        if !self.reaches(slice::from_ref(entry), Ledger::is_marked)? {
+            return Ok(());
+        }
+        let crop = page.info.crop_box;
+        let mut node = Object::Ref(reference);
+        let _: Option<()> = self.edit(&mut node, |context, object| {
+            let Some(list) = object
+                .as_dict_mut()
+                .and_then(|dict| entry_mut(dict, b"Annots"))
+            else {
+                return Ok(());
+            };
+            let _: Option<()> = context.edit(list, |inner, items| {
+                if let Object::Array(annotations) = items {
+                    for item in annotations {
+                        let _: Option<()> = inner.edit(item, |own, annotation| {
+                            annotation
+                                .as_dict_mut()
+                                .map_or(Ok(()), |dict| own.settle_annotation(dict, crop))
+                        })?;
+                    }
+                }
+                Ok(())
+            })?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn settle_appearance(
+        &mut self,
+        value: &mut Object,
+        rect: Option<[f64; 4]>,
+        crop: [f64; 4],
+        veil: Sight,
+    ) -> Outcome<()> {
+        let object = self.document.follow_transient(value)?;
+        let Some(stream) = object.as_stream() else {
+            return Ok(());
+        };
+        let bbox = match stream.dict.get(b"BBox") {
+            Some(entry) => self.document.rect(entry)?,
+            None => None,
+        };
+        let matrix = matrix_entry(self.document, &stream.dict, b"Matrix")?;
+        let placement = rect
+            .zip(bbox)
+            .and_then(|(outer, inner)| appearance_placement(outer, inner, &matrix));
+        let mut state = GState::initial();
+        state.ctm = placement.unwrap_or(IDENTITY);
+        state.view = Rc::new(Window::exactly(corners(crop)));
+        state.veil = if placement.is_some() {
+            veil
+        } else {
+            Sight::Hidden
+        };
+        let mut rewriter = self.rewriter(Pass::Redact, &[]);
+        let settled = rewriter.nested(
+            stream,
+            value.as_reference(),
+            &[],
+            &state,
+            &TextMatrices::START,
+        )?;
+        if let Some(rewritten) = settled
+            && let Some(copy) =
+                rewriter.settle_form(stream, value, rewritten, &mut Scope::new(Vec::new()))?
+        {
+            *value = Object::Ref(copy);
+        }
+        Ok(())
+    }
+
+    fn settle_elsewhere(
+        &mut self,
+        pages: &[Page],
+        grouped: &[Vec<[f64; 4]>],
+        request: &RedactionRequest,
+    ) -> Outcome<()> {
+        if !self.ledger.records.values().any(Record::is_marked) {
+            return Ok(());
+        }
+        self.document.restart_budget();
+        for (page, targets) in pages.iter().zip(grouped) {
+            if targets.is_empty() {
+                self.redact_page(page, &[], request, None)?;
+            }
+            self.settle_annotations(page)?;
+        }
+        Ok(())
     }
 
     fn settle_fonts(&mut self) -> Outcome<()> {
@@ -1671,28 +1871,6 @@ impl<'data> PageContext<'_, 'data> {
         }
         self.ledger.tainted.extend(&settled.spent);
         Ok(())
-    }
-
-    fn settle_shared(&mut self, pages: &[Page]) -> Outcome<()> {
-        for page in pages {
-            self.restore_page(page)?;
-        }
-        for number in self.changes.numbers() {
-            self.commit(number);
-        }
-        for _ in 0..MAX_SETTLE_ROUNDS {
-            self.document.restart_budget();
-            self.fonts.clear();
-            self.ledger.start_scan();
-            let mut clean = HashSet::new();
-            for page in pages {
-                self.scan_page(page, &mut clean)?;
-            }
-            if !self.restore_objects()? {
-                return Ok(());
-            }
-        }
-        Err(Failure::limit("shared content nests too deeply to redact"))
     }
 
     fn sweep(&mut self) -> Outcome<()> {
@@ -1783,30 +1961,6 @@ impl<'data> PageContext<'_, 'data> {
         changed
     }
 
-    fn touches_tainted(&self, roots: &[Object], clean: &mut HashSet<u32>) -> Outcome<bool> {
-        let mut queue = Vec::new();
-        for root in roots {
-            collect_refs(root, &mut queue);
-        }
-        let mut visited: HashSet<u32> = HashSet::new();
-        while let Some(reference) = queue.pop() {
-            if self.ledger.tainted.contains(&reference.number)
-                || self.ledger.watched.contains(&reference.number)
-            {
-                return Ok(true);
-            }
-            if clean.contains(&reference.number) || !visited.insert(reference.number) {
-                continue;
-            }
-            let object = self.document.load_transient(reference)?;
-            if !object.as_dict().is_some_and(is_document_node) {
-                collect_refs(&object, &mut queue);
-            }
-        }
-        clean.extend(visited);
-        Ok(false)
-    }
-
     fn widget_is_hit(&self, field: &Dict, number: Option<u32>) -> Outcome<bool> {
         if number.is_some_and(|own| self.on_pages.contains(&own)) {
             return Ok(false);
@@ -1835,14 +1989,19 @@ struct Rewriter<'doc, 'data> {
     depth: usize,
     document: &'doc Document<'data>,
     fonts: &'doc mut FontCache,
+    is_marked: bool,
+    is_off: bool,
+    layers: &'doc OptionalContent,
     ledger: &'doc mut Ledger,
     limits: &'doc Limits,
     max_depth: usize,
     pass: Pass,
+    place: Place,
     redacted_image_ops: u64,
     redacted_mcids: HashSet<u32>,
     redacted_text_ops: u64,
-    sights: Vec<Seen>,
+    row_work: usize,
+    shown_bytes: usize,
     targets: Rc<[[f64; 4]]>,
 }
 
@@ -1855,13 +2014,14 @@ impl Rewriter<'_, '_> {
         pen: [f64; 2],
         code: u32,
     ) -> Outcome<()> {
-        if self.targets.is_empty() || self.pass == Pass::Discard {
-            return Ok(());
-        }
         if matrices.drift.is_none() && !entry.font.advance_is_known(code) {
             matrices.drift = Some(moved(&matrices.tm, pen[0], pen[1]));
         }
-        let Some(start) = &matrices.drift else {
+        let Some(start) = matrices
+            .drift
+            .as_ref()
+            .filter(|_| !self.targets.is_empty() && self.pass != Pass::Discard)
+        else {
             return Ok(());
         };
         let em = state.size.abs();
@@ -1870,20 +2030,51 @@ impl Rewriter<'_, '_> {
         } else {
             [0.0_f64, LINE_REACH]
         };
-        let line = Window::exactly(mapped(
+        let line = mapped(
             &multiply(start, &state.ctm),
             &corners([reach[0], state.rise - em, reach[1], state.rise + em]),
-        ));
+        );
         if self
             .targets
             .iter()
-            .any(|target| line.sees(&Window::exactly(corners(*target)), 0.0_f64) == Sight::Visible)
+            .any(|target| area(&cut(&line, &corners(*target))) > 0.0_f64)
         {
             return Err(uninspectable(
                 "text of unknown width runs towards a redaction rectangle",
             ));
         }
         Ok(())
+    }
+
+    fn check_met(&self, sources: &[(usize, u32)]) -> Outcome<()> {
+        let is_met = sources
+            .iter()
+            .filter_map(|(_, number)| self.ledger.records.get(number))
+            .flat_map(|record| &record.ops)
+            .all(|mark| mark.met == self.ledger.stamp);
+        if is_met { Ok(()) } else { Err(split_reading()) }
+    }
+
+    fn check_straddled(&self) -> Outcome<()> {
+        let is_marked = self
+            .place
+            .before
+            .iter()
+            .any(|number| !self.ledger.marks(*number, STRADDLED, 0..1).is_empty());
+        if is_marked && !self.is_marked_within(0..usize::MAX) {
+            return Err(split_reading());
+        }
+        Ok(())
+    }
+
+    fn conceals(sight: Sight) -> Outcome<bool> {
+        match sight {
+            Sight::Hidden => Ok(true),
+            Sight::Unclear => Err(uninspectable(
+                "removed content is used again where it cannot be shown to be visible or hidden",
+            )),
+            Sight::Visible => Ok(false),
+        }
     }
 
     fn descriptor_metrics(&self, descriptor: &Object) -> Option<(f64, f64)> {
@@ -1952,6 +2143,7 @@ impl Rewriter<'_, '_> {
         let Some(mut frame) = marked.pop() else {
             return Trace::NONE;
         };
+        self.is_off = frame.was_off;
         let is_touched = frame.had_redaction;
         let out = match marked.last_mut() {
             Some(outer) => {
@@ -1961,7 +2153,10 @@ impl Rewriter<'_, '_> {
             }
             None => root,
         };
-        frame.had_redaction |= !frame.is_filled && !self.targets.is_empty();
+        self.place = mem::take(&mut frame.at);
+        if !frame.is_filled {
+            frame.had_redaction |= self.has_targets() || self.is_marked_at(0);
+        }
         if frame.had_redaction {
             self.redacted_mcids.extend(
                 frame
@@ -1981,6 +2176,36 @@ impl Rewriter<'_, '_> {
         }
     }
 
+    fn enter(&mut self, data: &[u8], sources: &[(usize, u32)], span: Range<usize>) {
+        self.shown_bytes = 0;
+        self.place = Place::default();
+        let split = sources.partition_point(|(start, _)| *start < span.end);
+        let Some(((start, number), earlier)) =
+            sources.get(..split).and_then(<[(usize, u32)]>::split_last)
+        else {
+            return;
+        };
+        self.place.here = Some((*number, span.end.saturating_sub(*start)));
+        let is_split = data
+            .get(span.start..*start)
+            .is_some_and(|tokens| !tokens.trim_ascii().is_empty());
+        if is_split {
+            let first = earlier.partition_point(|(at, _)| *at <= span.start);
+            self.place.before = earlier
+                .get(first.saturating_sub(1)..)
+                .unwrap_or_default()
+                .iter()
+                .map(|(_, own)| *own)
+                .collect();
+        }
+        if self.is_marked {
+            self.ledger.meet(*number, span.end.saturating_sub(*start));
+            for own in &self.place.before {
+                self.ledger.meet(*own, STRADDLED);
+            }
+        }
+    }
+
     fn evaluate_string(
         &mut self,
         scope: &mut Scope,
@@ -1991,65 +2216,121 @@ impl Rewriter<'_, '_> {
         if bytes.is_empty() {
             return Ok(StringAction::Keep);
         }
-        let Some(entry) = state.font.as_ref() else {
-            return match self.pass {
-                Pass::Discard => Ok(StringAction::StripAll {
-                    step_x: 0.0_f64,
-                    step_y: 0.0_f64,
-                }),
-                Pass::Redact | Pass::Restore => {
-                    Err(uninspectable("text uses a font that cannot be measured"))
-                }
-                Pass::Scan => {
-                    self.settle_paint(state.fill, Coverage::Clear, scope)?;
-                    Ok(StringAction::Keep)
-                }
-            };
+        let first = self.shown_bytes;
+        self.shown_bytes = first.saturating_add(bytes.len());
+        let readable = state.font.as_ref().and_then(|entry| {
+            let mut glyphs: Vec<Glyph> = Vec::new();
+            entry.font.decode_codes(bytes, &mut glyphs);
+            let lengths = entry.font.code_lengths(bytes)?;
+            (lengths.len() == glyphs.len()).then_some((entry, glyphs, lengths))
+        });
+        let Some((entry, glyphs, lengths)) = readable else {
+            return self.unreadable_string(scope, state, matrices, first..self.shown_bytes);
         };
-        let mut glyphs: Vec<Glyph> = Vec::new();
-        entry.font.decode_codes(bytes, &mut glyphs);
-        let lengths = entry
-            .font
-            .code_lengths(bytes)
-            .filter(|lengths| lengths.len() == glyphs.len())
-            .ok_or_else(|| uninspectable("text uses a character map that cannot be measured"))?;
-        let steps = self.measure_glyphs(entry, state, matrices, &glyphs)?;
+        if !self.has_targets()
+            && !self.is_marked
+            && entry.type3.is_none()
+            && entry.slot.get().is_none()
+        {
+            self.settle_paint(state.fill, Coverage::Clear, scope)?;
+            self.settle_paint(state.stroke, Coverage::Clear, scope)?;
+            return Ok(StringAction::Keep);
+        }
+        let steps = self.measure_glyphs(entry, state, matrices, &glyphs, &lengths, first)?;
         let (pen_x, pen_y) = steps.iter().fold((0.0_f64, 0.0_f64), |(x, y), step| {
             (x + step.step_x, y + step.step_y)
         });
         matrices.translate(pen_x, pen_y);
-        let any_hit = steps.iter().any(|step| step.is_hit);
+        let is_covered = steps.iter().any(|step| step.is_covered);
         for paint in [state.fill, state.stroke] {
-            self.settle_paint(paint, any_hit.into(), scope)?;
+            self.settle_paint(paint, is_covered.into(), scope)?;
         }
         if let Some(type3) = &entry.type3 {
             for (glyph, step) in glyphs.iter().zip(&steps) {
                 self.settle_glyph(type3, glyph.code, step, scope, state)?;
             }
         }
-        if any_hit || entry.slot.get().is_some() {
+        if steps.iter().any(|step| step.is_hit) || entry.slot.get().is_some() {
             self.track_codes(entry, bytes, &lengths, &glyphs, &steps)?;
         }
         Ok(classify_string_hits(bytes, &lengths, &steps, pen_x, pen_y))
     }
 
-    fn exclude_targets(&self, state: &GState, part: &[Step]) -> Outcome<Option<Vec<Step>>> {
-        if self.pass == Pass::Restore
-            && !self.removes(state, path_bounds(&state.ctm, part), ANY_SHARE)?
-        {
-            return Ok(None);
+    fn exclude_subpath(
+        &mut self,
+        state: &GState,
+        part: &[Step],
+        index: usize,
+        sight: Sight,
+        reach: f64,
+    ) -> Outcome<Option<Vec<Step>>> {
+        let known = self
+            .place
+            .here
+            .and_then(|(number, offset)| {
+                let span = index..index.saturating_add(1);
+                self.ledger.marks(number, offset, span).first()
+            })
+            .and_then(|mark| mark.cut.as_ref());
+        let mut kept: Option<Vec<Step>> = None;
+        if let Some(cut) = known {
+            let (mut least, mut most) = (Sight::Visible, Sight::Hidden);
+            for shape in &cut.areas {
+                let region = mapped(&state.ctm, shape);
+                let bounds = hull(&region);
+                let is_own = self
+                    .targets
+                    .iter()
+                    .any(|target| same_numbers(&intersection(bounds, *target), &bounds));
+                if !is_own {
+                    let seen = self.judge(state, sight, &region, reach);
+                    least = least.min(seen);
+                    most = most.max(seen);
+                }
+            }
+            if least < Sight::Visible {
+                kept = Self::conceals(if least == most { least } else { Sight::Unclear })?
+                    .then(|| cut.rest.clone());
+            }
         }
+        let own = self.exclude_targets(&state.ctm, part);
+        if own.is_some() {
+            let earlier = known.map_or(part, |cut| cut.rest.as_slice());
+            let rest = self
+                .exclude_targets(&state.ctm, earlier)
+                .unwrap_or_else(|| earlier.to_vec());
+            let mut areas = known.map_or_else(Vec::new, |cut| cut.areas.clone());
+            let bounds = path_bounds(&state.ctm, part);
+            let inverse = invert_matrix(&state.ctm);
+            for target in self.targets.iter() {
+                let [x0, y0, x1, y1] = intersection(bounds, *target);
+                if x0 <= x1 && y0 <= y1 {
+                    let found = inverse.map_or_else(
+                        || corners(path_bounds(&IDENTITY, part)),
+                        |matrix| mapped(&matrix, &corners([x0, y0, x1, y1])),
+                    );
+                    gather(&mut areas, found);
+                }
+            }
+            self.mark(index, Some(Cut { areas, rest }));
+        }
+        Ok(kept.map_or(own, |steps| {
+            Some(self.exclude_targets(&state.ctm, &steps).unwrap_or(steps))
+        }))
+    }
+
+    fn exclude_targets(&self, ctm: &Matrix, part: &[Step]) -> Option<Vec<Step>> {
         let mut kept: Option<Vec<Step>> = None;
         for target in self.targets.iter() {
             let current = kept.as_deref().unwrap_or(part);
             if current.is_empty() {
                 break;
             }
-            if let Some(remaining) = exclude(&state.ctm, current, *target) {
+            if let Some(remaining) = exclude(ctm, current, *target) {
                 kept = Some(remaining);
             }
         }
-        Ok(kept)
+        kept
     }
 
     fn finish_path(
@@ -2081,29 +2362,40 @@ impl Rewriter<'_, '_> {
                 "content stream transforms an unfinished path",
             ));
         }
-        let is_touched = (fills || strokes)
-            && self.removes(
-                state,
-                intersection(grow(bounds, reach), state.clip),
-                ANY_SHARE,
-            )?;
+        let paints = fills || strokes;
+        let extent = intersection(grow(bounds, reach), state.clip);
+        let mut is_touched = paints && self.hits(extent)?;
         if fills {
             self.settle_paint(state.fill, (is_touched && is_covered).into(), scope)?;
         }
         if strokes {
             self.settle_paint(state.stroke, is_touched.into(), scope)?;
         }
+        let sight = if paints {
+            state.sight([fills, strokes])
+        } else if path.clip.is_some() {
+            Sight::Unclear
+        } else {
+            Sight::Hidden
+        };
+        if is_touched {
+            self.mark(TOUCHED, None);
+        } else if self.is_marked_at(TOUCHED) {
+            is_touched =
+                self.judge(state, sight, &corners(bounds), reach.max(HAIR)) != Sight::Visible;
+        }
         let mut is_changed = false;
         let mut steps = Vec::new();
-        if !self.targets.is_empty() {
-            for part in subpaths(&path.steps) {
-                match self.exclude_targets(state, &part)? {
-                    Some(remaining) => {
-                        is_changed = true;
-                        steps.extend(remaining);
-                    }
-                    None => steps.extend(part),
-                }
+        if self.has_targets() || self.is_marked {
+            let is_frame = !paints && matches!(path.steps.as_slice(), [Step::Rect(_)]);
+            for (index, part) in subpaths(&path.steps).into_iter().enumerate() {
+                let remaining = if is_frame {
+                    self.exclude_targets(&state.ctm, &part)
+                } else {
+                    self.exclude_subpath(state, &part, index, sight, reach.max(HAIR))?
+                };
+                is_changed |= remaining.is_some();
+                steps.extend(remaining.unwrap_or(part));
             }
         }
         if !is_changed {
@@ -2111,7 +2403,7 @@ impl Rewriter<'_, '_> {
         }
         if path.clip.is_some() {
             state.clip = intersection(state.clip, bounds);
-            self.narrow(state, &path.steps);
+            state.view = Rc::new(state.view.narrow(&state.ctm, &path.steps));
             if steps.is_empty() {
                 steps.push(Step::Rect([0.0_f64; 4]));
             }
@@ -2147,24 +2439,11 @@ impl Rewriter<'_, '_> {
         };
         let extent = grow(bounds, reach);
         let is_covered = self.hits(extent)?;
-        let ink = match &entry.type3 {
-            None => entry.ink(code),
-            Some(type3) => match type3.glyphs.iter().find(|drawn| drawn.code == code) {
-                None => Ink::Blank,
-                Some(drawn) => {
-                    let [x0, y0, x1, y1] = drawn
-                        .bounds
-                        .ok_or_else(|| uninspectable("Type 3 glyph does not declare its bounds"))?;
-                    Ink::Box(transformed_bounds(&type3.matrix, x0, y0, x1, y1))
-                }
-            },
-        };
+        let ink = glyph_ink(entry, code)?;
         match ink {
             Ink::Box([x0, y0, x1, y1]) => {
                 let drawn = grow(transformed_bounds(placement, x0, y0, x1, y1), reach);
-                if self.hits(drawn)? {
-                    return self.removes(state, drawn, ALL_SHARE);
-                }
+                return Ok(is_covered || self.hits(drawn)?);
             }
             Ink::Unreadable => {
                 let [x0, y0, x1, y1] = EM_BOX;
@@ -2176,7 +2455,70 @@ impl Rewriter<'_, '_> {
             }
             Ink::Blank => {}
         }
-        Ok(is_covered && self.removes(state, extent, ALL_SHARE)?)
+        Ok(is_covered)
+    }
+
+    fn glyph_sight(
+        &self,
+        entry: &FontEntry,
+        state: &GState,
+        glyph: &Glyph,
+        bounds: [f64; 4],
+        placement: &Matrix,
+    ) -> Outcome<Sight> {
+        let is_plain = entry.type3.is_some();
+        let paint = match state.render {
+            3 | 7 if !is_plain => Sight::Hidden,
+            3 | 7 => state.sight([true, false]).min(Sight::Unclear),
+            _ if is_plain => state.sight([true, false]),
+            _ => state.sight([matches!(state.render, 0 | 2 | 4 | 6), state.strokes_text()]),
+        };
+        let quad = |[x0, y0, x1, y1]: [f64; 4]| mapped(placement, &corners([x0, y0, x1, y1]));
+        let (region, limit) = match glyph_ink(entry, glyph.code)? {
+            Ink::Box([x0, y0, x1, y1]) => {
+                let inset = GLYPH_ROUNDING
+                    .min((x1 - x0) / 2.0_f64)
+                    .min((y1 - y0) / 2.0_f64);
+                let core = [x0 + inset, y0 + inset, x1 - inset, y1 - inset];
+                (quad(core), Sight::Visible)
+            }
+            Ink::Blank => {
+                let is_space = entry.font.render_name(glyph.code) == Some(b"space")
+                    || entry
+                        .font
+                        .unicode(glyph.code)
+                        .is_some_and(|text| text.iter().all(|value| matches!(value, 0x20 | 0xA0)));
+                let limit = if is_space {
+                    Sight::Visible
+                } else if is_plain || entry.font.program().is_some() {
+                    Sight::Hidden
+                } else if entry.face.is_none() {
+                    Sight::Visible
+                } else {
+                    Sight::Unclear
+                };
+                if is_space {
+                    let [x0, y0, x1, y1] = bounds;
+                    (vec![[x0.midpoint(x1), y0.midpoint(y1)]], limit)
+                } else {
+                    (corners(bounds), limit)
+                }
+            }
+            Ink::Unreadable => (quad(EM_BOX), Sight::Unclear),
+        };
+        let [a, b, c, d, _, _] = *placement;
+        let is_tiny = (a * a + b * b).min(c * c + d * d) < 1.0_f64 && !is_plain;
+        let most = if is_tiny {
+            Sight::Unclear
+        } else {
+            Sight::Visible
+        };
+        let reach = if state.strokes_text() {
+            state.pen_reach()
+        } else {
+            0.0_f64
+        };
+        Ok(self.judge(state, paint.min(limit).min(most), &region, reach))
     }
 
     fn handle_do(
@@ -2198,29 +2540,20 @@ impl Rewriter<'_, '_> {
             return Ok(Trace::NONE);
         };
         let subtype = name_entry(self.document, &stream.dict, b"Subtype")?;
+        let was_off = self.is_off;
+        self.is_off |= self.hides(stream.dict.get(b"OC"));
         let (trace, replacement) = if subtype == b"Image" {
-            self.handle_image(&entry, stream, scope, state, matrices)?
+            self.handle_image(&entry, stream, scope, state)?
         } else if subtype == b"Form" {
             let reference = entry.as_reference();
             match self.nested(stream, reference, &scope.chain, state, matrices)? {
-                Some(rewritten) if self.pass == Pass::Restore => {
-                    let is_touched = rewritten.trace.is_touched;
-                    scope.adopt(self.document, rewritten.scope)?;
-                    (
-                        Trace {
-                            is_changed: false,
-                            is_touched,
-                        },
-                        Drawn::Kept,
-                    )
-                }
                 Some(rewritten) => {
                     let mut trace = rewritten.trace;
                     let copy = self.settle_form(stream, &entry, rewritten, scope)?;
-                    trace.is_changed = copy.is_some();
+                    trace.is_changed &= self.pass == Pass::Scan || copy.is_some();
                     (trace, copy.map_or(Drawn::Kept, Drawn::Replaced))
                 }
-                None if self.pass == Pass::Restore => (Trace::NONE, Drawn::Kept),
+                None if !self.has_targets() => (Trace::NONE, Drawn::Kept),
                 None => (
                     Trace {
                         is_changed: true,
@@ -2229,11 +2562,12 @@ impl Rewriter<'_, '_> {
                     Drawn::Removed,
                 ),
             }
-        } else if matches!(self.pass, Pass::Discard | Pass::Scan) {
+        } else if self.pass == Pass::Discard || !self.has_targets() {
             (Trace::NONE, Drawn::Kept)
         } else {
             return Err(uninspectable("page paints an unknown kind of XObject"));
         };
+        self.is_off = was_off;
         match replacement {
             Drawn::Kept => {
                 scope.mark(X_OBJECT, name);
@@ -2285,23 +2619,36 @@ impl Rewriter<'_, '_> {
         {
             state.line_width = number;
         }
+        for (key, alpha) in [
+            (&b"CA"[..], &mut state.stroke_alpha),
+            (b"ca", &mut state.fill_alpha),
+        ] {
+            if let Some(value) = settings.get(key) {
+                *alpha = self
+                    .document
+                    .follow_transient(value)?
+                    .as_number()
+                    .unwrap_or(1.0_f64);
+            }
+        }
         let mask = match settings.get(b"SMask") {
             Some(value) => {
-                state.mask = None;
-                self.document.follow(value)?
+                let mask = self.document.follow(value)?;
+                state.is_masked = mask.as_dict().is_some();
+                mask
             }
             None => Rc::new(Object::Null),
         };
         let mut is_touched = false;
-        if let Object::Dict(mask_dict) = &*mask
-            && self.pass != Pass::Restore
-        {
+        if let Object::Dict(mask_dict) = &*mask {
             let group = mask_dict.get(b"G").cloned().unwrap_or(Object::Null);
             let group_object = self.document.follow_transient(&group)?;
             let Object::Stream(stream) = &*group_object else {
                 return Err(uninspectable("soft mask has no readable group"));
             };
-            let inner = GState::seen_through(state.ctm, &Rc::new(Window::nothing()));
+            let mut inner = GState::initial();
+            inner.ctm = state.ctm;
+            inner.view = Rc::new(state.view.limited(Sight::Unclear));
             let Some(rewritten) = self.nested(
                 stream,
                 group.as_reference(),
@@ -2316,14 +2663,6 @@ impl Rewriter<'_, '_> {
                 });
             };
             is_touched = rewritten.trace.is_touched;
-            state.mask = group.as_reference().map(|reference| {
-                Rc::new(Mask {
-                    chain: scope.chain.clone(),
-                    ctm: state.ctm,
-                    group: reference,
-                    shown: RefCell::new(None),
-                })
-            });
             if let Some(reference) = self.settle_form(stream, &group, rewritten, scope)? {
                 let mut new_mask = mask_dict.clone();
                 new_mask.insert(b"G", Object::Ref(reference));
@@ -2351,40 +2690,81 @@ impl Rewriter<'_, '_> {
         stream: &Stream,
         scope: &mut Scope,
         state: &GState,
-        matrices: &TextMatrices,
     ) -> Outcome<(Trace, Drawn)> {
         let bounds = transformed_bounds(&state.ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64);
-        let is_hit = self.removes(state, bounds, ANY_SHARE)?;
+        let is_hit = self.hits(bounds)?;
         self.settle_stencil(&stream.dict, is_hit.into(), scope, state)?;
-        if self.pass == Pass::Restore {
-            let trace = Trace {
-                is_changed: false,
-                is_touched: is_hit,
-            };
-            return Ok((trace, Drawn::Kept));
-        }
         let owned = image_objects(self.document, entry, &stream.dict)?;
-        if !is_hit {
-            let whole = Window::exactly(mapped(&state.ctm, &corners(UNIT)));
-            for number in owned {
-                let _: bool = self.ledger.painted.insert(number);
-                self.ledger
-                    .show(number, state.ctm, &state.view, Some(&whole));
+        let inverse = invert_matrix(&state.ctm);
+        let mut wipe = Wipe::default();
+        if is_hit {
+            let unit = corners(UNIT);
+            wipe.own = match &inverse {
+                Some(matrix) => self
+                    .targets
+                    .iter()
+                    .map(|target| cut(&mapped(matrix, &corners(*target)), &unit))
+                    .filter(|shape| area(shape) > 0.0_f64)
+                    .collect(),
+                None => vec![unit],
+            };
+            for number in &owned {
+                let _: bool = self.ledger.tainted.insert(*number);
+                let covers = &mut self.ledger.record(*number).covers;
+                for shape in &wipe.own {
+                    gather(covers, shape.clone());
+                }
             }
-            return Ok((Trace::NONE, Drawn::Kept));
         }
-        for number in owned {
-            let _: bool = self.ledger.tainted.insert(number);
-            self.ledger
-                .place(number, self.placement(&scope.chain, state, matrices));
+        let paint = if is_stencil(self.document, &stream.dict)? {
+            state.fill
+        } else {
+            Paint::Plain
+        };
+        let seen = state.view.limited(self.image_sight(state, paint));
+        let quad = mapped(&state.ctm, &corners(UNIT));
+        let sight = seen.sight(&quad, 0.0_f64);
+        let is_touched = is_hit || (self.is_marked_at(TOUCHED) && sight != Sight::Visible);
+        if is_hit {
+            self.mark(TOUCHED, None);
         }
         if self.pass == Pass::Discard {
+            self.note_images(&owned, &Drawn::Removed);
             return Ok((Trace::REMOVED, Drawn::Removed));
         }
-        self.redacted_image_ops = self.redacted_image_ops.saturating_add(1);
+        if let Some(matrix) = &inverse {
+            for record in owned
+                .iter()
+                .filter_map(|number| self.ledger.records.get(number))
+            {
+                wipe.marked.extend(record.covers.iter().cloned());
+            }
+            wipe.view = seen.shapes(matrix);
+        } else if !is_hit && owned.iter().any(|number| self.ledger.is_marked(*number)) {
+            return Ok((Trace::REMOVED, Drawn::Removed));
+        }
+        let kept = Trace {
+            is_changed: false,
+            is_touched,
+        };
+        if !is_hit && (wipe.marked.is_empty() || wipe.is_shown()) {
+            self.ledger.painted.extend(&owned);
+            self.note_images(&owned, &Drawn::Kept);
+            return Ok((kept, Drawn::Kept));
+        }
+        if !is_hit && (sight == Sight::Hidden || self.pass == Pass::Scan) {
+            return Ok((Trace::REMOVED, Drawn::Removed));
+        }
+        self.redacted_image_ops = self.redacted_image_ops.saturating_add(u64::from(is_hit));
         let raw = self.document.stream_data(stream);
-        let copy = self.redact_image(&stream.dict, raw, &state.ctm)?;
-        Ok((Trace::REMOVED, copy.map_or(Drawn::Removed, Drawn::Replaced)))
+        let source = entry.as_reference().map(|reference| reference.number);
+        let drawn = self.redact_image(source, &stream.dict, raw, &wipe)?;
+        self.note_images(&owned, &drawn);
+        if matches!(drawn, Drawn::Kept) {
+            self.ledger.painted.extend(&owned);
+            return Ok((kept, drawn));
+        }
+        Ok((Trace::REMOVED, drawn))
     }
 
     fn handle_inline_image(
@@ -2396,9 +2776,20 @@ impl Rewriter<'_, '_> {
         out: &mut Vec<u8>,
     ) -> Outcome<Trace> {
         let bounds = transformed_bounds(&state.ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64);
-        let hit = self.removes(state, bounds, ANY_SHARE)?;
+        let is_hit = self.hits(bounds)?;
+        let is_marked = self.is_marked_at(0);
+        let sight = self.judge(
+            state,
+            self.image_sight(state, Paint::Plain),
+            &mapped(&state.ctm, &corners(UNIT)),
+            0.0_f64,
+        );
+        let hit = is_hit || (is_marked && Self::conceals(sight)?);
+        if is_hit {
+            self.mark(0, None);
+        }
         let mut normalized = normalize_inline_image_dict(dict);
-        self.settle_stencil(&normalized, hit.into(), scope, state)?;
+        self.settle_stencil(&normalized, is_hit.into(), scope, state)?;
         let space = normalized
             .get(b"ColorSpace")
             .and_then(Object::as_name)
@@ -2415,7 +2806,7 @@ impl Rewriter<'_, '_> {
         {
             normalized.insert(b"ColorSpace", found);
         }
-        if self.pass == Pass::Discard {
+        if !is_hit || self.pass == Pass::Discard || (is_marked && sight != Sight::Visible) {
             return Ok(Trace::REMOVED);
         }
         self.redacted_image_ops = self.redacted_image_ops.saturating_add(1);
@@ -2425,7 +2816,17 @@ impl Rewriter<'_, '_> {
             self.limits.max_decoded_stream_bytes,
             None,
         );
-        if let Some(reference) = self.redact_image(&normalized, decoded, &state.ctm)? {
+        let mut wipe = Wipe::default();
+        if let Some(inverse) = invert_matrix(&state.ctm) {
+            wipe.own = self
+                .targets
+                .iter()
+                .map(|target| cut(&mapped(&inverse, &corners(*target)), &corners(UNIT)))
+                .collect();
+        } else {
+            wipe.own.push(corners(UNIT));
+        }
+        if let Drawn::Replaced(reference) = self.redact_image(None, &normalized, decoded, &wipe)? {
             let value = Object::Ref(reference);
             scope.invoke(self.document, X_OBJECT, "SKRedImg", value, b" Do\n", out)?;
         }
@@ -2444,11 +2845,21 @@ impl Rewriter<'_, '_> {
             Some(shading) => scope.lookup(self.document, SHADING, shading)?,
             None => None,
         };
-        let is_touched = entry.is_some() && self.removes(state, state.clip, ANY_SHARE)?;
+        let mut is_touched = entry.is_some() && self.hits(state.clip)?;
         if is_touched {
+            self.mark(TOUCHED, None);
             let paint = self.shading_paint(entry.as_ref())?;
             self.settle_paint(paint, Coverage::Covered, scope)?;
-            if self.pass != Pass::Redact && matches!(paint, Paint::Opaque) {
+            if matches!(paint, Paint::Opaque) {
+                self.mark(0, None);
+                return Ok(Trace::REMOVED);
+            }
+        } else if self.is_marked {
+            let seen = self
+                .image_sight(state, Paint::Plain)
+                .min(state.view.opening());
+            is_touched = self.is_marked_at(TOUCHED) && seen != Sight::Visible;
+            if self.is_marked_at(0) && Self::conceals(seen.min(Sight::Unclear))? {
                 return Ok(Trace::REMOVED);
             }
         }
@@ -2473,7 +2884,9 @@ impl Rewriter<'_, '_> {
             let Some(Operand::Array(items)) = operands.last() else {
                 return Ok(Trace::NONE);
             };
-            return self.handle_tj_array(items, scope, state, matrices, scratch, out);
+            let trace = self.handle_tj_array(items, scope, state, matrices, scratch, out)?;
+            state.clip_to_text();
+            return Ok(trace);
         }
         let mut spacing = None;
         let mut advance = LineAdvance::Same;
@@ -2496,9 +2909,11 @@ impl Rewriter<'_, '_> {
             emit_line_prefix(out, spacing, advance);
             return Ok(Trace::NONE);
         };
-        self.emit_single_string(
+        let trace = self.emit_single_string(
             op_call, scope, state, matrices, bytes, spacing, advance, out,
-        )
+        )?;
+        state.clip_to_text();
+        Ok(trace)
     }
 
     fn handle_tj_array(
@@ -2541,6 +2956,14 @@ impl Rewriter<'_, '_> {
         })
     }
 
+    fn has_targets(&self) -> bool {
+        !self.targets.is_empty()
+    }
+
+    fn hides(&self, layer: Option<&Object>) -> bool {
+        layer.is_some_and(|entry| !self.layers.visible(self.document, entry, 0))
+    }
+
     fn hits(&self, bounds: [f64; 4]) -> Outcome<bool> {
         if self.targets.is_empty() || self.pass == Pass::Discard {
             return Ok(self.pass == Pass::Discard);
@@ -2556,45 +2979,41 @@ impl Rewriter<'_, '_> {
                 .any(|target| rect_intersects(bounds, *target)))
     }
 
-    fn insert_image(
-        &mut self,
-        source: &Dict,
-        image: &DecodedImage,
-        mask: Option<ObjRef>,
-    ) -> Outcome<ObjRef> {
-        let mut body = image_body(source, image);
-        if let (Some(reference), Some(dict)) = (mask, body.object.as_dict_mut()) {
-            dict.insert(b"SMask", Object::Ref(reference));
+    fn image_sight(&self, state: &GState, paint: Paint) -> Sight {
+        if self.is_off {
+            Sight::Hidden
+        } else {
+            state.shown(paint, state.fill_alpha)
         }
-        let reference = self.allocator.reserve()?;
-        self.changes.insert(reference.number, body);
-        Ok(reference)
     }
 
-    fn is_suspect(&mut self, number: u32) -> Outcome<bool> {
-        if let Some(known) = self.ledger.suspects.get(&number) {
-            return Ok(*known);
-        }
-        let mut visited: HashSet<u32> = HashSet::new();
-        let mut queue = vec![ObjRef {
-            number,
-            generation: 0,
-        }];
-        let mut is_suspect = false;
-        while let Some(reference) = queue.pop() {
-            if self.ledger.placed.contains_key(&reference.number) {
-                is_suspect = true;
-                break;
-            }
-            if visited.insert(reference.number) {
-                let object = self.document.load_transient(reference)?;
-                if !object.as_dict().is_some_and(is_document_node) {
-                    collect_refs(&object, &mut queue);
-                }
-            }
-        }
-        let _: Option<bool> = self.ledger.suspects.insert(number, is_suspect);
-        Ok(is_suspect)
+    fn is_inkless(&self, space: Option<&Object>) -> Outcome<bool> {
+        let Some(entry) = space else {
+            return Ok(false);
+        };
+        let resolved = self.document.follow_transient(entry)?;
+        let Some([kind, names, ..]) = resolved.as_array() else {
+            return Ok(false);
+        };
+        let colorants = self.document.follow_transient(names)?;
+        let is_none = |name: &Object| name.as_name() == Some(b"None");
+        Ok(match kind.as_name() {
+            Some(b"Separation") => is_none(&colorants),
+            Some(b"DeviceN") => colorants
+                .as_array()
+                .is_some_and(|list| list.iter().all(is_none)),
+            _ => false,
+        })
+    }
+
+    fn is_marked_at(&self, index: usize) -> bool {
+        self.is_marked_within(index..index.saturating_add(1))
+    }
+
+    fn is_marked_within(&self, span: Range<usize>) -> bool {
+        self.place
+            .here
+            .is_some_and(|(number, offset)| !self.ledger.marks(number, offset, span).is_empty())
     }
 
     fn is_watched(&self, number: Option<u32>, dict: &Dict) -> Outcome<bool> {
@@ -2611,12 +3030,20 @@ impl Rewriter<'_, '_> {
             && !font_parts(self.document, dict)?.is_disjoint(&self.ledger.watched))
     }
 
+    fn judge(&self, state: &GState, limit: Sight, region: &[Point], reach: f64) -> Sight {
+        if self.is_off {
+            Sight::Hidden
+        } else {
+            limit.min(state.view.sight(region, reach))
+        }
+    }
+
     fn load_font(&mut self, object: &Object) -> Outcome<Option<Rc<FontEntry>>> {
         let number = object.as_reference().map(|reference| reference.number);
         let key = number.map(|own| {
             let detail = match self.pass {
                 Pass::Discard => 0,
-                Pass::Redact | Pass::Restore => 1,
+                Pass::Redact => 1,
                 Pass::Scan => 2,
             };
             (own, detail)
@@ -2678,12 +3105,26 @@ impl Rewriter<'_, '_> {
         Ok(loaded)
     }
 
+    fn mark(&mut self, index: usize, cut: Option<Cut>) {
+        if self.pass == Pass::Scan {
+            return;
+        }
+        for number in &self.place.before {
+            self.ledger.mark(*number, (STRADDLED, 0), None);
+        }
+        if let Some((number, offset)) = self.place.here {
+            self.ledger.mark(number, (offset, index), cut);
+        }
+    }
+
     fn measure_glyphs(
-        &self,
+        &mut self,
         entry: &FontEntry,
         state: &GState,
         matrices: &mut TextMatrices,
         glyphs: &[Glyph],
+        lengths: &[usize],
+        first: usize,
     ) -> Outcome<Vec<GlyphStep>> {
         let mapping = multiply(&matrices.tm, &state.ctm);
         let [a, b, c, d, _, _] = mapping;
@@ -2696,7 +3137,8 @@ impl Rewriter<'_, '_> {
         let mut pen_x = 0.0_f64;
         let mut pen_y = 0.0_f64;
         let mut steps: Vec<GlyphStep> = Vec::with_capacity(glyphs.len());
-        for glyph in glyphs {
+        let mut at = first;
+        for (glyph, length) in glyphs.iter().zip(lengths) {
             self.check_line(entry, state, matrices, [pen_x, pen_y], glyph.code)?;
             let spacing = state.char_space
                 + if glyph.is_word_space {
@@ -2738,8 +3180,30 @@ impl Rewriter<'_, '_> {
                 ],
                 &mapping,
             );
+            let is_covered = self.glyph_is_hit(entry, state, glyph.code, bounds, &placement)?;
+            let is_hit = if is_covered {
+                self.mark(at, None);
+                true
+            } else if self.is_marked_within(at..at.saturating_add(*length))
+                || entry
+                    .type3
+                    .as_ref()
+                    .and_then(|type3| type3.procedure(glyph.code))
+                    .is_some_and(|procedure| self.ledger.is_marked(procedure.number))
+            {
+                let sight = self.glyph_sight(entry, state, glyph, bounds, &placement)?;
+                Self::conceals(if matrices.drift.is_some() {
+                    sight.min(Sight::Unclear)
+                } else {
+                    sight
+                })?
+            } else {
+                false
+            };
+            at = at.saturating_add(*length);
             steps.push(GlyphStep {
-                is_hit: self.glyph_is_hit(entry, state, glyph.code, bounds, &placement)?,
+                is_covered,
+                is_hit,
                 placement,
                 step_x,
                 step_y,
@@ -2748,12 +3212,6 @@ impl Rewriter<'_, '_> {
             pen_y += step_y;
         }
         Ok(steps)
-    }
-
-    fn narrow(&self, state: &mut GState, steps: &[Step]) {
-        if matches!(self.pass, Pass::Restore | Pass::Scan) {
-            state.view = Rc::new(state.view.narrow(&state.ctm, steps));
-        }
     }
 
     fn nested(
@@ -2780,16 +3238,25 @@ impl Rewriter<'_, '_> {
             Some(value) => self.document.rect(value)?,
             None => None,
         };
-        let whole = bbox.map(|[x0, y0, x1, y1]| {
+        if let Some([x0, y0, x1, y1]) = bbox {
             state.clip = intersection(state.clip, transformed_bounds(&state.ctm, x0, y0, x1, y1));
-            self.narrow(&mut state, &[Step::Rect([x0, y0, x1 - x0, y1 - y0])]);
-            Window::exactly(mapped(&state.ctm, &corners([x0, y0, x1, y1])))
-        });
-        if self.pass == Pass::Scan
-            && let Some(own) = reference
-        {
-            self.ledger
-                .show(own.number, origin.ctm, &state.view, whole.as_ref());
+            let frame = [Step::Rect([x0, y0, x1 - x0, y1 - y0])];
+            state.view = Rc::new(state.view.narrow(&state.ctm, &frame));
+        }
+        if stream.dict.get(b"Group").is_some() {
+            state.veil = state.shown(Paint::Plain, state.fill_alpha);
+            state.fill_alpha = 1.0_f64;
+            state.stroke_alpha = 1.0_f64;
+            state.is_masked = false;
+        }
+        let sources: Vec<(usize, u32)> = reference.iter().map(|own| (0, own.number)).collect();
+        if let Some(own) = reference {
+            let drawn = if self.pass == Pass::Discard {
+                Drawn::Removed
+            } else {
+                Drawn::Kept
+            };
+            self.ledger.note(own.number, &drawn);
         }
         let resources: Vec<Rc<Object>> = own_resources(self.document, &stream.dict)?
             .into_iter()
@@ -2797,29 +3264,39 @@ impl Rewriter<'_, '_> {
             .collect();
         self.active.extend(reference);
         self.depth = self.depth.saturating_add(1);
-        let outcome = self.rewrite_stream(&data, resources, &mut state, &mut matrices.clone());
+        let outer = (mem::take(&mut self.place), self.shown_bytes, self.is_marked);
+        let outcome = self.rewrite_stream(
+            &data,
+            &sources,
+            resources,
+            &mut state,
+            &mut matrices.clone(),
+        );
+        (self.place, self.shown_bytes, self.is_marked) = outer;
         self.depth = self.depth.saturating_sub(1);
         if reference.is_some() {
             let _: Option<ObjRef> = self.active.pop();
         }
-        let rewritten = outcome?;
-        if rewritten.trace.is_changed
-            && matches!(self.pass, Pass::Discard | Pass::Redact)
-            && let Some(own) = reference
-        {
-            self.ledger
-                .place(own.number, self.placement(chain, origin, matrices));
+        outcome.map(Some)
+    }
+
+    fn note_images(&mut self, owned: &[u32], drawn: &Drawn) {
+        for number in owned {
+            self.ledger.note(*number, drawn);
         }
-        Ok(Some(rewritten))
     }
 
     fn open_frame(
-        &self,
+        &mut self,
         name: &[u8],
         operands: &[Operand<'_>],
         scope: &Scope,
     ) -> Outcome<MarkedFrame> {
-        let mut frame = MarkedFrame::default();
+        let mut frame = MarkedFrame {
+            at: self.place.clone(),
+            was_off: self.is_off,
+            ..MarkedFrame::default()
+        };
         write_operator(&mut frame.prefix, operands, name);
         if let [.., tag, properties] = operands {
             frame.tag = tag.as_name().unwrap_or(b"Span").to_vec();
@@ -2828,25 +3305,11 @@ impl Rewriter<'_, '_> {
                 && let Some(entry) = scope.lookup(self.document, PROPERTIES, key)?
             {
                 frame.properties = self.document.follow(&entry)?.as_dict().cloned();
+                self.is_off |= frame.tag == b"OC" && self.hides(Some(&entry));
                 frame.named = Some((key.to_vec(), entry));
             }
         }
         Ok(frame)
-    }
-
-    fn placement(
-        &self,
-        chain: &[Rc<Object>],
-        state: &GState,
-        matrices: &TextMatrices,
-    ) -> Placement {
-        Placement {
-            chain: chain.to_vec(),
-            depth: self.depth,
-            matrices: *matrices,
-            state: state.clone(),
-            targets: Rc::clone(&self.targets),
-        }
     }
 
     fn read_font(
@@ -2864,7 +3327,7 @@ impl Rewriter<'_, '_> {
         if self.pass == Pass::Scan && !is_type3 && !is_watched {
             return Ok(None);
         }
-        let is_drawn = matches!(self.pass, Pass::Redact | Pass::Restore);
+        let is_drawn = self.pass == Pass::Redact;
         let is_known = subtype != b"Type0" || self.encoding_is_known(dict.get(b"Encoding"), 0)?;
         let load = if is_drawn {
             Font::load_for_render
@@ -2920,21 +3383,13 @@ impl Rewriter<'_, '_> {
 
     fn redact_image(
         &mut self,
+        source: Option<u32>,
         dict: &Dict,
         raw: Outcome<Vec<u8>>,
-        ctm: &Matrix,
-    ) -> Outcome<Option<ObjRef>> {
-        let Some(inverse) = invert_matrix(ctm) else {
-            return Ok(None);
-        };
-        if is_axis_aligned_or_quarter_turn(ctm)
-            && self.targets.iter().any(|&target| {
-                target_unit_bounds(&inverse, target).is_some_and(|[u0, v0, u1, v1]| {
-                    (u1 - u0) * (v1 - v0) >= FULL_IMAGE_DROP_COVERAGE
-                })
-            })
-        {
-            return Ok(None);
+        wipe: &Wipe,
+    ) -> Outcome<Drawn> {
+        if wipe.own.iter().any(|shape| area(shape) >= FULL_COVERAGE) {
+            return Ok(Drawn::Removed);
         }
         let mut color = dict.clone();
         let mut separate = None;
@@ -2946,107 +3401,115 @@ impl Rewriter<'_, '_> {
                 && let Some(stream) = self.document.follow_transient(value)?.as_stream()
             {
                 drop_key(&mut color, key);
-                separate = Some((stream.clone(), role));
+                let owner = value.as_reference().map(|reference| reference.number);
+                separate = Some((stream.clone(), role, owner));
             }
         }
-        let Some(mut decoded) = self.redact_plane(&color, raw, ctm, &inverse, ImageRole::Color)?
-        else {
-            return Ok(None);
+        let gone = || {
+            if wipe.own.is_empty() {
+                Err(uninspectable("shared image cannot be rewritten"))
+            } else {
+                Ok(Drawn::Removed)
+            }
         };
-        let mut mask = None;
-        if let Some((stream, role)) = separate {
+        let Some(mut plane) = self.redact_plane(&color, raw, wipe, ImageRole::Color)? else {
+            return gone();
+        };
+        let mut is_wiped = plane.is_wiped;
+        if let Some((stream, role, owner)) = separate {
             let data = self.document.stream_data(&stream);
-            let Some(plane) = self.redact_plane(&stream.dict, data, ctm, &inverse, role)? else {
-                return Ok(None);
+            let Some(mask) = self.redact_plane(&stream.dict, data, wipe, role)? else {
+                return gone();
             };
-            mask = Some(self.insert_image(&stream.dict, &plane, None)?);
-        } else if decoded.channels == 4 {
-            let alpha = take_channel(&decoded.samples, 3);
-            if alpha.iter().any(|value| *value < 255) {
-                let plane = DecodedImage {
-                    channels: 1,
-                    encode_as_jpeg: false,
-                    samples: alpha,
-                    ..decoded
-                };
-                mask = Some(self.insert_image(&Dict::default(), &plane, None)?);
+            is_wiped |= mask.is_wiped;
+            plane.alpha = Some((mask.key, owner, mask.body));
+        }
+        if !is_wiped && wipe.own.is_empty() {
+            return Ok(Drawn::Kept);
+        }
+        if let Some((key, owner, mask)) = plane.alpha {
+            let reference = self.store(owner, mask)?;
+            if let Some(target) = plane.body.object.as_dict_mut() {
+                target.insert(key, Object::Ref(reference));
             }
         }
-        if decoded.channels == 4 {
-            decoded.channels = 3;
-            decoded.samples = decoded
-                .samples
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|&[red, green, blue, _]| [red, green, blue])
-                .collect();
-        }
-        drop_key(&mut color, b"Matte");
-        self.insert_image(&color, &decoded, mask).map(Some)
+        self.store(source, plane.body).map(Drawn::Replaced)
     }
 
     fn redact_plane(
-        &self,
+        &mut self,
         dict: &Dict,
         raw: Outcome<Vec<u8>>,
-        ctm: &Matrix,
-        inverse: &Matrix,
+        wipe: &Wipe,
         role: ImageRole,
-    ) -> Outcome<Option<DecodedImage>> {
-        let data = match raw {
+    ) -> Outcome<Option<Plane>> {
+        let mut data = match raw {
             Ok(data) => data,
             Err(failure) if failure.code == FailureCode::LimitExceeded => return Err(failure),
             Err(_) => return Ok(None),
         };
-        let Some(mut decoded) = decode_image_for_redaction(self.document, dict, &data, self.limits)
+        let [Some(width), Some(height)] =
+            [&b"Width"[..], b"Height"].map(|key| integer_entry(self.document, dict, key))
         else {
             return Ok(None);
         };
-        let redacted_fraction = black_out_image_pixels(
-            &mut decoded.samples,
-            decoded.width,
-            decoded.height,
-            decoded.channels,
-            ctm,
-            inverse,
-            &self.targets,
-        );
-        if redacted_fraction >= FULL_IMAGE_DROP_COVERAGE {
+        let pixels = widen(width).saturating_mul(widen(height));
+        if pixels == 0 || pixels > MAX_IMAGE_PIXELS {
             return Ok(None);
         }
-        if role != ImageRole::Color && decoded.channels != 1 {
-            if decoded.channels != 4 {
+        let mut plane = Plane {
+            alpha: None,
+            body: dict_body(Object::Null),
+            is_wiped: false,
+            key: b"SMask",
+        };
+        let wiped = if image_filter(&Transient(self.document), dict).0.is_none() {
+            let depth = if is_stencil(self.document, dict)? {
+                plane.key = b"Mask";
+                Some(1)
+            } else {
+                dict.get(b"ColorSpace")
+                    .and_then(|space| ColorSpace::parse(&Transient(self.document), space, None))
+                    .zip(integer_entry(self.document, dict, b"BitsPerComponent"))
+                    .map(|(space, bits)| space.components().saturating_mul(widen(bits)))
+            };
+            let Some(bits) = depth.filter(|bits| (1..=1024).contains(bits)) else {
+                return Ok(None);
+            };
+            let stride = widen(width).saturating_mul(bits).div_ceil(8);
+            data.truncate(stride.saturating_mul(widen(height)));
+            let wiped = self.wipe_rows(&mut data, [width, height], bits, wipe)?;
+            let mut kept = dict.clone();
+            drop_repeated_keys(&mut kept);
+            kept.entries.retain(|(key, _)| {
+                IMAGE_KEYS.contains(&key.as_slice()) || SAMPLE_KEYS.contains(&key.as_slice())
+            });
+            plane.body = flate_body(kept, &data);
+            wiped
+        } else {
+            let Some(mut decoded) =
+                decode_image_for_redaction(self.document, dict, &data, self.limits)
+            else {
+                return Ok(None);
+            };
+            if decoded.channels == 4 {
+                plane.alpha = self.split_alpha(&mut decoded, role, wipe)?;
+            } else if role != ImageRole::Color && decoded.channels != 1 {
                 return Ok(None);
             }
-            let channel = if role == ImageRole::Stencil { 3 } else { 0 };
-            decoded.samples = take_channel(&decoded.samples, channel);
-            decoded.channels = 1;
-        }
-        Ok(Some(decoded))
-    }
-
-    fn removes(&self, state: &GState, bounds: [f64; 4], share: f64) -> Outcome<bool> {
-        let is_hit = self.hits(bounds)?;
-        if !is_hit || self.pass != Pass::Restore {
-            return Ok(is_hit);
-        }
-        let mut found = Sight::Hidden;
-        for target in self.targets.iter() {
-            let region = state
-                .view
-                .cut(&corners(intersection(grow(bounds, HAIR), *target)));
-            for seen in &self.sights {
-                found = found.max(seen.view.sees(&region.mapped(&seen.ctm), share));
+            let bits = decoded.channels.saturating_mul(8);
+            let wiped = self.wipe_rows(&mut decoded.samples, [width, height], bits, wipe)?;
+            let mut source = dict.clone();
+            if role == ImageRole::Color {
+                drop_key(&mut source, b"Matte");
             }
-        }
-        match found {
-            Sight::Hidden => Ok(true),
-            Sight::Unclear => Err(uninspectable(
-                "removed content may still show through a clip elsewhere in the document",
-            )),
-            Sight::Visible => Ok(false),
-        }
+            plane.body = image_body(&source, &decoded);
+            wiped
+        };
+        plane.is_wiped = wiped > 0;
+        let is_gone =
+            wipe.marked.is_empty() && usize_to_f64(wiped) >= FULL_COVERAGE * usize_to_f64(pixels);
+        Ok((!is_gone).then_some(plane))
     }
 
     fn resolve_paint(&self, operands: &[Operand<'_>], scope: &mut Scope) -> Outcome<Paint> {
@@ -3067,73 +3530,10 @@ impl Rewriter<'_, '_> {
         self.shading_paint(shading)
     }
 
-    fn restore_image(&self, stream: &Stream, placed: &Placed) -> Outcome<Option<Body>> {
-        let size = [&b"Width"[..], b"Height"]
-            .map(|key: &[u8]| integer_entry(self.document, &stream.dict, key));
-        let [Some(width), Some(height)] = size else {
-            return Err(uninspectable("shared image has no readable size"));
-        };
-        let hidden = hidden_pixels(placed, width, height)?;
-        if !hidden.contains(&true) {
-            return Ok(None);
-        }
-        let mut dict = stream.dict.clone();
-        for key in SPARE_KEYS {
-            drop_key(&mut dict, key);
-        }
-        let data = self.document.stream_data(stream)?;
-        if image_filter(&Transient(self.document), &stream.dict)
-            .0
-            .is_none()
-        {
-            let samples = clear_samples(self.document, &stream.dict, data, width, &hidden)?;
-            return Ok(Some(flate_body(dict, &samples)));
-        }
-        let mut plain = stream.dict.clone();
-        drop_key(&mut plain, b"SMask");
-        let is_masked = match plain.get(b"Mask") {
-            Some(mask) => self.document.follow_transient(mask)?.as_stream().is_some(),
-            None => false,
-        };
-        if is_masked {
-            drop_key(&mut plain, b"Mask");
-        }
-        let unreadable = || uninspectable("shared image cannot be rewritten");
-        if is_stencil(self.document, &plain)? {
-            return Err(unreadable());
-        }
-        let decoded = decode_image_for_redaction(self.document, &plain, &data, self.limits)
-            .ok_or_else(unreadable)?;
-        let image = opaque_image(decoded).ok_or_else(unreadable)?;
-        let channels = image.channels;
-        let samples = image
-            .samples
-            .chunks(channels)
-            .zip(&hidden)
-            .flat_map(|(pixel, is_hidden)| {
-                pixel
-                    .iter()
-                    .map(|value| if *is_hidden { 0 } else { *value })
-            })
-            .collect();
-        let mut body = image_body(&stream.dict, &DecodedImage { samples, ..image });
-        if let Some(target) = body.object.as_dict_mut() {
-            for key in [&b"SMask"[..], b"Mask"] {
-                if let Some(value) = stream
-                    .dict
-                    .get(key)
-                    .filter(|_| key == b"SMask" || is_masked)
-                {
-                    target.insert(key, value.clone());
-                }
-            }
-        }
-        Ok(Some(body))
-    }
-
     fn rewrite_stream(
         &mut self,
         data: &[u8],
+        sources: &[(usize, u32)],
         chain: Vec<Rc<Object>>,
         state: &mut GState,
         matrices: &mut TextMatrices,
@@ -3152,17 +3552,20 @@ impl Rewriter<'_, '_> {
         let mut path = PendingPath::default();
         let mut trace = Trace::NONE;
         let mut lexer = ContentLexer::new(data);
+        let mut since = 0_usize;
+        self.is_marked = sources
+            .iter()
+            .any(|(_, number)| self.ledger.is_marked(*number));
         while let Some(step) = lexer.operator(&mut operands, MAX_OPERANDS) {
             let name = step?;
             let code = op(name);
+            let end = lexer.position();
+            self.enter(data, sources, since..end);
             let frames = marked.len();
             let out = marked
                 .last_mut()
                 .map_or(&mut root_out, |frame| &mut frame.out);
             let is_paint = is_paint_operator(name);
-            if is_paint {
-                self.show_mask(&mut scope, state)?;
-            }
             let effect = match code {
                 OP_END_IMAGE => match lexer.take_inline_image() {
                     Some((dict, raw_image)) => {
@@ -3190,9 +3593,8 @@ impl Rewriter<'_, '_> {
                         return Err(Failure::limit("marked content nests too deeply to redact"));
                     }
                     let mut begun = self.open_frame(name, &operands, &scope)?;
-                    let stands_alone = code == OP_DP;
-                    let is_rewritten = if stands_alone {
-                        begun.had_redaction = !self.targets.is_empty();
+                    let is_rewritten = if code == OP_DP {
+                        begun.had_redaction = self.has_targets() || self.is_marked_at(0);
                         self.write_properties(&begun, &mut scope, out)
                     } else {
                         marked.push(begun);
@@ -3232,10 +3634,9 @@ impl Rewriter<'_, '_> {
                     Trace::NONE
                 }
             };
-            if state.render >= 4 && matches!(code, OP_TJ | OP_TJ_ARRAY | OP_QUOTE | OP_DQUOTE) {
-                let mut view = (*state.view).clone();
-                view.blur();
-                state.view = Rc::new(view);
+            if path.steps.is_empty() {
+                self.check_straddled()?;
+                since = end;
             }
             trace.is_changed |= effect.is_changed;
             trace.is_touched |= effect.is_touched;
@@ -3259,52 +3660,6 @@ impl Rewriter<'_, '_> {
         })
     }
 
-    fn scan_annotations(&mut self, annotations: &Object, crop: [f64; 4]) -> Outcome<()> {
-        let resolved = self.document.follow(annotations)?;
-        for item in resolved.as_array().unwrap_or_default() {
-            self.ledger
-                .painted
-                .extend(item.as_reference().map(|reference| reference.number));
-            let annotation = self.document.follow(item)?;
-            let Some(dict) = annotation.as_dict() else {
-                continue;
-            };
-            let flags = match dict.get(b"F") {
-                Some(value) => self.document.follow_transient(value)?.as_integer(),
-                None => None,
-            };
-            let bounds = match dict.get(b"Rect") {
-                Some(rect) => self.document.rect(rect)?,
-                None => None,
-            };
-            let is_hidden = flags.is_some_and(|value| value & HIDDEN_FLAGS != 0)
-                || bounds.is_some_and(|rect| !rect_intersects(rect, crop));
-            let view = Rc::new(if is_hidden {
-                Window::nothing()
-            } else {
-                Window::everything()
-            });
-            for number in reachable(self.document, contents_of(dict), FormContents::Skip)? {
-                let reference = ObjRef {
-                    number,
-                    generation: 0,
-                };
-                if is_form(&*self.document.load_transient(reference)?) {
-                    self.visit(
-                        reference,
-                        Pass::Scan,
-                        &[],
-                        &mut Scope::new(Vec::new()),
-                        &GState::seen_through(IDENTITY, &view),
-                    )?;
-                } else {
-                    self.ledger.open(number);
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn settle_form(
         &mut self,
         stream: &Stream,
@@ -3317,7 +3672,7 @@ impl Rewriter<'_, '_> {
             self.ledger.tainted.extend(number);
             return Ok(None);
         }
-        if self.pass != Pass::Redact || !rewritten.trace.is_changed {
+        if self.pass == Pass::Scan || !rewritten.trace.is_changed {
             self.ledger.painted.extend(number);
             scope.adopt(self.document, rewritten.scope)?;
             return Ok(None);
@@ -3327,12 +3682,10 @@ impl Rewriter<'_, '_> {
         keep_only(&mut dict, &FORM_KEYS);
         dict.insert(
             b"Resources",
-            Object::Dict(rewritten.scope.finish(self.document, Names::Used)?),
+            Object::Dict(rewritten.scope.finish(self.document)?),
         );
-        let reference = self.allocator.reserve()?;
-        self.changes
-            .insert(reference.number, flate_body(dict, &rewritten.bytes));
-        Ok(Some(reference))
+        self.store(number, flate_body(dict, &rewritten.bytes))
+            .map(Some)
     }
 
     fn settle_glyph(
@@ -3343,20 +3696,24 @@ impl Rewriter<'_, '_> {
         scope: &mut Scope,
         state: &GState,
     ) -> Outcome<()> {
-        let Some(glyph) = type3.glyphs.iter().find(|glyph| glyph.code == code) else {
+        let Some(procedure) = type3.procedure(code) else {
             return Ok(());
         };
-        let number = glyph.procedure.number;
-        let (pass, is_settled) = if step.is_hit {
-            (Pass::Discard, self.ledger.placed.contains_key(&number))
+        let number = procedure.number;
+        let (pass, drawn) = if step.is_hit {
+            (Pass::Discard, Drawn::Removed)
         } else {
-            let is_painted = self.ledger.painted.contains(&number);
-            (
-                Pass::Scan,
-                is_painted && !(self.pass == Pass::Scan && self.is_suspect(number)?),
-            )
+            (Pass::Scan, Drawn::Kept)
+        };
+        let is_settled = if step.is_hit {
+            self.ledger.is_marked(number)
+        } else if self.ledger.is_marked(number) {
+            self.ledger.record(number).is_settled
+        } else {
+            self.ledger.painted.contains(&number)
         };
         if type3.resources.is_some() && is_settled {
+            self.ledger.note(number, &drawn);
             return Ok(());
         }
         let chain: Vec<Rc<Object>> = type3
@@ -3365,13 +3722,19 @@ impl Rewriter<'_, '_> {
             .chain(&scope.chain)
             .cloned()
             .collect();
-        let inner = GState::seen_through(multiply(&type3.matrix, &step.placement), &state.view);
-        self.visit(glyph.procedure, pass, &chain, scope, &inner)
+        let inner = state.seen_through(multiply(&type3.matrix, &step.placement));
+        if self.visit(procedure, pass, &chain, scope, &inner)? && !step.is_hit {
+            let _: bool = Self::conceals(Sight::Unclear)?;
+        }
+        if !step.is_hit {
+            self.ledger.record(number).is_settled = true;
+        }
+        Ok(())
     }
 
     fn settle_paint(&mut self, paint: Paint, coverage: Coverage, scope: &mut Scope) -> Outcome<()> {
         let reference = match paint {
-            Paint::Plain => return Ok(()),
+            Paint::Nothing | Paint::Plain => return Ok(()),
             Paint::Opaque if coverage == Coverage::Clear => return Ok(()),
             Paint::Opaque => None,
             Paint::Tiling(reference) => Some(reference),
@@ -3379,7 +3742,6 @@ impl Rewriter<'_, '_> {
         let pass = match (coverage, self.pass) {
             (Coverage::Clear, _) => Pass::Scan,
             (Coverage::Covered, Pass::Discard) => Pass::Discard,
-            (Coverage::Covered, Pass::Restore) => return Ok(()),
             (Coverage::Covered, Pass::Redact | Pass::Scan) => {
                 return Err(uninspectable(
                     "a pattern or mesh paints inside a redaction rectangle",
@@ -3392,8 +3754,11 @@ impl Rewriter<'_, '_> {
                 .insert((own.number, coverage == Coverage::Clear))
         {
             let chain = scope.chain.clone();
-            let inner = GState::seen_through(IDENTITY, &Rc::new(Window::unclear()));
-            self.visit(own, pass, &chain, scope, &inner)?;
+            let mut inner = GState::initial();
+            inner.veil = Sight::Unclear;
+            if self.visit(own, pass, &chain, scope, &inner)? && pass == Pass::Scan {
+                let _: bool = Self::conceals(Sight::Unclear)?;
+            }
         }
         Ok(())
     }
@@ -3427,24 +3792,65 @@ impl Rewriter<'_, '_> {
         })
     }
 
-    fn show_mask(&mut self, scope: &mut Scope, state: &GState) -> Outcome<()> {
-        if self.pass != Pass::Scan {
-            return Ok(());
-        }
-        let Some(mask) = &state.mask else {
-            return Ok(());
+    fn split_alpha(
+        &mut self,
+        decoded: &mut DecodedImage,
+        role: ImageRole,
+        wipe: &Wipe,
+    ) -> Outcome<Option<OwnedPlane>> {
+        let channel = if role == ImageRole::Alpha { 0 } else { 3 };
+        let mut single = DecodedImage {
+            channels: 1,
+            encode_as_jpeg: false,
+            samples: take_channel(&decoded.samples, channel),
+            ..*decoded
         };
-        let is_known = mask
-            .shown
-            .borrow()
-            .as_ref()
-            .is_some_and(|view| Rc::ptr_eq(view, &state.view));
-        if is_known || !self.is_suspect(mask.group.number)? {
-            return Ok(());
+        if role != ImageRole::Color {
+            *decoded = single;
+            return Ok(None);
         }
-        drop(mask.shown.replace(Some(Rc::clone(&state.view))));
-        let inner = GState::seen_through(mask.ctm, &state.view);
-        self.visit(mask.group, Pass::Scan, &mask.chain, scope, &inner)
+        decoded.channels = 3;
+        decoded.samples = decoded
+            .samples
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[red, green, blue, _]| [red, green, blue])
+            .collect();
+        if single.samples.iter().all(|value| *value == u8::MAX) {
+            return Ok(None);
+        }
+        let size = [single.width, single.height];
+        let _: usize = self.wipe_rows(&mut single.samples, size, 8, wipe)?;
+        Ok(Some((
+            b"SMask",
+            None,
+            image_body(&Dict::default(), &single),
+        )))
+    }
+
+    fn store(&mut self, source: Option<u32>, body: Body) -> Outcome<ObjRef> {
+        let known = source.and_then(|own| self.ledger.records.get(&own));
+        let same = known.and_then(|record| {
+            record
+                .copies
+                .iter()
+                .rev()
+                .take(MAX_COPIES)
+                .find(|number| self.changes.get(**number) == Some(&body))
+        });
+        if let Some(number) = same {
+            return Ok(ObjRef {
+                number: *number,
+                generation: 0,
+            });
+        }
+        let reference = self.allocator.reserve()?;
+        self.changes.insert(reference.number, body);
+        if let Some(own) = source {
+            self.ledger.record(own).copies.push(reference.number);
+        }
+        Ok(reference)
     }
 
     fn track_codes(
@@ -3479,6 +3885,38 @@ impl Rewriter<'_, '_> {
         Ok(())
     }
 
+    fn unreadable_string(
+        &mut self,
+        scope: &mut Scope,
+        state: &GState,
+        matrices: &mut TextMatrices,
+        span: Range<usize>,
+    ) -> Outcome<StringAction> {
+        let gone = StringAction::StripAll {
+            step_x: 0.0_f64,
+            step_y: 0.0_f64,
+        };
+        if self.pass == Pass::Discard {
+            self.mark(span.start, None);
+            return Ok(gone);
+        }
+        let is_followed = state
+            .font
+            .as_ref()
+            .is_some_and(|entry| entry.slot.get().is_some());
+        if self.has_targets() || is_followed {
+            return Err(uninspectable("text uses a font that cannot be measured"));
+        }
+        if self.is_marked_within(span) {
+            let sight = self.image_sight(state, Paint::Plain);
+            let _: bool = Self::conceals(sight.min(Sight::Unclear))?;
+            return Ok(gone);
+        }
+        self.settle_paint(state.fill, Coverage::Clear, scope)?;
+        matrices.drift = matrices.drift.or(Some(matrices.tm));
+        Ok(StringAction::Keep)
+    }
+
     fn update_color(
         &self,
         name: &[u8],
@@ -3486,15 +3924,28 @@ impl Rewriter<'_, '_> {
         scope: &mut Scope,
         state: &mut GState,
     ) -> Outcome<()> {
+        let is_stroke = name.first().is_some_and(u8::is_ascii_uppercase);
+        let earlier = if is_stroke { state.stroke } else { state.fill };
         let paint = match name {
             b"cs" | b"CS" => {
                 scope.mark_operand(COLOR_SPACE, operands);
-                Paint::Plain
+                let space = match operands.last().and_then(Operand::as_name) {
+                    Some(own) => scope.lookup(self.document, COLOR_SPACE, own)?,
+                    None => None,
+                };
+                if self.is_inkless(space.as_ref())? {
+                    Paint::Nothing
+                } else {
+                    Paint::Plain
+                }
             }
-            b"scn" | b"SCN" => self.resolve_paint(operands, scope)?,
+            b"sc" | b"SC" | b"scn" | b"SCN" => match self.resolve_paint(operands, scope)? {
+                Paint::Plain if matches!(earlier, Paint::Nothing) => Paint::Nothing,
+                found @ (Paint::Nothing | Paint::Opaque | Paint::Plain | Paint::Tiling(_)) => found,
+            },
             _ => Paint::Plain,
         };
-        if name.first().is_some_and(u8::is_ascii_uppercase) {
+        if is_stroke {
             state.stroke = paint;
         } else {
             state.fill = paint;
@@ -3511,6 +3962,14 @@ impl Rewriter<'_, '_> {
         matrices: &mut TextMatrices,
     ) -> Outcome<()> {
         let number = tail_numbers::<1, _>(operands).map(|[value]| value);
+        let is_complete = match op(name) {
+            OP_CM | OP_TM => tail_numbers::<6, _>(operands).is_some(),
+            OP_TD | OP_TD_LEADING => tail_numbers::<2, _>(operands).is_some(),
+            _ => true,
+        };
+        if !is_complete && self.pass == Pass::Redact {
+            return Err(Failure::invalid("PDF content has a malformed matrix"));
+        }
         match (op(name), number) {
             (OP_CM, _) => {
                 if let Some(matrix) = tail_numbers::<6, _>(operands) {
@@ -3604,7 +4063,7 @@ impl Rewriter<'_, '_> {
         chain: &[Rc<Object>],
         scope: &mut Scope,
         state: &GState,
-    ) -> Outcome<()> {
+    ) -> Outcome<bool> {
         let is_kept = pass == Pass::Scan;
         let ledger = if is_kept {
             &mut self.ledger.painted
@@ -3614,7 +4073,7 @@ impl Rewriter<'_, '_> {
         let _: bool = ledger.insert(reference.number);
         let object = self.document.follow_transient(&Object::Ref(reference))?;
         let Some(stream) = object.as_stream() else {
-            return Ok(());
+            return Ok(false);
         };
         let targets: Rc<[[f64; 4]]> = if is_kept {
             Rc::from([])
@@ -3628,12 +4087,74 @@ impl Rewriter<'_, '_> {
         self.targets = outer_targets;
         self.pass = outer_pass;
         (self.redacted_image_ops, self.redacted_text_ops) = counts;
-        if let Some(rewritten) = outcome?
-            && is_kept
-        {
+        let Some(rewritten) = outcome? else {
+            return Ok(false);
+        };
+        if is_kept {
             scope.adopt(self.document, rewritten.scope)?;
         }
-        Ok(())
+        Ok(rewritten.trace.is_changed)
+    }
+
+    fn wipe_rows(
+        &mut self,
+        data: &mut [u8],
+        [width, height]: [u32; 2],
+        bits: usize,
+        wipe: &Wipe,
+    ) -> Outcome<usize> {
+        let (columns, rows) = (f64::from(width), f64::from(height));
+        let grid = [columns, 0.0_f64, 0.0_f64, -rows, 0.0_f64, rows];
+        let [outer, inner] = &wipe.view;
+        let mut shapes: Vec<(Vec<Point>, u8, u8)> = Vec::new();
+        for shape in &wipe.own {
+            shapes.push((mapped(&grid, shape), 0, 1));
+        }
+        for shape in &wipe.marked {
+            shapes.push((mapped(&grid, shape), 0, 3));
+        }
+        if !wipe.marked.is_empty() {
+            shapes.push((mapped(&grid, outer), 3, 2));
+            shapes.push((mapped(&grid, inner), 2, 0));
+        }
+        self.row_work = shapes
+            .len()
+            .checked_mul(widen(height))
+            .and_then(|work| self.row_work.checked_sub(work))
+            .ok_or_else(|| Failure::limit("images take too much work to redact"))?;
+        let span = widen(width);
+        let stride = span.saturating_mul(bits).div_ceil(8).saturating_mul(8);
+        let mut cells = vec![0_u8; span];
+        let mut wiped = 0_usize;
+        for row in 0..height {
+            cells.fill(0);
+            for (shape, from, value) in &shapes {
+                let (start, end) = pixel_span(shape, row, columns);
+                for cell in cells.get_mut(start..end).unwrap_or_default() {
+                    if *cell == *from {
+                        *cell = *value;
+                    }
+                }
+            }
+            let base = widen(row).saturating_mul(stride);
+            let mut column = 0_usize;
+            for run in cells.chunk_by(|first, second| (*first == 0) == (*second == 0)) {
+                if run.contains(&2) {
+                    let _: bool = Self::conceals(Sight::Unclear)?;
+                }
+                if run.first().is_some_and(|cell| *cell != 0) {
+                    let start = base.saturating_add(column.saturating_mul(bits));
+                    clear_bits(
+                        data,
+                        start,
+                        start.saturating_add(run.len().saturating_mul(bits)),
+                    );
+                    wiped = wiped.saturating_add(run.len());
+                }
+                column = column.saturating_add(run.len());
+            }
+        }
+        Ok(wiped)
     }
 
     fn write_properties(
@@ -3650,6 +4171,9 @@ impl Rewriter<'_, '_> {
             keep_only(&mut kept, &PROPERTY_KEYS);
             kept.entries.retain(|(_, value)| !value.is_ref());
             if kept != *properties {
+                if !frame.is_filled {
+                    self.mark(0, None);
+                }
                 if let Some((_, entry)) = &frame.named {
                     match entry.as_reference() {
                         Some(reference) => {
@@ -3681,6 +4205,7 @@ impl Rewriter<'_, '_> {
 }
 
 struct GlyphStep {
+    is_covered: bool,
     is_hit: bool,
     placement: Matrix,
     step_x: f64,
@@ -3726,45 +4251,37 @@ pub fn redact(
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(encode_winansi);
-    let mut context = PageContext {
+    let redacted_pages = grouped.iter().filter(|targets| !targets.is_empty()).count();
+    let layers = OptionalContent::load(&document);
+    let begin = |ledger: Ledger| PageContext {
         affected: HashSet::new(),
         allocator: Allocator::new(&document),
         changes: Changes::default(),
-        contents: Vec::new(),
+        clean: HashSet::new(),
         document: &document,
         fields: HashSet::new(),
         fonts: HashMap::new(),
         image_ops: 0,
         label_font: None,
-        ledger: Ledger::default(),
+        layers: &layers,
+        ledger,
         limits,
         on_pages: HashSet::new(),
         redacted: Vec::new(),
-        restored: HashSet::new(),
         strip_metadata: request.strip_metadata,
         structure: HashSet::new(),
         text_ops: 0,
     };
-    let mut redacted_pages = 0_u64;
-    for (page, targets) in pages.iter().zip(&grouped) {
-        if !targets.is_empty() {
-            redacted_pages = redacted_pages.saturating_add(1);
-            context.redact_page(page, targets, request, label.as_deref())?;
-        }
-    }
+    let mut context = begin(Ledger::default());
     if redacted_pages > 0 {
-        for page in &pages {
-            if let Some(entry) = page.dict.get(b"Annots") {
-                let annotations = document.follow(entry)?;
-                let mut found = Vec::new();
-                collect_refs(&annotations, &mut found);
-                context
-                    .on_pages
-                    .extend(found.iter().map(|annotation| annotation.number));
-            }
+        context.redact_targets(&pages, &grouped, request, label.as_deref())?;
+        if context.ledger.repeats_marked_content() {
+            document.restart_budget();
+            context = begin(mem::take(&mut context.ledger).restart());
+            context.redact_targets(&pages, &grouped, request, label.as_deref())?;
         }
-        context.redact_catalog()?;
-        context.settle_shared(&pages)?;
+        context.settle_elsewhere(&pages, &grouped, request)?;
+        context.scan(&pages)?;
         context.redact_structure_tree()?;
         context.settle_fonts()?;
     }
@@ -3775,7 +4292,7 @@ pub fn redact(
     Ok(RedactionReport {
         bytes: output,
         redacted_image_ops: context.image_ops,
-        redacted_pages,
+        redacted_pages: u64::try_from(redacted_pages).unwrap_or(u64::MAX),
         redacted_text_ops: context.text_ops,
     })
 }
@@ -3897,11 +4414,6 @@ fn append_redaction_boxes(
     }
 }
 
-fn apply_point(matrix: &Matrix, x: f64, y: f64) -> (f64, f64) {
-    let [a, b, c, d, e, f] = *matrix;
-    (x * a + y * c + e, x * b + y * d + f)
-}
-
 fn category(document: &Document<'_>, source: &Object, tag: u8) -> Outcome<Option<Rc<Object>>> {
     CATEGORIES
         .get(usize::from(tag))
@@ -3918,50 +4430,30 @@ fn clamp_rect(rect: [f64; 4], bounds: [f64; 4]) -> Option<[f64; 4]> {
     (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
 }
 
-fn clear_samples(
-    document: &Document<'_>,
-    dict: &Dict,
-    mut data: Vec<u8>,
-    width: u32,
-    hidden: &[bool],
-) -> Outcome<Vec<u8>> {
-    let unreadable = || uninspectable("shared image cannot be rewritten");
-    let is_stencil = is_stencil(document, dict)?;
-    let bits = if is_stencil {
-        1
-    } else {
-        widen(integer_entry(document, dict, b"BitsPerComponent").ok_or_else(unreadable)?)
-    };
-    let components = if is_stencil {
-        1
-    } else {
-        dict.get(b"ColorSpace")
-            .and_then(|space| ColorSpace::parse(&Transient(document), space, None))
-            .ok_or_else(unreadable)?
-            .components()
-    };
-    let columns = widen(width);
-    let size = bits.saturating_mul(components);
-    let stride = columns.saturating_mul(size).div_ceil(8);
-    if size == 0 || columns == 0 {
-        return Err(unreadable());
-    }
-    for (row, pixels) in hidden.chunks(columns).enumerate() {
-        let base = row.saturating_mul(stride).saturating_mul(8);
-        for (column, _) in pixels
-            .iter()
-            .enumerate()
-            .filter(|(_, is_hidden)| **is_hidden)
-        {
-            let start = base.saturating_add(column.saturating_mul(size));
-            for bit in start..start.saturating_add(size) {
-                if let Some(byte) = data.get_mut(bit >> 3_u32) {
-                    *byte &= !(0x80_u8 >> (bit & 7));
-                }
-            }
+fn clear_bits(data: &mut [u8], start: usize, end: usize) {
+    let (first, last) = (start >> 3_u32, end >> 3_u32);
+    let head = 0xFF_u8
+        .checked_shr(u32::try_from(start & 7).unwrap_or(0))
+        .unwrap_or(0);
+    let tail = 0xFF_u8
+        .checked_shr(u32::try_from(end & 7).unwrap_or(0))
+        .unwrap_or(0);
+    if first == last {
+        if let Some(byte) = data.get_mut(first) {
+            *byte &= !head | tail;
         }
+        return;
     }
-    Ok(data)
+    if let Some(byte) = data.get_mut(first) {
+        *byte &= !head;
+    }
+    let limit = data.len();
+    if let Some(bytes) = data.get_mut(first.saturating_add(1)..last.min(limit)) {
+        bytes.fill(0);
+    }
+    if let Some(byte) = data.get_mut(last) {
+        *byte &= tail;
+    }
 }
 
 fn classify_string_hits(
@@ -4098,6 +4590,17 @@ fn flate_body(mut dict: Dict, bytes: &[u8]) -> Body {
     stream_body(dict, zlib_compress(bytes))
 }
 
+fn gather(shapes: &mut Vec<Vec<Point>>, shape: Vec<Point>) {
+    if shapes.contains(&shape) {
+        return;
+    }
+    shapes.push(shape);
+    if shapes.len() > MAX_AREAS {
+        let points: Vec<Point> = shapes.concat();
+        *shapes = vec![corners(hull(&points))];
+    }
+}
+
 fn glyph_box(data: &[u8]) -> Outcome<Option<[f64; 4]>> {
     let mut lexer = ContentLexer::new(data);
     let mut operands = Vec::new();
@@ -4113,6 +4616,19 @@ fn glyph_box(data: &[u8]) -> Outcome<Option<[f64; 4]>> {
         }
     }
     Ok(None)
+}
+
+fn glyph_ink(entry: &FontEntry, code: u32) -> Outcome<Ink> {
+    let Some(type3) = &entry.type3 else {
+        return Ok(entry.ink(code));
+    };
+    let Some(drawn) = type3.glyphs.iter().find(|drawn| drawn.code == code) else {
+        return Ok(Ink::Blank);
+    };
+    let [x0, y0, x1, y1] = drawn
+        .bounds
+        .ok_or_else(|| uninspectable("Type 3 glyph does not declare its bounds"))?;
+    Ok(Ink::Box(transformed_bounds(&type3.matrix, x0, y0, x1, y1)))
 }
 
 fn group_targets(targets: &[PageRedaction], page_count: usize) -> Outcome<Vec<Vec<[f64; 4]>>> {
@@ -4150,59 +4666,6 @@ fn helvetica_font_dict() -> Dict {
     dict.insert(b"BaseFont", Object::Name(b"Helvetica".to_vec()));
     dict.insert(b"Encoding", Object::Name(b"WinAnsiEncoding".to_vec()));
     dict
-}
-
-fn hidden_pixels(placed: &Placed, width: u32, height: u32) -> Outcome<Vec<bool>> {
-    let (columns, rows) = (f64::from(width), f64::from(height));
-    let grid = [columns, 0.0_f64, 0.0_f64, -rows, 0.0_f64, rows];
-    let to_pixels = |inverse: &Matrix, shape: &[Point]| {
-        cut(
-            &mapped(&multiply(inverse, &grid), shape),
-            &corners([0.0_f64, 0.0_f64, columns, rows]),
-        )
-    };
-    let mut covers: Vec<Vec<Point>> = Vec::new();
-    for placement in &placed.placements {
-        let inverse = invert_matrix(&placement.state.ctm)
-            .ok_or_else(|| uninspectable("shared content is drawn with no usable size"))?;
-        covers.extend(
-            placement
-                .targets
-                .iter()
-                .map(|target| to_pixels(&inverse, &corners(*target))),
-        );
-    }
-    let mut views: [Vec<Vec<Point>>; 2] = [Vec::new(), Vec::new()];
-    for seen in &placed.sights {
-        if let Some(inverse) = invert_matrix(&seen.ctm) {
-            for (known, shape) in views.iter_mut().zip(seen.view.shapes()) {
-                known.push(to_pixels(&inverse, shape));
-            }
-        }
-    }
-    let [outer, inner] = views;
-    let span = widen(width);
-    let mut hidden = Vec::with_capacity(span.saturating_mul(widen(height)));
-    for row in 0..height {
-        let mut cells = vec![0_u8; span];
-        for (shapes, from, value) in [(&covers, 0_u8, 1_u8), (&outer, 1, 2), (&inner, 2, 0)] {
-            for shape in shapes {
-                let (start, end) = pixel_span(shape, row, columns);
-                for cell in cells.get_mut(start..end).unwrap_or_default() {
-                    if *cell == from {
-                        *cell = value;
-                    }
-                }
-            }
-        }
-        if cells.contains(&2) {
-            return Err(uninspectable(
-                "removed content may still show through a clip elsewhere in the document",
-            ));
-        }
-        hidden.extend(cells.iter().map(|cell| *cell == 1));
-    }
-    Ok(hidden)
 }
 
 fn image_body(source: &Dict, image: &DecodedImage) -> Body {
@@ -4304,11 +4767,6 @@ fn invert_matrix(matrix: &Matrix) -> Option<Matrix> {
         (c * f - d * e) / det,
         (b * e - a * f) / det,
     ])
-}
-
-fn is_axis_aligned_or_quarter_turn(matrix: &Matrix) -> bool {
-    let [a, b, c, d, _, _] = *matrix;
-    (b.abs() <= MIN_SCALE && c.abs() <= MIN_SCALE) || (a.abs() <= MIN_SCALE && d.abs() <= MIN_SCALE)
 }
 
 fn is_document_node(dict: &Dict) -> bool {
@@ -4448,29 +4906,6 @@ const fn normalize_rect(rect: [f64; 4]) -> [f64; 4] {
         rect[0].max(rect[2]),
         rect[1].max(rect[3]),
     ]
-}
-
-fn opaque_image(image: DecodedImage) -> Option<DecodedImage> {
-    if image.channels != 4 {
-        return Some(image);
-    }
-    let pixels = image.samples.as_chunks::<4>().0;
-    if pixels.iter().any(|pixel| pixel[3] != 255) {
-        return None;
-    }
-    let is_gray = pixels
-        .iter()
-        .all(|&[red, green, blue, _]| red == green && green == blue);
-    let channels = if is_gray { 1 } else { 3 };
-    let samples = pixels
-        .iter()
-        .flat_map(|pixel| pixel.iter().take(channels).copied())
-        .collect();
-    Some(DecodedImage {
-        channels,
-        samples,
-        ..image
-    })
 }
 
 fn own_resources(document: &Document<'_>, dict: &Dict) -> Outcome<Option<Rc<Object>>> {
@@ -4622,23 +5057,6 @@ fn rect_intersects(a: [f64; 4], b: [f64; 4]) -> bool {
     ranges_overlap(a[0], a[2], b[0], b[2]) && ranges_overlap(a[1], a[3], b[1], b[3])
 }
 
-fn relative_sights(ctm: &Matrix, sights: &[Seen]) -> Outcome<Vec<Seen>> {
-    let Some(inverse) = invert_matrix(ctm) else {
-        return if sights.iter().all(|seen| seen.view.is_empty()) {
-            Ok(Vec::new())
-        } else {
-            Err(uninspectable("shared content is drawn with no usable size"))
-        };
-    };
-    Ok(sights
-        .iter()
-        .map(|seen| Seen {
-            ctm: multiply(&inverse, &seen.ctm),
-            view: Rc::clone(&seen.view),
-        })
-        .collect())
-}
-
 fn scrub_detached_element(object: &mut Object) -> bool {
     let Object::Dict(dict) = object else {
         return false;
@@ -4719,31 +5137,8 @@ fn take_channel(samples: &[u8], channel: usize) -> Vec<u8> {
         .collect()
 }
 
-fn target_unit_bounds(inverse: &Matrix, target: [f64; 4]) -> Option<[f64; 4]> {
-    let corners = [
-        apply_point(inverse, target[0], target[1]),
-        apply_point(inverse, target[2], target[1]),
-        apply_point(inverse, target[0], target[3]),
-        apply_point(inverse, target[2], target[3]),
-    ];
-    let mut u0 = f64::INFINITY;
-    let mut v0 = f64::INFINITY;
-    let mut u1 = f64::NEG_INFINITY;
-    let mut v1 = f64::NEG_INFINITY;
-    for (unit_x, unit_y) in corners {
-        if !(unit_x.is_finite() && unit_y.is_finite()) {
-            return None;
-        }
-        u0 = u0.min(unit_x);
-        v0 = v0.min(unit_y);
-        u1 = u1.max(unit_x);
-        v1 = v1.max(unit_y);
-    }
-    let cu0 = u0.clamp(0.0_f64, 1.0_f64);
-    let cv0 = v0.clamp(0.0_f64, 1.0_f64);
-    let cu1 = u1.clamp(0.0_f64, 1.0_f64);
-    let cv1 = v1.clamp(0.0_f64, 1.0_f64);
-    (cu1 > cu0 && cv1 > cv0).then_some([cu0, cv0, cu1, cv1])
+fn split_reading() -> Failure {
+    uninspectable("pages read the same content stream in different ways")
 }
 
 #[cold]
@@ -4877,67 +5272,6 @@ fn decode_image_for_redaction(
         samples: raster.pixels,
         width: raster.width,
     })
-}
-
-fn black_out_image_pixels(
-    samples: &mut [u8],
-    width: u32,
-    height: u32,
-    channels: usize,
-    ctm: &Matrix,
-    inverse: &Matrix,
-    hitting: &[[f64; 4]],
-) -> f64 {
-    let img_w = widen(width);
-    let img_h = widen(height);
-    let total = img_w.saturating_mul(img_h);
-    if total == 0 || channels == 0 {
-        return 1.0_f64;
-    }
-    let width_f = f64::from(width);
-    let height_f = f64::from(height);
-    let aligned = is_axis_aligned_or_quarter_turn(ctm);
-    let mut mask = vec![false; total];
-    let mut count = 0_usize;
-    for &target in hitting {
-        let Some([u0, v0, u1, v1]) = target_unit_bounds(inverse, target) else {
-            continue;
-        };
-        let col_start = f64_to_usize((u0 * width_f).floor()).min(img_w);
-        let col_end = f64_to_usize((u1 * width_f).ceil()).min(img_w);
-        let row_start = f64_to_usize(((1.0_f64 - v1) * height_f).floor()).min(img_h);
-        let row_end = f64_to_usize(((1.0_f64 - v0) * height_f).ceil()).min(img_h);
-        for row in row_start..row_end {
-            let row_base = row.saturating_mul(img_w);
-            let pv0 = 1.0_f64 - usize_to_f64(row.saturating_add(1)) / height_f;
-            let pv1 = 1.0_f64 - usize_to_f64(row) / height_f;
-            for col in col_start..col_end {
-                let pu0 = usize_to_f64(col) / width_f;
-                let pu1 = usize_to_f64(col.saturating_add(1)) / width_f;
-                if !aligned && !rect_intersects(transformed_bounds(ctm, pu0, pv0, pu1, pv1), target)
-                {
-                    continue;
-                }
-                let index = row_base.saturating_add(col);
-                if let Some(slot) = mask.get_mut(index)
-                    && !*slot
-                {
-                    *slot = true;
-                    count = count.saturating_add(1);
-                }
-                let offset = index.saturating_mul(channels);
-                if let Some(pixel) = samples.get_mut(offset..offset.saturating_add(channels)) {
-                    pixel.fill(0);
-                    if channels == 4
-                        && let Some(alpha) = pixel.get_mut(3)
-                    {
-                        *alpha = 255;
-                    }
-                }
-            }
-        }
-    }
-    usize_to_f64(count) / usize_to_f64(total)
 }
 
 fn normalize_inline_image_dict(inline: &Dict) -> Dict {
@@ -6024,5 +6358,34 @@ mod tests {
             .bytes;
         assert!(!output.windows(6).any(|window| window == b"(note)"));
         assert_eq!(extract_page_text(&output), ["Public"]);
+    }
+
+    #[test]
+    fn many_placements_of_one_image_are_all_removed() {
+        const COUNT: usize = 20_000;
+        let placements: Vec<String> = (0..COUNT)
+            .map(|index| {
+                let (row, column) = (index.div_euclid(200), index.rem_euclid(200));
+                format!("q 1 0 0 1 {} {} cm /Im Do Q\n", column + 70, row + 600)
+            })
+            .collect();
+        let image = stream_object(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            "S",
+        );
+        let content = format!(
+            "{}{}",
+            placements.concat(),
+            text(72.0, 300.0, 12.0, "Public")
+        );
+        let pdf = build_doc(&[page(content)], &[(60, image)]);
+        let source = String::from_utf8(pdf)
+            .unwrap()
+            .replace("/Font <<", "/XObject << /Im 60 0 R >> /Font <<");
+        let request = on_first_page(vec![[60.0_f64, 590.0_f64, 300.0_f64, 730.0_f64]]);
+        let report = redact(source.as_bytes(), &request, &Limits::default()).unwrap();
+        assert_eq!(report.redacted_image_ops, 20_000);
+        assert!(!report.bytes.windows(4).any(|window| window == b" Do\n"));
+        assert_eq!(extract_page_text(&report.bytes), ["Public"]);
     }
 }

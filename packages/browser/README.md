@@ -504,7 +504,9 @@ worker also exposes `mergePdfs`, `redactPdf`, `sanitizePdf`, `decryptPdf` and
 - The request is wrong: `pdfCore.INVALID_OPTIONS` for a bad rectangle or
   color, `pdfCore.PAGE_OUT_OF_RANGE` for a page the document does not have.
 
-The engine README lists
+A target covers one place. Content that is drawn again elsewhere stays there when it is
+visible, and a use covered by a later opaque object or painted in its background color
+counts as visible: give it its own target. The engine README lists
 [what redaction removes and what it leaves](../engine/README.md#redacting-pdfs).
 
 ```ts

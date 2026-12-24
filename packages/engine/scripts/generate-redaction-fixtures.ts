@@ -267,6 +267,95 @@ const nestedKids = (
     return [number, node(index === depth - 1 ? "" : `[${number + 1} 0 R]`, number)];
   });
 
+const REUSE_RESOURCES =
+  "/XObject << /Fm 8 0 R /Off 10 0 R /Grouped 11 0 R >> /Properties << /Hidden 9 0 R >> /ColorSpace << /Inkless [/Separation /None /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1] /C1 [0] >>] >> /ExtGState << /Clear << /ca 0 /CA 0 >> /Faint << /ca 0.01 /CA 0.01 >> /Masked << /SMask << /S /Luminosity /G 12 0 R >> >> /Shaped << /SMask << /S /Luminosity /G 11 0 R >> >> >> /Pattern << /Tile 14 0 R >>";
+
+const reused = (
+  name: string,
+  second: string,
+  expect: Case["expect"] | "visible" = "ok",
+  value = "ReusedSecret",
+): Case =>
+  twoPages(
+    name,
+    "review-9",
+    ["/Fm Do\n", second],
+    [expect === "visible" ? "PageSecret" : value],
+    [
+      [8, stream(`${FORM} ${FORM_FONT}`, `${secret(value)}${text(PUBLIC_AT, "PublicForm")}`)],
+      [9, "<< /Type /OCG /Name (Hidden) >>"],
+      [10, stream(`${FORM} /OC 9 0 R /Resources << /XObject << /Fm 8 0 R >> >>`, "/Fm Do")],
+      [
+        11,
+        stream(
+          `${FORM} /Group << /S /Transparency >> /Resources << /XObject << /Fm 8 0 R >> /ExtGState << /Full << /ca 1 /CA 1 >> >> >>`,
+          "/Full gs /Fm Do",
+        ),
+      ],
+      [12, stream(`${FORM} /Group << /S /Transparency /CS /DeviceGray >>`, "0 0 600 800 re f")],
+      [13, "(PageSecret)"],
+      [
+        14,
+        stream(
+          "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 600 800] /XStep 600 /YStep 800 /Resources << /XObject << /Fm 8 0 R >> >>",
+          "/Fm Do",
+        ),
+      ],
+    ],
+    {
+      catalog: "/OCProperties << /OCGs [9 0 R] /D << /OFF [9 0 R] >> >>",
+      page: "/PieceInfo << /A 13 0 R >>",
+      resources: REUSE_RESOURCES,
+    },
+    expect === "visible" ? "ok" : expect,
+    expect === "visible" ? ["PublicText", value] : ["PublicText"],
+  );
+
+const sharedPart = (
+  name: string,
+  parts: {
+    readonly firstStart?: string;
+    readonly firstEnd?: string;
+    readonly secondStart?: string;
+    readonly secondEnd?: string;
+  },
+  options: Partial<Case> = {},
+  part = secret("SharedPartSecret"),
+): Case => ({
+  name,
+  finding: "review-9",
+  rects: [TARGET],
+  expect: "ok",
+  secrets: ["SharedPartSecret"],
+  keeps: options.expect === undefined ? ["PublicText"] : [],
+  ...options,
+  pdf: file([
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [
+      2,
+      "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> >>",
+    ],
+    [3, FONT],
+    [4, "<< /Type /Page /Parent 2 0 R /Contents [8 0 R 5 0 R 9 0 R] >>"],
+    [5, stream("", part)],
+    [6, "<< /Type /Page /Parent 2 0 R /Contents [10 0 R 5 0 R 11 0 R] >>"],
+    [8, stream("", parts.firstStart ?? "1 w")],
+    [9, stream("", `${parts.firstEnd ?? ""}${CONTROL}`)],
+    [10, stream("", parts.secondStart ?? "1 w")],
+    [11, stream("", parts.secondEnd ?? "")],
+  ]),
+});
+
+const nestedArrays = (depth: number, last: string): ReadonlyArray<PdfObject> =>
+  Array.from({ length: depth }, (_, index) => [
+    20 + index,
+    index + 1 === depth ? last : `[${21 + index} 0 R]`,
+  ]);
+
+const THIN_IMAGE =
+  "/Type /XObject /Subtype /Image /Width 16 /Height 2000 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+const THIN_ROWS = `ThinImageSecret!${"PublicPixelsRow1".repeat(1999)}`;
+
 const CASES: ReadonlyArray<Case> = [
   content(
     "image-smask-flate",
@@ -1562,6 +1651,181 @@ const CASES: ReadonlyArray<Case> = [
       (kids, number) => `<< /T (f${number}) ${kids === "" ? "/FT /Tx" : `/Kids ${kids}`} >>`,
     ),
     { catalog: "/AcroForm << /Fields [20 0 R] >>" },
+    "limitExceeded",
+  ),
+  reused("reused-in-invisible-text", "BT 3 Tr ET /Fm Do\n"),
+  reused("reused-at-zero-opacity", "/Clear gs /Fm Do\n"),
+  reused("reused-in-a-group-at-zero-opacity", "/Clear gs /Grouped Do\n"),
+  reused("reused-without-a-colorant", "/Inkless cs 1 scn /Fm Do\n"),
+  reused("reused-on-a-hidden-layer", "/OC /Hidden BDC /Fm Do EMC\n"),
+  reused("reused-in-a-form-on-a-hidden-layer", "/Off Do\n"),
+  reused("reused-off-the-page", "1 0 0 1 0 400 cm /Fm Do\n"),
+  reused(
+    "reused-where-only-empty-space-shows",
+    clipped("0 702 600 100 re W n", "/Fm Do"),
+    "ok",
+    "............",
+  ),
+  reused("reused-partly-in-view", clipped("0 703 600 100 re W n", "/Fm Do"), "unsupportedFeature"),
+  reused("reused-nearly-transparent", "/Faint gs /Fm Do\n", "unsupportedFeature"),
+  reused("reused-under-a-soft-mask", "/Masked gs /Fm Do\n", "unsupportedFeature"),
+  reused("reused-as-a-soft-mask", "/Shaped gs 0 0 600 800 re f\n", "unsupportedFeature"),
+  reused(
+    "reused-in-a-tiling-pattern",
+    "/Pattern cs /Tile scn 0 0 600 800 re f\n",
+    "unsupportedFeature",
+  ),
+  reused(
+    "reused-in-a-tight-clip",
+    clipped("72 700 200 9 re W n", "/Fm Do"),
+    "visible",
+    "Reused Secret",
+  ),
+  reused("reused-visibly", "/Fm Do\n", "visible"),
+  reused("reused-visibly-in-a-group", "/Grouped Do\n", "visible"),
+  reused("reused-visibly-and-hidden", `/Fm Do ${clipped(LOW_CLIP, "/Fm Do")}`, "visible"),
+  reused("reused-behind-a-malformed-matrix", "1 0 0 1 1e30 0 cm /Fm Do\n", "invalidPdf"),
+  content(
+    "content-malformed-matrix",
+    "sibling",
+    `q 1 0 0 1 1e30 0 cm ${secret("PageSecret")} Q\n`,
+    ["PageSecret"],
+    [],
+    {},
+    "invalidPdf",
+  ),
+  sharedPart("shared-part-after-a-clip", { secondStart: LOW_CLIP }),
+  sharedPart("shared-part-moved-off-the-page", { secondStart: "1 0 0 1 0 400 cm" }),
+  sharedPart(
+    "shared-part-after-a-clip-beside-another-target",
+    { secondStart: LOW_CLIP },
+    { secondPageRects: [[400, 100, 410, 110]] },
+  ),
+  sharedPart(
+    "shared-part-clipped-on-an-earlier-page",
+    { firstStart: `q ${LOW_CLIP}`, firstEnd: "Q\n" },
+    { rects: [[400, 100, 410, 110]], secondPageRects: [TARGET] },
+  ),
+  sharedPart(
+    "shared-part-ending-inside-an-operator",
+    { firstEnd: "Tj ET\n", secondEnd: "pop ET\n" },
+    { expect: "unsupportedFeature" },
+    `BT /F1 12 Tf ${SECRET_AT} (SharedPartSecret)`,
+  ),
+  sharedPart(
+    "shared-part-in-view",
+    {},
+    {
+      rects: [[60, 290, 300, 330]],
+      secrets: ["PublicText"],
+      keeps: ["SharedPartSecret"],
+    },
+  ),
+  twoPages(
+    "stamp-partly-off-the-page",
+    "review-9",
+    ["/Fm Do\n", ""],
+    ["StampSecret"],
+    [
+      [
+        8,
+        stream(
+          `${FORM} ${FORM_FONT}`,
+          `${secret("StampSecret")}${text("1 0 0 1 72 100 Tm", "PublicStamp")}`,
+        ),
+      ],
+      [9, "<< /Type /Annot /Subtype /Stamp /Rect [0 600 600 1400] /AP << /N 8 0 R >> >>"],
+    ],
+    { resources: "/XObject << /Fm 8 0 R >>", second: "/Annots [9 0 R]" },
+    "ok",
+    ["PublicText", "PublicStamp"],
+  ),
+  twoPages(
+    "stamp-turned-into-view",
+    "review-9",
+    ["/Fm Do\n", ""],
+    ["PageSecret"],
+    [
+      [
+        8,
+        stream(
+          `${FORM} /Matrix [0 1 -1 0 800 200] ${FORM_FONT}`,
+          "BT /F1 12 Tf 0 -1 1 0 500 728 Tm (VisibleStamp) Tj ET",
+        ),
+      ],
+      [9, "<< /Type /Annot /Subtype /Stamp /Rect [100 100 500 400] /AP << /N 8 0 R >> >>"],
+      [10, "(PageSecret)"],
+    ],
+    {
+      page: "/PieceInfo << /A 10 0 R >>",
+      resources: "/XObject << /Fm 8 0 R >>",
+      second: "/Annots [9 0 R]",
+    },
+    "ok",
+    ["PublicText", "VisibleStamp"],
+  ),
+  twoPages(
+    "shared-image-with-one-row-clipped-away",
+    "review-9",
+    [
+      "q 200 0 0 100 60 620 cm /Im1 Do Q\n",
+      clipped("0 0 600 719.95 re W n 200 0 0 100 60 620 cm", "/Im1 Do"),
+    ],
+    ["ThinImageSecret!"],
+    [[8, flate(THIN_IMAGE, THIN_ROWS)]],
+    { resources: "/XObject << /Im1 8 0 R >>" },
+    "ok",
+    ["PublicText", "PublicPixelsRow1"],
+  ),
+  twoPages(
+    "shared-image-with-an-impossible-size",
+    "review-9",
+    [HALF_IMAGE, clipped("300 690 240 40 re W n 480 0 0 40 60 690 cm", "/Im1 Do")],
+    ["ImpossibleSecret"],
+    [
+      [
+        8,
+        stream(
+          "/Type /XObject /Subtype /Image /Width 2000000000 /Height 2000000000 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+          "ImpossibleSecret",
+        ),
+      ],
+    ],
+    { resources: "/XObject << /Im1 8 0 R >>" },
+    "unsupportedFeature",
+  ),
+  content(
+    "font-descending-into-itself",
+    "review-9",
+    `BT /F2 12 Tf ${SECRET_AT} <52656375727365> Tj ET\n`,
+    ["Recurse"],
+    [
+      [
+        6,
+        "<< /Type /Font /Subtype /Type0 /BaseFont /Loop /Encoding /Identity-H /DescendantFonts [6 0 R] >>",
+      ],
+    ],
+    { page: "/Resources << /Font << /F1 3 0 R /F2 6 0 R >> >>", inherits: true },
+  ),
+  content(
+    "structure-array-depth-limit",
+    "review-9",
+    secret("PageSecret"),
+    ["PageSecret"],
+    [
+      [6, "<< /Type /StructTreeRoot /K 20 0 R >>"],
+      ...nestedArrays(300, "<< /Type /StructElem /S /P >>"),
+    ],
+    { catalog: "/StructTreeRoot 6 0 R" },
+    "limitExceeded",
+  ),
+  content(
+    "field-array-depth-limit",
+    "review-9",
+    secret("PageSecret"),
+    ["PageSecret"],
+    nestedArrays(300, "<< /FT /Tx /T (deep) >>"),
+    { catalog: "/AcroForm << /Fields 20 0 R >>" },
     "limitExceeded",
   ),
 ];
