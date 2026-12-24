@@ -1,9 +1,21 @@
-import { readTimestamp } from "./cms/timestamp.js";
 import { Cursor } from "./cursor.js";
 import type { Digest, Signature } from "effect/crypto";
-import { digestAlgorithm } from "./crypto/config.js";
+import { digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
+import type { HashAlgorithm } from "./crypto/config.js";
 import { evaluateRevocation } from "./validation/revocation.js";
-import { unpadSignedData } from "./cms/inspect.js";
+import type { RevocationEvidence } from "./validation/revocation.js";
+import {
+  collectTimestamps,
+  isProof,
+  isProtected,
+  judgeTimestamps,
+  mayLackEvidence,
+  mergeEvidence,
+  mergeStored,
+  signatureTimes,
+  timestampEvidence,
+} from "./validation/timestamps.js";
+import type { JudgedTimestamp, LocatedEvidence, TimestampSource } from "./validation/timestamps.js";
 import { verifyDetachedSignedDataEvidence } from "./cms/verify.js";
 import type { DetachedContent, SignatureOutcome } from "./cms/verify.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue } from "./cms/config.js";
@@ -352,19 +364,20 @@ const pdfRangeDigest =
 
 export type SignatureEvidence = {
   readonly observedLevel: PdfLtvLevel | undefined;
-  readonly tsaPaths: ReadonlyArray<{
-    readonly genTime: Date;
-    readonly path: readonly Uint8Array[];
-  }>;
+  readonly tsaPaths: ReadonlyArray<readonly Uint8Array[]>;
+  readonly tsaRevocationEmbedded: boolean;
+  readonly timestamped: boolean;
+  readonly timestampsConclusive: boolean;
+  readonly timestampsContradictory: boolean;
+  readonly contentTimestamp: JudgedTimestamp | undefined;
+  readonly archived: boolean;
+  readonly createdAfter: Date | undefined;
   readonly outcome: SignatureOutcome;
   readonly signerReport: SignerReport;
   readonly cmsCertificates: ReadonlyArray<Uint8Array>;
   readonly certificatePath: ReadonlyArray<Uint8Array>;
   readonly pathFailure: CertificationPathFailure | undefined;
-  readonly revocation: {
-    readonly ocsp: ReadonlyArray<Uint8Array>;
-    readonly crls: ReadonlyArray<Uint8Array>;
-  };
+  readonly revocation: RevocationEvidence;
   readonly certificates: ReadonlyArray<Uint8Array>;
   readonly byteRange: readonly [number, number, number, number];
   readonly subFilter: string | undefined;
@@ -376,7 +389,7 @@ export const readVerification = Effect.fn(function* (
   pdf: Uint8Array | ReadonlyArray<Uint8Array>,
   input: PdfVerifyOptions = {},
   prefix?: RevisionHash["checkpoint"],
-  extra?: PdfValidationData,
+  extra?: PdfValidationData & { readonly horizon?: Date },
   warmPrefix?: RevisionHash["state"],
 ): Effect.fn.Return<
   PdfVerificationReport & {
@@ -385,6 +398,8 @@ export const readVerification = Effect.fn(function* (
     readonly changes: ReadonlyArray<PdfCoreRevisionChanges | undefined>;
     readonly fields: PdfCoreSignatureFields;
     readonly verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp>;
+    readonly timestamps: ReadonlyArray<JudgedTimestamp>;
+    readonly revocation: RevocationEvidence;
   },
   LocalError
 > {
@@ -395,6 +410,7 @@ export const readVerification = Effect.fn(function* (
   );
   const { codecs, digest } = services;
   const at = options.at ?? new Date(yield* Clock.currentTimeMillis);
+  const horizon = extra?.horizon ?? at;
   const evaluationTime = {
     at,
     source: options.at === undefined ? "clock" : "caller",
@@ -409,83 +425,195 @@ export const readVerification = Effect.fn(function* (
   const fields = yield* signing.fields.pipe(Effect.mapError(technicalFailure));
   const dss = yield* contentEvidence(signing.validationData);
   const embeddedData = Option.getOrUndefined(dss);
-  const validationData =
-    extra === undefined
-      ? embeddedData
-      : {
-          certificates: [...(embeddedData?.certificates ?? []), ...extra.certificates],
-          ocsp: [...(embeddedData?.ocsp ?? []), ...extra.ocsp],
-          crls: [...(embeddedData?.crls ?? []), ...extra.crls],
-        };
+  const certificates = [...(embeddedData?.certificates ?? []), ...(extra?.certificates ?? [])];
+  const supplied = mergeEvidence([
+    { ocsp: extra?.ocsp ?? [], crls: extra?.crls ?? [] },
+    { ocsp: options.tsaRevocation?.ocsp ?? [], crls: options.tsaRevocation?.crls ?? [] },
+  ]);
   const sharedWarmPrefix = report.dictionaries.length >= 2 ? warmPrefix : undefined;
   const evidence: (SignatureEvidence | undefined)[] = report.dictionaries.map(() => undefined);
   const revisionChanges: (PdfCoreRevisionChanges | undefined)[] = report.dictionaries.map(
     () => undefined,
   );
+  const fieldFor = (range: PdfCorePreparedSignature["byteRange"]) =>
+    fields.fields.find(({ signature }) =>
+      signature?.byteRange?.every((value, index) => value === range[index]),
+    );
   const signatureFieldNames = fields.fields.map(({ name }) => name);
-  const documentTimestamps = yield* Effect.forEach(
-    report.dictionaries.filter(({ kind }) => kind === "documentTimestamp"),
-    (dictionary) =>
-      Effect.gen(function* () {
-        const range = dictionary.byteRangeValues;
-        if (range === undefined || range[0] !== 0 || dictionary.subFilter !== "ETSI.RFC3161") {
-          return undefined;
-        }
-        const changes = yield* contentEvidence(signing.changes(range[2] + range[3]));
-        if (Option.isNone(changes)) return undefined;
-        const token = yield* contentEvidence(
-          signaturePartsContents(parts, byteLength, dictionary).pipe(
-            Effect.flatMap(decodeSignatureContents),
-            Effect.flatMap((padded) => unpadSignedData(padded, codecs)),
-          ),
-        );
-        if (Option.isNone(token)) return undefined;
-        const field = fields.fields.find(({ signature }) =>
-          signature?.byteRange?.every((value, index) => value === range[index]),
-        );
-        return {
-          offset: range[1],
-          revisionEnd: range[2] + range[3],
-          fieldName: field?.name,
-          timestampEvidence: yield* readTimestamp(
-            [token.value],
-            (algorithm) => {
-              const hash = A1Hash.literals.find((candidate) => candidate === algorithm);
-              return hash === undefined
-                ? digest.digest(digestAlgorithm(algorithm), signedPartsBytes(parts, range))
-                : pdfRangeDigest(
-                    digest,
-                    parts,
-                    range,
-                    prefix,
-                    sharedWarmPrefix,
-                    CmsOperationValue.timestamp,
-                  )(hash);
-            },
-            tsaTrust,
-            at,
-            services,
-          ).pipe(Effect.mapError(technicalFailure)),
-        };
-      }),
+  const lastTimestampOffset = Math.max(
+    ...report.dictionaries.flatMap(({ kind, byteRangeValues }) =>
+      kind === "documentTimestamp" && byteRangeValues !== undefined ? [byteRangeValues[1]] : [],
+    ),
   );
-  const verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp> = documentTimestamps.flatMap(
-    (entry) =>
-      entry !== undefined && entry.timestampEvidence.kind === "verified"
-        ? [{ revisionEnd: entry.revisionEnd, fieldName: entry.fieldName }]
-        : [],
+  const rangeDigest = (
+    range: PdfCorePreparedSignature["byteRange"],
+    operation: typeof CmsOperationValue.verify | typeof CmsOperationValue.timestamp,
+  ) => {
+    const digestRange = pdfRangeDigest(digest, parts, range, prefix, sharedWarmPrefix, operation);
+    return Cache.makeWith(
+      (algorithm: HashAlgorithm) => {
+        const hash = A1Hash.literals.find((candidate) => candidate === algorithm);
+        return hash === undefined
+          ? digest.digest(digestAlgorithm(algorithm), signedPartsBytes(parts, range))
+          : digestRange(hash);
+      },
+      { capacity: HashAlgorithmSchema.literals.length },
+    );
+  };
+  const opened = yield* Effect.forEach(
+    report.dictionaries,
+    Effect.fnUntraced(function* (dictionary) {
+      const range = dictionary.byteRangeValues;
+      if (range === undefined || range[0] !== 0) return undefined;
+      const contents = yield* signaturePartsContents(parts, byteLength, dictionary).pipe(
+        Effect.option,
+      );
+      if (Option.isNone(contents)) return undefined;
+      const revisionEnd = range[2] + range[3];
+      const changes = yield* contentEvidence(signing.changes(revisionEnd));
+      if (Option.isNone(changes)) return undefined;
+      const supported = (
+        dictionary.kind === "documentTimestamp"
+          ? ["ETSI.RFC3161"]
+          : ["ETSI.CAdES.detached", "adbe.pkcs7.detached"]
+      ).includes(dictionary.subFilter ?? "");
+      const der = supported
+        ? yield* contentEvidence(
+            decodeSignatureContents(contents.value).pipe(
+              Effect.flatMap((padded) => codecs.unpad(padded, CmsOperationValue.parse)),
+            ),
+          )
+        : Option.none();
+      return {
+        range,
+        revisionEnd,
+        changes: changes.value,
+        supported,
+        der: Option.getOrUndefined(der),
+        digests: yield* rangeDigest(
+          range,
+          dictionary.kind === "documentTimestamp"
+            ? CmsOperationValue.timestamp
+            : CmsOperationValue.verify,
+        ),
+      };
+    }),
+  );
+  const signed = yield* Effect.forEach(
+    report.dictionaries,
+    Effect.fnUntraced(function* ({ kind }, index) {
+      const entry = opened[index];
+      if (kind === "documentTimestamp" || entry?.der === undefined) return undefined;
+      const { range, digests } = entry;
+      const content: DetachedContent = {
+        byteLength: range[1] + range[3],
+        bytes: () => signedPartsBytes(parts, range),
+        digest: (hash) => Cache.get(digests, hash),
+      };
+      const cmsBytes = dedicatedBytes(entry.der);
+      if (cmsBytes.copied) yield* recordCopy("cmsContent", entry.der.byteLength);
+      const cms = { cms: cmsBytes.bytes, certificates };
+      const primary = yield* verifyDetachedSignedDataEvidence(
+        roots === undefined ? cms : { ...cms, trustedRoots: roots, at },
+        content,
+        services,
+      ).pipe(Effect.result);
+      const rejection = Result.isFailure(primary) ? primary.failure : undefined;
+      const attempt =
+        rejection === undefined || rejection._tag === "PdfCoreError" || roots === undefined
+          ? primary
+          : yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(Effect.result);
+      return { cms, content, rejection, attempt };
+    }),
+  );
+  const sources = report.dictionaries.flatMap(({ kind }, dictionary): Array<TimestampSource> => {
+    const entry = opened[dictionary];
+    if (entry?.der === undefined) return [];
+    const { range, revisionEnd: end, digests } = entry;
+    const place = { dictionary, start: range[1], end };
+    const digestContent: TimestampSource["digest"] = (hash) => Cache.get(digests, hash);
+    if (kind === "documentTimestamp")
+      return [{ ...place, kind: "document", der: entry.der, digest: digestContent }];
+    const attempt = signed[dictionary]?.attempt;
+    if (attempt === undefined || Result.isFailure(attempt)) return [];
+    const { result, signatureValue, timestampTokens, contentTimestampTokens } = attempt.success;
+    if (!result.valid || signatureValue === undefined) return [];
+    return [
+      ...timestampTokens.map((der) => ({
+        ...place,
+        kind: "signature" as const,
+        der,
+        digest: (hash: HashAlgorithm) => digest.digest(digestAlgorithm(hash), signatureValue),
+      })),
+      ...contentTimestampTokens.map((der) => ({
+        ...place,
+        kind: "content" as const,
+        der,
+        digest: digestContent,
+      })),
+    ];
+  });
+  const verifiedSignatures = signed.flatMap((entry) =>
+    entry === undefined || Result.isFailure(entry.attempt) ? [] : [entry.attempt.success],
+  );
+  const embeddedCertificates = [
+    ...(embeddedData?.certificates ?? []),
+    ...verifiedSignatures.flatMap(({ cmsCertificates }) => cmsCertificates),
+  ];
+  const { timestamps, rejected } = yield* collectTimestamps(
+    sources,
+    tsaTrust,
+    [...embeddedCertificates, ...(extra?.certificates ?? [])],
+    at,
+    services,
+  ).pipe(Effect.mapError(technicalFailure));
+  const dssEvidence = {
+    ocsp: embeddedData?.ocsp ?? [],
+    crls: embeddedData?.crls ?? [],
+    certificates: embeddedData?.certificates ?? [],
+  };
+  const signedEvidence: ReadonlyArray<LocatedEvidence> = [
+    ...signed.flatMap((entry, index) => {
+      const end = opened[index]?.revisionEnd;
+      return entry === undefined || end === undefined || Result.isFailure(entry.attempt)
+        ? []
+        : [
+            {
+              ...entry.attempt.success.revocation,
+              certificates: entry.attempt.success.cmsCertificates,
+              end,
+            },
+          ];
+    }),
+    ...timestamps.map(({ revocation, certificates, end }) => ({
+      ...revocation,
+      certificates,
+      end,
+    })),
+  ];
+  const embeddedEvidence = mergeStored([...signedEvidence, dssEvidence]);
+  const embeddedRevocation = { ocsp: embeddedEvidence.ocsp, crls: embeddedEvidence.crls };
+  const judged = yield* judgeTimestamps(
+    timestamps,
+    embeddedEvidence,
+    supplied,
+    horizon,
+    services,
+  ).pipe(Effect.mapError(technicalFailure));
+  const verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp> = judged.flatMap(
+    ({ kind, dictionary, end }) => {
+      const range = opened[dictionary]?.range;
+      return kind === "document" && range !== undefined
+        ? [{ revisionEnd: end, fieldName: fieldFor(range)?.name }]
+        : [];
+    },
   );
   const signatures = yield* Effect.forEach(
     report.dictionaries,
     (dictionary, dictionaryIndex): Effect.Effect<PdfSignatureVerification, LocalError> =>
       Effect.gen(function* () {
         const range = dictionary.byteRangeValues;
-        const field =
-          range === undefined
-            ? undefined
-            : fields.fields.find(({ signature }) =>
-                signature?.byteRange?.every((value, index) => value === range[index]),
-              );
+        const field = range === undefined ? undefined : fieldFor(range);
         const initial = {
           fieldName: field?.name,
           kind: dictionary.kind,
@@ -499,17 +627,12 @@ export const readVerification = Effect.fn(function* (
               : { kind: "absent" },
           evaluationTime,
         } satisfies PdfSignatureVerification;
-        if (range === undefined) return initial;
-        const revisionEnd = range[2] + range[3];
-        const contents = yield* signaturePartsContents(parts, byteLength, dictionary).pipe(
-          Effect.option,
-        );
-        if (Option.isNone(contents) || range[0] !== 0) return initial;
-        const changes = yield* contentEvidence(signing.changes(revisionEnd));
-        if (Option.isNone(changes)) return initial;
-        revisionChanges[dictionaryIndex] = changes.value;
-        const policy = changes.value.policies.find(({ byteRange }) =>
-          byteRange.every((value, index) => value === range[index]),
+        const entry = opened[dictionaryIndex];
+        if (entry === undefined) return initial;
+        const { range: byteRange, revisionEnd, changes } = entry;
+        revisionChanges[dictionaryIndex] = changes;
+        const policy = changes.policies.find((candidate) =>
+          candidate.byteRange.every((value, index) => value === byteRange[index]),
         );
         const covered = {
           ...initial,
@@ -518,107 +641,73 @@ export const readVerification = Effect.fn(function* (
             revisionEnd,
             bytesAfter: byteLength - revisionEnd,
           },
-          changes: reportChanges(changes.value),
+          changes: reportChanges(changes),
           fieldName: policy?.fieldName ?? initial.fieldName,
           mdp:
             policy === undefined
               ? undefined
-              : reportPolicy(policy, changes.value, signatureFieldNames, verifiedTimestamps),
+              : reportPolicy(policy, changes, signatureFieldNames, verifiedTimestamps),
         } satisfies PdfSignatureVerification;
         if (dictionary.kind === "documentTimestamp") {
-          const timestamp = documentTimestamps.find((entry) => entry?.offset === range[1]);
-          const evidence = timestamp?.timestampEvidence;
-          if (evidence === undefined) return covered;
-          if (evidence.kind === "verified")
+          if (entry.der === undefined) return covered;
+          const { timestamp, evidence } = timestampEvidence(
+            { judged, rejected },
+            "document",
+            dictionaryIndex,
+            false,
+          );
+          if (timestamp === undefined)
             return {
               ...covered,
-              integrity: "valid",
-              trust: "trusted",
-              timestampEvidence: { kind: "verified", genTime: evidence.genTime },
-              evaluationTime: { at: evidence.genTime, source: "documentTimestamp" },
+              timestampEvidence: evidence,
+              trust: tsaTrust.length === 0 ? "notEvaluated" : "untrusted",
+              integrity:
+                evidence.kind === "unverified" && evidence.reason === "tsaTrustMissing"
+                  ? "unsupported"
+                  : "invalid",
             };
           return {
             ...covered,
+            integrity: "valid",
+            trust: timestamp.path.length === 0 ? "untrusted" : "trusted",
             timestampEvidence: evidence,
-            trust: tsaTrust.length === 0 ? "notEvaluated" : "untrusted",
-            integrity:
-              evidence.kind === "unverified" && evidence.reason !== "invalidToken"
-                ? "unsupported"
-                : "invalid",
+            ...(evidence.kind === "verified"
+              ? { evaluationTime: { at: evidence.genTime, source: "documentTimestamp" } }
+              : {}),
+            revocation: timestamp.revocation.report,
           };
         }
-        if (
-          dictionary.subFilter !== "ETSI.CAdES.detached" &&
-          dictionary.subFilter !== "adbe.pkcs7.detached"
-        ) {
-          return { ...covered, integrity: "unsupported" };
-        }
+        if (!entry.supported) return { ...covered, integrity: "unsupported" };
+        const verification = signed[dictionaryIndex];
+        if (verification === undefined) return covered;
+        const { cms, content, rejection, attempt } = verification;
+        if (Result.isFailure(attempt)) return yield* unverifiedSignature(covered, attempt.failure);
+        const verifiedValue = attempt.success;
+        const firstTrustError: PdfSignatureVerification["trustError"] =
+          rejection?._tag === "CmsError" ? rejection.code : undefined;
+        const reusedTrusted = roots !== undefined && rejection === undefined;
 
-        const der = yield* contentEvidence(
-          decodeSignatureContents(contents.value).pipe(
-            Effect.flatMap((padded) => unpadSignedData(padded, codecs)),
-          ),
+        const { result, timestampTokens, claimedSigningTime } = verifiedValue;
+        const times = signatureTimes(
+          { judged, rejected },
+          { dictionary: dictionaryIndex, start: byteRange[1], end: revisionEnd },
         );
-        if (Option.isNone(der)) return covered;
-        const digests = yield* Cache.makeWith(
-          pdfRangeDigest(digest, parts, range, prefix, sharedWarmPrefix, CmsOperationValue.verify),
-          { capacity: A1Hash.literals.length },
+        const { contradictory, provenBy, incorporated, unresolved } = times;
+        const { evidence: signatureTimestampEvidence } = timestampEvidence(
+          { judged, rejected },
+          "signature",
+          dictionaryIndex,
+          contradictory,
         );
-        const content: DetachedContent = {
-          byteLength: range[1] + range[3],
-          bytes: () => signedPartsBytes(parts, range),
-          digest: (hash) => Cache.get(digests, hash),
-        };
-        const cmsBytes = dedicatedBytes(der.value);
-        if (cmsBytes.copied) yield* recordCopy("cmsContent", der.value.byteLength);
-        const cms = { cms: cmsBytes.bytes, certificates: validationData?.certificates };
-        const documentTime = documentTimestamps
-          .flatMap((entry) =>
-            entry !== undefined &&
-            entry.offset >= revisionEnd &&
-            entry.timestampEvidence.kind === "verified"
-              ? [entry.timestampEvidence.genTime]
-              : [],
-          )
-          .sort((a, b) => a.getTime() - b.getTime())[0];
-        const initialTime: PdfSignatureVerification["evaluationTime"] =
-          documentTime !== undefined
-            ? { at: documentTime, source: "documentTimestamp" }
-            : evaluationTime;
-        const primaryAttempt = yield* verifyDetachedSignedDataEvidence(
-          roots === undefined ? cms : { ...cms, trustedRoots: roots, at: initialTime.at },
-          content,
-          services,
-        ).pipe(Effect.result);
-        const retried = Result.isFailure(primaryAttempt) ? primaryAttempt.failure : undefined;
-        if (retried?._tag === "PdfCoreError" || (retried !== undefined && roots === undefined))
-          return yield* unverifiedSignature(covered, retried);
-        const verified =
-          retried === undefined
-            ? primaryAttempt
-            : yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(Effect.result);
-        if (Result.isFailure(verified))
-          return yield* unverifiedSignature(covered, verified.failure);
-        const verifiedValue = verified.success;
-        const firstTrustError: PdfSignatureVerification["trustError"] = retried?.code;
-        const reusedTrusted = roots !== undefined && retried === undefined;
-
-        const { result, revocation, timestampTokens, signatureValue, claimedSigningTime } =
-          verifiedValue;
-        const timestampEvidence =
-          result.valid && signatureValue !== undefined
-            ? yield* readTimestamp(
-                timestampTokens,
-                (hash) => digest.digest(digestAlgorithm(hash), signatureValue),
-                tsaTrust,
-                at,
-                services,
-              ).pipe(Effect.mapError(technicalFailure))
-            : ({ kind: "absent" } as const);
+        const { evidence: contentTimestampEvidence, timestamp: contentTimestamp } =
+          timestampEvidence({ judged, rejected }, "content", dictionaryIndex, false);
         const effectiveTime: PdfSignatureVerification["evaluationTime"] =
-          timestampEvidence.kind === "verified"
-            ? { at: timestampEvidence.genTime, source: "signatureTimestamp" }
-            : initialTime;
+          provenBy === undefined
+            ? evaluationTime
+            : {
+                at: provenBy.genTime,
+                source: provenBy.kind === "signature" ? "signatureTimestamp" : "documentTimestamp",
+              };
         const signerCertificate = verifiedValue.signerReport.certificate;
         const signerResult =
           signerCertificate === undefined
@@ -652,14 +741,15 @@ export const readVerification = Effect.fn(function* (
         const needsReevaluateTrust =
           roots !== undefined &&
           result.valid &&
-          (!reusedTrusted || effectiveTime.at.getTime() !== initialTime.at.getTime());
+          (!reusedTrusted || effectiveTime !== evaluationTime);
         const trustedResult = needsReevaluateTrust
-          ? firstTrustError !== undefined && effectiveTime.at.getTime() === initialTime.at.getTime()
+          ? firstTrustError !== undefined && effectiveTime === evaluationTime
             ? undefined
             : yield* verifyDetachedSignedDataEvidence(
                 { ...cms, trustedRoots: roots, at: effectiveTime.at },
                 content,
                 services,
+                verifiedValue.outcome,
               ).pipe(Effect.result)
           : undefined;
         if (
@@ -692,66 +782,113 @@ export const readVerification = Effect.fn(function* (
         const trust =
           roots === undefined ? "notEvaluated" : trustedPath.length > 0 ? "trusted" : "untrusted";
         const revocationReport = yield* evaluateRevocation(
-          {
-            ocsp: [...revocation.ocsp, ...(validationData?.ocsp ?? [])],
-            crls: [...revocation.crls, ...(validationData?.crls ?? [])],
-          },
+          embeddedRevocation,
           trustedPath,
-          effectiveTime.at,
+          { at: effectiveTime.at, horizon },
           services,
         ).pipe(Effect.mapError(technicalFailure));
         const validationDataEnd = Math.max(
           revisionEnd,
-          ...changes.value.changes
+          ...changes.changes
             .filter(({ kind }) => kind === "dss")
             .map(({ revisionEnd: end }) => end),
         );
-        const covering = documentTimestamps.filter(
-          (entry) => entry !== undefined && entry.offset >= revisionEnd,
+        const covering = sources.filter(
+          ({ kind, start }) => kind === "document" && start >= revisionEnd,
         );
-        const stamps = covering.flatMap((entry) =>
-          entry?.timestampEvidence.kind === "verified" ? [entry.timestampEvidence] : [],
-        );
-        if (timestampEvidence.kind === "verified") stamps.push(timestampEvidence);
+        const isLast = ({ kind, start }: JudgedTimestamp) =>
+          kind === "document" && start === lastTimestampOffset && start >= validationDataEnd;
+        const stamps = incorporated.filter(({ revocation }) => revocation.status !== "revoked");
+        const hasValidationData =
+          embeddedData !== undefined && embeddedData.crls.length + embeddedData.ocsp.length > 0;
         const observedLevel: PdfLtvLevel | undefined =
           dictionary.subFilter !== "ETSI.CAdES.detached"
             ? undefined
             : timestampTokens.length === 0 && covering.length === 0
               ? "B-B"
-              : embeddedData === undefined ||
-                  embeddedData.crls.length + embeddedData.ocsp.length === 0
+              : !hasValidationData
                 ? "B-T"
-                : covering.some((entry) => entry !== undefined && entry.offset >= validationDataEnd)
+                : covering.some(({ start }) => start >= validationDataEnd)
                   ? "B-LTA"
                   : "B-LT";
-        const archived = covering.some(
-          (entry) =>
-            entry !== undefined &&
-            entry.timestampEvidence.kind === "verified" &&
-            entry.offset >= validationDataEnd,
-        );
+        const archive = contradictory
+          ? undefined
+          : stamps
+              .filter(
+                (stamp) =>
+                  stamp.kind === "document" && isProof(stamp) && stamp.start >= validationDataEnd,
+              )
+              .reduce<JudgedTimestamp | undefined>(
+                (last, stamp) => (last === undefined || stamp.start > last.start ? stamp : last),
+                undefined,
+              );
+        const archived =
+          archive !== undefined &&
+          (yield* Effect.gen(function* () {
+            const coveredBy = (start: number) =>
+              mergeStored([...signedEvidence.filter(({ end }) => end <= start), dssEvidence]);
+            const covered = coveredBy(archive.start);
+            const signer = yield* evaluateRevocation(
+              covered,
+              trustedPath,
+              { at: effectiveTime.at, horizon },
+              services,
+            );
+            if (signer.kind !== "verified" || signer.result.status !== "good") return false;
+            if (
+              !isLast(archive) &&
+              !(yield* isProtected(
+                archive,
+                judged,
+                coveredBy(lastTimestampOffset),
+                horizon,
+                services,
+              ))
+            )
+              return false;
+            const earlier = yield* Effect.forEach(
+              stamps.filter(({ end }) => end <= archive.start),
+              (stamp) => isProtected(stamp, judged, covered, horizon, services),
+            );
+            return earlier.every(Boolean);
+          }).pipe(Effect.mapError(technicalFailure)));
         evidence[dictionaryIndex] = {
           observedLevel,
-          tsaPaths: stamps,
+          tsaPaths: stamps.map(({ path }) => path),
+          tsaRevocationEmbedded:
+            stamps.length > 0 && !unresolved && stamps.every(({ selfContained }) => selfContained),
+          timestamped: !contradictory && stamps.some(({ kind }) => kind !== "content"),
+          timestampsConclusive:
+            !contradictory &&
+            !times.ownRejected &&
+            incorporated.every(
+              (stamp) => isProof(stamp) || (isLast(stamp) && mayLackEvidence(stamp)),
+            ),
+          timestampsContradictory: contradictory,
+          contentTimestamp,
+          archived,
+          createdAfter: times.createdAfter,
           outcome: verifiedValue.outcome,
           signerReport: verifiedValue.signerReport,
           cmsCertificates: verifiedValue.cmsCertificates,
           certificatePath: trustedPath,
           pathFailure: trusted?.pathFailure,
-          revocation: {
-            ocsp: [...revocation.ocsp, ...(validationData?.ocsp ?? [])],
-            crls: [...revocation.crls, ...(validationData?.crls ?? [])],
-          },
-          certificates: validationData?.certificates ?? [],
-          byteRange: range,
+          revocation: embeddedRevocation,
+          certificates,
+          byteRange,
           subFilter: dictionary.subFilter,
         };
         const ltvLevel: PdfLtvLevel | undefined = !result.valid
           ? undefined
-          : effectiveTime.source !== "signatureTimestamp" &&
-              effectiveTime.source !== "documentTimestamp"
+          : trust !== "trusted" ||
+              (effectiveTime.source !== "signatureTimestamp" &&
+                effectiveTime.source !== "documentTimestamp")
             ? "B-B"
-            : revocationReport.kind !== "verified" || revocationReport.result.status !== "good"
+            : !hasValidationData ||
+                revocationReport.kind !== "verified" ||
+                revocationReport.result.status !== "good" ||
+                unresolved ||
+                stamps.some((stamp) => !isLast(stamp) && !stamp.selfContained)
               ? "B-T"
               : archived
                 ? "B-LTA"
@@ -762,10 +899,9 @@ export const readVerification = Effect.fn(function* (
           signer,
           ...(signerError === undefined ? {} : { signerError }),
           claimedSigningTime,
-          timestampEvidence:
-            timestampEvidence.kind === "verified"
-              ? { kind: "verified", genTime: timestampEvidence.genTime }
-              : timestampEvidence,
+          timestampEvidence: signatureTimestampEvidence,
+          ...(contentTimestampEvidence.kind === "absent" ? {} : { contentTimestampEvidence }),
+          ...(times.createdAfter === undefined ? {} : { createdAfter: times.createdAfter }),
           evaluationTime: effectiveTime,
           trust,
           ...(trustError === undefined ? {} : { trustError }),
@@ -781,6 +917,8 @@ export const readVerification = Effect.fn(function* (
     changes: revisionChanges,
     fields,
     verifiedTimestamps,
+    timestamps: judged,
+    revocation: embeddedRevocation,
   };
 }, Traced.withSpan("local.pdf.verify"));
 

@@ -1,13 +1,14 @@
 import { observe, a1Failed } from "./events.js";
 import { Effect } from "effect";
 import type { Redacted } from "effect";
-import { Digest, KeyFormat, Signature } from "effect/crypto";
+import { Digest, Signature } from "effect/crypto";
 import {
   a1KeyHash,
   a1Profile,
   a1SessionCertificate,
-  importA1PrivateKey,
+  importA1KeyPair,
   openA1Pkcs12,
+  proveA1KeyPair,
   validateA1Validity,
 } from "./a1-certificate.js";
 import { HashAlgorithmSchema } from "./crypto/config.js";
@@ -53,29 +54,12 @@ const openSigner = /*#__PURE__*/ Effect.fnUntraced(function* (
   const selected = Array.from(new Set(hashes ?? allowed));
   if (selected.length === 0 || selected.some((hash) => !allowed.includes(hash)))
     return yield* importFailed();
-  const keys = yield* Effect.forEach(
-    selected,
-    Effect.fnUntraced(function* (hash) {
-      const privateKey = yield* importA1PrivateKey(pkcs8, hash, keyKind);
-      const publicKey = yield* KeyFormat.decodePublic(
-        KeyFormat.spki,
-        privateKey.algorithm,
-        publicKeyDer,
-      ).pipe(Effect.mapError(importFailed));
-      return { hash, privateKey, publicKey };
-    }),
+  const keys = yield* Effect.forEach(selected, (hash) =>
+    importA1KeyPair(pkcs8, hash, keyKind, publicKeyDer),
   );
   const first = keys[0];
   if (first === undefined) return yield* importFailed();
-  const proof = yield* signature
-    .sign(first.privateKey, certificateDer)
-    .pipe(Effect.mapError(importFailed));
-  if (
-    !(yield* signature
-      .verify(first.publicKey, proof, certificateDer)
-      .pipe(Effect.mapError(importFailed)))
-  )
-    return yield* importFailed();
+  yield* proveA1KeyPair(signature, first, certificateDer);
   return {
     certificateDer,
     chainDer,

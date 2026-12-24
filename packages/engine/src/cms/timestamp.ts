@@ -1,15 +1,23 @@
-import { Bytes, Clock, Effect, Match, Result, Schema } from "effect";
+import { Bytes, Clock, Effect, Match, Schema } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import type { CryptoError } from "effect/crypto";
 import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import { Codecs, verifyPath, verifySignatureCheck } from "../wasm/codecs.js";
-import type { CodecsService, SignedDataReport } from "../wasm/codecs.js";
+import type { CertificationPathFailure, CodecsService, SignedDataReport } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue, TimeoutMillisSchema } from "./config.js";
 import { EvidenceFetcher } from "../validation/evidence-fetcher.js";
 import * as Traced from "../tracing.js";
 
 const TSA_TST_INFO_CONTENT_TYPE = "1.2.840.113549.1.9.16.1.4";
+
+const LIVE_CLOCK_SKEW_MILLIS = 5 * 60_000;
+
+const searchLimits: ReadonlySet<CertificationPathFailure> = new Set([
+  "searchLimitReached",
+  "tooLong",
+  "tooManyCandidates",
+]);
 
 const timestampError = (reason: string) =>
   new CmsError({
@@ -41,9 +49,10 @@ const decodeTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
   der: Uint8Array,
   roots: ReadonlyArray<Uint8Array>,
   at: Date,
+  certificates: ReadonlyArray<Uint8Array> = [],
 ) {
   const report = yield* codecs
-    .signedData({ cms: der, roots, at, timestamp: true }, CmsOperationValue.timestamp)
+    .signedData({ cms: der, certificates, roots, at, timestamp: true }, CmsOperationValue.timestamp)
     .pipe(
       Effect.catchTag("CmsError", (error) =>
         Effect.fail(
@@ -72,7 +81,7 @@ const decodeTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
   return { report, info };
 });
 
-const validateTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
+const verifyTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
   signature: Signature.Signature["Service"],
   report: SignedDataReport,
 ) {
@@ -92,24 +101,13 @@ const validateTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
       reason: `TSA timestamp token signature could not be verified: ${error.message}`,
       operation: CmsOperationValue.timestamp,
     });
-  const check = signer.check;
-  const signed =
-    check !== undefined &&
-    signer.contentDigest === "match" &&
-    (yield* verifySignatureCheck(signature, check).pipe(Effect.mapError(unverifiable)));
-  const { path, failure } = yield* verifyPath(signature, signer.path).pipe(
-    Effect.mapError(unverifiable),
-  );
-  if (signed && failure === "searchLimitReached") {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.chainError,
-      reason: "The TSA certificate chain search stopped at its limit before trying every path.",
-      operation: CmsOperationValue.timestamp,
-    });
-  }
-  if (!signed || path === undefined) {
-    return yield* timestampError("TSA timestamp token signature or certificate chain is invalid.");
-  }
+  const { check, certificate } = signer;
+  if (check === undefined || certificate === undefined) return undefined;
+  if (
+    signer.contentDigest !== "match" ||
+    !(yield* verifySignatureCheck(signature, check).pipe(Effect.mapError(unverifiable)))
+  )
+    return yield* timestampError("TSA timestamp token signature is invalid.");
   if (!signer.timestampAuthority) {
     return yield* timestampError(
       "TSA signer certificate is not a critical timestamping-only certificate.",
@@ -120,27 +118,30 @@ const validateTimestampToken = /*#__PURE__*/ Effect.fnUntraced(function* (
       "TSA signing-certificate attribute does not bind the signer certificate.",
     );
   }
-  return path.chain;
+  const { path, failure } = yield* verifyPath(signature, signer.path).pipe(
+    Effect.mapError(unverifiable),
+  );
+  return {
+    certificate,
+    path: path?.chain ?? [],
+    chainSearchLimited: failure !== undefined && searchLimits.has(failure),
+  };
 });
 
-type TimestampDigest = (hash: HashAlgorithm) => Effect.Effect<Uint8Array, CmsError>;
+export type TimestampDigest = (hash: HashAlgorithm) => Effect.Effect<Uint8Array, CmsError>;
 
-export const verifyTimestampTokenImprint = /*#__PURE__*/ Effect.fn(function* (
+export const readTimestampToken = /*#__PURE__*/ Effect.fn(function* (
   der: Uint8Array,
   hash: TimestampDigest,
-  roots: readonly Uint8Array[],
+  roots: ReadonlyArray<Uint8Array>,
+  certificates: ReadonlyArray<Uint8Array>,
   at: Date,
   { codecs, signature }: TimestampServices,
 ) {
-  if (roots.length === 0) {
-    return yield* timestampError(
-      "The RFC 3161 token requires explicit TSA roots and a generation time within the evaluation horizon.",
-    );
-  }
-  const { report, info } = yield* decodeTimestampToken(codecs, der, roots, at);
+  const { report, info } = yield* decodeTimestampToken(codecs, der, roots, at, certificates);
   if (info.genTime > at)
     return yield* timestampError(
-      "The RFC 3161 token requires explicit TSA roots and a generation time within the evaluation horizon.",
+      "The RFC 3161 token requires a generation time within the evaluation horizon.",
     );
   if (info.hash === undefined)
     return yield* new CmsError({
@@ -152,45 +153,15 @@ export const verifyTimestampTokenImprint = /*#__PURE__*/ Effect.fn(function* (
   if (!Bytes.Equivalence(imprint, info.hashedMessage)) {
     return yield* timestampError("TSA timestamp message imprint does not match the request.");
   }
-  const path = yield* validateTimestampToken(signature, report);
-  return { genTime: info.genTime, path };
-});
-
-export const readTimestamp = /*#__PURE__*/ Effect.fn(function* (
-  tokens: readonly Uint8Array[],
-  hash: TimestampDigest,
-  roots: readonly Uint8Array[],
-  at: Date,
-  services: TimestampServices,
-) {
-  if (tokens.length === 0) return { kind: "absent" } as const;
-  if (roots.length === 0) return { kind: "unverified", reason: "tsaTrustMissing" } as const;
-  const attempts = yield* Effect.forEach(tokens, (token) =>
-    verifyTimestampTokenImprint(token, hash, roots, at, services).pipe(Effect.result),
-  );
-  const first = attempts
-    .flatMap((attempt) => (Result.isSuccess(attempt) ? [attempt.success] : []))
-    .sort((a, b) => a.genTime.getTime() - b.genTime.getTime())[0];
-  if (first !== undefined) return { kind: "verified", ...first } as const;
-  const technical = attempts.flatMap((attempt) =>
-    Result.isFailure(attempt) &&
-    (attempt.failure._tag === "PdfCoreError" ||
-      attempt.failure.code === CmsErrorCodeValue.verifyError ||
-      attempt.failure.code === CmsErrorCodeValue.unsupportedAlgorithm)
-      ? [attempt.failure]
-      : [],
-  )[0];
-  if (technical !== undefined) return yield* technical;
-  if (
-    attempts.some(
-      (attempt) =>
-        Result.isFailure(attempt) &&
-        attempt.failure._tag === "CmsError" &&
-        attempt.failure.code === CmsErrorCodeValue.chainError,
-    )
-  )
-    return { kind: "unverified", reason: "chainSearchLimitReached" } as const;
-  return { kind: "unverified", reason: "invalidToken" } as const;
+  const verified = yield* verifyTimestampToken(signature, report);
+  return {
+    genTime: info.genTime,
+    certificate: verified?.certificate,
+    path: verified?.path ?? [],
+    chainSearchLimited: verified?.chainSearchLimited === true,
+    certificates: report.certificates,
+    revocation: report.revocation,
+  };
 });
 
 export const makeTimestampRequester = () =>
@@ -220,6 +191,7 @@ export const makeTimestampRequester = () =>
         yield* random.randomBytes(16),
       );
 
+      const requestedAt = yield* Clock.currentTimeMillis;
       const response = yield* fetcher
         .timestamp(valid.tsaUrl, request.der, valid.timeoutMillis)
         .pipe(
@@ -258,7 +230,17 @@ export const makeTimestampRequester = () =>
       }
       if (info.genTime.getTime() > (yield* Clock.currentTimeMillis))
         return yield* timestampError("TSA generation time is in the future.");
-      yield* validateTimestampToken(signature, report);
+      if (info.genTime.getTime() < requestedAt - LIVE_CLOCK_SKEW_MILLIS)
+        return yield* timestampError("TSA generation time is too far behind the current clock.");
+      const verified = yield* verifyTimestampToken(signature, report);
+      if (verified?.chainSearchLimited === true)
+        return yield* new CmsError({
+          code: CmsErrorCodeValue.chainError,
+          reason: "The TSA certificate chain search stopped at its limit before trying every path.",
+          operation: CmsOperationValue.timestamp,
+        });
+      if (verified === undefined || verified.path.length === 0)
+        return yield* timestampError("TSA certificate chain does not reach a trusted root.");
       return der;
     }, Traced.withSpan(CmsOperationValue.timestamp));
   });
@@ -282,11 +264,3 @@ export const timestampSignature = /*#__PURE__*/ Effect.fn(function* (
   const token = yield* request({ ...options, imprint, hashAlgorithm: "sha256" });
   return yield* codecs.attachSignatureTimestamp(cms, token);
 });
-
-export const attachSignatureTimestamp = /*#__PURE__*/ Effect.fn(function* (
-  cms: Uint8Array,
-  token: Uint8Array,
-) {
-  const codecs = yield* Codecs;
-  return yield* codecs.attachSignatureTimestamp(cms, token);
-}, Traced.withSpan(CmsOperationValue.timestamp));

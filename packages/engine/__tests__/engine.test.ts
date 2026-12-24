@@ -4,7 +4,6 @@ import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.j
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { describe, expect, it } from "@effect/vitest";
 import { TestClock } from "effect/testing";
-import { parsePkcs12 } from "../src/crypto/pkcs12.js";
 import { Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Schema, Scope } from "effect";
 import { PdfCoreErrorCodeValue } from "../src/wasm/config.js";
 import { SigningPdfCore } from "../src/wasm/pdf-signing-core.js";
@@ -25,7 +24,7 @@ import { codecsTestLayer } from "./fixtures/codecs.js";
 import { Codecs } from "../src/wasm/codecs.js";
 
 const openPkcs12 = (pfx: Uint8Array, secret: Redacted.Redacted<string>) =>
-  Codecs.use((codecs) => parsePkcs12(pfx, secret, codecs)).pipe(Effect.provide(codecsTestLayer));
+  Codecs.use((codecs) => codecs.pkcs12(pfx, secret)).pipe(Effect.provide(codecsTestLayer));
 
 const password = Redacted.make("changeit");
 const readSanFixture = (name: "ecpf" | "ecnpj") =>
@@ -37,6 +36,20 @@ const readSanFixture = (name: "ecpf" | "ecnpj") =>
         ),
       ),
   );
+
+const readKeyPairFixture = (name: string) =>
+  Effect.promise(
+    async () =>
+      new Uint8Array(
+        await readFile(
+          new URL(`../../../tooling/testing/fixtures/a1-key-pair/${name}.p12`, import.meta.url),
+        ),
+      ),
+  );
+
+const a1TestLayer = localRuntimeLayer().pipe(
+  Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer)),
+);
 
 describe("local documents", () => {
   it.effect("keeps an immutable revision and releases it idempotently", () =>
@@ -246,6 +259,75 @@ describe("local A1 sessions", () => {
         ),
       ),
     ),
+  );
+
+  it.effect.each(["rsa", "ec"])("refuses an %s key that does not match its certificate", (kind) =>
+    Effect.gen(function* () {
+      const a1 = yield* A1Sessions;
+      const open = (pair: "matched" | "mismatched") =>
+        Effect.flatMap(readKeyPairFixture(`${kind}-${pair}`), (pfx) =>
+          a1.open({ pfx: Redacted.make(pfx), password }),
+        );
+      expect(yield* Effect.flip(open("mismatched"))).toMatchObject({ code: "keyImportFailed" });
+      const session = yield* open("matched");
+      expect(session.profile.subjectName).toBe("Fixture Signer");
+      yield* a1.validate(session);
+    }).pipe(Effect.provide(a1TestLayer)),
+  );
+
+  it.effect("keeps the active session when a replacement fails to open", () =>
+    Effect.gen(function* () {
+      const a1 = yield* A1Sessions;
+      const keys = yield* A1Keys;
+      const active = yield* a1.open({
+        pfx: Redacted.make(yield* readSanFixture("ecpf")),
+        password,
+      });
+      const other = Redacted.make(yield* readSanFixture("ecnpj"));
+      for (const [input, code] of [
+        [{ pfx: other, password: Redacted.make("wrong-password") }, "wrongPassword"],
+        [{ pfx: Redacted.make(Uint8Array.of(0)), password }, "invalidPkcs12"],
+        [
+          { pfx: Redacted.make(yield* readKeyPairFixture("rsa-mismatched")), password },
+          "keyImportFailed",
+        ],
+      ] as const) {
+        expect(yield* Effect.flip(a1.open(input))).toMatchObject({ code });
+        yield* a1.validate(active);
+      }
+      expect(
+        (yield* keys.sign(active.sessionId, active.generation, Uint8Array.of(1))).byteLength,
+      ).toBeGreaterThan(0);
+      const replaced = yield* a1.open({ pfx: other, password });
+      expect(yield* Effect.flip(a1.validate(active))).toMatchObject({ code: "staleGeneration" });
+      yield* a1.validate(replaced);
+    }).pipe(Effect.provide(a1TestLayer)),
+  );
+
+  it.effect("does not let a failed open cancel an open that started before it", () =>
+    Effect.gen(function* () {
+      const a1 = yield* A1Sessions;
+      const pfx = Redacted.make(yield* readSanFixture("ecpf"));
+      const pending = yield* Effect.forkChild(a1.open({ pfx, password }), {
+        startImmediately: true,
+      });
+      expect(
+        yield* Effect.flip(a1.open({ pfx: Redacted.make(Uint8Array.of(0)), password })),
+      ).toMatchObject({ code: "invalidPkcs12" });
+      yield* a1.validate(yield* Fiber.join(pending));
+    }).pipe(Effect.provide(a1TestLayer)),
+  );
+
+  it.effect("closing while an open is pending leaves no session behind", () =>
+    Effect.gen(function* () {
+      const a1 = yield* A1Sessions;
+      const pfx = Redacted.make(yield* readSanFixture("ecpf"));
+      const pending = yield* Effect.forkChild(a1.open({ pfx, password }), {
+        startImmediately: true,
+      });
+      yield* a1.close();
+      expect(yield* Effect.flip(Fiber.join(pending))).toMatchObject({ code: "staleGeneration" });
+    }).pipe(Effect.provide(a1TestLayer)),
   );
 
   it.effect("reports MAC authentication failure without returning a key or profile", () =>

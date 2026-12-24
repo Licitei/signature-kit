@@ -699,7 +699,10 @@ describe("node layer isolation", () => {
             });
             expect(afterStrict).toBe(0);
             expect(afterOpen).toBeGreaterThan(0);
-            expect(report.signatures[0]).toMatchObject({ integrity: "valid", ltvLevel: "B-T" });
+            expect(report.signatures[0]).toMatchObject({
+              integrity: "valid",
+              timestampEvidence: { kind: "unverified", reason: "tsaRevocationNotChecked" },
+            });
           }),
         ),
       );
@@ -790,7 +793,10 @@ describe("node layer isolation", () => {
           const online = yield* sign("AD-RT").pipe(
             Effect.provide(nodePdfSigningLayer({ network: { allowPrivateHosts: true } })),
           );
-          expect(online.signatures[0]).toMatchObject({ integrity: "valid", ltvLevel: "B-T" });
+          expect(online.signatures[0]).toMatchObject({
+            integrity: "valid",
+            timestampEvidence: { kind: "unverified", reason: "tsaRevocationNotChecked" },
+          });
           const sent = tsaRequests();
           expect(sent).toBeGreaterThan(0);
           const blocked = yield* Effect.flip(

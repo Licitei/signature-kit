@@ -53,7 +53,7 @@ O documento recebe o pior veredito entre as assinaturas e as constatações do p
 
 - Bytes alterados, `ByteRange` que não cobre o arquivo, assinatura criptográfica inválida, raiz forjada (a cadeia cita o nome de uma raiz confiável, mas a assinatura não confere com a chave dela) e alterações proibidas depois da assinatura dão `invalid`.
 - Cadeia que não chega a uma raiz da lista, busca pela cadeia que parou no limite sem achar um caminho válido (`chainSearchLimitReached`), revogação não verificada e certificado revogado sem prova de que a assinatura é anterior dão `indeterminate`. A raiz embutida no PDF nunca é confiada.
-- `valid` exige integridade, cadeia confiável e revogação verificada. Com um carimbo RFC 3161 confiável da assinatura ou do documento, a validação considera a hora comprovada e também pode consultar evidências atuais. Sem esse carimbo, a referência é a hora da validação (`validationTime`). A hora declarada pelo signatário não comprova quando ele assinou.
+- `valid` exige integridade, cadeia confiável e revogação verificada. Com um carimbo RFC 3161 da assinatura ou do documento, a validação considera a hora comprovada se a autoridade de carimbo do tempo for confiável e houver prova de que ela não estava revogada. Sem isso, a referência é a hora da validação (`validationTime`). A hora declarada pelo signatário não comprova quando ele assinou.
 
 `status` também considera as alterações depois da assinatura. `indication` segue só a validação da assinatura em si, como na norma: uma violação de DocMDP aparece como `INDETERMINATE` com `SIG_CONSTRAINTS_FAILURE`, e o `status` fica `invalid`.
 
@@ -65,14 +65,40 @@ O documento recebe o pior veredito entre as assinaturas e as constatações do p
 - `chain`: a cadeia do signatário até a raiz, com a âncora usada.
 - `legalLevel`: nível da Lei 14.063/2020. `qualified` quando a cadeia chega a uma raiz ICP-Brasil, `advanced` quando chega a uma raiz própria da sua lista e `simple` quando a assinatura está íntegra mas a cadeia não é confiável.
 - `policy`: política de assinatura ICP-Brasil (AD-RB, AD-RT, AD-RV, AD-RC, AD-RA) e versão.
-- `time`: a hora declarada pelo signatário, o carimbo do tempo da assinatura e o do documento, e `source`, que diz de onde veio a melhor hora (`signatureTimestamp`, `documentTimestamp` ou `validationTime`).
+- `time`: a hora declarada pelo signatário, o carimbo do tempo da assinatura e o do documento, e `source`, que diz de onde veio a melhor hora (`signatureTimestamp`, `documentTimestamp` ou `validationTime`). `signatureTimestamp.status` é `valid`, `invalid`, `untrusted` ou `indeterminate`, e `signatureTimestamp.tsaRevocation` traz a revogação da autoridade de carimbo do tempo. `contentTimestamp` tem o mesmo formato e descreve o carimbo do conteúdo, quando a assinatura traz um.
 - `integrity` e `coverage`: se os bytes conferem e se a assinatura cobre o documento inteiro ou uma revisão anterior (`revisionIndex`, `revisionEnd`, SHA-256 da revisão, quantos bytes vieram depois).
 - `modifications`: cada alteração depois da assinatura, por categoria (`signature`, `formFill`, `annotation`, `pageContent`, `unknown`...), e se a permissão DocMDP/FieldMDP permite.
 - `revocation`: `good`, `revoked`, `unknown`, `notChecked` ou `failed`, com fonte (`ocsp` ou `crl`), origem (`embedded` ou `fetched`) e a hora da verificação.
-- `ltv`: nível PAdES (`B-B`, `B-T`, `B-LT`, `B-LTA`) e o que falta para validar no futuro sem rede.
+- `ltv`: nível PAdES (`B-B`, `B-T`, `B-LT`, `B-LTA`) e o que falta para validar no futuro sem rede. O nível só passa de `B-B` com a cadeia do signatário confiável. `B-T` exige um carimbo cuja autoridade comprovadamente não estava revogada. `B-LT` e `B-LTA` exigem um DSS com dados de revogação e evidências do signatário e das autoridades de carimbo do tempo dentro do PDF, na assinatura, nos carimbos ou no DSS. `B-LTA` exige ainda um carimbo do documento que cubra todas as evidências do signatário e dos carimbos anteriores. Uma evidência que só está dentro desse último carimbo serve para o resultado, mas não para `B-LTA`. Só a autoridade do último carimbo de arquivamento pode ficar sem evidência embutida.
 - `algorithms`: resumo, algoritmo e tamanho da chave. SHA-1 e RSA abaixo de 2048 bits geram aviso.
 - `widget`: página e retângulo do campo, no espaço do PDF.
 - `issues`: todas as constatações, com código e gravidade.
+
+### Revogação da autoridade de carimbo do tempo [#tsa-revocation]
+
+Um carimbo só comprova a hora quando há evidência conclusiva sobre a autoridade que o emitiu:
+
+| Situação da autoridade | `signatureTimestamp.status` | Efeito |
+| --- | --- | --- |
+| Não revogada, ou revogada depois do carimbo com motivo `unspecified` declarado, `affiliationChanged`, `superseded` ou `cessationOfOperation` | `valid` | A hora do carimbo vale como prova. |
+| Revogada até a hora do carimbo, por comprometimento da chave ou sem motivo declarado | `invalid` | O carimbo é descartado. |
+| Cadeia que não chega a uma raiz confiável, por exemplo porque falta um certificado intermediário | `untrusted` | O carimbo não é usado e o aviso `timestampUntrusted` aparece. |
+| Busca pela cadeia que parou no limite antes de testar todos os caminhos | `indeterminate` | O carimbo não é usado e o aviso `timestampChainSearchLimitReached` aparece. |
+| Sem evidência, com evidência inconclusiva ou contraditória, ou suspensa (`certificateHold`) | `indeterminate` | O carimbo não é usado e o aviso `timestampRevocationNotChecked` aparece. |
+
+Sem o carimbo, a assinatura é avaliada na hora da validação. Se ela se sustenta sozinha, o `status` é `validWithWarnings`. Se depende dele, por exemplo porque o certificado já expirou ou foi revogado, o `status` é `indeterminate`.
+
+A validação junta todos os carimbos e todas as evidências de revogação (assinatura, carimbos, DSS e, online, o que foi baixado) antes de julgar. A ordem das evidências não importa, e as regras são as mesmas para o signatário e para as autoridades de carimbo. Uma revogação definitiva prevalece sobre qualquer resposta favorável para o mesmo certificado, mesmo que a lista que a traz já esteja vencida. Uma resposta só conta se foi emitida até a hora da validação, com um minuto de tolerância. Uma resposta vencida nunca comprova que o certificado estava bom. Uma LCR emitida depois que o certificado expirou também não comprova isso só por não o listar, porque a autoridade pode retirar certificados expirados da lista. Se a assinatura tem mais de um carimbo, vale o mais antigo entre os comprovados.
+
+Um carimbo de arquivamento válido de outra autoridade comprova a própria hora, mesmo quando o carimbo da assinatura é descartado. Ele também mantém um carimbo cuja autoridade foi comprometida depois, desde que os dois sejam anteriores à revogação e o de arquivamento não seja anterior ao carimbo que cobre. Os carimbos do documento também aparecem em `report.signatures`, com a cadeia e a revogação da autoridade.
+
+Um carimbo posterior à revogação do signatário não prova que ele já estava revogado ao assinar. Nesse caso o resultado é `INDETERMINATE` com `REVOKED_NO_POE`. O resultado só é `REVOKED` quando a assinatura cobre um carimbo válido e posterior à revogação: um carimbo do documento ou o carimbo do conteúdo, que fica nos atributos assinados. Em um documento com várias assinaturas, os carimbos comprovados de uma assinatura também limitam as seguintes, que os cobrem. A mesma regra vale para um certificado expirado, com `OUT_OF_BOUNDS_NO_POE` e `EXPIRED`.
+
+Uma suspensão (`certificateHold`) não é uma revogação definitiva. Só uma resposta favorável estritamente mais nova a cancela: uma LCR do mesmo escopo com número maior e `thisUpdate` não anterior, ou com data posterior quando uma das duas não tem número. Se uma das duas é OCSP, vale a data posterior. Enquanto isso não acontece, o resultado é `INDETERMINATE` com `TRY_LATER` (`certificateOnHold`), a não ser que um carimbo prove que a assinatura é anterior a ela. A validação online consulta de novo um certificado suspenso. Se as evidências dão datas diferentes para a mesma revogação e isso muda o resultado, ele é `INDETERMINATE` com `REVOKED_NO_POE`. O mesmo vale quando uma suspensão foi seguida de uma revogação definitiva e a assinatura pode ser do período de suspensão.
+
+Se um carimbo comprovado é posterior a outro que o cobre, as horas se contradizem e o resultado é `INDETERMINATE` com `TIMESTAMP_ORDER_FAILURE` (`timestampOrderContradictory`). O SignatureKit tolera um minuto de diferença entre relógios; esse limite é uma política local, não uma regra de norma. Um carimbo do conteúdo que não pôde ser comprovado gera o aviso `contentTimestampNotVerified`.
+
+`legalLevel` só aparece com evidência conclusiva sobre o signatário e sobre todos os carimbos da assinatura e os que a cobrem. Só o último carimbo de arquivamento pode ficar sem evidência de revogação, e ele não é usado como prova enquanto isso.
 
 ## Mensagens [#messages]
 
@@ -104,7 +130,7 @@ Cada resumo traz um `tone` (`success`, `warning`, `danger`, `neutral`) para a co
 `mode` é obrigatório e nada acessa a rede sem `mode: "online"`.
 
 - `offline` usa só o que está no PDF: certificados, respostas OCSP e CRLs da assinatura e do DSS.
-- `online` também busca certificados de emissor (AIA), OCSP e CRL. `documentValidationLayer` exige um `EvidenceFetcher` no ambiente (`evidenceFetcherHttpLayer`), e `evidenceFetcherHttpLayer` exige um `HttpClient` e uma `NetworkPolicy` explícita (`defaultNetworkPolicyLayer`, `networkPolicyLayer(options)` ou `nodeNetworkPolicyLayer(options)` no Node). Para validar só offline, use `offlineDocumentValidationLayer`: com ela, `mode: "online"` falha com `networkUnavailable`. Defina em `network.hosts` uma lista não vazia de destinos confiáveis, como `ocsp.exemplo.br` ou `*.exemplo.br`. O transporte padrão com `FetchHttpClient` rejeita redirecionamentos. Se fornecer outro cliente HTTP, desative o seguimento automático de redirecionamentos. Endereços de loopback, privados, link-local e `localhost` falham com `blockedHost`. `defaultNetworkPolicyLayer` e `networkPolicyLayer` conferem só o nome do servidor e IPs literais, sem resolver DNS; no Node, `nodeNetworkPolicyLayer` também confere cada endereço resolvido e fixa a conexão nele. Para um servidor local de testes, forneça `networkPolicyLayer({ allowPrivateHosts: true })`.
+- `online` também busca certificados de emissor (AIA), OCSP e CRL, do signatário e das autoridades de carimbo do tempo. Todas as buscas dividem o limite `network.maxFetches`, com o signatário primeiro. O que fica de fora por falta de limite aparece como não verificado, não como falha de rede. `documentValidationLayer` exige um `EvidenceFetcher` no ambiente (`evidenceFetcherHttpLayer`), e `evidenceFetcherHttpLayer` exige um `HttpClient` e uma `NetworkPolicy` explícita (`defaultNetworkPolicyLayer`, `networkPolicyLayer(options)` ou `nodeNetworkPolicyLayer(options)` no Node). Para validar só offline, use `offlineDocumentValidationLayer`: com ela, `mode: "online"` falha com `networkUnavailable`. Defina em `network.hosts` uma lista não vazia de destinos confiáveis, como `ocsp.exemplo.br` ou `*.exemplo.br`. O transporte padrão com `FetchHttpClient` rejeita redirecionamentos. Se fornecer outro cliente HTTP, desative o seguimento automático de redirecionamentos. Endereços de loopback, privados, link-local e `localhost` falham com `blockedHost`. `defaultNetworkPolicyLayer` e `networkPolicyLayer` conferem só o nome do servidor e IPs literais, sem resolver DNS; no Node, `nodeNetworkPolicyLayer` também confere cada endereço resolvido e fixa a conexão nele. Para um servidor local de testes, forneça `networkPolicyLayer({ allowPrivateHosts: true })`.
 
 ```ts
 import { Duration, Effect } from "effect";

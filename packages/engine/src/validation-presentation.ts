@@ -1,6 +1,7 @@
 import { Match, Schema } from "effect";
 import { Locale } from "./locale.js";
 import { StampTimeZone } from "./stamp-facts.js";
+import { CERTIFICATE_HOLD } from "./validation/config.js";
 import {
   ValidationCode,
   validationMessages,
@@ -138,6 +139,7 @@ const copy = {
     revocation: {
       good: "não revogado",
       revoked: "revogado",
+      onHold: "suspenso",
       unknown: "situação desconhecida",
       notChecked: "não verificada",
       failed: "dados inválidos",
@@ -153,7 +155,15 @@ const copy = {
     algorithmsUnknown: "Não foi possível identificar os algoritmos",
     unsupportedAlgorithm: "algoritmo não suportado",
     noTimestamp: "ausente",
-    timestamp: { valid: "válido", invalid: "inválido", untrusted: "não confiável" },
+    timestamp: {
+      valid: "válido",
+      invalid: "inválido",
+      untrusted: "não confiável",
+      indeterminate: "não confirmado",
+      timestampRevocationNotChecked: "revogação da autoridade não confirmada",
+      timestampChainSearchLimitReached: "busca pela cadeia da autoridade interrompida no limite",
+      timestampOrderContradictory: "data em conflito com outro carimbo",
+    },
     noSignatures: "Nenhuma assinatura encontrada.",
     encrypted: "Desbloqueie o PDF com a senha para conferir as assinaturas.",
     signatures: (count: number) =>
@@ -224,6 +234,7 @@ const copy = {
     revocation: {
       good: "not revoked",
       revoked: "revoked",
+      onHold: "on hold",
       unknown: "unknown status",
       notChecked: "not checked",
       failed: "invalid data",
@@ -239,7 +250,15 @@ const copy = {
     algorithmsUnknown: "The algorithms could not be identified",
     unsupportedAlgorithm: "unsupported algorithm",
     noTimestamp: "absent",
-    timestamp: { valid: "valid", invalid: "invalid", untrusted: "untrusted" },
+    timestamp: {
+      valid: "valid",
+      invalid: "invalid",
+      untrusted: "untrusted",
+      indeterminate: "not confirmed",
+      timestampRevocationNotChecked: "authority revocation not confirmed",
+      timestampChainSearchLimitReached: "authority chain search stopped at its limit",
+      timestampOrderContradictory: "time conflicts with another timestamp",
+    },
     noSignatures: "No signature found.",
     encrypted: "Unlock the PDF with its password to check the signatures.",
     signatures: (count: number) =>
@@ -296,13 +315,32 @@ const messages = (issues: SignatureValidation["issues"], locale: Locale): Presen
 
 const revocationText = (revocation: ValidationRevocation, locale: Locale) => {
   const text = copy[locale];
-  const base = text.revocation[revocation.status];
+  const base =
+    revocation.status === "revoked" && revocation.reasonCode === CERTIFICATE_HOLD
+      ? text.revocation.onHold
+      : text.revocation[revocation.status];
   const source =
     revocation.source === undefined
       ? ""
       : ` · ${revocation.source.toUpperCase()}${revocation.origin === undefined ? "" : ` (${text.origin[revocation.origin]})`}`;
   return `${base}${source}`;
 };
+
+const UnconfirmedTimestampCode = Schema.Literals([
+  "timestampOrderContradictory",
+  "timestampChainSearchLimitReached",
+  "timestampRevocationNotChecked",
+]);
+
+const timestampLabel = (
+  issues: SignatureValidation["issues"],
+  status: NonNullable<SignatureValidation["time"]["signatureTimestamp"]>["status"],
+) =>
+  status === "indeterminate"
+    ? (UnconfirmedTimestampCode.literals.find((code) =>
+        issues.some((issue) => issue.code === code),
+      ) ?? status)
+    : status;
 
 const digestName = (digest: string) => {
   const bits = /^sha-?(\d+)$/iu.exec(digest)?.[1];
@@ -389,7 +427,7 @@ export const summarizeSignature = (
       value:
         time.signatureTimestamp === undefined
           ? text.noTimestamp
-          : text.timestamp[time.signatureTimestamp.status],
+          : text.timestamp[timestampLabel(signature.issues, time.signatureTimestamp.status)],
     },
     { label: text.labels.changes, value: text.changes[signature.modifications.status] },
     {

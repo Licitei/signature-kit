@@ -22,7 +22,7 @@ export const strictnessVerdicts = Effect.fnUntraced(function* (manifest: string)
   const at = new Date(Number(setting("at")) * 1000);
   const cases = rows.filter(([kind]) => kind === "case");
   const found = yield* Effect.forEach(cases, ([, name, cms = ""]) =>
-    verifySignedData({ cms: bytes(cms), content, trustedRoots, at }, false, services).pipe(
+    verifySignedData({ cms: bytes(cms), content, trustedRoots, at }, undefined, services).pipe(
       Effect.match({
         onSuccess: ({ result: { valid, chainValid } }) =>
           valid ? (chainValid ? "trusted" : "valid") : "invalid",

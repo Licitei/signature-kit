@@ -6,8 +6,9 @@ import {
   a1PublicProfile,
   a1SessionCertificate,
   ecdsaRawToDer,
-  importA1PrivateKey,
+  importA1KeyPair,
   openA1Pkcs12,
+  proveA1KeyPair,
   validateA1Validity,
 } from "./a1-certificate.js";
 import type { A1Hash, A1KeyKind, A1SigningKey, A1SigningProfile } from "./a1-certificate.js";
@@ -44,6 +45,8 @@ type ActiveSession = SessionCertificate & {
 
 type SessionState = {
   readonly generation: number;
+  readonly opened: number;
+  readonly superseded: number;
   readonly active?: ActiveSession;
 };
 
@@ -55,46 +58,72 @@ export const a1SessionsLayer = (hash: A1Hash) =>
       const digest = yield* Digest.Digest;
       const codecs = yield* Codecs;
       const { observe } = makeObserver(yield* SignatureKitEvents);
-      const state = yield* Ref.make<SessionState | undefined>({ generation: 0 });
+      const state = yield* Ref.make<SessionState | undefined>({
+        generation: 0,
+        opened: 0,
+        superseded: 0,
+      });
       const forget = (ended: SessionState | undefined) =>
         ended?.active === undefined ? Effect.void : Ref.set(ended.active.committed, undefined);
       yield* Effect.addFinalizer(() => Effect.flatMap(Ref.getAndSet(state, undefined), forget));
-      const advance = (expected?: number) =>
+      const begin = Ref.modify(state, (current) => {
+        if (current === undefined) return [undefined, current];
+        const opened = current.opened + 1;
+        return [opened, { ...current, opened }];
+      }).pipe(
+        Effect.filterOrFail(
+          (attempt) => attempt !== undefined,
+          () => new LocalError({ code: "runtimeClosed" }),
+        ),
+      );
+      const end = (expected?: number) =>
         Effect.gen(function* () {
-          const { generation, ended } = yield* Ref.modify(
+          const [open, ended] = yield* Ref.modify(
             state,
             (
               current,
             ): readonly [
-              { readonly generation?: number; readonly ended?: SessionState },
+              readonly [open: boolean, ended?: SessionState],
               SessionState | undefined,
             ] => {
-              if (current === undefined) return [{}, current];
+              if (current === undefined) return [[false], current];
               if (expected !== undefined && expected !== current.generation)
-                return [{ generation: current.generation }, current];
-              const next = current.generation + 1;
-              return [{ generation: next, ended: current }, { generation: next }];
+                return [[true], current];
+              return [
+                [true, current],
+                {
+                  generation: current.generation + 1,
+                  opened: current.opened,
+                  superseded: expected === undefined ? current.opened : current.superseded,
+                },
+              ];
             },
           );
           yield* forget(ended);
-          if (generation === undefined) return yield* new LocalError({ code: "runtimeClosed" });
-          return generation;
+          if (!open) return yield* new LocalError({ code: "runtimeClosed" });
         }).pipe(Effect.uninterruptible);
-      const install = Effect.fnUntraced(function* (generation: number, active: ActiveSession) {
-        const rejected = yield* Ref.modify(
+      const install = Effect.fnUntraced(function* (attempt: number, active: ActiveSession) {
+        const [installed, replaced] = yield* Ref.modify(
           state,
           (
             current,
           ): readonly [
-            "runtimeClosed" | "staleGeneration" | undefined,
+            readonly [installed: number | LocalError, replaced?: SessionState],
             SessionState | undefined,
           ] => {
-            if (current === undefined) return ["runtimeClosed", current];
-            if (current.generation !== generation) return ["staleGeneration", current];
-            return [undefined, { generation, active }];
+            if (current === undefined)
+              return [[new LocalError({ code: "runtimeClosed" })], current];
+            if (attempt <= current.superseded)
+              return [[new LocalError({ code: "staleGeneration" })], current];
+            const generation = current.generation + 1;
+            return [
+              [generation, current],
+              { generation, opened: current.opened, superseded: attempt, active },
+            ];
           },
         );
-        if (rejected !== undefined) return yield* new LocalError({ code: rejected });
+        yield* forget(replaced);
+        return typeof installed === "number" ? installed : yield* installed;
       });
       const activeSession = Effect.fnUntraced(function* (sessionId: string, generation: number) {
         const current = yield* Ref.get(state);
@@ -151,20 +180,22 @@ export const a1SessionsLayer = (hash: A1Hash) =>
       const openWith = Effect.fn(
         function* ({ pfx, password, validateValidity }: A1OpenInput, rollback: Scope.Scope) {
           if (isBrowserMainThread()) return yield* new LocalError({ code: "operationUnavailable" });
-          const generation = yield* advance();
+          const attempt = yield* begin;
           const owned = new Uint8Array(Redacted.value(pfx));
 
           const { certificate, chain, profile, keyKind, sessionHash, imported, signatureBytes } =
             yield* openA1Pkcs12(owned, password, codecs, ({ certificate, chain, privateKey }) =>
               Effect.gen(function* () {
-                const { profile, keyKind } = yield* a1SessionCertificate(
+                const { profile, keyKind, publicKeyDer } = yield* a1SessionCertificate(
                   certificate,
                   digest,
                   codecs,
                 );
                 if (validateValidity === true) yield* validateA1Validity(profile);
                 const sessionHash = a1KeyHash(keyKind, hash);
-                const imported = yield* importA1PrivateKey(privateKey, sessionHash, keyKind);
+                const pair = yield* importA1KeyPair(privateKey, sessionHash, keyKind, publicKeyDer);
+                yield* proveA1KeyPair(signature, pair, certificate);
+                const imported = pair.privateKey;
                 const signatureBytes =
                   imported.algorithm._tag === "RsaPkcs1v15"
                     ? Math.ceil(imported.algorithm.modulusLength / 8)
@@ -194,8 +225,10 @@ export const a1SessionsLayer = (hash: A1Hash) =>
             signatureBytes,
           });
 
-          yield* install(generation, active).pipe(
-            Effect.andThen(Scope.addFinalizer(rollback, advance(generation).pipe(Effect.ignore))),
+          const generation = yield* install(attempt, active).pipe(
+            Effect.tap((installed) =>
+              Scope.addFinalizer(rollback, end(installed).pipe(Effect.ignore)),
+            ),
             Effect.uninterruptible,
           );
           yield* Effect.annotateCurrentSpan("holderKind", profile.holderKind);
@@ -212,8 +245,7 @@ export const a1SessionsLayer = (hash: A1Hash) =>
       );
       const sessions = A1Sessions.of({
         open: (input, rollback) => withRollback(rollback, (owned) => openWith(input, owned)),
-        close: (generation) =>
-          advance(generation).pipe(Effect.asVoid, Traced.withSpan("local.a1.close")),
+        close: (generation) => end(generation).pipe(Traced.withSpan("local.a1.close")),
         validate: ({ sessionId, generation }) =>
           activeSession(sessionId, generation).pipe(Effect.asVoid),
         details: ({ sessionId, generation }) =>

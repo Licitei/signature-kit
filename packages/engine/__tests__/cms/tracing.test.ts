@@ -6,9 +6,8 @@ import { FetchHttpClient } from "effect/http";
 import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../../src/evidence-fetcher.js";
 
 import { CmsOperationValue } from "../../src/cms/config";
-import { attachSignatureTimestamp, requestTimestampForImprint } from "../../src/cms/timestamp";
-import { inspectCms, signDetachedCms } from "../fixtures/detached-cms.js";
-import { verifyDetachedSignedData } from "../../src/cms/verify";
+import { requestTimestampForImprint } from "../../src/cms/timestamp";
+import { signDetachedCms, verifyDetachedSignedData } from "../fixtures/detached-cms.js";
 import { webCryptoLayer } from "../../src/engine.js";
 import { codecsTestLayer } from "../fixtures/codecs.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http";
@@ -51,16 +50,15 @@ const selfSignedCertificate = Effect.promise(async () => {
 });
 
 describe("CMS tracing", () => {
-  it.effect("records verify and inspect spans without signer identity", () =>
+  it.effect("records verify spans without signer identity", () =>
     Effect.gen(function* () {
       const signer = yield* selfSignedCertificate;
       const content = new TextEncoder().encode("detached CMS tracing content");
       const cms = yield* signDetachedCms({ content, ...signer });
       const { exit, spans } = yield* recordSpans(
-        Effect.gen(function* () {
-          yield* verifyDetachedSignedData({ cms, content });
-          return yield* inspectCms({ cms });
-        }).pipe(Effect.provide([webCryptoLayer, codecsTestLayer])),
+        verifyDetachedSignedData({ cms, content }).pipe(
+          Effect.provide([webCryptoLayer, codecsTestLayer]),
+        ),
       );
       expect(Exit.isSuccess(exit)).toBe(true);
 
@@ -68,10 +66,6 @@ describe("CMS tracing", () => {
         "signature_kit.cms.valid": true,
         "signature_kit.cms.chain_checked": false,
         "signature_kit.cms.revocation_status": "not_checked",
-      });
-      expect(spanNamed(spans, CmsOperationValue.parse)?.attributes).toMatchObject({
-        "signature_kit.cms.signer_count": 1,
-        "signature_kit.cms.certificate_count": 1,
       });
       expect(JSON.stringify(spans.map((span) => span.attributes))).not.toContain(SIGNER_NAME);
     }),
@@ -115,39 +109,21 @@ describe("CMS tracing", () => {
     ),
   );
 
-  it.effect(
-    "records one sanitized span carrying the CMS code for each failing low-level call",
-    () =>
-      Effect.gen(function* () {
-        const malformed = Uint8Array.of(0x30, 0x03, 1, 2, 3);
-        const services = Layer.mergeAll(webCryptoLayer, codecsTestLayer);
-        const cases = [
-          [CmsOperationValue.parse, inspectCms({ cms: malformed }).pipe(Effect.asVoid)],
-          [
-            CmsOperationValue.verify,
-            verifyDetachedSignedData({ cms: malformed, content: malformed }).pipe(
-              Effect.asVoid,
-              Effect.provide(services),
-            ),
-          ],
-          [
-            CmsOperationValue.timestamp,
-            attachSignatureTimestamp(malformed, malformed).pipe(
-              Effect.asVoid,
-              Effect.provide(services),
-            ),
-          ],
-        ] as const;
-        for (const [name, effect] of cases) {
-          const { exit, spans } = yield* recordSpans(effect);
-          expect(Exit.isFailure(exit)).toBe(true);
-          const named = spans.filter((span) => span.name === name);
-          expect(named, name).toHaveLength(1);
-          expect(named[0]?.status, name).toEqual({
-            code: "error",
-            message: expect.stringMatching(/^cms\.[A-Z_]+$/),
-          });
-        }
-      }),
+  it.effect("records one sanitized span carrying the CMS code for a failing verification", () =>
+    Effect.gen(function* () {
+      const malformed = Uint8Array.of(0x30, 0x03, 1, 2, 3);
+      const { exit, spans } = yield* recordSpans(
+        verifyDetachedSignedData({ cms: malformed, content: malformed }).pipe(
+          Effect.provide([webCryptoLayer, codecsTestLayer]),
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      const named = spans.filter((span) => span.name === CmsOperationValue.verify);
+      expect(named).toHaveLength(1);
+      expect(named[0]?.status).toEqual({
+        code: "error",
+        message: expect.stringMatching(/^cms\.[A-Z_]+$/),
+      });
+    }),
   );
 });

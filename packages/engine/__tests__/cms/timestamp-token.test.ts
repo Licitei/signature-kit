@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { readFile } from "node:fs/promises";
 import { checkTimestampSha256Imprint } from "../../src/cms/timestamp-imprint.js";
-import { verifyTimestampTokenImprint } from "../../src/cms/timestamp.js";
+import { readTimestampToken } from "../../src/cms/timestamp.js";
 import { digestAlgorithm } from "../../src/crypto/config.js";
 import { webCryptoLayer } from "../../src/engine.js";
 import { Codecs } from "../../src/wasm/codecs.js";
@@ -13,10 +13,11 @@ const verifyTimestampToken = (token: Uint8Array, data: Uint8Array, roots: Uint8A
   Effect.gen(function* () {
     const digest = yield* Digest.Digest;
     const services = { codecs: yield* Codecs, signature: yield* Signature.Signature };
-    return yield* verifyTimestampTokenImprint(
+    return yield* readTimestampToken(
       token,
       (hash) => digest.digest(digestAlgorithm(hash), data),
       roots,
+      [],
       at,
       services,
     );
@@ -49,9 +50,14 @@ it.effect("verifies a standalone OpenSSL RFC 3161 token against explicit TSA roo
     const { genTime, path } = yield* verifyTimestampToken(token, data, [root], horizon);
     expect(path).toHaveLength(2);
     expect(genTime.getUTCFullYear()).toBeGreaterThanOrEqual(2026);
-    expect(yield* Effect.flip(verifyTimestampToken(token, data, [wrong], horizon))).toMatchObject({
-      code: "cms.TIMESTAMP_ERROR",
+    expect(yield* verifyTimestampToken(token, data, [wrong], horizon)).toMatchObject({
+      genTime,
+      path: [],
     });
+    const tampered = token.map((byte, index) => (index === token.length - 1 ? byte ^ 1 : byte));
+    expect(yield* Effect.flip(verifyTimestampToken(tampered, data, [root], horizon))).toMatchObject(
+      { code: "cms.TIMESTAMP_ERROR", reason: expect.stringContaining("signature") },
+    );
     expect(
       yield* Effect.flip(verifyTimestampToken(token, new Uint8Array([1]), [root], horizon)),
     ).toMatchObject({ code: "cms.TIMESTAMP_ERROR", reason: expect.stringContaining("imprint") });

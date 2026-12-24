@@ -5,8 +5,8 @@ use signature_kit_der::{Class, Form, Oid, Reason, Tag, Tlv, generalized_time, nu
 
 use crate::error::{Error, ErrorCode};
 use crate::oids::{
-    CONTENT_TYPE, MESSAGE_DIGEST, REVOCATION_ARCHIVAL, SIGNATURE_POLICY, SIGNING_CERTIFICATE,
-    SIGNING_CERTIFICATE_V2, SIGNING_TIME, TIMESTAMP_TOKEN, TST_INFO,
+    CONTENT_TIMESTAMP, CONTENT_TYPE, MESSAGE_DIGEST, REVOCATION_ARCHIVAL, SIGNATURE_POLICY,
+    SIGNING_CERTIFICATE, SIGNING_CERTIFICATE_V2, SIGNING_TIME, TIMESTAMP_TOKEN, TST_INFO,
 };
 use crate::signed_data::{
     DerResult, IssuerSerial, SignerInfo, children, der_integer, der_octets, der_oid,
@@ -61,6 +61,8 @@ pub struct SignedAttributes<'data> {
     pub raw: &'data [u8],
 }
 
+struct AmbiguousEss;
+
 impl<'data> Attribute<'data> {
     /// # Errors
     ///
@@ -106,10 +108,30 @@ impl EssCertificateHash<'_> {
 }
 
 impl<'data> SignerInfo<'data> {
+    #[must_use]
+    pub fn content_timestamp_tokens(&self) -> Vec<&'data [u8]> {
+        raw_values(self.signed(), &CONTENT_TIMESTAMP)
+    }
+
     #[inline]
     #[must_use]
     pub fn content_type(&self) -> Option<Oid<'data>> {
         der_oid(single_value(self.signed(), &CONTENT_TYPE)?).ok()
+    }
+
+    fn ess_attribute(&self) -> Result<Option<(Oid<'data>, Tlv<'data>)>, AmbiguousEss> {
+        let mut found = None;
+        for attribute in self.signed() {
+            if attribute.oid == SIGNING_CERTIFICATE || attribute.oid == SIGNING_CERTIFICATE_V2 {
+                let [value] = attribute.values.as_slice() else {
+                    return Err(AmbiguousEss);
+                };
+                if found.replace((attribute.oid, *value)).is_some() {
+                    return Err(AmbiguousEss);
+                }
+            }
+        }
+        Ok(found)
     }
 
     #[inline]
@@ -153,22 +175,12 @@ impl<'data> SignerInfo<'data> {
 
     #[must_use]
     pub fn signing_certificate(&self) -> SigningCertificate<'data> {
-        let mut found = None;
-        for attribute in self.signed() {
-            if attribute.oid == SIGNING_CERTIFICATE || attribute.oid == SIGNING_CERTIFICATE_V2 {
-                if found.is_some() {
-                    return SigningCertificate::Invalid;
-                }
-                found = Some(attribute);
-            }
+        match self.ess_attribute() {
+            Ok(None) => SigningCertificate::Absent,
+            Ok(Some((kind, value))) => ess_certificate_hash(kind, value)
+                .map_or(SigningCertificate::Invalid, SigningCertificate::Present),
+            Err(AmbiguousEss) => SigningCertificate::Invalid,
         }
-        found.map_or(SigningCertificate::Absent, |attribute| {
-            match attribute.values.as_slice() {
-                [value] => ess_certificate_hash(attribute.oid, *value)
-                    .map_or(SigningCertificate::Invalid, SigningCertificate::Present),
-                _ => SigningCertificate::Invalid,
-            }
-        })
     }
 
     #[inline]
@@ -200,23 +212,11 @@ impl<'data> SignerInfo<'data> {
         let content_type =
             single_value(signed, &CONTENT_TYPE).and_then(|value| der_oid(value).ok());
         let digest = single_value(signed, &MESSAGE_DIGEST).and_then(|value| der_octets(value).ok());
-        let mut found = None;
-        let mut duplicate = false;
-        for attribute in signed {
-            if attribute.oid == SIGNING_CERTIFICATE || attribute.oid == SIGNING_CERTIFICATE_V2 {
-                if found.is_some() {
-                    duplicate = true;
-                }
-                found = Some(attribute);
-            }
-        }
-        let certificate = found.filter(|attribute| !duplicate && attribute.values.len() == 1);
-        match (content_type, digest, certificate) {
-            (Some(kind), Some(bytes), Some(attribute)) if kind == TST_INFO && !bytes.is_empty() => {
-                Ok(attribute
-                    .values
-                    .first()
-                    .and_then(|value| ess_certificate_hash(attribute.oid, *value).ok()))
+        match (content_type, digest, self.ess_attribute()) {
+            (Some(kind), Some(bytes), Ok(Some((ess, value))))
+                if kind == TST_INFO && !bytes.is_empty() =>
+            {
+                Ok(ess_certificate_hash(ess, value).ok())
             }
             _ => Err(Error::new(
                 ErrorCode::Timestamp,
@@ -227,16 +227,20 @@ impl<'data> SignerInfo<'data> {
 
     #[must_use]
     pub fn timestamp_tokens(&self) -> Vec<&'data [u8]> {
-        let mut tokens = Vec::new();
-        for attribute in &self.unsigned_attributes {
-            if attribute.oid == TIMESTAMP_TOKEN {
-                for value in &attribute.values {
-                    tokens.push(value.raw());
-                }
+        raw_values(&self.unsigned_attributes, &TIMESTAMP_TOKEN)
+    }
+}
+
+fn raw_values<'data>(attributes: &[Attribute<'data>], kind: &[u8]) -> Vec<&'data [u8]> {
+    let mut found = Vec::new();
+    for attribute in attributes {
+        if attribute.oid == *kind {
+            for value in &attribute.values {
+                found.push(value.raw());
             }
         }
-        tokens
     }
+    found
 }
 
 #[must_use]

@@ -32,6 +32,7 @@ export const EtsiSubIndication = Schema.Literals([
   "NO_CERTIFICATE_CHAIN_FOUND",
   "REVOKED_NO_POE",
   "REVOKED_CA_NO_POE",
+  "TIMESTAMP_ORDER_FAILURE",
   "OUT_OF_BOUNDS_NO_POE",
   "TRY_LATER",
   "SIGNED_DATA_NOT_FOUND",
@@ -66,6 +67,7 @@ export const ValidationCode = Schema.Literals([
   "revokedNoProof",
   "revokedAfterSigning",
   "caRevoked",
+  "certificateOnHold",
   "revocationNotChecked",
   "revocationEvidenceInvalid",
   "revocationFetchFailed",
@@ -74,6 +76,9 @@ export const ValidationCode = Schema.Literals([
   "timestampInvalid",
   "timestampUntrusted",
   "timestampChainSearchLimitReached",
+  "timestampRevocationNotChecked",
+  "timestampOrderContradictory",
+  "contentTimestampNotVerified",
   "noTimestamp",
   "claimedTimeMismatch",
   "weakDigestAlgorithm",
@@ -124,6 +129,7 @@ export const validationSeverities = {
   revokedNoProof: "indeterminate",
   revokedAfterSigning: "warning",
   caRevoked: "indeterminate",
+  certificateOnHold: "indeterminate",
   revocationNotChecked: "indeterminate",
   revocationEvidenceInvalid: "warning",
   revocationFetchFailed: "warning",
@@ -132,6 +138,9 @@ export const validationSeverities = {
   timestampInvalid: "warning",
   timestampUntrusted: "warning",
   timestampChainSearchLimitReached: "warning",
+  timestampRevocationNotChecked: "warning",
+  timestampOrderContradictory: "indeterminate",
+  contentTimestampNotVerified: "warning",
   noTimestamp: "info",
   claimedTimeMismatch: "warning",
   weakDigestAlgorithm: "indeterminate",
@@ -179,7 +188,7 @@ export const validationMessages = {
     certificateExpired: "O certificado já estava expirado no momento da assinatura.",
     certificateNotYetValid: "O certificado ainda não era válido no momento da assinatura.",
     certificateOutOfBoundsNoProof:
-      "O certificado está fora da validade e não há carimbo do tempo provando quando a assinatura foi feita.",
+      "O certificado está fora da validade e não há carimbo do tempo provando que a assinatura foi feita dentro dela.",
     certificateExpiredSinceSigning:
       "O certificado expirou depois da assinatura; o carimbo do tempo prova que foi assinado dentro da validade.",
     certificateNotForSigning: "O certificado não declara uso para assinatura digital.",
@@ -189,6 +198,8 @@ export const validationMessages = {
     revokedAfterSigning:
       "O certificado foi revogado depois da assinatura; o carimbo do tempo prova que a assinatura é anterior.",
     caRevoked: "Uma autoridade certificadora da cadeia está revogada.",
+    certificateOnHold:
+      "Um certificado da cadeia está suspenso, e a suspensão ainda pode ser cancelada. Valide de novo mais tarde.",
     revocationNotChecked:
       "Não foi possível confirmar que o certificado não estava revogado (sem dados de revogação).",
     revocationEvidenceInvalid: "Há dados de revogação embutidos que não puderam ser validados.",
@@ -201,6 +212,12 @@ export const validationMessages = {
     timestampUntrusted: "O carimbo do tempo não foi emitido por uma autoridade confiável.",
     timestampChainSearchLimitReached:
       "A busca pela cadeia do carimbo do tempo parou no limite antes de testar todos os caminhos.",
+    timestampRevocationNotChecked:
+      "Não foi possível confirmar que o certificado da autoridade de carimbo do tempo não estava revogado; a data do carimbo não foi usada como prova.",
+    timestampOrderContradictory:
+      "Os carimbos do tempo se contradizem: um carimbo é posterior a outro que o cobre, e não foi possível estabelecer a data da assinatura.",
+    contentTimestampNotVerified:
+      "Não foi possível verificar o carimbo do tempo do conteúdo; a data dele não foi usada como prova.",
     noTimestamp:
       "A assinatura não tem carimbo do tempo; a data informada é a declarada pelo signatário.",
     claimedTimeMismatch: "A data declarada pelo signatário difere da data do carimbo do tempo.",
@@ -248,7 +265,7 @@ export const validationMessages = {
     certificateExpired: "The certificate had already expired when the document was signed.",
     certificateNotYetValid: "The certificate was not yet valid when the document was signed.",
     certificateOutOfBoundsNoProof:
-      "The certificate is outside its validity and no timestamp proves when the signature was made.",
+      "The certificate is outside its validity and no timestamp proves the signature was made within it.",
     certificateExpiredSinceSigning:
       "The certificate expired after signing; the timestamp proves it was signed while valid.",
     certificateNotForSigning: "The certificate does not declare digital signature usage.",
@@ -258,6 +275,8 @@ export const validationMessages = {
     revokedAfterSigning:
       "The certificate was revoked after signing; the timestamp proves the signature predates it.",
     caRevoked: "A certification authority in the chain is revoked.",
+    certificateOnHold:
+      "A certificate in the chain is on hold, and the hold can still be lifted. Validate again later.",
     revocationNotChecked:
       "It could not be confirmed that the certificate was not revoked (no revocation data).",
     revocationEvidenceInvalid: "Embedded revocation data could not be validated.",
@@ -270,6 +289,12 @@ export const validationMessages = {
     timestampUntrusted: "The timestamp was not issued by a trusted authority.",
     timestampChainSearchLimitReached:
       "The timestamp chain search stopped at its limit before trying every path.",
+    timestampRevocationNotChecked:
+      "It could not be confirmed that the timestamp authority's certificate was not revoked; the timestamp was not used as proof of time.",
+    timestampOrderContradictory:
+      "The timestamps contradict each other: one is later than another that covers it, so the time of signing could not be established.",
+    contentTimestampNotVerified:
+      "The content timestamp could not be verified; its time was not used as proof.",
     noTimestamp: "The signature has no timestamp; the time shown is the one claimed by the signer.",
     claimedTimeMismatch: "The time claimed by the signer differs from the timestamp.",
     weakDigestAlgorithm: "The signature uses a digest algorithm considered weak (SHA-1).",
@@ -385,14 +410,36 @@ export const TimeSource = Schema.Literals([
 ]);
 export type TimeSource = (typeof TimeSource)["Type"];
 
+export const RevocationStatus = Schema.Literals([
+  "good",
+  "revoked",
+  "unknown",
+  "notChecked",
+  "failed",
+]);
+export type RevocationStatus = (typeof RevocationStatus)["Type"];
+
+export const ValidationRevocation = Schema.Struct({
+  status: RevocationStatus,
+  source: Schema.optional(Schema.Literals(["ocsp", "crl"])),
+  origin: Schema.optional(Schema.Literals(["embedded", "fetched"])),
+  checkedAt: Schema.optional(Schema.Date),
+  revokedAt: Schema.optional(Schema.Date),
+  reasonCode: Schema.optional(Schema.Int),
+  chain: Schema.Literals(["checked", "partial", "notChecked", "revoked", "notApplicable"]),
+});
+export type ValidationRevocation = (typeof ValidationRevocation)["Type"];
+
+const TimestampStatus = Schema.Struct({
+  status: Schema.Literals(["valid", "invalid", "untrusted", "indeterminate"]),
+  genTime: Schema.optional(Schema.Date),
+  tsaRevocation: Schema.optional(ValidationRevocation),
+});
+
 export const ValidationTime = Schema.Struct({
   claimed: Schema.optional(Schema.Date),
-  signatureTimestamp: Schema.optional(
-    Schema.Struct({
-      status: Schema.Literals(["valid", "invalid", "untrusted"]),
-      genTime: Schema.optional(Schema.Date),
-    }),
-  ),
+  contentTimestamp: Schema.optional(TimestampStatus),
+  signatureTimestamp: Schema.optional(TimestampStatus),
   documentTimestamp: Schema.optional(Schema.Date),
   bestSignatureTime: Schema.Date,
   source: TimeSource,
@@ -449,26 +496,6 @@ export const ValidationModifications = Schema.Struct({
   pageContentChanged: Schema.Boolean,
 });
 export type ValidationModifications = (typeof ValidationModifications)["Type"];
-
-export const RevocationStatus = Schema.Literals([
-  "good",
-  "revoked",
-  "unknown",
-  "notChecked",
-  "failed",
-]);
-export type RevocationStatus = (typeof RevocationStatus)["Type"];
-
-export const ValidationRevocation = Schema.Struct({
-  status: RevocationStatus,
-  source: Schema.optional(Schema.Literals(["ocsp", "crl"])),
-  origin: Schema.optional(Schema.Literals(["embedded", "fetched"])),
-  checkedAt: Schema.optional(Schema.Date),
-  revokedAt: Schema.optional(Schema.Date),
-  reasonCode: Schema.optional(Schema.Int),
-  chain: Schema.Literals(["checked", "partial", "notChecked", "revoked", "notApplicable"]),
-});
-export type ValidationRevocation = (typeof ValidationRevocation)["Type"];
 
 const MissingLtv = Schema.Literals([
   "timestamp",

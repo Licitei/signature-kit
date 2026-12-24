@@ -1,7 +1,6 @@
-import { parsePkcs12 } from "./crypto/pkcs12.js";
 import type { Redacted } from "effect";
 import { Clock, Effect, Match, Schema } from "effect";
-import { Digest, Signature, WebCrypto } from "effect/crypto";
+import { Digest, KeyFormat, Signature, WebCrypto } from "effect/crypto";
 import { BrazilianFieldsSchema } from "./certificates/config.js";
 import { CryptoErrorCodeValue, digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
 import type { HashAlgorithm } from "./crypto/config.js";
@@ -62,11 +61,11 @@ export const openA1Pkcs12 = <A, E, R>(
   bytes: Uint8Array<ArrayBuffer>,
   password: Redacted.Redacted<string>,
   codecs: CodecsService,
-  use: (opened: Effect.Success<ReturnType<typeof parsePkcs12>>) => Effect.Effect<A, E, R>,
+  use: (opened: Effect.Success<ReturnType<CodecsService["pkcs12"]>>) => Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E | LocalError, R> =>
   Effect.uninterruptibleMask((restore) =>
     restore(codecs.module).pipe(
-      Effect.andThen(parsePkcs12(bytes, password, codecs)),
+      Effect.andThen(codecs.pkcs12(bytes, password)),
       Effect.withTracerEnabled(false),
       Effect.ensuring(Effect.sync(() => bytes.fill(0))),
       Effect.mapError((error) =>
@@ -165,7 +164,6 @@ export const a1SessionCertificate = Effect.fn(function* (
     profile,
     keyKind: yield* a1KeyKind(certificate),
     publicKeyDer: certificate.publicKeyDer,
-    bits: certificate.profile.publicKey.bits,
   };
 });
 
@@ -208,14 +206,37 @@ export const importA1SigningKey = Effect.fnUntraced(function* (
   }).pipe(Effect.uninterruptible, Effect.ensuring(Effect.sync(() => owned.fill(0))));
 });
 
-export const importA1PrivateKey = Effect.fnUntraced(function* (
+export const importA1KeyPair = Effect.fnUntraced(function* (
   pkcs8: Uint8Array,
   hash: HashAlgorithm,
   keyKind: A1KeyKind,
+  publicKeyDer: Uint8Array,
 ) {
   const key = yield* importA1SigningKey(pkcs8, hash, keyKind);
-  return yield* signingKey(key, hash, keyKind);
+  const privateKey = yield* signingKey(key, hash, keyKind);
+  const publicKey = yield* KeyFormat.decodePublic(
+    KeyFormat.spki,
+    privateKey.algorithm,
+    publicKeyDer,
+  ).pipe(Effect.mapError(() => new LocalError({ code: "keyImportFailed" })));
+  return { hash, privateKey, publicKey };
 });
+
+export const proveA1KeyPair = (
+  signature: Signature.Signature["Service"],
+  {
+    privateKey,
+    publicKey,
+  }: Pick<Effect.Success<ReturnType<typeof importA1KeyPair>>, "privateKey" | "publicKey">,
+  certificateDer: Uint8Array,
+): Effect.Effect<void, LocalError> =>
+  signature.sign(privateKey, certificateDer).pipe(
+    Effect.flatMap((proof) => signature.verify(publicKey, proof, certificateDer)),
+    Effect.orElseSucceed(() => false),
+    Effect.flatMap((matches) =>
+      matches ? Effect.void : Effect.fail(new LocalError({ code: "keyImportFailed" })),
+    ),
+  );
 
 const derInteger = (component: Uint8Array): Uint8Array => {
   const start = component.findIndex(

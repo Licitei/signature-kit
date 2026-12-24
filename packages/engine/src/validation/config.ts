@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Duration, Schema } from "effect";
 import type { Locale } from "../locale.js";
 
 export const PdfLtvLevel = Schema.Literals(["B-B", "B-T", "B-LT", "B-LTA"]);
@@ -16,14 +16,21 @@ export const RevocationReason = Schema.Literals([
 ]);
 export type RevocationReason = (typeof RevocationReason)["Type"];
 
+export const CERTIFICATE_HOLD = 6;
+
+export const CLOCK_SKEW = Duration.minutes(1);
+
+export const RevokedVerdict = Schema.Struct({
+  status: Schema.Literal("revoked"),
+  at: Schema.Date,
+  reason: Schema.optional(Schema.Int),
+});
+export type RevokedVerdict = (typeof RevokedVerdict)["Type"];
+
 export const RevocationVerdict = Schema.Union([
   Schema.Struct({ status: Schema.Literal("good") }),
   Schema.Struct({ status: Schema.Literal("unknown") }),
-  Schema.Struct({
-    status: Schema.Literal("revoked"),
-    at: Schema.Date,
-    reason: Schema.optional(Schema.Int),
-  }),
+  RevokedVerdict,
 ]);
 export const RevocationReport = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("notChecked") }),
@@ -40,6 +47,11 @@ export const RevocationReport = Schema.Union([
   }),
 ]);
 export type RevocationReport = (typeof RevocationReport)["Type"];
+
+export const RevocationDataSchema = Schema.Struct({
+  ocsp: Schema.optional(Schema.Array(Schema.Uint8Array)),
+  crls: Schema.optional(Schema.Array(Schema.Uint8Array)),
+});
 
 export const revocationErrorMessages = {
   "en-US": {

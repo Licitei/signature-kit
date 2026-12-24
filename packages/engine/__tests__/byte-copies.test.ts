@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { signingCorpus, signingOptions } from "../../../tooling/testing/pdf-signing-benchmark.js";
 import { ByteCopies, byteCopiesLayer, dedicatedBytes, detachedContent } from "../src/bytes.js";
 import { VerifyDetachedSignedDataInputSchema } from "../src/cms/config.js";
-import { verifyDetachedSignedData } from "../src/cms/verify.js";
+import { verifyDetachedSignedData } from "./fixtures/detached-cms.js";
 import {
   A1Sessions,
   Documents,

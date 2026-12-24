@@ -1,23 +1,25 @@
 import { Cache, Clock, Duration, Effect, Equal, Exit, Hash, MutableRef, Option } from "effect";
 import { Digest } from "effect/crypto";
 import { LocalError } from "../rpc.js";
+import { allowsUrl } from "../network-policy.js";
 import type { SignatureEvidence, VerificationServices } from "../verification-evidence.js";
 import type { CodecCertificate, CodecsService } from "../wasm/codecs.js";
 import * as Traced from "../tracing.js";
 import type { EvidenceFetchError } from "./config.js";
-import { conclusiveRevocation } from "./decisions.js";
+import { conclusiveRevocation, isSuspended } from "./decisions.js";
 import { resolveRevocation } from "./resolve-revocation.js";
 import type { makeRevocationCaches } from "./resolve-revocation.js";
 import { evaluateRevocation } from "./revocation.js";
+import type { RevocationEvidence } from "./revocation.js";
+import type { JudgedTimestamp } from "./timestamps.js";
 
 export type FetchedEvidence = {
-  readonly certificates: Uint8Array[];
-  readonly ocsp: Uint8Array[];
-  readonly crls: Uint8Array[];
-  readonly failures: Set<number>;
+  readonly certificates: ReadonlyArray<Uint8Array>;
+  readonly ocsp: ReadonlyArray<Uint8Array>;
+  readonly crls: ReadonlyArray<Uint8Array>;
+  readonly failures: ReadonlySet<number>;
   readonly unusable: boolean;
   readonly fetchedAt: Date;
-  readonly remaining: number;
 };
 
 export type Network = Effect.Success<ReturnType<typeof makeRevocationCaches>> & {
@@ -79,14 +81,13 @@ const issuerLookupFailures: ReadonlySet<SignatureEvidence["pathFailure"]> = new 
   "pathSignatureInvalid",
 ]);
 
-export const fetchOnline = Effect.fn(function* (
+export const makeOnlineEvidence = (
   network: Network,
   services: VerificationServices,
   certificates: Certificates,
-  signatures: ReadonlyArray<SignatureEvidence | undefined>,
   budget: number,
-  at: Date,
-) {
+  { at, horizon }: { readonly at: Date; readonly horizon: Date | undefined },
+) => {
   const fetched = {
     certificates: new Array<Uint8Array>(),
     ocsp: new Array<Uint8Array>(),
@@ -100,26 +101,27 @@ export const fetchOnline = Effect.fn(function* (
     MutableRef.decrement(remaining);
     return true;
   };
-  const allowed = (candidate: string) => {
-    if (!/^https?:\/\//.test(candidate) || !URL.canParse(candidate)) return false;
-    const { hostname, username, password } = new URL(candidate);
-    if (username !== "" || password !== "") return false;
-    return network.hosts.some((pattern) =>
-      pattern.startsWith("*.") ? hostname.endsWith(pattern.slice(1)) : hostname === pattern,
-    );
-  };
-  const fetchIssuer = Effect.fnUntraced(function* (current: Uint8Array, index: number) {
-    const { info } = yield* certificates(current);
-    const urls = Option.getOrUndefined(info)?.profile?.caIssuerUrls ?? [];
-    const url = urls.find(allowed);
-    if (url === undefined || !take()) return undefined;
+  const allowed = (candidate: string) => allowsUrl(network.hosts, candidate);
+  const visited = new Set<string>();
+  const unreachable = new Set<string>();
+  const fetchIssuers = Effect.fnUntraced(function* (current: Uint8Array, index: number) {
+    const { sha256, info } = yield* certificates(current);
+    if (visited.has(sha256)) {
+      if (unreachable.has(sha256)) fetched.failures.add(index);
+      return [];
+    }
+    visited.add(sha256);
+    const subject = Option.getOrUndefined(info);
+    const url = subject?.profile?.caIssuerUrls.find(allowed);
+    if (url === undefined || !take()) return [];
     const body = yield* Cache.get(network.issuers, { url }).pipe(
       Effect.timeout(network.timeout),
       Effect.option,
     );
     if (Option.isNone(body)) {
+      unreachable.add(sha256);
       fetched.failures.add(index);
-      return undefined;
+      return [];
     }
     const direct = yield* certificates(body.value);
     const found = Option.isSome(direct.info)
@@ -138,64 +140,114 @@ export const fetchOnline = Effect.fn(function* (
     if (found.length === 0) {
       yield* Cache.invalidateWhen(network.issuers, { url }, (current) => current === body.value);
       fetched.unusable = true;
+      unreachable.add(sha256);
       fetched.failures.add(index);
-      return undefined;
+      return [];
     }
     fetched.certificates.push(...found);
-    return found.find((candidate) => candidate !== current);
+    return yield* Effect.filter(found, (candidate) =>
+      Effect.map(
+        certificates(candidate),
+        (issuer) => Option.getOrUndefined(issuer.info)?.subject.raw === subject?.issuer.raw,
+      ),
+    );
   });
-  for (const [index, entry] of signatures.entries()) {
-    if (entry === undefined) continue;
-    const signerDer = entry.signerReport.certificate;
-    if (signerDer === undefined) continue;
-    const path = entry.certificatePath;
-    if (path.length === 0 && issuerLookupFailures.has(entry.pathFailure)) {
-      yield* Effect.reduce(
-        Array.from({ length: 4 }),
-        (): Uint8Array | undefined => signerDer,
-        (current) =>
-          current === undefined ? Effect.succeed(undefined) : fetchIssuer(current, index),
-      );
-      continue;
-    }
+  const extendPath = (certificate: Uint8Array, index: number) =>
+    Effect.reduce(
+      Array.from({ length: 4 }),
+      (): ReadonlyArray<Uint8Array> => [certificate],
+      (current) =>
+        Effect.map(
+          Effect.forEach(current, (issued) => fetchIssuers(issued, index)),
+          (issuers) => issuers.flat(),
+        ),
+    );
+  const answered = new Set<string>();
+  const unresolved = new Set<string>();
+  const consult = Effect.fnUntraced(function* (
+    path: ReadonlyArray<Uint8Array>,
+    embedded: RevocationEvidence,
+    index: number,
+  ) {
     for (const [link, certificate] of path.entries()) {
       const issuer = path[link + 1];
       if (issuer === undefined) continue;
       const known = yield* evaluateRevocation(
         {
-          ocsp: [...entry.revocation.ocsp, ...fetched.ocsp],
-          crls: [...entry.revocation.crls, ...fetched.crls],
+          ocsp: [...embedded.ocsp, ...fetched.ocsp],
+          crls: [...embedded.crls, ...fetched.crls],
         },
         [certificate, issuer],
-        at,
+        { at, horizon: horizon ?? new Date(yield* Clock.currentTimeMillis) },
         services,
       ).pipe(Effect.mapError(codecsUnavailable));
-      if (conclusiveRevocation(known)) continue;
-      const { info } = yield* certificates(certificate);
+      if (conclusiveRevocation(known) && !isSuspended(known)) continue;
+      const { sha256, info } = yield* certificates(certificate);
+      const pair = `${sha256}:${(yield* certificates(issuer)).sha256}`;
+      if (answered.has(pair)) continue;
+      if (unresolved.has(pair)) {
+        fetched.failures.add(index);
+        continue;
+      }
       const profile = Option.getOrUndefined(info)?.profile;
       const ocspUrl = profile?.ocspUrls.find(allowed);
       const crlUrl = profile?.crlUrls.find(allowed);
+      if (ocspUrl === undefined && crlUrl === undefined) continue;
+      if (MutableRef.get(remaining) <= 0) continue;
       const resolved = yield* resolveRevocation(
         services,
         network,
         certificate,
         issuer,
-        at,
+        { at, horizon },
         ocspUrl,
         crlUrl,
         network.timeout,
         take,
       ).pipe(Effect.mapError(codecsUnavailable));
-      if (resolved !== undefined) {
-        fetched[resolved.source === "ocsp" ? "ocsp" : "crls"].push(resolved.bytes);
-      } else if (ocspUrl !== undefined || crlUrl !== undefined) {
+      if (resolved === undefined) {
+        unresolved.add(pair);
         fetched.failures.add(index);
+      } else {
+        answered.add(pair);
+        fetched[resolved.source === "ocsp" ? "ocsp" : "crls"].push(resolved.bytes);
       }
     }
-  }
-  return {
-    ...fetched,
-    fetchedAt: new Date(yield* Clock.currentTimeMillis),
-    remaining: MutableRef.get(remaining),
-  } satisfies FetchedEvidence;
-}, Traced.withSpan("validation.fetch"));
+  });
+  const signatures = Effect.fn(function* (rows: ReadonlyArray<SignatureEvidence | undefined>) {
+    for (const [index, entry] of rows.entries()) {
+      const signerDer = entry?.signerReport.certificate;
+      if (entry === undefined || signerDer === undefined) continue;
+      if (
+        entry.certificatePath.length === 0 &&
+        entry.outcome === "valid" &&
+        issuerLookupFailures.has(entry.pathFailure)
+      ) {
+        yield* extendPath(signerDer, index);
+        continue;
+      }
+      yield* consult(entry.certificatePath, entry.revocation, index);
+    }
+  }, Traced.withSpan("validation.fetch"));
+  const timestampIssuers = Effect.fn(function* (rows: ReadonlyArray<JudgedTimestamp>) {
+    for (const { path, certificate, dictionary } of rows)
+      if (path.length === 0) yield* extendPath(certificate, dictionary);
+  }, Traced.withSpan("validation.fetch"));
+  const timestamps = Effect.fn(function* (
+    rows: ReadonlyArray<JudgedTimestamp>,
+    embedded: RevocationEvidence,
+  ) {
+    for (const { path, dictionary } of rows) yield* consult(path, embedded, dictionary);
+  }, Traced.withSpan("validation.fetch"));
+  const snapshot = Clock.currentTimeMillis.pipe(
+    Effect.map((now): FetchedEvidence => ({
+      certificates: [...fetched.certificates],
+      ocsp: [...fetched.ocsp],
+      crls: [...fetched.crls],
+      failures: new Set(fetched.failures),
+      unusable: fetched.unusable,
+      fetchedAt: new Date(now),
+    })),
+  );
+  return { signatures, timestampIssuers, timestamps, snapshot };
+};

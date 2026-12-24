@@ -38,6 +38,7 @@ const invalidTimeoutMillis: ReadonlyArray<number> = [
 type TsaSignerOptions = {
   readonly keyUsage?: number;
   readonly timestampingEku?: boolean;
+  readonly notAfter?: Date;
 };
 
 type RsaHashedKeyAlgorithm = RsaHashedKeyGenParams & {
@@ -61,6 +62,7 @@ const isRsaHashedKeyAlgorithm = (algorithm: object): algorithm is RsaHashedKeyAl
 const createTsaSigner = async ({
   keyUsage,
   timestampingEku = true,
+  notAfter = new Date("2030-01-01T00:00:00Z"),
 }: TsaSignerOptions = {}): Promise<TimestampSigner> => {
   const cryptoEngine = pkijs.getCrypto(true);
   const parameters = pkijs.getAlgorithmParameters("RSASSA-PKCS1-v1_5", "generateKey");
@@ -98,7 +100,7 @@ const createTsaSigner = async ({
     ),
   );
   certificate.notBefore.value = new Date("2020-01-01T00:00:00Z");
-  certificate.notAfter.value = new Date("2030-01-01T00:00:00Z");
+  certificate.notAfter.value = notAfter;
   const basicConstraints = new pkijs.BasicConstraints({ cA: true, pathLenConstraint: 0 });
   const extensions = [
     new pkijs.Extension({
@@ -246,6 +248,44 @@ describe("RFC 3161 timestamps", () => {
         },
       });
     }),
+  );
+
+  it.live.each([
+    ["one hour behind the clock", undefined, 60 * 60_000],
+    ["just beyond the tolerated clock skew", undefined, 5 * 60_000 + 30_000],
+    [
+      "inside the validity of an expired TSA certificate",
+      new Date("2021-01-01T00:00:00Z"),
+      Date.now() - Date.parse("2020-06-01T12:00:00Z"),
+    ],
+  ] as const)("rejects a live response generated %s", ([, notAfter, age]) =>
+    Effect.gen(function* () {
+      const signer = yield* Effect.promise(() =>
+        createTsaSigner(notAfter === undefined ? {} : { notAfter }),
+      );
+      const local = yield* localHttpServer(async ({ bodyBytes }) => ({
+        status: 200,
+        body: await timestampResponse(bodyBytes, signer, { genTime: new Date(Date.now() - age) }),
+      }));
+      const error = yield* Effect.flip(requestTimestamp(timestampInput(local.baseUrl, signer)));
+      expect(error).toMatchObject({ code: "cms.TIMESTAMP_ERROR", operation: "cms.timestamp" });
+      expect(error.reason).toContain("current clock");
+    }).pipe(Effect.provide(httpEvidence)),
+  );
+
+  it.live("accepts a TSA clock slightly behind the local clock", () =>
+    Effect.gen(function* () {
+      const signer = yield* Effect.promise(() => createTsaSigner());
+      const local = yield* localHttpServer(async ({ bodyBytes }) => ({
+        status: 200,
+        body: await timestampResponse(bodyBytes, signer, {
+          genTime: new Date(Date.now() - 4 * 60_000),
+        }),
+      }));
+      expect(
+        (yield* requestTimestamp(timestampInput(local.baseUrl, signer))).byteLength,
+      ).toBeGreaterThan(0);
+    }).pipe(Effect.provide(httpEvidence)),
   );
 
   it.live.each([

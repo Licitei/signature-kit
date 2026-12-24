@@ -58,13 +58,6 @@ export const trustedWindow = Effect.fnUntraced(function* (
   } satisfies TrustWindow;
 });
 
-export const chainTrusted = (
-  services: ChainServices,
-  signer: SignerChain,
-  roots: ReadonlyArray<Uint8Array>,
-  at: Date,
-) => Effect.map(trustedWindow(services, signer, roots, at), (window) => window !== undefined);
-
 class TrustLookup implements Equal.Equal {
   constructor(
     readonly key: string,

@@ -506,8 +506,13 @@ export const batchRuntimeLayer = (
                   state: reason === undefined ? "cancelled" : "failed",
                   reason,
                 }));
+                const abandoned = reason === undefined && !stop ? [] : Array.from(sources.keys());
+                const leftovers = failures(
+                  yield* Effect.forEach(abandoned, (itemId) => Effect.exit(dropSource(itemId))),
+                );
                 yield* move(reason !== undefined ? "Fail" : stop ? "Cancel" : "Complete", reason);
                 yield* leaks;
+                yield* leftovers;
               }),
             )
             .pipe(Effect.uninterruptible);

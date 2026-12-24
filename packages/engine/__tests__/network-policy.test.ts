@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing";
 import { ResourceLoader, httpResourceLoaderLayer } from "@signature-kit/engine/fonts";
 import { describe } from "vitest";
 import {
+  allowsUrl,
   checkUrl,
   isPrivateAddress,
   isPrivateHost,
@@ -34,6 +35,21 @@ const fetcher = (allowPrivateHosts?: boolean) =>
   );
 
 describe("NetworkPolicy", () => {
+  it.each([
+    ["http://crl.example/a.crl", true],
+    ["HTTPS://CRL.example/a.crl", true],
+    ["https://a.b.wild.example/a.crl", true],
+    ["https://wild.example/a.crl", false],
+    ["https://notwild.example/a.crl", false],
+    ["ldap://crl.example/cn=ca", false],
+    ["ftp://crl.example/a.crl", false],
+    ["http://user:secret@crl.example/a.crl", false],
+    ["http://crl.example.attacker.test/a.crl", false],
+    ["crl.example/a.crl", false],
+  ])("allows only HTTP URLs without credentials on a listed host: %s", (candidate, allowed) => {
+    expect(allowsUrl(["crl.example", "*.wild.example"], candidate)).toBe(allowed);
+  });
+
   it("classifies private, loopback and link-local literals", () => {
     const hostOf = (address: string) => new URL(address).hostname;
     const blocked = [
@@ -52,6 +68,10 @@ describe("NetworkPolicy", () => {
       "http://[fdff::1]/",
       "http://[fe80::1]/",
       "http://[febf::1]/",
+      "http://[fec0::1]/",
+      "http://[::127.0.0.1]/",
+      "http://[::ffff:0:127.0.0.1]/",
+      "http://[100::1]/",
       "http://[::ffff:127.0.0.1]/",
       "http://[::ffff:192.168.0.1]/",
       "http://localhost/",
@@ -64,7 +84,6 @@ describe("NetworkPolicy", () => {
       "http://8.8.8.8/",
       "http://192.169.0.1/",
       "http://[2001:db8::1]/",
-      "http://[fec0::1]/",
       "http://[::ffff:8.8.8.8]/",
       "http://ocsp.example.com/",
       "http://localhost.example.com/",
@@ -89,6 +108,13 @@ describe("NetworkPolicy", () => {
       "64:ff9b::ffff:ffff",
       "64:ff9b:1:abcd::1",
       "2002:808:808::",
+      "::2",
+      "::10.0.0.1",
+      "::8.8.8.8",
+      "::ffff:0:10.0.0.1",
+      "::ffff:0:8.8.8.8",
+      "feff:ffff::1",
+      "100::ffff:ffff:ffff:ffff",
       "2001:0:1234::1",
       "ff02::1",
       "::ffff:127.0.0.1",
@@ -118,6 +144,10 @@ describe("NetworkPolicy", () => {
       "64:ff9b:0:1::1",
       "2001:1::1",
       "2003::1",
+      "::1:0:0:1",
+      "::fffe:0:a00:1",
+      "2606:4700::1111",
+      "100:0:0:1::1",
     ])
       expect(isPrivateAddress(address), address).toBe(false);
   });
@@ -327,6 +357,97 @@ describe("NetworkPolicy", () => {
         );
         expect(blocked).toMatchObject({ code: "blockedHost", operation: "crl" });
         expect(server.requests).toEqual([]);
+      }),
+    ),
+  );
+
+  it.live("checks the DNS answer again before each retry", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* localHttpServer(async () => ({ status: 503 }));
+        const answers = MutableRef.make<ReadonlyArray<string>>(["93.184.216.34"]);
+        const rebinding = Layer.succeed(NetworkPolicy, {
+          allowPrivateHosts: false,
+          resolveHost: Option.some(() =>
+            Effect.sync(() => MutableRef.getAndSet(answers, ["127.0.0.1"])),
+          ),
+        });
+        const local = Object.assign(
+          (_input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) =>
+            globalThis.fetch(`${server.baseUrl}/crl`, init),
+          globalThis.fetch,
+        );
+        const blocked = yield* Effect.flip(
+          EvidenceFetcher.use((evidence) => evidence.crl("http://evidence.example/crl")).pipe(
+            Effect.provide(
+              evidenceFetcherHttpLayer.pipe(Layer.provide([FetchHttpClient.layer, rebinding])),
+            ),
+            Effect.provideService(FetchHttpClient.Fetch, local),
+          ),
+        );
+        expect(blocked).toMatchObject({ code: "blockedHost", operation: "crl" });
+        expect(server.requests).toHaveLength(1);
+      }),
+    ),
+  );
+
+  it.live("sends evidence and asset requests without credentials or ambient headers", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* localHttpServer(async () => ({
+          status: 200,
+          body: new Uint8Array([0x30, 0x00]),
+        }));
+        const inits = MutableRef.make<ReadonlyArray<RequestInit | undefined>>([]);
+        const recording = Object.assign(
+          (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+            MutableRef.update(inits, (seen) => [...seen, init]);
+            return globalThis.fetch(input, init);
+          },
+          globalThis.fetch,
+        );
+        const evidence = yield* EvidenceFetcher.pipe(Effect.provide(fetcher(true)));
+        const loader = yield* ResourceLoader.pipe(
+          Effect.provide(
+            httpResourceLoaderLayer({ maxBytes: 16 }).pipe(
+              Layer.provide([
+                FetchHttpClient.layer,
+                networkPolicyLayer({ allowPrivateHosts: true }),
+              ]),
+            ),
+          ),
+        );
+        yield* Effect.all([
+          evidence.crl(`${server.baseUrl}/crl`),
+          evidence.certificate(`${server.baseUrl}/certificate`),
+          evidence.ocsp(`${server.baseUrl}/ocsp`, new Uint8Array([0x30, 0x00])),
+          evidence.timestamp(`${server.baseUrl}/tsa`, new Uint8Array([0x30, 0x00])),
+          loader.load(new URL(`${server.baseUrl}/logo`)),
+        ]).pipe(
+          Effect.withSpan("caller"),
+          Effect.provideService(FetchHttpClient.Fetch, recording),
+          Effect.provideService(FetchHttpClient.RequestInit, {
+            credentials: "include",
+            referrer: "https://app.example/private",
+            referrerPolicy: "unsafe-url",
+            headers: { authorization: "Bearer ambient" },
+          }),
+        );
+        const sent = MutableRef.get(inits);
+        expect(sent).toHaveLength(5);
+        for (const init of sent) {
+          expect(init).toMatchObject({
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+            redirect: "manual",
+          });
+          expect(init?.referrer).toBeUndefined();
+        }
+        for (const { headers } of server.requests) {
+          expect(headers.authorization).toBeUndefined();
+          expect(headers.referer).toBeUndefined();
+          expect(headers.traceparent).toBeUndefined();
+        }
       }),
     ),
   );

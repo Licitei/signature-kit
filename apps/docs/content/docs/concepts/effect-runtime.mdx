@@ -178,7 +178,7 @@ A assinatura com A1 não pode ser interrompida no meio. A chamada a um `External
 
 Uma assinatura que não corresponde ao certificado não é guardada, e o próximo `confirm` chama o assinador de novo. Se a codificação não serve para a chave do certificado, como uma assinatura RSA de outro tamanho, `confirm` falha com `signFailed` e `cmsCode` `cms.SIGN_ERROR`. Se a codificação serve, mas a verificação recusa a assinatura, ele falha com `selfVerificationFailed`.
 
-Fechar ou trocar uma sessão A1 descarta as assinaturas que ela guardava para novas tentativas. As preparações dela passam a falhar com `staleGeneration`.
+Fechar ou trocar uma sessão A1 descarta as assinaturas que ela guardava para novas tentativas. As preparações dela passam a falhar com `staleGeneration`. Se a abertura de uma nova sessão falhar, a atual continua ativa.
 
 ## Servidor RPC no Node [#rpc-server]
 

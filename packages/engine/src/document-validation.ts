@@ -40,14 +40,20 @@ import type {
   ValidationReport,
   ValidationRevision,
 } from "./validation/report.js";
-import { codecsUnavailable, fetchOnline, makeCertificates } from "./validation/online-evidence.js";
+import {
+  codecsUnavailable,
+  makeCertificates,
+  makeOnlineEvidence,
+} from "./validation/online-evidence.js";
 import type { FetchedEvidence, Network } from "./validation/online-evidence.js";
+import type { RevocationEvidence } from "./validation/revocation.js";
 import {
   loadTrustStore,
   TrustStore,
   trustStoreLayer,
   TrustStoreSource,
 } from "./validation/trust-store.js";
+import { timestampEvidence } from "./validation/timestamps.js";
 import { NetworkPolicyOptionsSchema } from "./network-policy.js";
 import { matchVerificationLink, parseVerificationLink } from "./verification-link.js";
 import { Codecs } from "./wasm/codecs.js";
@@ -213,60 +219,66 @@ const validatePdf = Effect.fn(function* (
     if (!isDocumentFault(first.failure)) return yield* first.failure;
     return unreadableReport(sha256, byteLength, validatedAt, options.mode, store, first.failure);
   }
+  const readWith = (extra: Parameters<typeof readVerification>[5]) =>
+    readVerification(signing.success, services, parts, verifyOptions, checkpoint, extra).pipe(
+      Effect.result,
+    );
   const readOnline = Effect.fnUntraced(function* () {
     if (options.mode !== "online" || network === undefined) {
       return { pass: first.success, fetched: undefined };
     }
     const { timeout, hosts, maxFetches } = options.network;
-    const policy = { ...network, timeout: timeout ?? DEFAULT_TIMEOUT, hosts };
-    const initial = yield* fetchOnline(
-      policy,
+    const online = makeOnlineEvidence(
+      { ...network, timeout: timeout ?? DEFAULT_TIMEOUT, hosts },
       services,
       certificates,
-      first.success.evidence,
       maxFetches ?? DEFAULT_MAX_FETCHES,
-      validatedAt,
+      { at: validatedAt, horizon: options.at },
     );
-    if (initial.certificates.length === 0) {
-      return { pass: first.success, fetched: initial };
-    }
-    const second = yield* readVerification(
-      signing.success,
-      services,
-      parts,
-      verifyOptions,
-      checkpoint,
-      {
-        certificates: initial.certificates,
-        ocsp: [],
-        crls: [],
-      },
-    ).pipe(Effect.result);
-    if (Result.isFailure(second)) {
-      if (!isDocumentFault(second.failure)) return yield* second.failure;
-      return {
-        pass: first.success,
-        fetched: { ...initial, certificates: [], unusable: true },
-      };
-    }
-    const more = yield* fetchOnline(
-      policy,
-      services,
-      certificates,
-      second.success.evidence,
-      initial.remaining,
-      validatedAt,
-    );
-    const merged: FetchedEvidence = {
-      certificates: initial.certificates,
-      ocsp: [...initial.ocsp, ...more.ocsp],
-      crls: [...initial.crls, ...more.crls],
-      failures: new Set([...initial.failures, ...more.failures]),
-      unusable: initial.unusable || more.unusable,
-      fetchedAt: more.fetchedAt,
-      remaining: more.remaining,
+    const reread = Effect.fnUntraced(function* (
+      current: { readonly read: typeof first.success; readonly unusable: boolean },
+      issuers: ReadonlyArray<Uint8Array>,
+      revocation: RevocationEvidence & { readonly horizon?: Date },
+    ) {
+      const read = yield* readWith({ certificates: issuers, ...revocation });
+      if (Result.isSuccess(read)) return { ...current, read: read.success, issuers };
+      return isDocumentFault(read.failure)
+        ? { ...current, unusable: true, issuers: [] }
+        : yield* read.failure;
+    });
+    const withIssuers = Effect.fnUntraced(function* (current: {
+      readonly read: typeof first.success;
+      readonly unusable: boolean;
+      readonly issuers: ReadonlyArray<Uint8Array>;
+    }) {
+      const { certificates: issuers } = yield* online.snapshot;
+      return issuers.length === current.issuers.length
+        ? current
+        : yield* reread(current, issuers, { ocsp: [], crls: [] });
+    });
+    yield* online.signatures(first.success.evidence);
+    const signers = yield* withIssuers({ read: first.success, unusable: false, issuers: [] });
+    if (signers.read !== first.success) yield* online.signatures(signers.read.evidence);
+    yield* online.timestampIssuers(signers.read.timestamps);
+    const authorities = yield* withIssuers(signers);
+    yield* online.timestamps(authorities.read.timestamps, authorities.read.revocation);
+    const collected = yield* online.snapshot;
+    const { read, unusable, issuers } =
+      authorities.read.timestamps.length === 0 ||
+      collected.ocsp.length + collected.crls.length === 0
+        ? authorities
+        : yield* reread(authorities, authorities.issuers, {
+            ...collected,
+            horizon: options.at ?? collected.fetchedAt,
+          });
+    return {
+      pass: read,
+      fetched: {
+        ...collected,
+        certificates: issuers,
+        unusable: collected.unusable || unusable,
+      } satisfies FetchedEvidence,
     };
-    return { pass: second.success, fetched: merged };
   });
   const { pass, fetched } = yield* readOnline();
   const revisions = pass.revisions;
@@ -285,12 +297,19 @@ const validatePdf = Effect.fn(function* (
         sha256,
         verification,
         evidence: pass.evidence[index],
+        timestamp: timestampEvidence(
+          { judged: pass.timestamps, rejected: [] },
+          verification.kind === "documentTimestamp" ? "document" : "signature",
+          index,
+          false,
+        ).timestamp,
         embeddedPath: first.success.evidence[index]?.certificatePath ?? [],
         changes: pass.changes[index],
         fields: pass.fields,
         fieldNames,
         revisions,
         validatedAt,
+        horizon: options.at ?? fetched?.fetchedAt ?? validatedAt,
         anchorDigests,
         verifiedTimestamps: pass.verifiedTimestamps,
         fetched,
@@ -310,12 +329,17 @@ const validatePdf = Effect.fn(function* (
   if (signatures.some(({ modifications }) => modifications.status === "forbidden")) {
     documentIssues.push("modifiedAfterSigning");
   }
-  if (
-    signatures.some(
-      ({ kind, verdict }) => kind === "documentTimestamp" && verdict.indication !== "TOTAL-PASSED",
-    )
-  ) {
-    documentIssues.push("documentTimestampInvalid");
+  for (const { kind, verdict } of signatures) {
+    if (kind !== "documentTimestamp" || verdict.indication === "TOTAL-PASSED") continue;
+    documentIssues.push(
+      verdict.reason === "revocationNotChecked" || verdict.reason === "certificateOnHold"
+        ? "timestampRevocationNotChecked"
+        : verdict.reason === "chainSearchLimitReached"
+          ? "timestampChainSearchLimitReached"
+          : verdict.reason === "chainUntrusted"
+            ? "timestampUntrusted"
+            : "documentTimestampInvalid",
+    );
   }
   const issues = [...new Set(documentIssues)].map(issue);
   const signatureIssues = signed.flatMap(({ verdict }) =>

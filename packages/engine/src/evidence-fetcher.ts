@@ -5,7 +5,7 @@ import {
   checkUrl,
   NetworkPolicy,
   NetworkPolicyError,
-  withManualRedirects,
+  withAnonymousRequests,
 } from "./network-policy.js";
 import { EvidenceFetchError } from "./validation/config.js";
 import type { EvidenceFetchCode, EvidenceOperation } from "./validation/config.js";
@@ -29,7 +29,7 @@ const transientStatuses = new Set([408, 429, 502, 503, 504]);
 export const evidenceFetcherHttpLayer = Layer.effect(
   EvidenceFetcher,
   Effect.gen(function* () {
-    const client = HttpClient.withScope(withManualRedirects(yield* HttpClient.HttpClient));
+    const client = withAnonymousRequests(yield* HttpClient.HttpClient);
     const policy = yield* NetworkPolicy;
     const fetchEvidence = Effect.fn(function* (
       operation: EvidenceOperation,
@@ -77,19 +77,25 @@ export const evidenceFetcherHttpLayer = Layer.effect(
       const failure = (code: EvidenceFetchCode) => new EvidenceFetchError({ code, operation });
       const exchange = Effect.scoped(
         Effect.gen(function* () {
-          const response = yield* client.execute(httpRequest).pipe(
-            Effect.withTracerEnabled(false),
-            Effect.mapError(({ reason }) =>
-              failure(
-                reason._tag !== "TransportError"
-                  ? "invalidRequest"
-                  : Schema.is(NetworkPolicyError)(reason.cause) &&
-                      reason.cause.code === "blockedHost"
-                    ? "blockedHost"
-                    : "transport",
-              ),
+          yield* checkUrl(policy, url).pipe(
+            Effect.mapError(({ code }) =>
+              failure(code === "blockedHost" ? "blockedHost" : "transport"),
             ),
           );
+          const response = yield* client
+            .execute(httpRequest)
+            .pipe(
+              Effect.mapError(({ reason }) =>
+                failure(
+                  reason._tag !== "TransportError"
+                    ? "invalidRequest"
+                    : Schema.is(NetworkPolicyError)(reason.cause) &&
+                        reason.cause.code === "blockedHost"
+                      ? "blockedHost"
+                      : "transport",
+                ),
+              ),
+            );
           yield* Effect.annotateCurrentSpan("http.response.status_code", response.status);
           if (response.status < 200 || response.status >= 300) {
             return yield* new EvidenceFetchError({
@@ -109,21 +115,14 @@ export const evidenceFetcherHttpLayer = Layer.effect(
           return body;
         }),
       );
-      return yield* checkUrl(policy, url).pipe(
-        Effect.mapError(({ code }) =>
-          failure(code === "blockedHost" ? "blockedHost" : "transport"),
-        ),
-        Effect.andThen(
-          exchange.pipe(
-            Effect.retry({
-              times: 2,
-              schedule: Schedule.exponential(Duration.millis(100)),
-              while: ({ code, status }) =>
-                code === "transport" ||
-                (code === "status" && status !== undefined && transientStatuses.has(status)),
-            }),
-          ),
-        ),
+      return yield* exchange.pipe(
+        Effect.retry({
+          times: 2,
+          schedule: Schedule.exponential(Duration.millis(100)),
+          while: ({ code, status }) =>
+            code === "transport" ||
+            (code === "status" && status !== undefined && transientStatuses.has(status)),
+        }),
         Effect.timeoutOrElse({
           duration: Duration.millis(timeout),
           orElse: () => Effect.fail(failure("timeout")),

@@ -5,6 +5,7 @@ import {
   legalLevel,
   profileEvidence,
   embeddedCaRevocation,
+  isSuspended,
   signatureLtv,
 } from "./decisions.js";
 import { verifyIcpBrasilPolicyHash } from "../cms/icp-brasil.js";
@@ -27,17 +28,15 @@ import type {
   ValidationIssue,
   ValidationRevocation,
 } from "./report.js";
-import { evaluateRevocation } from "./revocation.js";
+import { evaluateLink, isHold } from "./revocation.js";
+import type { RevokedVerdict } from "./config.js";
+import type { LinkOutcome } from "./revocation.js";
 import { codecsUnavailable } from "./online-evidence.js";
 import type { Certificates, FetchedEvidence } from "./online-evidence.js";
-import type { RevocationReport } from "./config.js";
+import type { JudgedTimestamp } from "./timestamps.js";
 import type { TrustAnchor, TrustStore } from "./trust-store.js";
 import type { CodecCertificate } from "../wasm/codecs.js";
-import type {
-  PdfCoreError,
-  PdfCoreRevisionChanges,
-  PdfCoreSignatureFields,
-} from "../wasm/config.js";
+import type { PdfCoreRevisionChanges, PdfCoreSignatureFields } from "../wasm/config.js";
 import * as Traced from "../tracing.js";
 
 export const DEFAULT_TIMEOUT = Duration.seconds(10);
@@ -126,50 +125,6 @@ export const groupChanges = (
   return [...groups.values()].sort((a, b) => a.revisionIndex - b.revisionIndex);
 };
 
-export type LinkOutcome = {
-  readonly report: RevocationReport;
-  readonly at: Date | undefined;
-  readonly origin: "embedded" | "fetched" | undefined;
-};
-
-export const outcomeRank = ({ report }: LinkOutcome) =>
-  report.kind === "verified"
-    ? { revoked: 0, good: 1, unknown: 2 }[report.result.status]
-    : report.kind === "embeddedEvidence"
-      ? 3
-      : 4;
-
-export const evaluateLink = Effect.fn(function* (
-  embedded: SignatureEvidence["revocation"],
-  fetched: SignatureEvidence["revocation"],
-  certificate: Uint8Array,
-  issuer: Uint8Array,
-  times: ReadonlyArray<Date>,
-  fetchedTimes: ReadonlyArray<Date>,
-  services: VerificationServices,
-): Effect.fn.Return<LinkOutcome, PdfCoreError> {
-  const attempt = (
-    evidence: SignatureEvidence["revocation"],
-    at: Date,
-    origin: "embedded" | "fetched",
-  ) => ({ evidence, at, origin });
-  const attempts = [
-    ...times.map((at) => attempt(embedded, at, "embedded")),
-    ...fetchedTimes.map((at) => attempt(fetched, at, "fetched")),
-  ];
-  const outcomes = yield* Effect.forEach(attempts, ({ evidence, at, origin }) =>
-    evaluateRevocation(evidence, [certificate, issuer], at, services).pipe(
-      Effect.map((report): LinkOutcome => ({ report, at, origin })),
-    ),
-  );
-  const best = [...outcomes].sort((left, right) => outcomeRank(left) - outcomeRank(right))[0];
-  return best === undefined || best.report.kind === "notChecked"
-    ? { report: { kind: "notChecked" }, at: undefined, origin: undefined }
-    : best.report.kind === "verified"
-      ? best
-      : { ...best, at: undefined, origin: undefined };
-});
-
 export const describeCertificates = Effect.fn(function* (
   certificates: Certificates,
   ders: ReadonlyArray<Uint8Array>,
@@ -229,7 +184,7 @@ export const pathFailureCode = (
   failure: SignatureEvidence["pathFailure"],
   chain: ReadonlyArray<CertificateDetails>,
   time: Date,
-  proven: boolean,
+  createdAfter: Date | undefined,
 ): ValidationCode => {
   if (failure === "outsideValidity") {
     const outside = chain.find(
@@ -239,7 +194,11 @@ export const pathFailureCode = (
     if (outside !== undefined && outside.info.notBefore.getTime() > time.getTime()) {
       return "certificateNotYetValid";
     }
-    return proven ? "certificateExpired" : "certificateOutOfBoundsNoProof";
+    return outside !== undefined &&
+      createdAfter !== undefined &&
+      outside.info.notAfter < createdAfter
+      ? "certificateExpired"
+      : "certificateOutOfBoundsNoProof";
   }
   if (failure === "signingKeyUsageMissing") return "certificateNotForSigning";
   if (failure === "searchLimitReached") return "chainSearchLimitReached";
@@ -249,6 +208,111 @@ export const pathFailureCode = (
     return "chainUntrusted";
   return "chainConstraintsFailure";
 };
+
+const chainStatus = (
+  statuses: ReadonlyArray<ValidationRevocation["status"]>,
+): ValidationRevocation["chain"] =>
+  statuses.length === 0
+    ? "checked"
+    : statuses.includes("revoked")
+      ? "revoked"
+      : statuses.every((status) => status === "good")
+        ? "checked"
+        : statuses.includes("good")
+          ? "partial"
+          : "notChecked";
+
+const revocationFacts = (revoked: { readonly at: Date; readonly reason?: number | undefined }) => ({
+  revokedAt: revoked.at,
+  ...(revoked.reason === undefined ? {} : { reasonCode: revoked.reason }),
+});
+
+const revocationCode = (
+  revocations: ReadonlyArray<RevokedVerdict>,
+  createdAfter: Date | undefined,
+  provenTime: Date | undefined,
+): ValidationCode => {
+  const judge = (revoked: RevokedVerdict): ValidationCode => {
+    const isLater = createdAfter !== undefined && revoked.at < createdAfter;
+    const isEarlier = provenTime !== undefined && provenTime < revoked.at;
+    if (isEarlier && !isLater) return "revokedAfterSigning";
+    if (isHold(revoked)) return "certificateOnHold";
+    return isLater && !isEarlier ? "revoked" : "revokedNoProof";
+  };
+  const permanent = revocations.filter((revoked) => !isHold(revoked)).map(judge);
+  if (permanent.length > 0 && permanent.every((code) => code === "revoked")) return "revoked";
+  const [code = "revokedNoProof", ...others] = new Set(revocations.map(judge));
+  if (others.length === 0) return code;
+  return permanent.length === 0 ? "certificateOnHold" : "revokedNoProof";
+};
+
+const linkStatus = (link: LinkOutcome): ValidationRevocation["status"] =>
+  link.report.kind !== "verified"
+    ? "notChecked"
+    : isSuspended(link.report)
+      ? "unknown"
+      : link.report.result.status;
+
+const timestampAuthorityRevocation = ({
+  revocation: { links },
+  embedded,
+  genTime,
+}: JudgedTimestamp): ValidationRevocation => {
+  const [leaf, ...authorities] = links;
+  if (leaf === undefined) return { status: "notChecked", chain: "notApplicable" };
+  const chain = chainStatus(authorities.map(({ status }) => status));
+  const { report, stated } = leaf;
+  if (report.kind !== "verified")
+    return { status: report.kind === "embeddedEvidence" ? "failed" : "notChecked", chain };
+  return {
+    status: report.result.status,
+    source: report.source,
+    origin: embedded.links[0]?.status === leaf.status ? "embedded" : "fetched",
+    checkedAt: genTime,
+    ...(report.result.status === "revoked"
+      ? revocationFacts(report.result)
+      : stated === undefined
+        ? {}
+        : revocationFacts(stated)),
+    chain,
+  };
+};
+
+const timestampStanding = (
+  evidence: PdfSignatureVerification["timestampEvidence"],
+): NonNullable<SignatureValidation["time"]["signatureTimestamp"]>["status"] | undefined =>
+  evidence.kind === "verified"
+    ? "valid"
+    : evidence.kind === "absent"
+      ? undefined
+      : Match.value(evidence.reason).pipe(
+          Match.when("tsaTrustMissing", () => "untrusted" as const),
+          Match.whenOr("invalidToken", "tsaRevoked", () => "invalid" as const),
+          Match.whenOr(
+            "chainSearchLimitReached",
+            "tsaRevocationUnknown",
+            "tsaRevocationNotChecked",
+            "timestampOrder",
+            () => "indeterminate" as const,
+          ),
+          Match.exhaustive,
+        );
+
+const timestampTime = (
+  status: ReturnType<typeof timestampStanding>,
+  timestamp: JudgedTimestamp | undefined,
+) =>
+  status === undefined
+    ? undefined
+    : {
+        status,
+        ...(timestamp === undefined
+          ? {}
+          : {
+              genTime: timestamp.genTime,
+              tsaRevocation: timestampAuthorityRevocation(timestamp),
+            }),
+      };
 
 export type RevocationCheck = {
   readonly revocation: ValidationRevocation;
@@ -262,12 +326,14 @@ export type SignatureContext = {
   readonly sha256: string;
   readonly verification: PdfSignatureVerification;
   readonly evidence: SignatureEvidence | undefined;
+  readonly timestamp: JudgedTimestamp | undefined;
   readonly embeddedPath: ReadonlyArray<Uint8Array>;
   readonly changes: PdfCoreRevisionChanges | undefined;
   readonly fields: PdfCoreSignatureFields;
   readonly fieldNames: ReadonlyArray<string>;
   readonly revisions: ReadonlyArray<number>;
   readonly validatedAt: Date;
+  readonly horizon: Date;
   readonly anchorDigests: ReadonlyMap<string, TrustAnchor>;
   readonly verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp>;
   readonly fetched: FetchedEvidence | undefined;
@@ -278,7 +344,8 @@ export const signatureReport = Effect.fn(function* (
   context: SignatureContext,
   services: VerificationServices,
 ) {
-  const { verification, evidence, validatedAt } = context;
+  const { verification, evidence, timestamp, validatedAt } = context;
+  const { timestampEvidence } = verification;
   const issues: ValidationCode[] = [];
   const field = context.fields.fields.find(({ name }) => name === verification.fieldName);
   const widget = field?.widgets.find(
@@ -292,14 +359,15 @@ export const signatureReport = Effect.fn(function* (
       ? 0
       : context.revisions.length - 1 - revisionIndex;
 
-  const timestampStatus =
-    verification.timestampEvidence.kind === "verified"
-      ? "valid"
-      : verification.timestampEvidence.kind === "unverified"
-        ? verification.timestampEvidence.reason === "invalidToken"
-          ? "invalid"
-          : "untrusted"
-        : undefined;
+  const timestampStatus = timestampStanding(timestampEvidence);
+  const chainSearchLimited =
+    timestampEvidence.kind === "unverified" &&
+    timestampEvidence.reason === "chainSearchLimitReached";
+  const signatureTimestamp = timestampTime(timestampStatus, timestamp);
+  const contentTimestamp = timestampTime(
+    timestampStanding(verification.contentTimestampEvidence ?? { kind: "absent" }),
+    evidence?.contentTimestamp,
+  );
   const proven =
     verification.evaluationTime.source === "signatureTimestamp" ||
     verification.evaluationTime.source === "documentTimestamp";
@@ -308,16 +376,8 @@ export const signatureReport = Effect.fn(function* (
     ...(verification.claimedSigningTime === undefined
       ? {}
       : { claimed: verification.claimedSigningTime }),
-    ...(timestampStatus === undefined
-      ? {}
-      : {
-          signatureTimestamp: {
-            status: timestampStatus,
-            ...(verification.timestampEvidence.kind === "verified"
-              ? { genTime: verification.timestampEvidence.genTime }
-              : {}),
-          },
-        }),
+    ...(signatureTimestamp === undefined ? {} : { signatureTimestamp }),
+    ...(contentTimestamp === undefined ? {} : { contentTimestamp }),
     ...(verification.evaluationTime.source === "documentTimestamp"
       ? { documentTimestamp: verification.evaluationTime.at }
       : {}),
@@ -359,18 +419,34 @@ export const signatureReport = Effect.fn(function* (
   };
   if (verification.coverage.kind === "invalid") issues.push("byteRangeInvalid");
   else if (!isSignature) {
-    const stamp = verification.timestampEvidence;
-    issues.push(
-      stamp.kind === "verified"
-        ? "documentTimestampValid"
-        : stamp.kind === "unverified"
-          ? stamp.reason === "tsaTrustMissing"
+    const authority = timestamp?.revocation;
+    if (authority?.status === "revoked")
+      issues.push(authority.links[0]?.status === "revoked" ? "revokedNoProof" : "caRevoked");
+    else if (chainSearchLimited) issues.push("chainSearchLimitReached");
+    else if (timestampStatus === "indeterminate") {
+      const stated = authority?.links.flatMap(({ status, stated }) =>
+        status === "unknown" && stated !== undefined ? [stated] : [],
+      );
+      issues.push(
+        stated === undefined || stated.length === 0
+          ? "revocationNotChecked"
+          : stated.every(isHold)
+            ? "certificateOnHold"
+            : "revokedNoProof",
+      );
+      if (authority?.links.some(({ report }) => report.kind === "embeddedEvidence") === true)
+        issues.push("revocationEvidenceInvalid");
+    } else
+      issues.push(
+        timestampStatus === "valid"
+          ? "documentTimestampValid"
+          : timestampStatus === "untrusted"
             ? "chainUntrusted"
-            : stamp.reason === "chainSearchLimitReached"
-              ? "chainSearchLimitReached"
-              : "signatureMismatch"
-          : "signatureDataMalformed",
-    );
+            : timestampStatus === "invalid"
+              ? "signatureMismatch"
+              : "signatureDataMalformed",
+      );
+    if (context.fetched?.failures.has(context.index) === true) issues.push("revocationFetchFailed");
   } else if (verification.integrity === "unsupported") issues.push("unsupportedSignatureFormat");
   else if (verification.integrity === "invalid") {
     issues.push(
@@ -382,13 +458,16 @@ export const signatureReport = Effect.fn(function* (
     );
   }
 
+  const contradictory = evidence?.timestampsContradictory === true;
+  if (isSignature && contradictory) issues.push("timestampOrderContradictory");
+
   const signerDer = signerReport?.certificate;
   const poolDers = [
     ...(evidence?.cmsCertificates ?? []),
     ...(evidence?.certificates ?? []),
     ...(context.fetched?.certificates ?? []),
   ];
-  const pathDers = evidence?.certificatePath ?? [];
+  const pathDers = evidence?.certificatePath ?? (isSignature ? [] : (timestamp?.path ?? []));
   const described = yield* describeCertificates(context.certificates, [
     ...(signerDer === undefined ? [] : [signerDer]),
     ...poolDers,
@@ -429,7 +508,14 @@ export const signatureReport = Effect.fn(function* (
   if (isSignature && intact) {
     if (signerDetails === undefined) issues.push("signerCertificateMissing");
     else if (!trusted) {
-      issues.push(pathFailureCode(evidence?.pathFailure, shownChain, bestSignatureTime, proven));
+      issues.push(
+        pathFailureCode(
+          evidence?.pathFailure,
+          shownChain,
+          bestSignatureTime,
+          evidence?.createdAfter,
+        ),
+      );
     }
   }
 
@@ -447,7 +533,10 @@ export const signatureReport = Effect.fn(function* (
   }
 
   const unchecked: RevocationCheck = {
-    revocation: { status: "notChecked", chain: "notApplicable" },
+    revocation:
+      !isSignature && timestamp !== undefined
+        ? timestampAuthorityRevocation(timestamp)
+        : { status: "notChecked", chain: "notApplicable" },
     caRevocationEmbedded: true,
   };
   const checkRevocation = Effect.fnUntraced(function* () {
@@ -462,12 +551,16 @@ export const signatureReport = Effect.fn(function* (
     const times = proven ? [bestSignatureTime, validatedAt] : [validatedAt];
     const evaluate = (certificate: Uint8Array, certificateIssuer: Uint8Array) =>
       evaluateLink(
-        embedded,
-        fetchedEvidence,
-        certificate,
-        certificateIssuer,
-        times,
-        context.fetched === undefined ? [validatedAt] : [validatedAt, context.fetched.fetchedAt],
+        { evidence: embedded, times },
+        {
+          evidence: fetchedEvidence,
+          times:
+            context.fetched === undefined
+              ? [validatedAt]
+              : [validatedAt, context.fetched.fetchedAt],
+        },
+        { signer: certificate, issuer: certificateIssuer },
+        context.horizon,
         services,
       ).pipe(Effect.mapError(codecsUnavailable));
     if (signer === undefined || issuer === undefined) return unchecked;
@@ -479,19 +572,7 @@ export const signatureReport = Effect.fn(function* (
       }),
       ({ certificate, certificateIssuer }) => evaluate(certificate, certificateIssuer),
     );
-    const caStatuses = caLinks.map((link) =>
-      link.report.kind === "verified" ? link.report.result.status : "notChecked",
-    );
-    const chainStatus: ValidationRevocation["chain"] =
-      caStatuses.length === 0
-        ? "checked"
-        : caStatuses.includes("revoked")
-          ? "revoked"
-          : caStatuses.every((status) => status === "good")
-            ? "checked"
-            : caStatuses.some((status) => status === "good")
-              ? "partial"
-              : "notChecked";
+    const authorities = chainStatus(caLinks.map(linkStatus));
     const report = leaf.report;
     const leafRevocation: ValidationRevocation =
       report.kind === "verified"
@@ -500,26 +581,28 @@ export const signatureReport = Effect.fn(function* (
             source: report.source,
             ...(leaf.origin === undefined ? {} : { origin: leaf.origin }),
             ...(leaf.at === undefined ? {} : { checkedAt: leaf.at }),
-            ...(report.result.status === "revoked" ? { revokedAt: report.result.at } : {}),
-            ...(report.result.status === "revoked" && report.result.reason !== undefined
-              ? { reasonCode: report.result.reason }
-              : {}),
-            chain: chainStatus,
+            ...(report.result.status === "revoked" ? revocationFacts(report.result) : {}),
+            chain: authorities,
           }
         : {
             status: report.kind === "embeddedEvidence" ? "failed" : "notChecked",
-            chain: chainStatus,
+            chain: authorities,
           };
     if (report.kind !== "verified") {
       issues.push("revocationNotChecked");
       if (report.kind === "embeddedEvidence") issues.push("revocationEvidenceInvalid");
     } else if (report.result.status === "revoked") {
-      if (!proven) issues.push("revokedNoProof");
-      else if (report.result.at.getTime() <= bestSignatureTime.getTime()) issues.push("revoked");
-      else issues.push("revokedAfterSigning");
+      issues.push(
+        revocationCode(
+          leaf.revocations,
+          evidence.createdAfter,
+          proven ? bestSignatureTime : undefined,
+        ),
+      );
     } else if (report.result.status === "unknown") issues.push("revocationNotChecked");
-    if (chainStatus === "revoked") issues.push("caRevoked");
-    else if (chainStatus !== "checked") issues.push("caRevocationNotChecked");
+    if (authorities === "revoked") issues.push("caRevoked");
+    else if (caLinks.some(({ report }) => isSuspended(report))) issues.push("certificateOnHold");
+    else if (authorities !== "checked") issues.push("caRevocationNotChecked");
     if (context.fetched?.failures.has(context.index) === true) issues.push("revocationFetchFailed");
     return {
       revocation: leafRevocation,
@@ -531,16 +614,15 @@ export const signatureReport = Effect.fn(function* (
   if (isSignature && intact) {
     if (timestampStatus === undefined) issues.push("noTimestamp");
     else if (timestampStatus === "invalid") issues.push("timestampInvalid");
-    else if (timestampStatus === "untrusted")
-      issues.push(
-        verification.timestampEvidence.kind === "unverified" &&
-          verification.timestampEvidence.reason === "chainSearchLimitReached"
-          ? "timestampChainSearchLimitReached"
-          : "timestampUntrusted",
-      );
+    else if (timestampStatus === "untrusted") issues.push("timestampUntrusted");
+    else if (chainSearchLimited) issues.push("timestampChainSearchLimitReached");
+    else if (timestampStatus === "indeterminate" && !contradictory)
+      issues.push("timestampRevocationNotChecked");
+    if (contentTimestamp !== undefined && contentTimestamp.status !== "valid" && !contradictory)
+      issues.push("contentTimestampNotVerified");
     const claimed = verification.claimedSigningTime;
-    if (claimed !== undefined && verification.timestampEvidence.kind === "verified") {
-      const genTime = verification.timestampEvidence.genTime.getTime();
+    if (claimed !== undefined && timestampEvidence.kind === "verified") {
+      const genTime = timestampEvidence.genTime.getTime();
       if (
         claimed.getTime() - genTime > Duration.toMillis(CLAIMED_TIME_SKEW) ||
         genTime - claimed.getTime() > Duration.toMillis(CLAIMED_TIME_LAG)
@@ -632,23 +714,14 @@ export const signatureReport = Effect.fn(function* (
 
   const timestamped = timestampStatus === "valid" || time.documentTimestamp !== undefined;
   const trustedSignature = isSignature && intact && trusted;
-  const tsaPaths = evidence?.tsaPaths ?? [];
-  const tsaRevocation =
-    tsaPaths.length > 0 &&
-    evidence !== undefined &&
-    (yield* Effect.forEach(tsaPaths, ({ path, genTime }) =>
-      evaluateRevocation(evidence.revocation, path, genTime, services).pipe(
-        Effect.map((report) => report.kind === "verified" && report.result.status === "good"),
-        Effect.mapError(codecsUnavailable),
-      ),
-    )).every(Boolean);
   const ltv = signatureLtv(
     trustedSignature,
-    timestamped,
+    evidence?.timestamped === true,
     revocation,
     caRevocationEmbedded,
     verification.ltvLevel,
-    tsaRevocation,
+    evidence?.tsaRevocationEmbedded === true,
+    evidence?.archived === true,
   );
   if (trustedSignature && !ltv.selfContained) issues.push("ltvIncomplete");
 
@@ -682,7 +755,7 @@ export const signatureReport = Effect.fn(function* (
     trusted,
     passed,
     timestamped,
-    verification.ltvLevel === "B-LTA",
+    evidence?.archived === true,
     ltv,
   );
   const level = legalLevel(
@@ -690,11 +763,11 @@ export const signatureReport = Effect.fn(function* (
     trustedSignature && revocation.status === "good" && revocation.chain === "checked",
     anchor?.kind === "icpBrasil",
     evidenceProfile.complete,
-    timestamped
-      ? tsaRevocation && timestampStatus !== "invalid" && timestampStatus !== "untrusted"
-      : timestampStatus === undefined &&
-          !evidenceProfile.missing.includes("timestamp") &&
-          !evidenceProfile.missing.includes("tsaChain"),
+    evidence?.timestampsConclusive === true &&
+      (timestamped ||
+        !evidenceProfile.missing.some(
+          (item) => item === "timestamp" || item === "tsaChain" || item === "tsaRevocation",
+        )),
   );
   return {
     index: context.index,

@@ -2,6 +2,8 @@ import { expect, it } from "@effect/vitest";
 import { Duration, Effect, Layer } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
+import { TestClock } from "effect/testing";
+import { readFile } from "node:fs/promises";
 import { webCryptoLayer } from "../../src/engine.js";
 import {
   EvidenceFetcher,
@@ -19,6 +21,7 @@ import {
   localEvidenceServers,
   validationFixture,
 } from "../../../../tooling/testing/evidence-servers.js";
+import { localHttpServer } from "../../../../tooling/testing/local-http.js";
 import { codecsTestLayer } from "../fixtures/codecs.js";
 
 const services = Layer.mergeAll(
@@ -53,7 +56,7 @@ it.live("propagates codecs faults from OCSP requests and cached CRL checks", () 
           caches,
           signer,
           ca,
-          new Date(),
+          { at: new Date(), horizon: undefined },
           ocspUrl,
           crlUrl,
           Duration.seconds(5),
@@ -74,6 +77,55 @@ it.live("propagates codecs faults from OCSP requests and cached CRL checks", () 
       expect(servers.requests).toHaveLength(1);
     }).pipe(Effect.provide(services)),
   ),
+);
+
+const tsaFixture = (name: string) =>
+  Effect.promise(
+    async () =>
+      new Uint8Array(
+        await readFile(
+          new URL(`../../../../tooling/testing/fixtures/tsa-revocation/${name}`, import.meta.url),
+        ),
+      ),
+  );
+
+it.effect.each(["good", "after-key-compromise-expired"])(
+  "asks again for a CRL that expired since it was cached and accepts the %s answer",
+  (renewed) =>
+    Effect.gen(function* () {
+      const files = ["after-key-compromise-expired", renewed];
+      const crls = yield* Effect.forEach(files, (name) => tsaFixture(`${name}.crl`));
+      const server = yield* localHttpServer(async () => {
+        const body = crls.shift();
+        return body === undefined ? { status: 404 } : { status: 200, body };
+      });
+      const signer = yield* tsaFixture("signer.der");
+      const ca = yield* tsaFixture("ca.der");
+      const caches = yield* makeRevocationCaches(yield* EvidenceFetcher);
+      const services = { codecs: yield* Codecs, signature: yield* Signature.Signature };
+      const at = new Date("2026-12-15T00:00:00Z");
+      const resolve = resolveRevocation(
+        services,
+        caches,
+        signer,
+        ca,
+        { at, horizon: undefined },
+        undefined,
+        `${server.baseUrl}/crl`,
+        Duration.seconds(5),
+        () => true,
+      );
+      yield* TestClock.setTime(Date.parse("2026-12-16T23:55:00Z"));
+      const first = yield* resolve;
+      expect(yield* resolve).toEqual(first);
+      expect(server.requests).toHaveLength(1);
+      yield* TestClock.setTime(Date.parse("2026-12-17T00:01:00Z"));
+      expect(yield* resolve).toEqual({
+        source: "crl",
+        bytes: yield* tsaFixture(`${renewed}.crl`),
+      });
+      expect(server.requests).toHaveLength(2);
+    }).pipe(Effect.scoped, Effect.provide(services)),
 );
 
 it.effect("reuses one certificate decode per DER digest within a validation only", () =>
