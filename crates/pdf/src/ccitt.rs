@@ -1,4 +1,5 @@
 use crate::num::widen;
+use core::cell::Cell;
 use std::sync::OnceLock;
 
 const PEEK_BITS: u32 = 13;
@@ -214,7 +215,7 @@ const EXTENDED_MAKEUP: [(u8, u16); 13] = [
 static WHITE_TABLE: OnceLock<Vec<u32>> = OnceLock::new();
 static BLACK_TABLE: OnceLock<Vec<u32>> = OnceLock::new();
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CcittParams {
     pub black_is_1: bool,
     pub byte_align: bool,
@@ -222,6 +223,7 @@ pub(crate) struct CcittParams {
     pub end_of_line: bool,
     pub k_factor: i64,
     pub rows: usize,
+    pub stopped: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -512,6 +514,7 @@ pub(crate) fn decode(data: &[u8], params: &CcittParams, max_output: usize) -> Op
             skip_eol(&mut bits, params);
         }
         if bits.at_end() {
+            params.stopped.set(true);
             break;
         }
         let two_dimensional = match params.k_factor {
@@ -530,6 +533,7 @@ pub(crate) fn decode(data: &[u8], params: &CcittParams, max_output: usize) -> Op
             decode_1d(&mut bits, columns, &mut line)
         };
         if decoded.is_none() {
+            params.stopped.set(true);
             break;
         }
         fill_row(row, &line, black_bit);
@@ -598,6 +602,7 @@ mod tests {
             end_of_line: false,
             k_factor: factor,
             rows: HEIGHT,
+            stopped: Cell::new(false),
         }
     }
 
@@ -665,12 +670,11 @@ mod tests {
                 let _decoded = decode(&noise, &params(factor, alignment), 1 << 20);
             }
         }
-        let truncated = decode(
-            GROUP4.get(..20).unwrap(),
-            &params(-1, RowAlignment::Bit),
-            1 << 20,
-        )
-        .unwrap();
+        let whole = params(-1, RowAlignment::Bit);
+        assert!(decode(&GROUP4, &whole, 1 << 20).is_some() && !whole.stopped.get());
+        let short = params(-1, RowAlignment::Bit);
+        let truncated = decode(GROUP4.get(..20).unwrap(), &short, 1 << 20).unwrap();
+        assert!(short.stopped.get());
         assert_eq!(truncated.len(), WIDTH.div_ceil(8) * HEIGHT);
     }
 

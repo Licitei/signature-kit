@@ -1,8 +1,11 @@
 use crate::function::Function;
+use crate::gaps::IncompleteReason;
 use crate::num::{bounded, f64_to_usize, unit_to_u8};
 use crate::object::{Dict, Object, Resolver};
+use crate::render::lists;
 use core::mem;
 
+const EXACT_SPACES: &[u8] = b"DeviceGray DeviceN DeviceRGB G I Indexed Pattern RGB Separation";
 const MAX_DEPTH: usize = 4;
 const MAX_COMPONENTS: usize = 32;
 const MAX_INDEXED: usize = 255;
@@ -221,6 +224,9 @@ fn parse_space(
     let target = resolver.resolve(object).ok()?;
     if let Some(name) = target.as_name() {
         if let Some(space) = device_space(name) {
+            if !lists(EXACT_SPACES, name) {
+                resolver.mark(IncompleteReason::Color);
+            }
             return Some(space);
         }
         if name == b"Pattern" {
@@ -232,6 +238,9 @@ fn parse_space(
     let items = target.as_array()?;
     let family = items.first()?.as_name()?;
     let argument = |index: usize| items.get(index);
+    if !lists(EXACT_SPACES, family) {
+        resolver.mark(IncompleteReason::Color);
+    }
     match family {
         b"ICCBased" => {
             let stream = resolver.resolve(argument(1)?).ok()?;
@@ -309,6 +318,10 @@ fn parse_indexed(
         Some(bytes) => bytes.to_vec(),
         None => resolver.stream_data(table.as_stream()?).ok()?,
     };
+    let entries = hival.saturating_add(1).saturating_mul(base.components());
+    if lookup.len() < entries || argument(2).and_then(Object::as_number).is_none() {
+        resolver.mark(IncompleteReason::Color);
+    }
     Some(ColorSpace::Indexed(Box::new(Indexed {
         base,
         hival,
@@ -349,11 +362,13 @@ fn parse_tinted(
         | Object::Stream(_)
         | Object::String(_) => false,
     });
-    let alternate = parse_space(resolver, argument(2)?, named, depth.saturating_add(1))
-        .unwrap_or(ColorSpace::Gray);
+    let alternate = parse_space(resolver, argument(2)?, named, depth.saturating_add(1));
     let function = argument(3).and_then(|value| Function::parse(resolver, value));
+    if alternate.is_none() || function.is_none() {
+        resolver.mark(IncompleteReason::Color);
+    }
     Some(ColorSpace::Tinted(Box::new(Tinted {
-        alternate,
+        alternate: alternate.unwrap_or(ColorSpace::Gray),
         components,
         function,
         invisible,

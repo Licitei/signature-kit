@@ -1,0 +1,415 @@
+name	verdict	reasons	left	right
+plain-across-at-0-fill-0	same		100 400 200 0 re f	
+plain-across-at-0-fill-0.02	changed		100 400 200 0.02 re f	
+plain-across-at-0-fill-1	changed		100 400 200 1 re f	
+plain-across-at-0-fill-0-1	changed		100 400 200 0 re f	100 400 200 1 re f
+plain-across-at-0-fill-.2-3	changed		100 400 200 0.2 re f	100 400 200 3 re f
+plain-across-at-0-line	same		100 400 m 200 400 l 300 400 l h f	
+plain-across-at-0-twice-evenodd-0.3	same		100 400 200 0.3 re 100 400 200 0.3 re f*	
+plain-across-at-0-twice-nonzero-0.3	changed		100 400 200 0.3 re 100 400 200 0.3 re f	
+plain-across-at-0-opposite-0.3	same		100 400 200 0.3 re 100 400 m 100 400.3 l 300 400.3 l 300 400 l h f	
+plain-across-at-0-opposite-1	same		100 400 200 1 re 100 400 m 100 401 l 300 401 l 300 400 l h f	
+plain-across-at-0-stroke-0	changed		0 w 100 400 m 300 400 l S	
+plain-across-at-0-stroke-0-3	changed		0 w 100 400 m 300 400 l S	3 w 100 400 m 300 400 l S
+plain-across-at-0-stroke-1-3	changed		1 w 100 400 m 300 400 l S	3 w 100 400 m 300 400 l S
+plain-across-at-0-stroke-3-10	changed		3 w 100 400 m 300 400 l S	10 w 100 400 m 300 400 l S
+plain-across-at-.3-fill-0	same		100 400.3 200 0 re f	
+plain-across-at-.3-fill-0.02	changed		100 400.3 200 0.02 re f	
+plain-across-at-.3-fill-1	changed		100 400.3 200 1 re f	
+plain-across-at-.3-fill-0-1	changed		100 400.3 200 0 re f	100 400.3 200 1 re f
+plain-across-at-.3-fill-.2-3	changed		100 400.3 200 0.2 re f	100 400.3 200 3 re f
+plain-across-at-.3-line	same		100 400.3 m 200 400.3 l 300 400.3 l h f	
+plain-across-at-.3-twice-evenodd-0.3	same		100 400.3 200 0.3 re 100 400.3 200 0.3 re f*	
+plain-across-at-.3-twice-nonzero-0.3	changed		100 400.3 200 0.3 re 100 400.3 200 0.3 re f	
+plain-across-at-.3-opposite-0.3	same		100 400.3 200 0.3 re 100 400.3 m 100 400.6 l 300 400.6 l 300 400.3 l h f	
+plain-across-at-.3-opposite-1	same		100 400.3 200 1 re 100 400.3 m 100 401.3 l 300 401.3 l 300 400.3 l h f	
+plain-across-at-.3-stroke-0	changed		0 w 100 400.3 m 300 400.3 l S	
+plain-across-at-.3-stroke-0-3	changed		0 w 100 400.3 m 300 400.3 l S	3 w 100 400.3 m 300 400.3 l S
+plain-across-at-.3-stroke-1-3	changed		1 w 100 400.3 m 300 400.3 l S	3 w 100 400.3 m 300 400.3 l S
+plain-across-at-.3-stroke-3-10	changed		3 w 100 400.3 m 300 400.3 l S	10 w 100 400.3 m 300 400.3 l S
+plain-across-at-.6-fill-0	same		100 400.6 200 0 re f	
+plain-across-at-.6-fill-0.02	changed		100 400.6 200 0.02 re f	
+plain-across-at-.6-fill-1	changed		100 400.6 200 1 re f	
+plain-across-at-.6-fill-0-1	changed		100 400.6 200 0 re f	100 400.6 200 1 re f
+plain-across-at-.6-fill-.2-3	changed		100 400.6 200 0.2 re f	100 400.6 200 3 re f
+plain-across-at-.6-line	same		100 400.6 m 200 400.6 l 300 400.6 l h f	
+plain-across-at-.6-twice-evenodd-0.3	same		100 400.6 200 0.3 re 100 400.6 200 0.3 re f*	
+plain-across-at-.6-twice-nonzero-0.3	changed		100 400.6 200 0.3 re 100 400.6 200 0.3 re f	
+plain-across-at-.6-opposite-0.3	same		100 400.6 200 0.3 re 100 400.6 m 100 400.9 l 300 400.9 l 300 400.6 l h f	
+plain-across-at-.6-opposite-1	same		100 400.6 200 1 re 100 400.6 m 100 401.6 l 300 401.6 l 300 400.6 l h f	
+plain-across-at-.6-stroke-0	changed		0 w 100 400.6 m 300 400.6 l S	
+plain-across-at-.6-stroke-0-3	changed		0 w 100 400.6 m 300 400.6 l S	3 w 100 400.6 m 300 400.6 l S
+plain-across-at-.6-stroke-1-3	changed		1 w 100 400.6 m 300 400.6 l S	3 w 100 400.6 m 300 400.6 l S
+plain-across-at-.6-stroke-3-10	changed		3 w 100 400.6 m 300 400.6 l S	10 w 100 400.6 m 300 400.6 l S
+plain-up-at-0-fill-0	same		400 100 0 200 re f	
+plain-up-at-0-fill-0.02	changed		400 100 0.02 200 re f	
+plain-up-at-0-fill-1	changed		400 100 1 200 re f	
+plain-up-at-0-fill-0-1	changed		400 100 0 200 re f	400 100 1 200 re f
+plain-up-at-0-fill-.2-3	changed		400 100 0.2 200 re f	400 100 3 200 re f
+plain-up-at-0-line	same		400 100 m 400 200 l 400 300 l h f	
+plain-up-at-0-twice-evenodd-0.3	same		400 100 0.3 200 re 400 100 0.3 200 re f*	
+plain-up-at-0-twice-nonzero-0.3	changed		400 100 0.3 200 re 400 100 0.3 200 re f	
+plain-up-at-0-opposite-0.3	same		400 100 0.3 200 re 400 100 m 400 300 l 400.3 300 l 400.3 100 l h f	
+plain-up-at-0-opposite-1	same		400 100 1 200 re 400 100 m 400 300 l 401 300 l 401 100 l h f	
+plain-up-at-0-stroke-0	changed		0 w 400 100 m 400 300 l S	
+plain-up-at-0-stroke-0-3	changed		0 w 400 100 m 400 300 l S	3 w 400 100 m 400 300 l S
+plain-up-at-0-stroke-1-3	changed		1 w 400 100 m 400 300 l S	3 w 400 100 m 400 300 l S
+plain-up-at-0-stroke-3-10	changed		3 w 400 100 m 400 300 l S	10 w 400 100 m 400 300 l S
+plain-up-at-.3-fill-0	same		400.3 100 0 200 re f	
+plain-up-at-.3-fill-0.02	changed		400.3 100 0.02 200 re f	
+plain-up-at-.3-fill-1	changed		400.3 100 1 200 re f	
+plain-up-at-.3-fill-0-1	changed		400.3 100 0 200 re f	400.3 100 1 200 re f
+plain-up-at-.3-fill-.2-3	changed		400.3 100 0.2 200 re f	400.3 100 3 200 re f
+plain-up-at-.3-line	same		400.3 100 m 400.3 200 l 400.3 300 l h f	
+plain-up-at-.3-twice-evenodd-0.3	same		400.3 100 0.3 200 re 400.3 100 0.3 200 re f*	
+plain-up-at-.3-twice-nonzero-0.3	changed		400.3 100 0.3 200 re 400.3 100 0.3 200 re f	
+plain-up-at-.3-opposite-0.3	same		400.3 100 0.3 200 re 400.3 100 m 400.3 300 l 400.6 300 l 400.6 100 l h f	
+plain-up-at-.3-opposite-1	same		400.3 100 1 200 re 400.3 100 m 400.3 300 l 401.3 300 l 401.3 100 l h f	
+plain-up-at-.3-stroke-0	changed		0 w 400.3 100 m 400.3 300 l S	
+plain-up-at-.3-stroke-0-3	changed		0 w 400.3 100 m 400.3 300 l S	3 w 400.3 100 m 400.3 300 l S
+plain-up-at-.3-stroke-1-3	changed		1 w 400.3 100 m 400.3 300 l S	3 w 400.3 100 m 400.3 300 l S
+plain-up-at-.3-stroke-3-10	changed		3 w 400.3 100 m 400.3 300 l S	10 w 400.3 100 m 400.3 300 l S
+plain-up-at-.6-fill-0	same		400.6 100 0 200 re f	
+plain-up-at-.6-fill-0.02	changed		400.6 100 0.02 200 re f	
+plain-up-at-.6-fill-1	changed		400.6 100 1 200 re f	
+plain-up-at-.6-fill-0-1	changed		400.6 100 0 200 re f	400.6 100 1 200 re f
+plain-up-at-.6-fill-.2-3	changed		400.6 100 0.2 200 re f	400.6 100 3 200 re f
+plain-up-at-.6-line	same		400.6 100 m 400.6 200 l 400.6 300 l h f	
+plain-up-at-.6-twice-evenodd-0.3	same		400.6 100 0.3 200 re 400.6 100 0.3 200 re f*	
+plain-up-at-.6-twice-nonzero-0.3	changed		400.6 100 0.3 200 re 400.6 100 0.3 200 re f	
+plain-up-at-.6-opposite-0.3	same		400.6 100 0.3 200 re 400.6 100 m 400.6 300 l 400.9 300 l 400.9 100 l h f	
+plain-up-at-.6-opposite-1	same		400.6 100 1 200 re 400.6 100 m 400.6 300 l 401.6 300 l 401.6 100 l h f	
+plain-up-at-.6-stroke-0	changed		0 w 400.6 100 m 400.6 300 l S	
+plain-up-at-.6-stroke-0-3	changed		0 w 400.6 100 m 400.6 300 l S	3 w 400.6 100 m 400.6 300 l S
+plain-up-at-.6-stroke-1-3	changed		1 w 400.6 100 m 400.6 300 l S	3 w 400.6 100 m 400.6 300 l S
+plain-up-at-.6-stroke-3-10	changed		3 w 400.6 100 m 400.6 300 l S	10 w 400.6 100 m 400.6 300 l S
+flip-across-fill-0	same		1 0 0 -1 0 800 cm 100 400.6 200 0 re f	
+flip-across-fill-0.02	changed		1 0 0 -1 0 800 cm 100 400.6 200 0.02 re f	
+flip-across-fill-1	changed		1 0 0 -1 0 800 cm 100 400.6 200 1 re f	
+flip-across-fill-0-1	changed		1 0 0 -1 0 800 cm 100 400.6 200 0 re f	1 0 0 -1 0 800 cm 100 400.6 200 1 re f
+flip-across-fill-.2-3	changed		1 0 0 -1 0 800 cm 100 400.6 200 0.2 re f	1 0 0 -1 0 800 cm 100 400.6 200 3 re f
+flip-across-line	same		1 0 0 -1 0 800 cm 100 400.6 m 200 400.6 l 300 400.6 l h f	
+flip-across-twice-evenodd-0.3	same		1 0 0 -1 0 800 cm 100 400.6 200 0.3 re 100 400.6 200 0.3 re f*	
+flip-across-twice-nonzero-0.3	changed		1 0 0 -1 0 800 cm 100 400.6 200 0.3 re 100 400.6 200 0.3 re f	
+flip-across-opposite-0.3	same		1 0 0 -1 0 800 cm 100 400.6 200 0.3 re 100 400.6 m 100 400.9 l 300 400.9 l 300 400.6 l h f	
+flip-across-opposite-1	same		1 0 0 -1 0 800 cm 100 400.6 200 1 re 100 400.6 m 100 401.6 l 300 401.6 l 300 400.6 l h f	
+flip-across-stroke-0	changed		1 0 0 -1 0 800 cm 0 w 100 400.6 m 300 400.6 l S	
+flip-across-stroke-0-3	changed		1 0 0 -1 0 800 cm 0 w 100 400.6 m 300 400.6 l S	1 0 0 -1 0 800 cm 3 w 100 400.6 m 300 400.6 l S
+flip-across-stroke-1-3	changed		1 0 0 -1 0 800 cm 1 w 100 400.6 m 300 400.6 l S	1 0 0 -1 0 800 cm 3 w 100 400.6 m 300 400.6 l S
+flip-across-stroke-3-10	changed		1 0 0 -1 0 800 cm 3 w 100 400.6 m 300 400.6 l S	1 0 0 -1 0 800 cm 10 w 100 400.6 m 300 400.6 l S
+flip-up-fill-0	same		1 0 0 -1 0 800 cm 400.6 100 0 200 re f	
+flip-up-fill-0.02	changed		1 0 0 -1 0 800 cm 400.6 100 0.02 200 re f	
+flip-up-fill-1	changed		1 0 0 -1 0 800 cm 400.6 100 1 200 re f	
+flip-up-fill-0-1	changed		1 0 0 -1 0 800 cm 400.6 100 0 200 re f	1 0 0 -1 0 800 cm 400.6 100 1 200 re f
+flip-up-fill-.2-3	changed		1 0 0 -1 0 800 cm 400.6 100 0.2 200 re f	1 0 0 -1 0 800 cm 400.6 100 3 200 re f
+flip-up-line	same		1 0 0 -1 0 800 cm 400.6 100 m 400.6 200 l 400.6 300 l h f	
+flip-up-twice-evenodd-0.3	same		1 0 0 -1 0 800 cm 400.6 100 0.3 200 re 400.6 100 0.3 200 re f*	
+flip-up-twice-nonzero-0.3	changed		1 0 0 -1 0 800 cm 400.6 100 0.3 200 re 400.6 100 0.3 200 re f	
+flip-up-opposite-0.3	same		1 0 0 -1 0 800 cm 400.6 100 0.3 200 re 400.6 100 m 400.6 300 l 400.9 300 l 400.9 100 l h f	
+flip-up-opposite-1	same		1 0 0 -1 0 800 cm 400.6 100 1 200 re 400.6 100 m 400.6 300 l 401.6 300 l 401.6 100 l h f	
+flip-up-stroke-0	changed		1 0 0 -1 0 800 cm 0 w 400.6 100 m 400.6 300 l S	
+flip-up-stroke-0-3	changed		1 0 0 -1 0 800 cm 0 w 400.6 100 m 400.6 300 l S	1 0 0 -1 0 800 cm 3 w 400.6 100 m 400.6 300 l S
+flip-up-stroke-1-3	changed		1 0 0 -1 0 800 cm 1 w 400.6 100 m 400.6 300 l S	1 0 0 -1 0 800 cm 3 w 400.6 100 m 400.6 300 l S
+flip-up-stroke-3-10	changed		1 0 0 -1 0 800 cm 3 w 400.6 100 m 400.6 300 l S	1 0 0 -1 0 800 cm 10 w 400.6 100 m 400.6 300 l S
+mirror-across-fill-0	same		-1 0 0 1 600 0 cm 100 400.6 200 0 re f	
+mirror-across-fill-1	changed		-1 0 0 1 600 0 cm 100 400.6 200 1 re f	
+mirror-across-fill-0-1	changed		-1 0 0 1 600 0 cm 100 400.6 200 0 re f	-1 0 0 1 600 0 cm 100 400.6 200 1 re f
+mirror-across-fill-.2-3	changed		-1 0 0 1 600 0 cm 100 400.6 200 0.2 re f	-1 0 0 1 600 0 cm 100 400.6 200 3 re f
+mirror-across-line	same		-1 0 0 1 600 0 cm 100 400.6 m 200 400.6 l 300 400.6 l h f	
+mirror-across-twice-evenodd-0.3	same		-1 0 0 1 600 0 cm 100 400.6 200 0.3 re 100 400.6 200 0.3 re f*	
+mirror-across-opposite-0.3	same		-1 0 0 1 600 0 cm 100 400.6 200 0.3 re 100 400.6 m 100 400.9 l 300 400.9 l 300 400.6 l h f	
+mirror-across-stroke-0	changed		-1 0 0 1 600 0 cm 0 w 100 400.6 m 300 400.6 l S	
+mirror-across-stroke-0-3	changed		-1 0 0 1 600 0 cm 0 w 100 400.6 m 300 400.6 l S	-1 0 0 1 600 0 cm 3 w 100 400.6 m 300 400.6 l S
+mirror-across-stroke-1-3	changed		-1 0 0 1 600 0 cm 1 w 100 400.6 m 300 400.6 l S	-1 0 0 1 600 0 cm 3 w 100 400.6 m 300 400.6 l S
+mirror-up-fill-0	same		-1 0 0 1 600 0 cm 400.6 100 0 200 re f	
+mirror-up-fill-1	changed		-1 0 0 1 600 0 cm 400.6 100 1 200 re f	
+mirror-up-fill-0-1	changed		-1 0 0 1 600 0 cm 400.6 100 0 200 re f	-1 0 0 1 600 0 cm 400.6 100 1 200 re f
+mirror-up-fill-.2-3	changed		-1 0 0 1 600 0 cm 400.6 100 0.2 200 re f	-1 0 0 1 600 0 cm 400.6 100 3 200 re f
+mirror-up-line	same		-1 0 0 1 600 0 cm 400.6 100 m 400.6 200 l 400.6 300 l h f	
+mirror-up-twice-evenodd-0.3	same		-1 0 0 1 600 0 cm 400.6 100 0.3 200 re 400.6 100 0.3 200 re f*	
+mirror-up-opposite-0.3	same		-1 0 0 1 600 0 cm 400.6 100 0.3 200 re 400.6 100 m 400.6 300 l 400.9 300 l 400.9 100 l h f	
+mirror-up-stroke-0	changed		-1 0 0 1 600 0 cm 0 w 400.6 100 m 400.6 300 l S	
+mirror-up-stroke-0-3	changed		-1 0 0 1 600 0 cm 0 w 400.6 100 m 400.6 300 l S	-1 0 0 1 600 0 cm 3 w 400.6 100 m 400.6 300 l S
+mirror-up-stroke-1-3	changed		-1 0 0 1 600 0 cm 1 w 400.6 100 m 400.6 300 l S	-1 0 0 1 600 0 cm 3 w 400.6 100 m 400.6 300 l S
+quarter-across-fill-0	same		0 1 -1 0 600 0 cm 100 400.6 200 0 re f	
+quarter-across-fill-0.02	changed		0 1 -1 0 600 0 cm 100 400.6 200 0.02 re f	
+quarter-across-fill-1	changed		0 1 -1 0 600 0 cm 100 400.6 200 1 re f	
+quarter-across-fill-0-1	changed		0 1 -1 0 600 0 cm 100 400.6 200 0 re f	0 1 -1 0 600 0 cm 100 400.6 200 1 re f
+quarter-across-fill-.2-3	changed		0 1 -1 0 600 0 cm 100 400.6 200 0.2 re f	0 1 -1 0 600 0 cm 100 400.6 200 3 re f
+quarter-across-line	same		0 1 -1 0 600 0 cm 100 400.6 m 200 400.6 l 300 400.6 l h f	
+quarter-across-twice-evenodd-0.3	same		0 1 -1 0 600 0 cm 100 400.6 200 0.3 re 100 400.6 200 0.3 re f*	
+quarter-across-twice-nonzero-0.3	changed		0 1 -1 0 600 0 cm 100 400.6 200 0.3 re 100 400.6 200 0.3 re f	
+quarter-across-opposite-0.3	same		0 1 -1 0 600 0 cm 100 400.6 200 0.3 re 100 400.6 m 100 400.9 l 300 400.9 l 300 400.6 l h f	
+quarter-across-opposite-1	same		0 1 -1 0 600 0 cm 100 400.6 200 1 re 100 400.6 m 100 401.6 l 300 401.6 l 300 400.6 l h f	
+quarter-across-stroke-0	changed		0 1 -1 0 600 0 cm 0 w 100 400.6 m 300 400.6 l S	
+quarter-across-stroke-0-3	changed		0 1 -1 0 600 0 cm 0 w 100 400.6 m 300 400.6 l S	0 1 -1 0 600 0 cm 3 w 100 400.6 m 300 400.6 l S
+quarter-across-stroke-1-3	changed		0 1 -1 0 600 0 cm 1 w 100 400.6 m 300 400.6 l S	0 1 -1 0 600 0 cm 3 w 100 400.6 m 300 400.6 l S
+quarter-across-stroke-3-10	changed		0 1 -1 0 600 0 cm 3 w 100 400.6 m 300 400.6 l S	0 1 -1 0 600 0 cm 10 w 100 400.6 m 300 400.6 l S
+quarter-up-fill-0	same		0 1 -1 0 600 0 cm 400.6 100 0 200 re f	
+quarter-up-fill-0.02	changed		0 1 -1 0 600 0 cm 400.6 100 0.02 200 re f	
+quarter-up-fill-1	changed		0 1 -1 0 600 0 cm 400.6 100 1 200 re f	
+quarter-up-fill-0-1	changed		0 1 -1 0 600 0 cm 400.6 100 0 200 re f	0 1 -1 0 600 0 cm 400.6 100 1 200 re f
+quarter-up-fill-.2-3	changed		0 1 -1 0 600 0 cm 400.6 100 0.2 200 re f	0 1 -1 0 600 0 cm 400.6 100 3 200 re f
+quarter-up-line	same		0 1 -1 0 600 0 cm 400.6 100 m 400.6 200 l 400.6 300 l h f	
+quarter-up-twice-evenodd-0.3	same		0 1 -1 0 600 0 cm 400.6 100 0.3 200 re 400.6 100 0.3 200 re f*	
+quarter-up-twice-nonzero-0.3	changed		0 1 -1 0 600 0 cm 400.6 100 0.3 200 re 400.6 100 0.3 200 re f	
+quarter-up-opposite-0.3	same		0 1 -1 0 600 0 cm 400.6 100 0.3 200 re 400.6 100 m 400.6 300 l 400.9 300 l 400.9 100 l h f	
+quarter-up-opposite-1	same		0 1 -1 0 600 0 cm 400.6 100 1 200 re 400.6 100 m 400.6 300 l 401.6 300 l 401.6 100 l h f	
+quarter-up-stroke-0	changed		0 1 -1 0 600 0 cm 0 w 400.6 100 m 400.6 300 l S	
+quarter-up-stroke-0-3	changed		0 1 -1 0 600 0 cm 0 w 400.6 100 m 400.6 300 l S	0 1 -1 0 600 0 cm 3 w 400.6 100 m 400.6 300 l S
+quarter-up-stroke-1-3	changed		0 1 -1 0 600 0 cm 1 w 400.6 100 m 400.6 300 l S	0 1 -1 0 600 0 cm 3 w 400.6 100 m 400.6 300 l S
+quarter-up-stroke-3-10	changed		0 1 -1 0 600 0 cm 3 w 400.6 100 m 400.6 300 l S	0 1 -1 0 600 0 cm 10 w 400.6 100 m 400.6 300 l S
+turned-across-fill-0	same		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 0 re f	
+turned-across-fill-0.02	changed		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 0.02 re f	
+turned-across-fill-1	changed		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 1 re f	
+turned-across-fill-0-1	changed		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 0 re f	0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 1 re f
+turned-across-fill-.2-3	changed		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 0.2 re f	0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 3 re f
+turned-across-line	same		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 m 0 0.6 l 100 0.6 l h f	
+turned-across-twice-evenodd-0.3	same		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 0.3 re -100 0.6 200 0.3 re f*	
+turned-across-twice-nonzero-0.3	changed		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 0.3 re -100 0.6 200 0.3 re f	
+turned-across-opposite-0.3	same		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 0.3 re -100 0.6 m -100 0.9 l 100 0.9 l 100 0.6 l h f	
+turned-across-opposite-1	same		0.866025 0.5 -0.5 0.866025 300 400 cm -100 0.6 200 1 re -100 0.6 m -100 1.6 l 100 1.6 l 100 0.6 l h f	
+turned-across-stroke-0	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 0 w -100 0.6 m 100 0.6 l S	
+turned-across-stroke-0-3	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 0 w -100 0.6 m 100 0.6 l S	0.866025 0.5 -0.5 0.866025 300 400 cm 3 w -100 0.6 m 100 0.6 l S
+turned-across-stroke-1-3	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 1 w -100 0.6 m 100 0.6 l S	0.866025 0.5 -0.5 0.866025 300 400 cm 3 w -100 0.6 m 100 0.6 l S
+turned-across-stroke-3-10	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 3 w -100 0.6 m 100 0.6 l S	0.866025 0.5 -0.5 0.866025 300 400 cm 10 w -100 0.6 m 100 0.6 l S
+turned-up-fill-0	same		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 0 200 re f	
+turned-up-fill-0.02	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 0.02 200 re f	
+turned-up-fill-1	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 1 200 re f	
+turned-up-fill-0-1	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 0 200 re f	0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 1 200 re f
+turned-up-fill-.2-3	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 0.2 200 re f	0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 3 200 re f
+turned-up-line	same		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 m 0.6 0 l 0.6 100 l h f	
+turned-up-twice-evenodd-0.3	same		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 0.3 200 re 0.6 -100 0.3 200 re f*	
+turned-up-twice-nonzero-0.3	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 0.3 200 re 0.6 -100 0.3 200 re f	
+turned-up-opposite-0.3	same		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 0.3 200 re 0.6 -100 m 0.6 100 l 0.9 100 l 0.9 -100 l h f	
+turned-up-opposite-1	same		0.866025 0.5 -0.5 0.866025 300 400 cm 0.6 -100 1 200 re 0.6 -100 m 0.6 100 l 1.6 100 l 1.6 -100 l h f	
+turned-up-stroke-0	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 0 w 0.6 -100 m 0.6 100 l S	
+turned-up-stroke-0-3	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 0 w 0.6 -100 m 0.6 100 l S	0.866025 0.5 -0.5 0.866025 300 400 cm 3 w 0.6 -100 m 0.6 100 l S
+turned-up-stroke-1-3	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 1 w 0.6 -100 m 0.6 100 l S	0.866025 0.5 -0.5 0.866025 300 400 cm 3 w 0.6 -100 m 0.6 100 l S
+turned-up-stroke-3-10	changed		0.866025 0.5 -0.5 0.866025 300 400 cm 3 w 0.6 -100 m 0.6 100 l S	0.866025 0.5 -0.5 0.866025 300 400 cm 10 w 0.6 -100 m 0.6 100 l S
+wide-across-fill-0	same		16 0 0 1 0 0 cm 6.25 400.6 12.5 0 re f	
+wide-across-fill-0.02	changed		16 0 0 1 0 0 cm 6.25 400.6 12.5 0.02 re f	
+wide-across-fill-1	changed		16 0 0 1 0 0 cm 6.25 400.6 12.5 1 re f	
+wide-across-fill-0-1	changed		16 0 0 1 0 0 cm 6.25 400.6 12.5 0 re f	16 0 0 1 0 0 cm 6.25 400.6 12.5 1 re f
+wide-across-fill-.2-3	changed		16 0 0 1 0 0 cm 6.25 400.6 12.5 0.2 re f	16 0 0 1 0 0 cm 6.25 400.6 12.5 3 re f
+wide-across-line	same		16 0 0 1 0 0 cm 6.25 400.6 m 12.5 400.6 l 18.75 400.6 l h f	
+wide-across-twice-evenodd-0.3	same		16 0 0 1 0 0 cm 6.25 400.6 12.5 0.3 re 6.25 400.6 12.5 0.3 re f*	
+wide-across-twice-nonzero-0.3	changed		16 0 0 1 0 0 cm 6.25 400.6 12.5 0.3 re 6.25 400.6 12.5 0.3 re f	
+wide-across-opposite-0.3	same		16 0 0 1 0 0 cm 6.25 400.6 12.5 0.3 re 6.25 400.6 m 6.25 400.9 l 18.75 400.9 l 18.75 400.6 l h f	
+wide-across-opposite-1	same		16 0 0 1 0 0 cm 6.25 400.6 12.5 1 re 6.25 400.6 m 6.25 401.6 l 18.75 401.6 l 18.75 400.6 l h f	
+wide-across-stroke-0	changed		16 0 0 1 0 0 cm 0 w 6.25 400.6 m 18.75 400.6 l S	
+wide-across-stroke-0-3	changed		16 0 0 1 0 0 cm 0 w 6.25 400.6 m 18.75 400.6 l S	16 0 0 1 0 0 cm 3 w 6.25 400.6 m 18.75 400.6 l S
+wide-across-stroke-1-3	changed		16 0 0 1 0 0 cm 1 w 6.25 400.6 m 18.75 400.6 l S	16 0 0 1 0 0 cm 3 w 6.25 400.6 m 18.75 400.6 l S
+wide-across-stroke-3-10	changed		16 0 0 1 0 0 cm 3 w 6.25 400.6 m 18.75 400.6 l S	16 0 0 1 0 0 cm 10 w 6.25 400.6 m 18.75 400.6 l S
+wide-up-fill-0	same		16 0 0 1 0 0 cm 25.0375 100 0 200 re f	
+wide-up-fill-0.02	changed		16 0 0 1 0 0 cm 25.0375 100 0.00125 200 re f	
+wide-up-fill-1	changed		16 0 0 1 0 0 cm 25.0375 100 0.0625 200 re f	
+wide-up-fill-0-1	changed		16 0 0 1 0 0 cm 25.0375 100 0 200 re f	16 0 0 1 0 0 cm 25.0375 100 0.0625 200 re f
+wide-up-fill-.2-3	changed		16 0 0 1 0 0 cm 25.0375 100 0.0125 200 re f	16 0 0 1 0 0 cm 25.0375 100 0.1875 200 re f
+wide-up-line	same		16 0 0 1 0 0 cm 25.0375 100 m 25.0375 200 l 25.0375 300 l h f	
+wide-up-twice-evenodd-0.3	same		16 0 0 1 0 0 cm 25.0375 100 0.01875 200 re 25.0375 100 0.01875 200 re f*	
+wide-up-twice-nonzero-0.3	changed		16 0 0 1 0 0 cm 25.0375 100 0.01875 200 re 25.0375 100 0.01875 200 re f	
+wide-up-opposite-0.3	same		16 0 0 1 0 0 cm 25.0375 100 0.01875 200 re 25.0375 100 m 25.0375 300 l 25.05625 300 l 25.05625 100 l h f	
+wide-up-opposite-1	same		16 0 0 1 0 0 cm 25.0375 100 0.0625 200 re 25.0375 100 m 25.0375 300 l 25.1 300 l 25.1 100 l h f	
+wide-up-stroke-0	changed		16 0 0 1 0 0 cm 0 w 25.0375 100 m 25.0375 300 l S	
+wide-up-stroke-0-3	changed		16 0 0 1 0 0 cm 0 w 25.0375 100 m 25.0375 300 l S	16 0 0 1 0 0 cm 0.1875 w 25.0375 100 m 25.0375 300 l S
+wide-up-stroke-1-3	changed		16 0 0 1 0 0 cm 0.0625 w 25.0375 100 m 25.0375 300 l S	16 0 0 1 0 0 cm 0.1875 w 25.0375 100 m 25.0375 300 l S
+wide-up-stroke-3-10	changed		16 0 0 1 0 0 cm 0.1875 w 25.0375 100 m 25.0375 300 l S	16 0 0 1 0 0 cm 0.625 w 25.0375 100 m 25.0375 300 l S
+tall-across-fill-0	same		1 0 0 16 0 0 cm 100 25.0375 200 0 re f	
+tall-across-fill-0.02	changed		1 0 0 16 0 0 cm 100 25.0375 200 0.00125 re f	
+tall-across-fill-1	changed		1 0 0 16 0 0 cm 100 25.0375 200 0.0625 re f	
+tall-across-fill-0-1	changed		1 0 0 16 0 0 cm 100 25.0375 200 0 re f	1 0 0 16 0 0 cm 100 25.0375 200 0.0625 re f
+tall-across-fill-.2-3	changed		1 0 0 16 0 0 cm 100 25.0375 200 0.0125 re f	1 0 0 16 0 0 cm 100 25.0375 200 0.1875 re f
+tall-across-line	same		1 0 0 16 0 0 cm 100 25.0375 m 200 25.0375 l 300 25.0375 l h f	
+tall-across-twice-evenodd-0.3	same		1 0 0 16 0 0 cm 100 25.0375 200 0.01875 re 100 25.0375 200 0.01875 re f*	
+tall-across-twice-nonzero-0.3	changed		1 0 0 16 0 0 cm 100 25.0375 200 0.01875 re 100 25.0375 200 0.01875 re f	
+tall-across-opposite-0.3	same		1 0 0 16 0 0 cm 100 25.0375 200 0.01875 re 100 25.0375 m 100 25.05625 l 300 25.05625 l 300 25.0375 l h f	
+tall-across-opposite-1	same		1 0 0 16 0 0 cm 100 25.0375 200 0.0625 re 100 25.0375 m 100 25.1 l 300 25.1 l 300 25.0375 l h f	
+tall-across-stroke-0	changed		1 0 0 16 0 0 cm 0 w 100 25.0375 m 300 25.0375 l S	
+tall-across-stroke-0-3	changed		1 0 0 16 0 0 cm 0 w 100 25.0375 m 300 25.0375 l S	1 0 0 16 0 0 cm 0.1875 w 100 25.0375 m 300 25.0375 l S
+tall-across-stroke-1-3	changed		1 0 0 16 0 0 cm 0.0625 w 100 25.0375 m 300 25.0375 l S	1 0 0 16 0 0 cm 0.1875 w 100 25.0375 m 300 25.0375 l S
+tall-across-stroke-3-10	changed		1 0 0 16 0 0 cm 0.1875 w 100 25.0375 m 300 25.0375 l S	1 0 0 16 0 0 cm 0.625 w 100 25.0375 m 300 25.0375 l S
+tall-up-fill-0	same		1 0 0 16 0 0 cm 400.6 6.25 0 12.5 re f	
+tall-up-fill-0.02	changed		1 0 0 16 0 0 cm 400.6 6.25 0.02 12.5 re f	
+tall-up-fill-1	changed		1 0 0 16 0 0 cm 400.6 6.25 1 12.5 re f	
+tall-up-fill-0-1	changed		1 0 0 16 0 0 cm 400.6 6.25 0 12.5 re f	1 0 0 16 0 0 cm 400.6 6.25 1 12.5 re f
+tall-up-fill-.2-3	changed		1 0 0 16 0 0 cm 400.6 6.25 0.2 12.5 re f	1 0 0 16 0 0 cm 400.6 6.25 3 12.5 re f
+tall-up-line	same		1 0 0 16 0 0 cm 400.6 6.25 m 400.6 12.5 l 400.6 18.75 l h f	
+tall-up-twice-evenodd-0.3	same		1 0 0 16 0 0 cm 400.6 6.25 0.3 12.5 re 400.6 6.25 0.3 12.5 re f*	
+tall-up-twice-nonzero-0.3	changed		1 0 0 16 0 0 cm 400.6 6.25 0.3 12.5 re 400.6 6.25 0.3 12.5 re f	
+tall-up-opposite-0.3	same		1 0 0 16 0 0 cm 400.6 6.25 0.3 12.5 re 400.6 6.25 m 400.6 18.75 l 400.9 18.75 l 400.9 6.25 l h f	
+tall-up-opposite-1	same		1 0 0 16 0 0 cm 400.6 6.25 1 12.5 re 400.6 6.25 m 400.6 18.75 l 401.6 18.75 l 401.6 6.25 l h f	
+tall-up-stroke-0	changed		1 0 0 16 0 0 cm 0 w 400.6 6.25 m 400.6 18.75 l S	
+tall-up-stroke-0-3	changed		1 0 0 16 0 0 cm 0 w 400.6 6.25 m 400.6 18.75 l S	1 0 0 16 0 0 cm 3 w 400.6 6.25 m 400.6 18.75 l S
+tall-up-stroke-1-3	changed		1 0 0 16 0 0 cm 1 w 400.6 6.25 m 400.6 18.75 l S	1 0 0 16 0 0 cm 3 w 400.6 6.25 m 400.6 18.75 l S
+tall-up-stroke-3-10	changed		1 0 0 16 0 0 cm 3 w 400.6 6.25 m 400.6 18.75 l S	1 0 0 16 0 0 cm 10 w 400.6 6.25 m 400.6 18.75 l S
+turned-wide-across-fill-0	same		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 0 re f	
+turned-wide-across-fill-0.02	changed		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 0.02 re f	
+turned-wide-across-fill-1	changed		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 1 re f	
+turned-wide-across-fill-0-1	changed		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 0 re f	13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 1 re f
+turned-wide-across-fill-.2-3	changed		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 0.2 re f	13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 3 re f
+turned-wide-across-line	same		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 m 0 0.6 l 6.25 0.6 l h f	
+turned-wide-across-twice-evenodd-0.3	same		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 0.3 re -6.25 0.6 12.5 0.3 re f*	
+turned-wide-across-twice-nonzero-0.3	changed		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 0.3 re -6.25 0.6 12.5 0.3 re f	
+turned-wide-across-opposite-0.3	same		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 0.3 re -6.25 0.6 m -6.25 0.9 l 6.25 0.9 l 6.25 0.6 l h f	
+turned-wide-across-opposite-1	same		13.856406 8 -0.5 0.866025 300 400 cm -6.25 0.6 12.5 1 re -6.25 0.6 m -6.25 1.6 l 6.25 1.6 l 6.25 0.6 l h f	
+turned-wide-across-stroke-0	changed		13.856406 8 -0.5 0.866025 300 400 cm 0 w -6.25 0.6 m 6.25 0.6 l S	
+turned-wide-across-stroke-0-3	changed		13.856406 8 -0.5 0.866025 300 400 cm 0 w -6.25 0.6 m 6.25 0.6 l S	13.856406 8 -0.5 0.866025 300 400 cm 3 w -6.25 0.6 m 6.25 0.6 l S
+turned-wide-across-stroke-1-3	changed		13.856406 8 -0.5 0.866025 300 400 cm 1 w -6.25 0.6 m 6.25 0.6 l S	13.856406 8 -0.5 0.866025 300 400 cm 3 w -6.25 0.6 m 6.25 0.6 l S
+turned-wide-across-stroke-3-10	changed		13.856406 8 -0.5 0.866025 300 400 cm 3 w -6.25 0.6 m 6.25 0.6 l S	13.856406 8 -0.5 0.866025 300 400 cm 10 w -6.25 0.6 m 6.25 0.6 l S
+turned-wide-up-fill-0	same		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0 200 re f	
+turned-wide-up-fill-0.02	changed		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0.00125 200 re f	
+turned-wide-up-fill-1	changed		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0.0625 200 re f	
+turned-wide-up-fill-0-1	changed		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0 200 re f	13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0.0625 200 re f
+turned-wide-up-fill-.2-3	changed		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0.0125 200 re f	13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0.1875 200 re f
+turned-wide-up-line	same		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 m 0.0375 0 l 0.0375 100 l h f	
+turned-wide-up-twice-evenodd-0.3	same		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0.01875 200 re 0.0375 -100 0.01875 200 re f*	
+turned-wide-up-twice-nonzero-0.3	changed		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0.01875 200 re 0.0375 -100 0.01875 200 re f	
+turned-wide-up-opposite-0.3	same		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0.01875 200 re 0.0375 -100 m 0.0375 100 l 0.05625 100 l 0.05625 -100 l h f	
+turned-wide-up-opposite-1	same		13.856406 8 -0.5 0.866025 300 400 cm 0.0375 -100 0.0625 200 re 0.0375 -100 m 0.0375 100 l 0.1 100 l 0.1 -100 l h f	
+turned-wide-up-stroke-0	changed		13.856406 8 -0.5 0.866025 300 400 cm 0 w 0.0375 -100 m 0.0375 100 l S	
+turned-wide-up-stroke-0-3	changed		13.856406 8 -0.5 0.866025 300 400 cm 0 w 0.0375 -100 m 0.0375 100 l S	13.856406 8 -0.5 0.866025 300 400 cm 0.1875 w 0.0375 -100 m 0.0375 100 l S
+turned-wide-up-stroke-1-3	changed		13.856406 8 -0.5 0.866025 300 400 cm 0.0625 w 0.0375 -100 m 0.0375 100 l S	13.856406 8 -0.5 0.866025 300 400 cm 0.1875 w 0.0375 -100 m 0.0375 100 l S
+turned-wide-up-stroke-3-10	changed		13.856406 8 -0.5 0.866025 300 400 cm 0.1875 w 0.0375 -100 m 0.0375 100 l S	13.856406 8 -0.5 0.866025 300 400 cm 0.625 w 0.0375 -100 m 0.0375 100 l S
+sheared-across-fill-0	same		1 0 0.5 1 0 0 cm 100 400.6 200 0 re f	
+sheared-across-fill-0.02	changed		1 0 0.5 1 0 0 cm 100 400.6 200 0.02 re f	
+sheared-across-fill-1	changed		1 0 0.5 1 0 0 cm 100 400.6 200 1 re f	
+sheared-across-fill-0-1	changed		1 0 0.5 1 0 0 cm 100 400.6 200 0 re f	1 0 0.5 1 0 0 cm 100 400.6 200 1 re f
+sheared-across-fill-.2-3	changed		1 0 0.5 1 0 0 cm 100 400.6 200 0.2 re f	1 0 0.5 1 0 0 cm 100 400.6 200 3 re f
+sheared-across-line	same		1 0 0.5 1 0 0 cm 100 400.6 m 200 400.6 l 300 400.6 l h f	
+sheared-across-twice-evenodd-0.3	same		1 0 0.5 1 0 0 cm 100 400.6 200 0.3 re 100 400.6 200 0.3 re f*	
+sheared-across-twice-nonzero-0.3	changed		1 0 0.5 1 0 0 cm 100 400.6 200 0.3 re 100 400.6 200 0.3 re f	
+sheared-across-opposite-0.3	same		1 0 0.5 1 0 0 cm 100 400.6 200 0.3 re 100 400.6 m 100 400.9 l 300 400.9 l 300 400.6 l h f	
+sheared-across-opposite-1	same		1 0 0.5 1 0 0 cm 100 400.6 200 1 re 100 400.6 m 100 401.6 l 300 401.6 l 300 400.6 l h f	
+sheared-across-stroke-0	changed		1 0 0.5 1 0 0 cm 0 w 100 400.6 m 300 400.6 l S	
+sheared-across-stroke-0-3	changed		1 0 0.5 1 0 0 cm 0 w 100 400.6 m 300 400.6 l S	1 0 0.5 1 0 0 cm 3 w 100 400.6 m 300 400.6 l S
+sheared-across-stroke-1-3	changed		1 0 0.5 1 0 0 cm 1 w 100 400.6 m 300 400.6 l S	1 0 0.5 1 0 0 cm 3 w 100 400.6 m 300 400.6 l S
+sheared-across-stroke-3-10	changed		1 0 0.5 1 0 0 cm 3 w 100 400.6 m 300 400.6 l S	1 0 0.5 1 0 0 cm 10 w 100 400.6 m 300 400.6 l S
+sheared-up-fill-0	same		1 0 0.5 1 0 0 cm 400.6 100 0 200 re f	
+sheared-up-fill-0.02	changed		1 0 0.5 1 0 0 cm 400.6 100 0.02 200 re f	
+sheared-up-fill-1	changed		1 0 0.5 1 0 0 cm 400.6 100 1 200 re f	
+sheared-up-fill-0-1	changed		1 0 0.5 1 0 0 cm 400.6 100 0 200 re f	1 0 0.5 1 0 0 cm 400.6 100 1 200 re f
+sheared-up-fill-.2-3	changed		1 0 0.5 1 0 0 cm 400.6 100 0.2 200 re f	1 0 0.5 1 0 0 cm 400.6 100 3 200 re f
+sheared-up-line	same		1 0 0.5 1 0 0 cm 400.6 100 m 400.6 200 l 400.6 300 l h f	
+sheared-up-twice-evenodd-0.3	same		1 0 0.5 1 0 0 cm 400.6 100 0.3 200 re 400.6 100 0.3 200 re f*	
+sheared-up-twice-nonzero-0.3	changed		1 0 0.5 1 0 0 cm 400.6 100 0.3 200 re 400.6 100 0.3 200 re f	
+sheared-up-opposite-0.3	same		1 0 0.5 1 0 0 cm 400.6 100 0.3 200 re 400.6 100 m 400.6 300 l 400.9 300 l 400.9 100 l h f	
+sheared-up-opposite-1	same		1 0 0.5 1 0 0 cm 400.6 100 1 200 re 400.6 100 m 400.6 300 l 401.6 300 l 401.6 100 l h f	
+sheared-up-stroke-0	changed		1 0 0.5 1 0 0 cm 0 w 400.6 100 m 400.6 300 l S	
+sheared-up-stroke-0-3	changed		1 0 0.5 1 0 0 cm 0 w 400.6 100 m 400.6 300 l S	1 0 0.5 1 0 0 cm 3 w 400.6 100 m 400.6 300 l S
+sheared-up-stroke-1-3	changed		1 0 0.5 1 0 0 cm 1 w 400.6 100 m 400.6 300 l S	1 0 0.5 1 0 0 cm 3 w 400.6 100 m 400.6 300 l S
+sheared-up-stroke-3-10	changed		1 0 0.5 1 0 0 cm 3 w 400.6 100 m 400.6 300 l S	1 0 0.5 1 0 0 cm 10 w 400.6 100 m 400.6 300 l S
+arm-0	changed		100 400 m 300 400 l 300 400.3 l 110 400.3 l 110 450 l 100 450 l f	100 400 10 50 re f
+band-0	changed		100 400 200 50 re 100 400.3 200 49.7 re f*	
+band-upright-0	changed		400 100 50 200 re 400.3 100 49.7 200 re f*	
+sliver-0	changed		100 400 m 300 400 l 200 400.4 l f	
+slope-0	changed		100 400 m 300 400.3 l 300 400.6 l 100 400.3 l f	
+two-rules-0	changed		100 400 80 .2 re 220 400.05 80 .2 re f	100 400 80 .2 re f
+arm-.3	changed		100 400.3 m 300 400.3 l 300 400.6 l 110 400.6 l 110 450 l 100 450 l f	100 400.3 10 49.7 re f
+band-.3	changed		100 400.3 200 50 re 100 400.6 200 49.7 re f*	
+band-upright-.3	changed		400.3 100 50 200 re 400.6 100 49.7 200 re f*	
+sliver-.3	changed		100 400.3 m 300 400.3 l 200 400.7 l f	
+slope-.3	changed		100 400.3 m 300 400.6 l 300 400.9 l 100 400.6 l f	
+two-rules-.3	changed		100 400.3 80 .2 re 220 400.35 80 .2 re f	100 400.3 80 .2 re f
+arm-.6	changed		100 400.6 m 300 400.6 l 300 400.9 l 110 400.9 l 110 450 l 100 450 l f	100 400.6 10 49.4 re f
+band-.6	changed		100 400.6 200 50 re 100 400.9 200 49.7 re f*	
+band-upright-.6	changed		400.6 100 50 200 re 400.9 100 49.7 200 re f*	
+sliver-.6	changed		100 400.6 m 300 400.6 l 200 401 l f	
+slope-.6	changed		100 400.6 m 300 400.9 l 300 401.2 l 100 400.9 l f	
+two-rules-.6	changed		100 400.6 80 .2 re 220 400.65 80 .2 re f	100 400.6 80 .2 re f
+plain-dot-cap1-0	changed		1 J 0 w 200.3 400.3 m 200.3 400.3 l S	
+plain-dot-cap1-0.2	changed		1 J 0.2 w 200.3 400.3 m 200.3 400.3 l S	
+plain-dot-cap1-3	changed		1 J 3 w 200.3 400.3 m 200.3 400.3 l S	
+plain-dot-cap1-8	changed		1 J 8 w 200.3 400.3 m 200.3 400.3 l S	
+plain-end-cap1	changed		1 J 8 w 200.3 400.3 m 280.3 400.3 l S	0 J 8 w 200.3 400.3 m 280.3 400.3 l S
+plain-thin-end-cap1	same		1 J 0 w 200.3 400.3 m 280.3 400.3 l S	0 J 0 w 200.3 400.3 m 280.3 400.3 l S
+plain-end-cap2	changed		2 J 8 w 200.3 400.3 m 280.3 400.3 l S	0 J 8 w 200.3 400.3 m 280.3 400.3 l S
+plain-thin-end-cap2	same		2 J 0 w 200.3 400.3 m 280.3 400.3 l S	0 J 0 w 200.3 400.3 m 280.3 400.3 l S
+plain-join1	changed		0 j 12 w 200.3 400.3 m 280.3 400.3 l 280.3 480.3 l S	1 j 12 w 200.3 400.3 m 280.3 400.3 l 280.3 480.3 l S
+plain-join2	changed		0 j 12 w 200.3 400.3 m 280.3 400.3 l 280.3 480.3 l S	2 j 12 w 200.3 400.3 m 280.3 400.3 l 280.3 480.3 l S
+plain-thin-join	same		0 j 0 w 200.3 400.3 m 280.3 400.3 l 280.3 480.3 l S	1 j 0 w 200.3 400.3 m 280.3 400.3 l 280.3 480.3 l S
+plain-corner-0-3	changed		0 w 200.3 400.3 m 280.3 400.3 l 280.3 480.3 l S	3 w 200.3 400.3 m 280.3 400.3 l 280.3 480.3 l S
+plain-curve-0-3	changed		0 w 200.3 400.3 m 200.3 480.3 280.3 480.3 280.3 400.3 c S	3 w 200.3 400.3 m 200.3 480.3 280.3 480.3 280.3 400.3 c S
+plain-dashed-0-3	changed	Stroke	[10] 0 d 0 w 200.3 400.3 m 280.3 400.3 l S	[10] 0 d 3 w 200.3 400.3 m 280.3 400.3 l S
+plain-box-0-3	changed		0 w 200.3 400.3 80 40 re S	3 w 200.3 400.3 80 40 re S
+wide-dot-cap1-0	changed		16 0 0 1 0 0 cm 1 J 0 w 12.51875 400.3 m 12.51875 400.3 l S	
+wide-dot-cap1-0.2	changed		16 0 0 1 0 0 cm 1 J 0.2 w 12.51875 400.3 m 12.51875 400.3 l S	
+wide-dot-cap1-3	changed		16 0 0 1 0 0 cm 1 J 3 w 12.51875 400.3 m 12.51875 400.3 l S	
+wide-dot-cap1-8	changed		16 0 0 1 0 0 cm 1 J 8 w 12.51875 400.3 m 12.51875 400.3 l S	
+wide-end-cap1	changed		16 0 0 1 0 0 cm 1 J 8 w 12.51875 400.3 m 17.51875 400.3 l S	16 0 0 1 0 0 cm 0 J 8 w 12.51875 400.3 m 17.51875 400.3 l S
+wide-thin-end-cap1	same		16 0 0 1 0 0 cm 1 J 0 w 12.51875 400.3 m 17.51875 400.3 l S	16 0 0 1 0 0 cm 0 J 0 w 12.51875 400.3 m 17.51875 400.3 l S
+wide-end-cap2	changed		16 0 0 1 0 0 cm 2 J 8 w 12.51875 400.3 m 17.51875 400.3 l S	16 0 0 1 0 0 cm 0 J 8 w 12.51875 400.3 m 17.51875 400.3 l S
+wide-thin-end-cap2	same		16 0 0 1 0 0 cm 2 J 0 w 12.51875 400.3 m 17.51875 400.3 l S	16 0 0 1 0 0 cm 0 J 0 w 12.51875 400.3 m 17.51875 400.3 l S
+wide-join1	changed		16 0 0 1 0 0 cm 0 j 12 w 12.51875 400.3 m 17.51875 400.3 l 17.51875 480.3 l S	16 0 0 1 0 0 cm 1 j 12 w 12.51875 400.3 m 17.51875 400.3 l 17.51875 480.3 l S
+wide-join2	changed		16 0 0 1 0 0 cm 0 j 12 w 12.51875 400.3 m 17.51875 400.3 l 17.51875 480.3 l S	16 0 0 1 0 0 cm 2 j 12 w 12.51875 400.3 m 17.51875 400.3 l 17.51875 480.3 l S
+wide-thin-join	same		16 0 0 1 0 0 cm 0 j 0 w 12.51875 400.3 m 17.51875 400.3 l 17.51875 480.3 l S	16 0 0 1 0 0 cm 1 j 0 w 12.51875 400.3 m 17.51875 400.3 l 17.51875 480.3 l S
+wide-corner-0-3	changed		16 0 0 1 0 0 cm 0 w 12.51875 400.3 m 17.51875 400.3 l 17.51875 480.3 l S	16 0 0 1 0 0 cm 3 w 12.51875 400.3 m 17.51875 400.3 l 17.51875 480.3 l S
+wide-curve-0-3	changed		16 0 0 1 0 0 cm 0 w 12.51875 400.3 m 12.51875 480.3 17.51875 480.3 17.51875 400.3 c S	16 0 0 1 0 0 cm 3 w 12.51875 400.3 m 12.51875 480.3 17.51875 480.3 17.51875 400.3 c S
+wide-dashed-0-3	changed	Stroke	16 0 0 1 0 0 cm [0.625] 0 d 0 w 12.51875 400.3 m 17.51875 400.3 l S	16 0 0 1 0 0 cm [0.625] 0 d 3 w 12.51875 400.3 m 17.51875 400.3 l S
+wide-box-0-3	changed		16 0 0 1 0 0 cm 0 w 12.51875 400.3 5 40 re S	16 0 0 1 0 0 cm 3 w 12.51875 400.3 5 40 re S
+tall-dot-cap1-0	changed		1 0 0 16 0 0 cm 1 J 0 w 200.3 25.01875 m 200.3 25.01875 l S	
+tall-dot-cap1-0.2	changed		1 0 0 16 0 0 cm 1 J 0.2 w 200.3 25.01875 m 200.3 25.01875 l S	
+tall-dot-cap1-3	changed		1 0 0 16 0 0 cm 1 J 3 w 200.3 25.01875 m 200.3 25.01875 l S	
+tall-dot-cap1-8	changed		1 0 0 16 0 0 cm 1 J 8 w 200.3 25.01875 m 200.3 25.01875 l S	
+tall-end-cap1	changed		1 0 0 16 0 0 cm 1 J 8 w 200.3 25.01875 m 280.3 25.01875 l S	1 0 0 16 0 0 cm 0 J 8 w 200.3 25.01875 m 280.3 25.01875 l S
+tall-thin-end-cap1	same		1 0 0 16 0 0 cm 1 J 0 w 200.3 25.01875 m 280.3 25.01875 l S	1 0 0 16 0 0 cm 0 J 0 w 200.3 25.01875 m 280.3 25.01875 l S
+tall-end-cap2	changed		1 0 0 16 0 0 cm 2 J 8 w 200.3 25.01875 m 280.3 25.01875 l S	1 0 0 16 0 0 cm 0 J 8 w 200.3 25.01875 m 280.3 25.01875 l S
+tall-thin-end-cap2	same		1 0 0 16 0 0 cm 2 J 0 w 200.3 25.01875 m 280.3 25.01875 l S	1 0 0 16 0 0 cm 0 J 0 w 200.3 25.01875 m 280.3 25.01875 l S
+tall-join1	changed		1 0 0 16 0 0 cm 0 j 12 w 200.3 25.01875 m 280.3 25.01875 l 280.3 30.01875 l S	1 0 0 16 0 0 cm 1 j 12 w 200.3 25.01875 m 280.3 25.01875 l 280.3 30.01875 l S
+tall-join2	changed		1 0 0 16 0 0 cm 0 j 12 w 200.3 25.01875 m 280.3 25.01875 l 280.3 30.01875 l S	1 0 0 16 0 0 cm 2 j 12 w 200.3 25.01875 m 280.3 25.01875 l 280.3 30.01875 l S
+tall-thin-join	same		1 0 0 16 0 0 cm 0 j 0 w 200.3 25.01875 m 280.3 25.01875 l 280.3 30.01875 l S	1 0 0 16 0 0 cm 1 j 0 w 200.3 25.01875 m 280.3 25.01875 l 280.3 30.01875 l S
+tall-corner-0-3	changed		1 0 0 16 0 0 cm 0 w 200.3 25.01875 m 280.3 25.01875 l 280.3 30.01875 l S	1 0 0 16 0 0 cm 3 w 200.3 25.01875 m 280.3 25.01875 l 280.3 30.01875 l S
+tall-curve-0-3	changed		1 0 0 16 0 0 cm 0 w 200.3 25.01875 m 200.3 30.01875 280.3 30.01875 280.3 25.01875 c S	1 0 0 16 0 0 cm 3 w 200.3 25.01875 m 200.3 30.01875 280.3 30.01875 280.3 25.01875 c S
+tall-dashed-0-3	changed	Stroke	1 0 0 16 0 0 cm [10] 0 d 0 w 200.3 25.01875 m 280.3 25.01875 l S	1 0 0 16 0 0 cm [10] 0 d 3 w 200.3 25.01875 m 280.3 25.01875 l S
+tall-box-0-3	changed		1 0 0 16 0 0 cm 0 w 200.3 25.01875 80 2.5 re S	1 0 0 16 0 0 cm 3 w 200.3 25.01875 80 2.5 re S
+turned-wide-dot-cap1-0	changed		13.856406 8 -0.5 0.866025 300 400 cm 1 J 0 w 0.01875 0.3 m 0.01875 0.3 l S	
+turned-wide-dot-cap1-0.2	changed		13.856406 8 -0.5 0.866025 300 400 cm 1 J 0.2 w 0.01875 0.3 m 0.01875 0.3 l S	
+turned-wide-dot-cap1-3	changed		13.856406 8 -0.5 0.866025 300 400 cm 1 J 3 w 0.01875 0.3 m 0.01875 0.3 l S	
+turned-wide-dot-cap1-8	changed		13.856406 8 -0.5 0.866025 300 400 cm 1 J 8 w 0.01875 0.3 m 0.01875 0.3 l S	
+turned-wide-end-cap1	changed		13.856406 8 -0.5 0.866025 300 400 cm 1 J 8 w 0.01875 0.3 m 5.01875 0.3 l S	13.856406 8 -0.5 0.866025 300 400 cm 0 J 8 w 0.01875 0.3 m 5.01875 0.3 l S
+turned-wide-thin-end-cap1	same		13.856406 8 -0.5 0.866025 300 400 cm 1 J 0 w 0.01875 0.3 m 5.01875 0.3 l S	13.856406 8 -0.5 0.866025 300 400 cm 0 J 0 w 0.01875 0.3 m 5.01875 0.3 l S
+turned-wide-end-cap2	changed		13.856406 8 -0.5 0.866025 300 400 cm 2 J 8 w 0.01875 0.3 m 5.01875 0.3 l S	13.856406 8 -0.5 0.866025 300 400 cm 0 J 8 w 0.01875 0.3 m 5.01875 0.3 l S
+turned-wide-thin-end-cap2	same		13.856406 8 -0.5 0.866025 300 400 cm 2 J 0 w 0.01875 0.3 m 5.01875 0.3 l S	13.856406 8 -0.5 0.866025 300 400 cm 0 J 0 w 0.01875 0.3 m 5.01875 0.3 l S
+turned-wide-join1	changed		13.856406 8 -0.5 0.866025 300 400 cm 0 j 12 w 0.01875 0.3 m 5.01875 0.3 l 5.01875 80.3 l S	13.856406 8 -0.5 0.866025 300 400 cm 1 j 12 w 0.01875 0.3 m 5.01875 0.3 l 5.01875 80.3 l S
+turned-wide-join2	changed		13.856406 8 -0.5 0.866025 300 400 cm 0 j 12 w 0.01875 0.3 m 5.01875 0.3 l 5.01875 80.3 l S	13.856406 8 -0.5 0.866025 300 400 cm 2 j 12 w 0.01875 0.3 m 5.01875 0.3 l 5.01875 80.3 l S
+turned-wide-thin-join	same		13.856406 8 -0.5 0.866025 300 400 cm 0 j 0 w 0.01875 0.3 m 5.01875 0.3 l 5.01875 80.3 l S	13.856406 8 -0.5 0.866025 300 400 cm 1 j 0 w 0.01875 0.3 m 5.01875 0.3 l 5.01875 80.3 l S
+turned-wide-corner-0-3	changed		13.856406 8 -0.5 0.866025 300 400 cm 0 w 0.01875 0.3 m 5.01875 0.3 l 5.01875 80.3 l S	13.856406 8 -0.5 0.866025 300 400 cm 3 w 0.01875 0.3 m 5.01875 0.3 l 5.01875 80.3 l S
+turned-wide-curve-0-3	changed		13.856406 8 -0.5 0.866025 300 400 cm 0 w 0.01875 0.3 m 0.01875 80.3 5.01875 80.3 5.01875 0.3 c S	13.856406 8 -0.5 0.866025 300 400 cm 3 w 0.01875 0.3 m 0.01875 80.3 5.01875 80.3 5.01875 0.3 c S
+turned-wide-dashed-0-3	changed	Stroke	13.856406 8 -0.5 0.866025 300 400 cm [0.625] 0 d 0 w 0.01875 0.3 m 5.01875 0.3 l S	13.856406 8 -0.5 0.866025 300 400 cm [0.625] 0 d 3 w 0.01875 0.3 m 5.01875 0.3 l S
+turned-wide-box-0-3	changed		13.856406 8 -0.5 0.866025 300 400 cm 0 w 0.01875 0.3 5 40 re S	13.856406 8 -0.5 0.866025 300 400 cm 3 w 0.01875 0.3 5 40 re S
+clip-across-0-0	same		100 400 200 0 re W n 0 0 600 800 re f	
+clip-up-0-0	same		400 100 0 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-0-0	same		100 400 200 0 re 100 400 200 0 re W* n 0 0 600 800 re f	
+clip-across-0-0.02	changed		100 400 200 0.02 re W n 0 0 600 800 re f	
+clip-up-0-0.02	changed		400 100 0.02 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-0-0.02	same		100 400 200 0.02 re 100 400 200 0.02 re W* n 0 0 600 800 re f	
+clip-across-0-0.3	changed		100 400 200 0.3 re W n 0 0 600 800 re f	
+clip-up-0-0.3	changed		400 100 0.3 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-0-0.3	same		100 400 200 0.3 re 100 400 200 0.3 re W* n 0 0 600 800 re f	
+clip-across-0-1	changed		100 400 200 1 re W n 0 0 600 800 re f	
+clip-up-0-1	changed		400 100 1 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-0-1	same		100 400 200 1 re 100 400 200 1 re W* n 0 0 600 800 re f	
+clip-across-.3-0	same		100 400.3 200 0 re W n 0 0 600 800 re f	
+clip-up-.3-0	same		400.3 100 0 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-.3-0	same		100 400.3 200 0 re 100 400.3 200 0 re W* n 0 0 600 800 re f	
+clip-across-.3-0.02	changed		100 400.3 200 0.02 re W n 0 0 600 800 re f	
+clip-up-.3-0.02	changed		400.3 100 0.02 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-.3-0.02	same		100 400.3 200 0.02 re 100 400.3 200 0.02 re W* n 0 0 600 800 re f	
+clip-across-.3-0.3	changed		100 400.3 200 0.3 re W n 0 0 600 800 re f	
+clip-up-.3-0.3	changed		400.3 100 0.3 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-.3-0.3	same		100 400.3 200 0.3 re 100 400.3 200 0.3 re W* n 0 0 600 800 re f	
+clip-across-.3-1	changed		100 400.3 200 1 re W n 0 0 600 800 re f	
+clip-up-.3-1	changed		400.3 100 1 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-.3-1	same		100 400.3 200 1 re 100 400.3 200 1 re W* n 0 0 600 800 re f	
+clip-across-.6-0	same		100 400.6 200 0 re W n 0 0 600 800 re f	
+clip-up-.6-0	same		400.6 100 0 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-.6-0	same		100 400.6 200 0 re 100 400.6 200 0 re W* n 0 0 600 800 re f	
+clip-across-.6-0.02	changed		100 400.6 200 0.02 re W n 0 0 600 800 re f	
+clip-up-.6-0.02	changed		400.6 100 0.02 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-.6-0.02	same		100 400.6 200 0.02 re 100 400.6 200 0.02 re W* n 0 0 600 800 re f	
+clip-across-.6-0.3	changed		100 400.6 200 0.3 re W n 0 0 600 800 re f	
+clip-up-.6-0.3	changed		400.6 100 0.3 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-.6-0.3	same		100 400.6 200 0.3 re 100 400.6 200 0.3 re W* n 0 0 600 800 re f	
+clip-across-.6-1	changed		100 400.6 200 1 re W n 0 0 600 800 re f	
+clip-up-.6-1	changed		400.6 100 1 200 re W n 0 0 600 800 re f	
+clip-across-twice-evenodd-.6-1	same		100 400.6 200 1 re 100 400.6 200 1 re W* n 0 0 600 800 re f	

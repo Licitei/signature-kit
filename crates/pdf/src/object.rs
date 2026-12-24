@@ -2,6 +2,7 @@ use alloc::rc::Rc;
 use core::ops::Range;
 
 use crate::failure::{Failure, Outcome};
+use crate::gaps::IncompleteReason;
 use crate::num::i64_to_f64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -196,6 +197,7 @@ impl Object {
 }
 
 pub trait Resolver {
+    fn mark(&self, _reason: IncompleteReason) {}
     fn resolve(&self, object: &Object) -> Outcome<Rc<Object>>;
     fn stream_data(&self, stream: &Stream) -> Outcome<Vec<u8>>;
     fn stream_prefix(&self, stream: &Stream, _len: usize) -> Outcome<Vec<u8>> {

@@ -194,6 +194,8 @@ const rows = Effect.gen(function* () {
 | `pdfCore.INVALID_RESULT` | O módulo WebAssembly devolveu um resultado inválido. |
 | `pdfCore.MEMORY_EXHAUSTED` | O núcleo PDF ou o módulo de codecs ficou sem memória WebAssembly, ou sem vagas para documentos. Depende da instância, não do documento; nunca vira veredito, e a próxima chamada tenta de novo. |
 
+`PdfCore.diffPdfs` não falha quando uma página tem conteúdo que ele não consegue decodificar ou desenhar, como uma imagem JPEG 2000 ou um stream corrompido. A página recebe `status: "incomplete"`, ou mantém o status da diferença encontrada, e `incompleteReasons` lista os motivos (`annotation`, `color`, `content`, `font`, `image`, `pattern`, `resolution`, `stroke`, `substitutedFont` e `transparency`), na página e no relatório. Uma página só é `identical` quando tudo o que afeta o desenho dela é igual nos dois documentos, ou quando ela foi desenhada fielmente e nenhum pixel mudou. Um documento que não abre, como um PDF com senha, ainda falha com um código da tabela acima.
+
 ## Evidências online [#evidence]
 
 `EvidenceFetchError` (`@signature-kit/engine/evidence-fetcher`) descreve uma busca de OCSP, CRL, certificado de emissor ou carimbo do tempo. O mesmo código aparece em `evidenceCode` de `LocalError` e `CmsError` quando o pedido ao TSA falha. A mensagem do erro nunca traz a URL nem o status.

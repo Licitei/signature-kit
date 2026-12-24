@@ -9,17 +9,20 @@ use crate::failure::{Failure, Outcome};
 use crate::filters;
 use crate::font::{Font, Glyph};
 use crate::fontprog::FontProgram;
+use crate::gaps::IncompleteReason;
 use crate::image::{
-    Decoded, ImageContext, ImageInput, Pixels, decode_image, expand_inline, image_filter,
+    Decoded, ImageContext, ImageInput, Pixels, decode_image, dimensions, expand_inline,
+    image_filter,
 };
 use crate::inspection::Limits;
-use crate::num::{bounded, f64_to_i64, f64_to_usize, unit_to_u8};
-use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream, object_numbers};
+use crate::jpeg_decode::Decoder;
+use crate::num::{bounded, f64_to_i64, f64_to_usize, unit_to_u8, usize_to_f64};
+use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream, numbers, object_numbers};
 use crate::shading::{GradientPaint, Shading, parse_shading};
 use crate::syntax::{ContentLexer, Operand};
 use crate::text::{tail_numbers, transformed_bounds};
 use alloc::rc::Rc;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::mem;
 use core::ops::Deref;
@@ -60,6 +63,21 @@ const GLYPH_STROKE: u8 = 2;
 const GLYPH_CLIP: u8 = 4;
 const RULE_NONZERO: u8 = 0;
 const RULE_EVENODD: u8 = 1;
+const COLOR_OPERATORS: &[u8] = b"CS G  K  RG SC SCNcs g  k  rg sc scnsh ";
+const DRAWN_FORM_KEYS: &[u8] =
+    b"BBox DecodeParms Filter FormType Group LastModified Length Matrix \
+    Metadata Name OC PieceInfo ProcSet Resources StructParent StructParents Subtype Type";
+const DRAWN_IMAGE_KEYS: &[u8] = b"BitsPerComponent ColorSpace Decode DecodeParms Filter Height \
+    ImageMask Intent Interpolate Length Mask Matte Metadata Name OC SMask StructParent Subtype Type \
+    Width";
+const DRAWN_LAYER_KEYS: &[u8] =
+    b"BaseState Creator Intent ListMode Locked Name OFF ON Order RBGroups";
+const DRAWN_PATTERN_KEYS: &[u8] = b"Matrix PatternType Shading Type";
+const OPERAND_SHAPES: &[u8] = b"\
+    l  2m  2c  6re 4h  0f  0Tj sTJ TTd 2Tm 6Tf fTc 1Tw 1Tz 1TL 1T* 0BT 0ET 0\
+    q  0Q  0cm 6gs /rg 3g  1RG 3G  1k  4K  4cs /scn+CS /SCN+sc +SC +S  0n  0\
+    W  0W* 0f* 0w  1Do /BDC%EMC0\"  \"'  sB  0B* 0BMC*BX 0DP %EI 0EX 0F  0J  1\
+    M  1MP *TD 2Tr 1Ts 1b  0b* 0d  dd0 2d1 6i  1j  1ri /s  0sh /v  4y  4";
 
 #[derive(Debug)]
 pub struct RenderedPage {
@@ -162,6 +180,7 @@ impl RenderSession {
 #[derive(Debug, Default)]
 pub struct OptionalContent {
     off: HashSet<ObjRef>,
+    partial: bool,
     present: bool,
 }
 
@@ -203,6 +222,7 @@ struct RenderFont {
     font: Font,
     gids: RefCell<Vec<u32>>,
     id: u32,
+    substitute: IncompleteReason,
 }
 
 impl RenderFont {
@@ -299,6 +319,19 @@ struct TextState {
     matrix: Matrix,
 }
 
+enum Appearance {
+    Absent,
+    Broken,
+    Drawn(Rc<Object>),
+    Off,
+}
+
+#[derive(Default)]
+struct PathPen {
+    at: (f64, f64),
+    start: (f64, f64),
+}
+
 #[derive(Default)]
 struct Marked {
     hidden: usize,
@@ -331,6 +364,7 @@ impl Marked {
 impl OptionalContent {
     fn expression(&self, document: &Document<'_>, entry: &Object, depth: usize) -> bool {
         if depth > MAX_VISIBILITY_DEPTH {
+            document.mark(IncompleteReason::Content);
             return true;
         }
         let Ok(resolved) = document.follow(entry) else {
@@ -341,7 +375,8 @@ impl OptionalContent {
         };
         let operands = items.get(1..).unwrap_or_default();
         let next = depth.saturating_add(1);
-        match items.first().and_then(Object::as_name) {
+        let operator = items.first().and_then(|item| document.follow(item).ok());
+        match operator.as_deref().and_then(Object::as_name) {
             Some(b"And") => operands
                 .iter()
                 .all(|item| self.expression(document, item, next)),
@@ -351,7 +386,10 @@ impl OptionalContent {
             Some(b"Not") => operands
                 .first()
                 .is_none_or(|item| !self.expression(document, item, next)),
-            _ => true,
+            _ => {
+                document.mark(IncompleteReason::Content);
+                true
+            }
         }
     }
 
@@ -374,36 +412,19 @@ impl OptionalContent {
         content.present = true;
         let config = dict.get(b"D").and_then(|value| document.follow(value).ok());
         let config_dict = config.as_deref().and_then(Object::as_dict);
-        let refs = |holder: Option<&Dict>, key: &[u8]| -> Vec<ObjRef> {
-            holder
-                .and_then(|inner| inner.get(key))
-                .and_then(|value| document.follow(value).ok())
-                .and_then(|value| {
-                    value.as_array().map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| {
-                                if let Object::Ref(reference) = item {
-                                    Some(*reference)
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect()
-                    })
-                })
-                .unwrap_or_default()
+        content.partial = config_dict.is_some_and(|inner| has_other(inner, DRAWN_LAYER_KEYS));
+        let base = config_dict.and_then(|inner| followed(document, inner, b"BaseState"));
+        let base_off = base.as_deref().and_then(Object::as_name) == Some(b"OFF");
+        let (holder, key): (_, &[u8]) = if base_off {
+            (Some(dict), b"OCGs")
+        } else {
+            (config_dict, b"OFF")
         };
-        let base_off = config_dict
-            .and_then(|inner| document.follow(inner.get(b"BaseState")?).ok())
-            .is_some_and(|state| state.as_name() == Some(b"OFF"));
+        content.off = listed_refs(document, holder, key).into_iter().collect();
         if base_off {
-            content.off = refs(Some(dict), b"OCGs").into_iter().collect();
-            for reference in refs(config_dict, b"ON") {
+            for reference in listed_refs(document, config_dict, b"ON") {
                 let _: bool = content.off.remove(&reference);
             }
-        } else {
-            content.off = refs(config_dict, b"OFF").into_iter().collect();
         }
         content
     }
@@ -458,19 +479,15 @@ impl OptionalContent {
             .is_none_or(|reference| !self.off.contains(&reference))
     }
 
-    fn visible(&self, document: &Document<'_>, entry: &Object, depth: usize) -> bool {
-        if depth > MAX_VISIBILITY_DEPTH {
-            return true;
-        }
+    fn visible(&self, document: &Document<'_>, entry: &Object) -> bool {
         self.standing(document, entry).unwrap_or_else(|| {
-            document
-                .follow(entry)
-                .ok()
-                .and_then(|resolved| {
-                    let expression = resolved.as_dict()?.get(b"VE")?;
-                    Some(self.expression(document, expression, depth.saturating_add(1)))
-                })
-                .unwrap_or_else(|| self.state(entry))
+            let resolved = document.follow(entry).ok();
+            let membership = resolved.as_deref().and_then(Object::as_dict);
+            if let Some(expression) = membership.and_then(|dict| dict.get(b"VE")) {
+                return self.expression(document, expression, 1);
+            }
+            document.mark(IncompleteReason::Content);
+            self.state(entry)
         })
     }
 }
@@ -595,37 +612,36 @@ impl Renderer<'_, '_> {
         let Some(annots) = page.dict.get(b"Annots") else {
             return Ok(());
         };
-        let Ok(resolved) = self.document.follow(annots) else {
-            return Ok(());
-        };
-        let Some(items) = resolved.as_array() else {
+        let resolved = self.document.follow(annots).ok();
+        let Some(items) = resolved.as_deref().and_then(Object::as_array) else {
+            self.mark(IncompleteReason::Annotation);
             return Ok(());
         };
         for item in items {
-            let Ok(annotation) = self.document.follow(item) else {
+            let annotation = self.document.follow(item).ok();
+            let Some(dict) = annotation.as_deref().and_then(Object::as_dict) else {
+                self.mark(IncompleteReason::Annotation);
                 continue;
             };
-            let Some(dict) = annotation.as_dict() else {
-                continue;
-            };
-            let flags = dict.get(b"F").and_then(Object::as_integer).unwrap_or(0);
-            if flags & (2 | 32) != 0
-                || dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Popup")
+            if is_unseen(self.document, dict)
                 || dict.get(b"OC").is_some_and(|marker| self.hidden(marker))
             {
                 continue;
             }
-            let Some(appearance) = self.appearance_stream(dict) else {
+            let appearance = self.appearance(dict);
+            let drawing = match &appearance {
+                Appearance::Drawn(found) => found.as_stream(),
+                Appearance::Absent | Appearance::Broken | Appearance::Off => None,
+            };
+            let bbox = drawing.and_then(|stream| self.rect(stream.dict.get(b"BBox")));
+            if self.document.is_marking() && !self.draws_annotation(page, dict, &appearance, bbox) {
+                self.mark(IncompleteReason::Annotation);
+            }
+            let place = self.rect(dict.get(b"Rect"));
+            let (Some(target), Some(stream), Some(source)) = (place, drawing, bbox) else {
                 continue;
             };
-            let Some(stream) = appearance.as_stream() else {
-                continue;
-            };
-            let rect = self.rect(dict.get(b"Rect"));
-            let bbox = self.rect(stream.dict.get(b"BBox"));
-            let (Some(target), Some(source)) = (rect, bbox) else {
-                continue;
-            };
+            self.check_form(&stream.dict);
             let form_matrix = matrix_of(stream.dict.get(b"Matrix")).unwrap_or(IDENTITY);
             let Some(placement) = appearance_placement(target, source, &form_matrix) else {
                 continue;
@@ -637,30 +653,48 @@ impl Renderer<'_, '_> {
         Ok(())
     }
 
-    fn appearance_stream(&self, dict: &Dict) -> Option<Rc<Object>> {
-        let appearances = self.document.follow(dict.get(b"AP")?).ok()?;
+    fn appearance(&self, dict: &Dict) -> Appearance {
+        let Some(entry) = dict.get(b"AP") else {
+            return Appearance::Absent;
+        };
+        let follow = |holder: &Object, key: &[u8]| {
+            let found = holder.as_dict()?.get(key)?;
+            self.document.follow(found).ok()
+        };
         let normal = self
             .document
-            .follow(appearances.as_dict()?.get(b"N")?)
-            .ok()?;
-        if normal.as_stream().is_some() {
-            return Some(normal);
+            .follow(entry)
+            .ok()
+            .and_then(|appearances| follow(&appearances, b"N"));
+        let Some(states) = normal else {
+            return Appearance::Broken;
+        };
+        if states.as_stream().is_some() {
+            return Appearance::Drawn(states);
         }
-        let states = normal.as_dict()?;
-        let state = dict.get(b"AS").and_then(Object::as_name)?;
-        let chosen = self.document.follow(states.get(state)?).ok()?;
-        chosen.as_stream().is_some().then_some(chosen)
+        let Some((all, state)) = states
+            .as_dict()
+            .zip(dict.get(b"AS").and_then(Object::as_name))
+        else {
+            return Appearance::Broken;
+        };
+        if all.get(state).is_none() {
+            return Appearance::Off;
+        }
+        follow(&states, state)
+            .filter(|chosen| chosen.as_stream().is_some())
+            .map_or(Appearance::Broken, Appearance::Drawn)
     }
 
     fn apply_ext_gstate(&mut self, name: &[u8], frame: &Frame, state: &mut GState) {
-        let Some(resolved) = self.resource(frame, b"ExtGState", name) else {
-            return;
-        };
-        let Some(dict) = resolved.as_dict() else {
+        let resolved = self.resource(frame, b"ExtGState", name);
+        let Some(dict) = resolved.as_deref().and_then(Object::as_dict) else {
+            self.mark(IncompleteReason::Content);
             return;
         };
         for (key, raw) in &dict.entries {
             let Ok(value) = self.document.follow(raw) else {
+                self.mark(IncompleteReason::Content);
                 continue;
             };
             let number = value.as_number();
@@ -682,9 +716,16 @@ impl Renderer<'_, '_> {
                 b"BM" => {
                     let mode = value
                         .as_name()
-                        .or_else(|| value.as_array()?.first()?.as_name())
-                        .map_or(0, blend_mode);
-                    state.blend = mode;
+                        .or_else(|| value.as_array()?.first()?.as_name());
+                    state.blend = mode.map_or(0, blend_mode);
+                    if !mode.is_some_and(|found| lists(b"Compatible Normal", found)) {
+                        self.mark(IncompleteReason::Transparency);
+                    }
+                }
+                b"SMask" => {
+                    if value.as_name() != Some(b"None") {
+                        self.mark(IncompleteReason::Transparency);
+                    }
                 }
                 b"D" => {
                     if let Some(items) = value.as_array() {
@@ -710,9 +751,26 @@ impl Renderer<'_, '_> {
                             .unwrap_or(state.font_size);
                     }
                 }
-                _ => {}
+                _ => {
+                    let setting = value.as_name();
+                    let neutral = lists(b"FL Name OPM RI SA SM TK Type", key)
+                        || matches!(*value, Object::Bool(false))
+                        || setting.is_some_and(|found| lists(b"Default Identity", found));
+                    if !neutral {
+                        self.mark(IncompleteReason::Content);
+                    }
+                }
             }
         }
+    }
+
+    #[inline(never)]
+    fn border_width(&self, entry: Option<&Object>) -> Option<f64> {
+        let border = self.document.follow(entry?).ok()?;
+        let solid = border.as_dict().and_then(|style| style.get(b"W"));
+        solid
+            .or_else(|| border.as_array()?.get(2))
+            .and_then(Object::as_number)
     }
 
     fn box_glyph(&mut self) -> u32 {
@@ -726,6 +784,21 @@ impl Renderer<'_, '_> {
         self.list.glyph_define(id, &path);
         self.box_glyph = Some(id);
         id
+    }
+
+    fn check_form(&self, dict: &Dict) {
+        if !self.document.is_marking() {
+            return;
+        }
+        if has_other(dict, DRAWN_FORM_KEYS)
+            || has_bad_matrix(dict)
+            || self.rect(dict.get(b"BBox")).is_none()
+        {
+            self.mark(IncompleteReason::Content);
+        }
+        if self.knocks_out(dict.get(b"Group")) {
+            self.mark(IncompleteReason::Transparency);
+        }
     }
 
     fn color_operator(
@@ -742,13 +815,19 @@ impl Renderer<'_, '_> {
         let (space, paint) = match lower {
             b"g" => (Rc::new(ColorSpace::Gray), None),
             b"rg" => (Rc::new(ColorSpace::Rgb), None),
-            b"k" => (Rc::new(ColorSpace::Cmyk), None),
+            b"k" => {
+                self.mark(IncompleteReason::Color);
+                (Rc::new(ColorSpace::Cmyk), None)
+            }
             b"cs" => {
                 let space = operands
                     .last()
                     .and_then(Operand::as_name)
                     .and_then(|name| self.named_space(name, frame))
-                    .unwrap_or_else(|| Rc::new(ColorSpace::Gray));
+                    .unwrap_or_else(|| {
+                        self.mark(IncompleteReason::Color);
+                        Rc::new(ColorSpace::Gray)
+                    });
                 let initial = space.initial();
                 let rgb = space.rgb(&initial, &mut scratch).map(unit_to_u8);
                 if stroke {
@@ -767,11 +846,18 @@ impl Renderer<'_, '_> {
                     Rc::clone(&state.fill_space)
                 };
                 let pattern = if let ColorSpace::Pattern(_) = &*space {
-                    operands
+                    let found = operands
                         .last()
                         .and_then(Operand::as_name)
-                        .and_then(|name| self.pattern_paint(name, &values, &space, frame))
+                        .and_then(|name| self.pattern_paint(name, &values, &space, frame));
+                    if found.is_none() {
+                        self.mark(IncompleteReason::Pattern);
+                    }
+                    found
                 } else {
+                    if values.len() != space.components() {
+                        self.mark(IncompleteReason::Color);
+                    }
                     None
                 };
                 (space, pattern)
@@ -829,6 +915,9 @@ impl Renderer<'_, '_> {
             }
             self.list.truncated |= exhausted;
             let shared = Rc::new(path);
+            if built.is_none() {
+                self.mark(IncompleteReason::Font);
+            }
             if cacheable && !exhausted && self.session.outlines.len() < MAX_CACHED_OUTLINES {
                 drop(self.session.outlines.insert(key, Rc::clone(&shared)));
             }
@@ -866,7 +955,7 @@ impl Renderer<'_, '_> {
         state: &GState,
     ) {
         let fill = opaque(rgb_of(state.fill.color));
-        let interpolate = if dict_flag(dict, b"Interpolate") {
+        let interpolate = if dict_flag(self.document, dict, b"Interpolate") {
             Interpolation::Smooth
         } else {
             Interpolation::Nearest
@@ -884,7 +973,7 @@ impl Renderer<'_, '_> {
         let key = reference.map(|inner| {
             (
                 inner,
-                if dict_flag(dict, b"ImageMask") {
+                if dict_flag(self.document, dict, b"ImageMask") {
                     fill
                 } else {
                     [0; 4]
@@ -929,6 +1018,9 @@ impl Renderer<'_, '_> {
             filter: filter.as_deref(),
             parms: parms.as_ref(),
         };
+        if self.document.is_marking() && !self.draws_image(&context, &input, state) {
+            self.mark(IncompleteReason::Image);
+        }
         let decoded = if self.list.blob_bytes > MAX_BLOB_BYTES {
             self.list.truncated = true;
             None
@@ -936,6 +1028,7 @@ impl Renderer<'_, '_> {
             decode_image(&context, &input)
         };
         let Some(found) = decoded else {
+            self.mark(IncompleteReason::Image);
             self.list.substituted_images = self.list.substituted_images.saturating_add(1);
             let mut path = PathData::default();
             path.rect(0.0, 0.0, 1.0, 1.0);
@@ -971,6 +1064,113 @@ impl Renderer<'_, '_> {
         self.list.image(&image, alpha);
     }
 
+    fn draws_annotation(
+        &self,
+        page: &Page,
+        dict: &Dict,
+        appearance: &Appearance,
+        placed: Option<[f64; 4]>,
+    ) -> bool {
+        const NO_ROTATE: i64 = 16;
+        let subtype = dict.get(b"Subtype").and_then(Object::as_name);
+        let flags = dict.get(b"F").and_then(Object::as_integer).unwrap_or(0);
+        let misplaced = self.rect(dict.get(b"Rect")).is_none();
+        if misplaced
+            || dict.get(b"BM").is_some()
+            || (flags & NO_ROTATE != 0 && page.info.rotate != 0_i32)
+        {
+            return false;
+        }
+        match appearance {
+            Appearance::Absent => {}
+            Appearance::Broken => return false,
+            Appearance::Drawn(_) => {
+                return placed.is_some() && (subtype != Some(b"Widget") || !self.rebuilds_fields());
+            }
+            Appearance::Off => return true,
+        }
+        subtype == Some(b"Link")
+            && self
+                .border_width(dict.get(b"BS"))
+                .or_else(|| self.border_width(dict.get(b"Border")))
+                .is_some_and(|found| found <= 0.0_f64)
+    }
+
+    fn draws_image(
+        &self,
+        context: &ImageContext<'_>,
+        input: &ImageInput<'_>,
+        state: &GState,
+    ) -> bool {
+        let dict = input.dict;
+        let jpeg = input.filter == Some(b"DCTDecode");
+        let stencil = dict_flag(self.document, dict, b"ImageMask");
+        let known_space = match context.space {
+            None => stencil,
+            Some(ColorSpace::Cmyk | ColorSpace::Gray | ColorSpace::Rgb) => true,
+            Some(_) => !jpeg,
+        };
+        let patterned = stencil && state.fill.gradient.is_some();
+        let unmasked = jpeg && dict.get(b"Mask").is_some();
+        known_space
+            && !(patterned || unmasked || has_other(dict, DRAWN_IMAGE_KEYS))
+            && self.draws_samples(context, input)
+            && self.draws_mask(context, dict.get(b"Mask"))
+            && self.draws_mask(context, dict.get(b"SMask"))
+    }
+
+    #[inline(never)]
+    fn draws_mask(&self, context: &ImageContext<'_>, entry: Option<&Object>) -> bool {
+        let resolved = entry.and_then(|found| self.document.follow(found).ok());
+        let Some(mask) = resolved.as_deref().and_then(Object::as_stream) else {
+            return true;
+        };
+        let (filter, parms) = image_filter(self.document, &mask.dict);
+        let gray = mask.dict.get(b"ColorSpace").is_none_or(|space| {
+            let found = self.document.follow(space);
+            found.is_ok_and(|name| name.as_name() == Some(b"DeviceGray"))
+        });
+        let data = if filter.as_deref() == Some(b"DCTDecode") {
+            self.document.stream_data(mask).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let samples = ImageInput {
+            data: &data,
+            dict: &mask.dict,
+            filter: filter.as_deref(),
+            parms: parms.as_ref(),
+        };
+        let plane = ImageContext {
+            space: Some(&ColorSpace::Gray),
+            ..*context
+        };
+        gray && !has_other(&mask.dict, DRAWN_IMAGE_KEYS) && self.draws_samples(&plane, &samples)
+    }
+
+    fn draws_samples(&self, context: &ImageContext<'_>, input: &ImageInput<'_>) -> bool {
+        let dict = input.dict;
+        let Some((width, height)) = dimensions(self.document, dict) else {
+            return false;
+        };
+        let enlarged =
+            usize_to_f64(width) < context.device.0 || usize_to_f64(height) < context.device.1;
+        if dict_flag(self.document, dict, b"Interpolate") && enlarged {
+            return false;
+        }
+        if input.filter != Some(b"DCTDecode") {
+            return true;
+        }
+        let decode = numbers(self.document, dict, b"Decode");
+        let space = context.space.unwrap_or(&ColorSpace::Gray);
+        input.parms.is_none()
+            && decode.chunks(2).all(|pair| pair == [0.0_f64, 1.0_f64])
+            && Decoder::photo(input.data).is_some_and(|decoder| {
+                [decoder.frame.width, decoder.frame.height] == [width, height]
+                    && decoder.frame.planes().count() == space.components()
+            })
+    }
+
     fn form(
         &mut self,
         stream: &Stream,
@@ -989,6 +1189,9 @@ impl Renderer<'_, '_> {
                 return Ok(());
             }
             self.active.push(inner);
+        }
+        if stream.dict.get(b"Group").is_some() && (state.fill_alpha < 1.0_f64 || state.blend != 0) {
+            self.mark(IncompleteReason::Transparency);
         }
         let data = self.stream_bytes(stream, reference);
         let matrix = matrix_of(stream.dict.get(b"Matrix")).unwrap_or(IDENTITY);
@@ -1039,7 +1242,10 @@ impl Renderer<'_, '_> {
     }
 
     fn hidden(&self, entry: &Object) -> bool {
-        !self.content.visible(self.document, entry, 0)
+        if self.content.partial {
+            self.mark(IncompleteReason::Content);
+        }
+        !self.content.visible(self.document, entry)
     }
 
     fn image_space(&mut self, dict: &Dict, frame: &Frame) -> Option<Rc<ColorSpace>> {
@@ -1085,20 +1291,29 @@ impl Renderer<'_, '_> {
                 Some(_) => true,
             };
             if needs_decode {
-                decoded = filters::decode_stream(
+                let damaged = Cell::new(false);
+                decoded = filters::decode_checked(
                     &filters_only,
                     data,
                     self.limits.max_decoded_stream_bytes,
                     None,
+                    Some(&damaged),
                 )
                 .ok()
                 .unwrap_or_default();
+                if damaged.get() {
+                    self.mark(IncompleteReason::Image);
+                }
                 decoded.as_slice()
             } else {
                 data
             }
         };
         self.draw_image(None, &normalized, &ImageData::Inline(bytes), frame, state);
+    }
+
+    fn knocks_out(&self, group: Option<&Object>) -> bool {
+        self.document.is_marking() && self.raises(group, b"K")
     }
 
     fn load_font(&mut self, origin: Option<ObjRef>, object: &Object) -> Option<Rc<RenderFont>> {
@@ -1110,7 +1325,11 @@ impl Renderer<'_, '_> {
         let dict = object.as_dict()?;
         let font = Font::load_for_render(self.document, dict, self.limits).ok()?;
         let subtype = dict.get(b"Subtype").and_then(Object::as_name);
+        let mut substitute = IncompleteReason::SubstitutedFont;
         let face = if subtype == Some(b"Type3") {
+            if matrix_of(dict.get(b"FontMatrix")).is_none() {
+                self.mark(IncompleteReason::Font);
+            }
             Face::Type3(Box::new(Type3 {
                 matrix: matrix_of(dict.get(b"FontMatrix"))
                     .unwrap_or([0.001_f64, 0.0_f64, 0.0_f64, 0.001_f64, 0.0_f64, 0.0_f64]),
@@ -1137,11 +1356,16 @@ impl Renderer<'_, '_> {
                 .and_then(Object::as_dict)
                 .unwrap_or(dict);
             let mut flags = fallback_flags(source) | fallback_flags(dict);
-            if let Some(descriptor) = source
+            let descriptor = source
                 .get(b"FontDescriptor")
-                .and_then(|value| self.document.follow(value).ok())
-                && let Some(descriptor_dict) = descriptor.as_dict()
-            {
+                .and_then(|value| self.document.follow(value).ok());
+            if let Some(descriptor_dict) = descriptor.as_deref().and_then(Object::as_dict) {
+                if [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+                    .iter()
+                    .any(|key| descriptor_dict.get(key).is_some())
+                {
+                    substitute = IncompleteReason::Font;
+                }
                 let bits = descriptor_dict
                     .get(b"Flags")
                     .and_then(Object::as_integer)
@@ -1177,6 +1401,7 @@ impl Renderer<'_, '_> {
             font,
             gids: RefCell::default(),
             id,
+            substitute,
         });
         if cacheable && let Some(reference) = origin {
             self.session.font_bytes = self.session.font_bytes.saturating_add(program_bytes);
@@ -1187,6 +1412,23 @@ impl Renderer<'_, '_> {
             );
         }
         Some(render_font)
+    }
+
+    fn mark(&self, reason: IncompleteReason) {
+        self.document.mark(reason);
+    }
+
+    fn mark_text(&self, font: &RenderFont, state: &GState, modes: u8) {
+        if matches!(font.face, Face::Fallback(_)) {
+            self.mark(font.substitute);
+        }
+        if modes & GLYPH_STROKE != 0 && !state.dash.0.is_empty() {
+            self.mark(IncompleteReason::Stroke);
+        }
+        let both = GLYPH_FILL | GLYPH_STROKE;
+        if modes & both == both && state.stroke_alpha < 1.0_f64 {
+            self.mark(IncompleteReason::Transparency);
+        }
     }
 
     fn marked_hidden(&self, operands: &[Operand<'_>], frame: &Frame) -> bool {
@@ -1276,6 +1518,12 @@ impl Renderer<'_, '_> {
                 self.sync_paint(state, PaintOp::Stroke);
                 self.sync_line(state);
                 self.list.op(OP_STROKE);
+                if !state.dash.0.is_empty() {
+                    self.mark(IncompleteReason::Stroke);
+                }
+                if fill_visible && state.stroke_alpha < 1.0_f64 {
+                    self.mark(IncompleteReason::Transparency);
+                }
             }
             if let Some(rule) = clip {
                 self.list.op_u8(OP_CLIP, rule);
@@ -1288,56 +1536,53 @@ impl Renderer<'_, '_> {
         code: &[u8],
         operands: &[Operand<'_>],
         path: &mut PathData,
-        current: &mut (f64, f64),
+        pen: &mut PathPen,
     ) -> bool {
         match code {
             b"m" => {
                 if let Some([x, y]) = tail_numbers::<2, _>(operands) {
                     path.move_to(x, y);
-                    *current = (x, y);
+                    pen.start = (x, y);
+                    pen.at = pen.start;
                 }
             }
             b"l" => {
                 if let Some([x, y]) = tail_numbers::<2, _>(operands) {
-                    if path.is_empty() {
-                        path.move_to(current.0, current.1);
-                    }
+                    path.resume(pen.at);
                     path.line(x, y);
-                    *current = (x, y);
+                    pen.at = (x, y);
                 }
             }
             b"c" => {
                 if let Some(points) = tail_numbers::<6, _>(operands) {
-                    if path.is_empty() {
-                        path.move_to(current.0, current.1);
-                    }
+                    path.resume(pen.at);
                     path.cubic(points);
-                    *current = (points[4], points[5]);
+                    pen.at = (points[4], points[5]);
                 }
             }
             b"v" => {
                 if let Some([x2, y2, x3, y3]) = tail_numbers::<4, _>(operands) {
-                    if path.is_empty() {
-                        path.move_to(current.0, current.1);
-                    }
-                    path.cubic([current.0, current.1, x2, y2, x3, y3]);
-                    *current = (x3, y3);
+                    path.resume(pen.at);
+                    path.cubic([pen.at.0, pen.at.1, x2, y2, x3, y3]);
+                    pen.at = (x3, y3);
                 }
             }
             b"y" => {
                 if let Some([x1, y1, x3, y3]) = tail_numbers::<4, _>(operands) {
-                    if path.is_empty() {
-                        path.move_to(current.0, current.1);
-                    }
+                    path.resume(pen.at);
                     path.cubic([x1, y1, x3, y3, x3, y3]);
-                    *current = (x3, y3);
+                    pen.at = (x3, y3);
                 }
             }
-            b"h" => path.close(),
+            b"h" => {
+                path.close();
+                pen.at = pen.start;
+            }
             b"re" => {
                 if let Some([x, y, width, height]) = tail_numbers::<4, _>(operands) {
                     path.rect(x, y, width, height);
-                    *current = (x, y);
+                    pen.start = (x, y);
+                    pen.at = pen.start;
                 }
             }
             _ => return false,
@@ -1362,6 +1607,9 @@ impl Renderer<'_, '_> {
             &frame.base,
         );
         if kind == 2 {
+            if has_other(dict, DRAWN_PATTERN_KEYS) || has_bad_matrix(dict) {
+                self.mark(IncompleteReason::Pattern);
+            }
             return match parse_shading(self.document, dict.get(b"Shading")?, named_dict, 1.0)? {
                 Shading::Flat(color) => Some(Paint::solid(color)),
                 Shading::Gradient(mut gradient) => {
@@ -1373,6 +1621,7 @@ impl Renderer<'_, '_> {
                 }
             };
         }
+        self.mark(IncompleteReason::Pattern);
         let paint_type = dict
             .get(b"PaintType")
             .and_then(Object::as_integer)
@@ -1388,6 +1637,25 @@ impl Renderer<'_, '_> {
         let stream = pattern.as_stream()?;
         let data = self.document.stream_data(stream).ok()?;
         Some(Paint::solid(opaque(tile_color(&data))))
+    }
+
+    fn raises(&self, holder: Option<&Object>, key: &[u8]) -> bool {
+        holder
+            .and_then(|entry| self.document.follow(entry).ok())
+            .is_some_and(|found| {
+                found
+                    .as_dict()
+                    .is_some_and(|dict| dict_flag(self.document, dict, key))
+            })
+    }
+
+    fn rebuilds_fields(&self) -> bool {
+        let catalog = self.document.catalog().ok().flatten();
+        let root = catalog.as_deref().and_then(Object::as_dict);
+        self.raises(
+            root.and_then(|dict| dict.get(b"AcroForm")),
+            b"NeedAppearances",
+        )
     }
 
     fn rect(&self, object: Option<&Object>) -> Option<[f64; 4]> {
@@ -1410,6 +1678,16 @@ impl Renderer<'_, '_> {
             drop(self.session.spaces.insert(reference, Rc::clone(&space)));
         }
         Some(space)
+    }
+
+    fn replaces_device_spaces(&self, frame: &Frame) -> bool {
+        self.named_color_spaces(frame).is_some_and(|spaces| {
+            spaces.as_dict().is_some_and(|dict| {
+                dict.entries
+                    .iter()
+                    .any(|(key, _)| key.starts_with(b"Default"))
+            })
+        })
     }
 
     fn resource(&self, frame: &Frame, category: &[u8], name: &[u8]) -> Option<Rc<Object>> {
@@ -1443,7 +1721,7 @@ impl Renderer<'_, '_> {
         let mut overflow = 0_usize;
         let mut operands: Vec<Operand<'_>> = Vec::new();
         let mut path = PathData::default();
-        let mut current = (0.0_f64, 0.0_f64);
+        let mut pen = PathPen::default();
         let mut clip: Option<u8> = None;
         let mut marked = Marked::default();
         let mut text = TextState {
@@ -1453,6 +1731,11 @@ impl Renderer<'_, '_> {
         };
         let mut scratch: Vec<u8> = Vec::new();
         let mut lexer = ContentLexer::new(data);
+        let marking = self.document.is_marking();
+        let mut uncolored = false;
+        if marking && self.replaces_device_spaces(frame) {
+            self.mark(IncompleteReason::Color);
+        }
         while let Some(token) = lexer.operator(&mut operands, MAX_OPERANDS) {
             let Ok(code) = token else {
                 self.list.truncated = true;
@@ -1468,6 +1751,12 @@ impl Renderer<'_, '_> {
                 Visibility::Hidden
             };
             self.list.truncated |= marked.overflow > 0;
+            if marking {
+                uncolored |= code == b"d1";
+                if !is_drawn(code, &operands) || (uncolored && sets_color(code)) {
+                    self.mark(IncompleteReason::Content);
+                }
+            }
             match code {
                 b"q" => {
                     if stack.len() >= MAX_STATE_STACK {
@@ -1739,7 +2028,7 @@ impl Renderer<'_, '_> {
                     }
                 }
                 _ => {
-                    let _: bool = Self::path_operator(code, &operands, &mut path, &mut current);
+                    let _: bool = Self::path_operator(code, &operands, &mut path, &mut pen);
                 }
             }
         }
@@ -1807,6 +2096,7 @@ impl Renderer<'_, '_> {
         visibility: Visibility,
     ) -> Outcome<()> {
         let Some(font) = state.font.clone() else {
+            self.mark(IncompleteReason::Font);
             return Ok(());
         };
         let mut glyphs = mem::take(&mut self.glyphs);
@@ -1837,6 +2127,9 @@ impl Renderer<'_, '_> {
             text.clip = true;
         }
         let start = text.matrix;
+        if modes != 0 && !bytes.is_empty() {
+            self.mark_text(&font, state, modes);
+        }
         let mut total = 0.0_f64;
         if modes != 0 {
             self.sync_transform(&state.ctm);
@@ -1862,7 +2155,11 @@ impl Renderer<'_, '_> {
             if modes != 0 && size != 0.0_f64 {
                 match &font.face {
                     Face::Outline => {
-                        if let Some(gid) = font.render_gid(glyph.code)
+                        let found = font.render_gid(glyph.code);
+                        if !glyph.is_word_space && found.is_none_or(|index| index == 0) {
+                            self.mark(IncompleteReason::Font);
+                        }
+                        if let Some(gid) = found
                             && let Some(id) = self.define_glyph(&font, gid)
                             && let Some(program) = font.font.program()
                         {
@@ -1901,6 +2198,8 @@ impl Renderer<'_, '_> {
                                 &glyph_frame,
                                 depth.saturating_add(1),
                             )?;
+                        } else if !glyph.is_word_space {
+                            self.mark(IncompleteReason::Font);
                         }
                     }
                     Face::Fallback(_) => {
@@ -2018,6 +2317,9 @@ impl Renderer<'_, '_> {
             PaintOp::Stroke => (&state.stroke, state.stroke_alpha),
         };
         if let Some(gradient) = &paint.gradient {
+            if alpha < 1.0_f64 {
+                self.mark(IncompleteReason::Transparency);
+            }
             let slot = match op {
                 PaintOp::Fill => &mut self.emitted.fill_gradient,
                 PaintOp::Stroke => &mut self.emitted.stroke_gradient,
@@ -2097,7 +2399,10 @@ impl Renderer<'_, '_> {
             return Ok(());
         }
         match stream.dict.get(b"Subtype").and_then(Object::as_name) {
-            Some(b"Form") => self.form(stream, reference, state, frame, depth),
+            Some(b"Form") => {
+                self.check_form(&stream.dict);
+                self.form(stream, reference, state, frame, depth)
+            }
             Some(b"Image") => {
                 self.draw_image(
                     reference,
@@ -2151,6 +2456,89 @@ fn matrix_of(object: Option<&Object>) -> Option<Matrix> {
         .iter()
         .all(|value| value.is_finite())
         .then_some(matrix)
+}
+
+pub(crate) fn listed_refs(
+    document: &Document<'_>,
+    holder: Option<&Dict>,
+    key: &[u8],
+) -> Vec<ObjRef> {
+    let list = holder
+        .and_then(|dict| dict.get(key))
+        .and_then(|entry| document.follow(entry).ok());
+    let items = list.as_deref().and_then(Object::as_array);
+    items
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Object::as_reference)
+        .collect()
+}
+
+fn has_bad_matrix(dict: &Dict) -> bool {
+    let entry = dict.get(b"Matrix");
+    entry.is_some() && matrix_of(entry).is_none()
+}
+
+pub(crate) fn has_other(dict: &Dict, drawn: &[u8]) -> bool {
+    dict.entries
+        .iter()
+        .any(|(key, _)| !lists(drawn, key) && !key.starts_with(b"PTEX."))
+}
+
+pub(crate) fn lists(keys: &[u8], key: &[u8]) -> bool {
+    !key.is_empty() && keys.split(|byte| *byte == b' ').any(|known| known == key)
+}
+
+pub(crate) fn is_unseen(document: &Document<'_>, annotation: &Dict) -> bool {
+    const HIDDEN_OR_NO_VIEW: i64 = 2 | 32;
+    let flags = annotation.get(b"F").and_then(Object::as_integer);
+    let empty = || {
+        let place = annotation
+            .get(b"Rect")
+            .and_then(|entry| document.rect(entry).ok().flatten());
+        place.is_some_and(|[x0, y0, x1, y1]| x0 >= x1 || y0 >= y1)
+    };
+    flags.is_some_and(|bits| bits & HIDDEN_OR_NO_VIEW != 0)
+        || match annotation.get(b"Subtype").and_then(Object::as_name) {
+            Some(b"Popup") => true,
+            Some(b"Widget") => empty(),
+            _ => false,
+        }
+}
+
+fn padded(code: &[u8]) -> [u8; 3] {
+    let mut name = [b' '; 3];
+    for (slot, byte) in name.iter_mut().zip(code) {
+        *slot = *byte;
+    }
+    name
+}
+
+fn is_drawn(code: &[u8], operands: &[Operand<'_>]) -> bool {
+    let text = |operand: &Operand<'_>| matches!(operand, Operand::Hex(_) | Operand::Literal(_));
+    let number = |operand: &Operand<'_>| operand.as_number().is_some();
+    let name = padded(code);
+    let record = OPERAND_SHAPES
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .find(|[first, second, third, _]| code.len() <= 3 && [*first, *second, *third] == name);
+    match (record.map_or(b' ', |&[.., shape]| shape), operands) {
+        (count @ b'0'..=b'6', _) => {
+            operands.len() == usize::from(count & 7) && operands.iter().all(number)
+        }
+        (b'%', [_, _]) | (b'*', [_]) | (b'+', [_, ..]) | (b'/', [Operand::Name(_)]) => true,
+        (b'"', [word, character, shown]) => number(word) && number(character) && text(shown),
+        (b'T', [Operand::Array(items)]) => items.iter().all(|item| text(item) || number(item)),
+        (b'd', [Operand::Array(lengths), phase]) => lengths.iter().all(number) && number(phase),
+        (b'f', [Operand::Name(_), size]) => number(size),
+        (b's', [shown]) => text(shown),
+        _ => false,
+    }
+}
+
+fn sets_color(code: &[u8]) -> bool {
+    COLOR_OPERATORS.as_chunks::<3>().0.contains(&padded(code))
 }
 
 fn fallback_flags(dict: &Dict) -> u8 {
@@ -2224,8 +2612,12 @@ const fn rgb_of(rgba: [u8; 4]) -> [u8; 3] {
     [rgba[0], rgba[1], rgba[2]]
 }
 
-fn dict_flag(dict: &Dict, key: &[u8]) -> bool {
-    matches!(dict.get(key), Some(Object::Bool(true)))
+fn dict_flag(document: &Document<'_>, dict: &Dict, key: &[u8]) -> bool {
+    followed(document, dict, key).is_some_and(|value| matches!(*value, Object::Bool(true)))
+}
+
+fn followed(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Option<Rc<Object>> {
+    document.follow(dict.get(key)?).ok()
 }
 
 fn tile_color(data: &[u8]) -> [u8; 3] {
@@ -2398,7 +2790,16 @@ fn render_page(target: &PageTarget<'_, '_>, session: &mut RenderSession) -> Outc
         renderer.list.unsupported_features |= CONTENT_STREAM;
     }
     renderer.restore();
+    if (target.page.info.user_unit - 1.0_f64).abs() > f64::EPSILON {
+        renderer.mark(IncompleteReason::Content);
+    }
+    if renderer.knocks_out(target.page.dict.get(b"Group")) {
+        renderer.mark(IncompleteReason::Transparency);
+    }
     renderer.annotations(target.page, &frame)?;
+    if renderer.list.truncated || renderer.list.unsupported_features != 0 {
+        renderer.mark(IncompleteReason::Content);
+    }
     Ok(renderer.list)
 }
 

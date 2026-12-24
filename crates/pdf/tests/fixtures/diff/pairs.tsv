@@ -1,0 +1,14 @@
+name	verdict	reasons
+annotation-without-appearance	incomplete	Annotation
+blend-in-form-group	changed	Transparency
+blend-on-page-group	changed	Transparency
+broken-content	incomplete	Content
+broken-font	incomplete	Font
+broken-jpeg	incomplete	Image
+crossed-page-sizes	changed	
+group-opacity	incomplete	Transparency
+jpeg-2000	incomplete	Image
+jpeg-decode-array	incomplete	Image
+jpeg-decode-array-on-each-page	incomplete	Image
+truncated-image	incomplete	Image
+unknown-filter	incomplete	Content

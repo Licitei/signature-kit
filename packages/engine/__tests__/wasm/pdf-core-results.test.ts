@@ -665,7 +665,7 @@ describe("PDF core result blocks", () => {
 
   it.effect("rejects diff reports with bytes after the last page", () =>
     Effect.gen(function* () {
-      const header = () => new Bytes().u32(DIFF_MAGIC).u32(1).u32(1).u32(0).u32(0).u32(0);
+      const header = () => new Bytes().u32(DIFF_MAGIC).u32(2).u32(1).u32(0).u32(0).u32(0).u32(0);
       const whole = yield* coreWith({ results: { pdf_core_diff: withPayload(0, header()) } });
       expect((yield* whole.core.diffPdfs(pdf, pdf)).pages).toEqual([]);
       const trailing = yield* coreWith({

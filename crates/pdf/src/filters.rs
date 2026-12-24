@@ -1,9 +1,12 @@
+use crate::deflate::adler32;
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inflate;
 use crate::object::{Dict, Object};
 use crate::syntax::hex_value;
+use core::cell::Cell;
 
 const MAX_LZW_CODES: usize = 4096;
+const MAX_STREAM_PADDING: usize = 8;
 const IMAGE_FILTERS: [&[u8]; 4] = [
     b"DCTDecode",
     b"JPXDecode",
@@ -57,6 +60,16 @@ pub fn decode_stream(
     max_output: usize,
     prefix: Option<usize>,
 ) -> Outcome<Vec<u8>> {
+    decode_checked(dict, raw, max_output, prefix, None)
+}
+
+pub(crate) fn decode_checked(
+    dict: &Dict,
+    raw: &[u8],
+    max_output: usize,
+    prefix: Option<usize>,
+    damaged: Option<&Cell<bool>>,
+) -> Outcome<Vec<u8>> {
     let (filters, parms) = parse_filter_chain(dict)?;
     if let Some(len) = prefix {
         match (filters.as_slice(), parms.as_slice()) {
@@ -81,13 +94,21 @@ pub fn decode_stream(
             FilterStage::Inner
         };
         let parms_next = parms.get(index).copied().flatten();
-        data = Some(apply_filter(
-            filter,
-            parms_next,
-            data.as_deref().unwrap_or(raw),
-            max_output,
-            stage,
-        )?);
+        let input = data.as_deref().unwrap_or(raw);
+        let decoded = if name_matches(filter, b"FlateDecode") {
+            flate_decode(parms_next, input, max_output, damaged)?
+        } else if name_matches(filter, b"LZWDecode") {
+            lzw_decode(parms_next, input, max_output, damaged)?
+        } else {
+            apply_filter(filter, parms_next, input, max_output, stage)?
+        };
+        if cfg!(feature = "tools")
+            && let Some(flag) = damaged
+            && !ends_properly(filter, input)
+        {
+            flag.set(true);
+        }
+        data = Some(decoded);
     }
     Ok(data.unwrap_or_default())
 }
@@ -182,12 +203,6 @@ fn apply_filter(
     if name_matches(name, b"Crypt") {
         return crypt_identity(parms, data, max_output);
     }
-    if name_matches(name, b"FlateDecode") {
-        return flate_decode(parms, data, max_output);
-    }
-    if name_matches(name, b"LZWDecode") {
-        return lzw_decode(parms, data, max_output);
-    }
     if name_matches(name, b"ASCIIHexDecode") {
         return ascii_hex_decode(data, max_output);
     }
@@ -240,13 +255,45 @@ fn crypt_identity(parms: Option<&Dict>, data: &[u8], max_output: usize) -> Outco
     Ok(data.to_vec())
 }
 
-fn flate_decode(parms: Option<&Dict>, data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
+fn ends_properly(name: &[u8], data: &[u8]) -> bool {
+    if name_matches(name, b"ASCIIHexDecode") {
+        return data.contains(&b'>');
+    }
+    if name_matches(name, b"ASCII85Decode") {
+        return data.contains(&b'~');
+    }
+    if name_matches(name, b"RunLengthDecode") {
+        return data.trim_ascii_end().last() == Some(&128);
+    }
+    true
+}
+
+fn flate_decode(
+    parms: Option<&Dict>,
+    data: &[u8],
+    max_output: usize,
+    damaged: Option<&Cell<bool>>,
+) -> Outcome<Vec<u8>> {
     let mut decoded = inflate::inflate(data, max_output)?;
+    if cfg!(feature = "tools")
+        && let Some(flag) = damaged
+    {
+        let checksum = adler32(&decoded).to_be_bytes();
+        let mut tails = data.windows(checksum.len()).rev().take(MAX_STREAM_PADDING);
+        if !tails.any(|tail| tail == checksum) {
+            flag.set(true);
+        }
+    }
     apply_predictor(parms, &mut decoded, max_output)?;
     Ok(decoded)
 }
 
-fn lzw_decode(parms: Option<&Dict>, data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
+fn lzw_decode(
+    parms: Option<&Dict>,
+    data: &[u8],
+    max_output: usize,
+    damaged: Option<&Cell<bool>>,
+) -> Outcome<Vec<u8>> {
     let width_change = if parms
         .and_then(|d| d.get(b"EarlyChange"))
         .and_then(Object::as_integer)
@@ -256,7 +303,7 @@ fn lzw_decode(parms: Option<&Dict>, data: &[u8], max_output: usize) -> Outcome<V
     } else {
         CodeWidthChange::Early
     };
-    let mut decoded = lzw_expand(data, width_change, max_output)?;
+    let mut decoded = lzw_expand(data, width_change, max_output, damaged)?;
     apply_predictor(parms, &mut decoded, max_output)?;
     Ok(decoded)
 }
@@ -403,7 +450,12 @@ fn run_length_decode(data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
     Ok(out)
 }
 
-fn lzw_expand(data: &[u8], width_change: CodeWidthChange, max_output: usize) -> Outcome<Vec<u8>> {
+fn lzw_expand(
+    data: &[u8],
+    width_change: CodeWidthChange,
+    max_output: usize,
+    damaged: Option<&Cell<bool>>,
+) -> Outcome<Vec<u8>> {
     let mut dict: Vec<Vec<u8>> = Vec::with_capacity(MAX_LZW_CODES);
     for byte in 0..=u8::MAX {
         dict.push(vec![byte]);
@@ -422,6 +474,9 @@ fn lzw_expand(data: &[u8], width_change: CodeWidthChange, max_output: usize) -> 
     loop {
         while bit_count < code_bits {
             let Some(byte) = data.get(pos) else {
+                if let Some(flag) = damaged {
+                    flag.set(true);
+                }
                 return if out.is_empty() {
                     Err(Failure::invalid("truncated lzw stream"))
                 } else {

@@ -108,6 +108,7 @@ pub(crate) struct Exponential {
     c1: Vec<f64>,
     domain: [f64; 2],
     exponent: f64,
+    range: Vec<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,6 +232,10 @@ impl Function {
         }
     }
 
+    pub(crate) fn is_gradual(&self) -> bool {
+        matches!(self, Self::Exponential(function) if (0.5_f64..=16.0_f64).contains(&function.exponent))
+    }
+
     pub(crate) fn parse(resolver: &dyn Resolver, object: &Object) -> Option<Self> {
         parse_function(resolver, object, 0)
     }
@@ -247,12 +252,9 @@ impl Exponential {
         } else {
             clamped.powf(self.exponent)
         };
-        out.extend(
-            self.c0
-                .iter()
-                .zip(&self.c1)
-                .map(|(start, end)| start + factor * (end - start)),
-        );
+        for (index, (start, end)) in self.c0.iter().zip(&self.c1).enumerate() {
+            out.push(within(&self.range, index, start + factor * (end - start)));
+        }
     }
 }
 
@@ -267,11 +269,7 @@ impl PostScript {
         let count = self.range.len() >> 1_u32;
         let start = stack.len().saturating_sub(count);
         for (index, value) in stack.get(start..).unwrap_or_default().iter().enumerate() {
-            let number = value.number();
-            out.push(match pair(&self.range, index) {
-                Some((low, high)) => bounded(number, low.min(high), high.max(low)),
-                None => number,
-            });
+            out.push(within(&self.range, index, value.number()));
         }
         while out.len() < count {
             out.push(0.0_f64);
@@ -333,10 +331,7 @@ impl Sampled {
                 .or_else(|| pair(&self.range, output))
                 .unwrap_or((0.0_f64, 1.0_f64));
             let mapped = low + value * (high - low);
-            out.push(match pair(&self.range, output) {
-                Some((r0, r1)) => bounded(mapped, r0.min(r1), r0.max(r1)),
-                None => mapped,
-            });
+            out.push(within(&self.range, output, mapped));
         }
     }
 }
@@ -395,6 +390,12 @@ fn pair(values: &[f64], index: usize) -> Option<(f64, f64)> {
     Some((*values.get(start)?, *values.get(start.checked_add(1)?)?))
 }
 
+fn within(ranges: &[f64], index: usize, value: f64) -> f64 {
+    pair(ranges, index).map_or(value, |(low, high)| {
+        bounded(value, low.min(high), high.max(low))
+    })
+}
+
 fn number(resolver: &dyn Resolver, dict: &Dict, key: &[u8]) -> Option<f64> {
     let value = dict
         .get(key)
@@ -431,6 +432,7 @@ fn parse_function(resolver: &dyn Resolver, object: &Object, depth: usize) -> Opt
                 domain.get(1).copied().unwrap_or(1.0),
             ],
             exponent: number(resolver, dict, b"N").unwrap_or(1.0),
+            range: numbers(resolver, dict, b"Range"),
         }));
     }
     if (kind - 3.0).abs() < 0.5_f64 {

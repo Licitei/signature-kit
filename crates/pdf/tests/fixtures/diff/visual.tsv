@@ -1,0 +1,46 @@
+name	verdict	reasons	left	right
+same-rect-reencoded	same		1 0 0 rg 100 400 80 40 re f	q 1 0 0 rg 100 400 80 40 re f Q
+text-left-of-page	incomplete	SubstitutedFont		BT /F1 24 Tf 1 0 0 1 -400 400 Tm (OFF) Tj ET
+text-below-page	incomplete	SubstitutedFont		BT /F1 24 Tf 1 0 0 1 100 -200 Tm (OFF) Tj ET
+text-right-of-page	incomplete	SubstitutedFont		BT /F1 24 Tf 1 0 0 1 900 400 Tm (OFF) Tj ET
+text-stroke-colour	incomplete	SubstitutedFont	BT /F1 60 Tf 3 w 2 Tr 1 0 0 RG 1 0 0 1 100 400 Tm (TOTAL) Tj ET	BT /F1 60 Tf 3 w 2 Tr 0 1 0 RG 1 0 0 1 100 400 Tm (TOTAL) Tj ET
+radial-end-centre	changed		/RadialCentred sh	/RadialShifted sh
+axial-extend	changed		/AxialClamped sh	/AxialExtended sh
+soft-mask	changed		q 200 0 0 200 100 300 cm /MaskOpaque Do Q	q 200 0 0 200 100 300 cm /MaskHalf Do Q
+soft-mask-hides-all	same			q 200 0 0 200 100 300 cm /MaskClear Do Q
+dash	incomplete	Stroke	10 w 100 400 m 400 400 l S	10 w [30 30] 0 d 100 400 m 400 400 l S
+dash-phase	incomplete	Stroke	10 w [30 30] 0 d 100 400 m 400 400 l S	10 w [30 30] 30 d 100 400 m 400 400 l S
+dash-all-zero	incomplete	Stroke	10 w 100 400 m 400 400 l S	10 w [0 0] 0 d 100 400 m 400 400 l S
+dash-phase-out-of-range	incomplete	Stroke	10 w 100 400 m 400 400 l S	10 w [30 30] 1000000000000000000000000000000000000000000000 d 100 400 m 400 400 l S
+line-cap	changed		40 w 0 J 200 400 m 300 400 l S	40 w 2 J 200 400 m 300 400 l S
+line-join	changed		40 w 0 j 200 300 m 300 500 l 400 300 l S	40 w 2 j 200 300 m 300 500 l 400 300 l S
+miter-limit	changed		40 w 0 j 10 M 200 300 m 250 500 l 300 300 l S	40 w 0 j 1 M 200 300 m 250 500 l 300 300 l S
+blend-multiply	incomplete	Transparency	1 0 0 rg 100 300 200 200 re f 0 1 0 rg 150 350 100 100 re f	1 0 0 rg 100 300 200 200 re f /Multiply gs 0 1 0 rg 150 350 100 100 re f
+blend-luminosity	incomplete	Transparency	1 0 0 rg 100 300 200 200 re f 0 1 0 rg 150 350 100 100 re f	1 0 0 rg 100 300 200 200 re f /Luminosity gs 0 1 0 rg 150 350 100 100 re f
+clip-shape	changed		q 100 300 m 300 300 l 100 500 l h W n 0 0 1 rg 100 300 200 200 re f Q	q 100 300 200 200 re W n 0 0 1 rg 100 300 200 200 re f Q
+clip-empty	same			q 700 900 10 10 re W n 0 0 1 rg 100 300 200 200 re f Q
+text-fill-under-stroke	changed	SubstitutedFont	BT /F1 60 Tf 3 w 2 Tr 1 0 0 rg 1 0 0 1 100 400 Tm (TOTAL) Tj ET	BT /F1 60 Tf 3 w 2 Tr 0 1 0 rg 1 0 0 1 100 400 Tm (TOTAL) Tj ET
+round-cap-dots	changed	Stroke		20 w 1 J [0 40] 0 d 100 400 m 400 400 l S
+blend-screen	changed	Transparency	/Screen gs 0 0 0 rg 80 100 300 400 re f	/Screen gs 1 0 0 rg 80 100 300 400 re f
+blend-lighten	changed	Transparency	/Lighten gs 0 0 0 rg 80 100 300 400 re f	/Lighten gs 1 0 0 rg 80 100 300 400 re f
+blend-colordodge	changed	Transparency	/ColorDodge gs 0 0 0 rg 80 100 300 400 re f	/ColorDodge gs 1 0 0 rg 80 100 300 400 re f
+blend-overlay	changed	Transparency	/Overlay gs 0 0 0 rg 80 100 300 400 re f	/Overlay gs 1 0 0 rg 80 100 300 400 re f
+blend-softlight	changed	Transparency	/SoftLight gs 0 0 0 rg 80 100 300 400 re f	/SoftLight gs 1 0 0 rg 80 100 300 400 re f
+blend-color	changed	Transparency	/Color gs 0 0 0 rg 80 100 300 400 re f	/Color gs 1 0 0 rg 80 100 300 400 re f
+blend-hue	changed	Transparency	/Hue gs 0 0 0 rg 80 100 300 400 re f	/Hue gs 1 0 0 rg 80 100 300 400 re f
+thin-join	changed		2 w 0 j 288 300 m 300 400 l 312 300 l S	2 w 2 j 288 300 m 300 400 l 312 300 l S
+text-stroke-width	incomplete	SubstitutedFont	BT /F1 90 Tf 1 w 2 Tr 100 300 Td (TOTAL) Tj ET	BT /F1 90 Tf 15 w 2 Tr 100 300 Td (TOTAL) Tj ET
+text-fill-to-stroke	incomplete	SubstitutedFont	BT /F1 90 Tf 2 w 0 Tr 100 300 Td (TOTAL) Tj ET	BT /F1 90 Tf 2 w 1 Tr 100 300 Td (TOTAL) Tj ET
+anisotropic-stroke	changed		10 w 100 400 m 400 400 l S	2 0 0 .5 0 0 cm 10 w 50 800 m 200 800 l S
+anisotropic-stroke-reencoded	same		10 w 100 400 m 400 400 l S	2 0 0 1 0 0 cm 10 w 50 400 m 200 400 l S
+dash-long	incomplete	Stroke	20 w 0 400 m 200100 400 l S	20 w [10 10] 0 d 0 400 m 200100 400 l S
+dash-same-with-other-change	changed	Stroke	10 w [30 30] 0 d 100 400 m 400 400 l S	10 w [30 30] 0 d 100 400 m 400 400 l S 1 0 0 rg 100 100 50 50 re f
+explicit-close	changed		40 w 0 j 100 300 200 200 re S	40 w 0 j 100 300 m 300 300 l 300 500 l 100 500 l 100 300 l S
+fallback-text-clip	changed	SubstitutedFont	BT /F1 200 Tf 7 Tr 100 300 Td (O) Tj ET 0 0 0 rg 160 360 30 30 re f	BT /F1 200 Tf 7 Tr 100 300 Td (O) Tj ET 1 0 0 rg 160 360 30 30 re f
+missing-form	incomplete	Content	/XX Do	/YY Do
+missing-shading	incomplete	Content	/XX sh	/YY sh
+unterminated-string	incomplete	Content	(text1	(text2
+substitute-font-family	incomplete	SubstitutedFont	BT /F1 24 Tf 100 400 Td (iiii) Tj ET	BT /F2 24 Tf 100 400 Td (iiii) Tj ET
+thin-filled-line	changed			0 g 100 400.05 300 .3 re f
+tiling-pattern	incomplete	Pattern	/Pattern cs /Dots scn 100 300 200 200 re f	/Pattern cs /Lines scn 100 300 200 200 re f
+soft-mask-state	incomplete	Transparency	1 0 0 rg 100 300 200 200 re f	/Masked gs 1 0 0 rg 100 300 200 200 re f

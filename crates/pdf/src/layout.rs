@@ -6,11 +6,13 @@ use signature_kit_trace::{self as trace, Counter, Span};
 use crate::columns::regions;
 use crate::document::{Document, Page, PageRequest, borrow_pages};
 use crate::failure::{Failure, FailureCode, Outcome};
+use crate::gaps::IncompleteReason;
 use crate::inspection::{Graphics, Limits, LinkInfo};
 use crate::markdown::{
     MdBlock, MdItem, MdLine, MdRun, Words, body_size, document_metrics, join_pages, page_blocks,
     push_run_text, render_page,
 };
+use crate::object::Resolver as _;
 use crate::table::{
     Cell, Grid, GridCell, Rule, Table, TableEdges, append_continuation, column_of,
     horizontal_rule_groups, merge_row, render_text, ruled_grids,
@@ -3140,7 +3142,10 @@ fn single_page(
             Ok(layout)
         }
         Err(failure) if failure.code == FailureCode::LimitExceeded => Err(failure),
-        Err(_) => Ok(PageLayout::default()),
+        Err(_) => {
+            document.mark(IncompleteReason::Content);
+            Ok(PageLayout::default())
+        }
     }
 }
 

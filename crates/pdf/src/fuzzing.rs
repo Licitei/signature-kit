@@ -1,4 +1,5 @@
 use alloc::rc::Rc;
+use core::cell::Cell;
 
 use crate::ccitt::{self, CcittParams};
 use crate::cmap::{CMap, UnicodeMap};
@@ -323,6 +324,7 @@ fn ccitt_image(data: &[u8]) {
         k_factor: i64::from(i8::from_le_bytes([k_factor])),
         columns: usize::from(columns).saturating_add(1),
         rows: usize::from(rows),
+        stopped: Cell::new(false),
     };
     drop(ccitt::decode(body, &params, MAX_DECODED));
 }

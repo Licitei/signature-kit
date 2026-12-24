@@ -1,0 +1,17 @@
+left	right	numeric_change
+Saldo: 100,00	Saldo: -100,00	1
+Ajuste: +5%	Ajuste: -5%	1
+Total: 100 EUR	Total: 100 USD	1
+Total: 100,00 €	Total: 100,00 £	1
+AU$ 100	U$ 100	1
+R$ -100,00	R$ 100,00	1
+Saldo: −100	Saldo: -100	0
+Saldo: +100	Saldo: 100	0
+Prazo de 10 dias	Prazo de 10 meses	0
+CPF 123.456.789-00	CPF 123.456.789-00 	0
+Itens 3 R$ 50,00	Itens 3  R$ 50,00	0
+Lei 14-063	Lei 14-063 vigente	0
+Multa de 2%	Multa de 15%	1
+item A-4	item B-4	0
+- 10 itens	10 itens	0
+100 EURO	100 USDC	0

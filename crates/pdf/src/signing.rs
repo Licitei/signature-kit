@@ -1127,7 +1127,7 @@ fn stamp_rubric(
         let dict = dict_of(store.object_mut(reference)?)?;
         dict.insert(
             b"AP",
-            Object::Dict(dictionary([(b"N", Object::Ref(normal))])),
+            Object::Dict(dictionary(vec![(b"N", Object::Ref(normal))])),
         );
     }
     Ok(())
@@ -1149,7 +1149,7 @@ fn pdf_text(value: &str) -> Object {
     )
 }
 
-fn dictionary<const COUNT: usize>(entries: [(&[u8], Object); COUNT]) -> Dict {
+fn dictionary(entries: Vec<(&[u8], Object)>) -> Dict {
     let mut dict = Dict::default();
     for (key, value) in entries {
         dict.insert(key, value);
@@ -1158,7 +1158,7 @@ fn dictionary<const COUNT: usize>(entries: [(&[u8], Object); COUNT]) -> Dict {
 }
 
 fn signature_dictionary(request: &Request<'_>, root: ObjRef, lock: Option<&FieldLock>) -> Dict {
-    let mut dict = dictionary([
+    let mut dict = dictionary(vec![
         (
             b"ByteRange",
             Object::Array(vec![Object::Integer(RANGE_PLACEHOLDER); 4]),
@@ -1182,12 +1182,12 @@ fn signature_dictionary(request: &Request<'_>, root: ObjRef, lock: Option<&Field
     }
     let mut references = Vec::new();
     if request.certification != 0 {
-        let params = dictionary([
+        let params = dictionary(vec![
             (b"Type", name(b"TransformParams")),
             (b"P", Object::Integer(i64::from(request.certification))),
             (b"V", name(b"1.2")),
         ]);
-        let reference = dictionary([
+        let reference = dictionary(vec![
             (b"Type", name(b"SigRef")),
             (b"TransformMethod", name(b"DocMDP")),
             (b"TransformParams", Object::Dict(params)),
@@ -1199,7 +1199,7 @@ fn signature_dictionary(request: &Request<'_>, root: ObjRef, lock: Option<&Field
         let mut params = lock_dictionary(field_lock);
         params.insert(b"Type", name(b"TransformParams"));
         params.insert(b"V", name(b"1.2"));
-        references.push(Object::Dict(dictionary([
+        references.push(Object::Dict(dictionary(vec![
             (b"Type", name(b"SigRef")),
             (b"TransformMethod", name(b"FieldMDP")),
             (b"TransformParams", Object::Dict(params)),
@@ -1213,7 +1213,7 @@ fn signature_dictionary(request: &Request<'_>, root: ObjRef, lock: Option<&Field
 }
 
 fn lock_dictionary(lock: &FieldLock) -> Dict {
-    let mut dict = dictionary([(b"Type", name(b"SigFieldLock"))]);
+    let mut dict = dictionary(vec![(b"Type", name(b"SigFieldLock"))]);
     if let Some(action) = &lock.action {
         dict.insert(b"Action", name(action.as_bytes()));
     }
@@ -1260,7 +1260,7 @@ fn create_field(
     reference: ObjRef,
 ) -> Outcome<Widget> {
     let _: [f64; 2] = dimensions(field.rect)?;
-    let mut dict = dictionary([
+    let mut dict = dictionary(vec![
         (b"Type", name(b"Annot")),
         (b"Subtype", name(b"Widget")),
         (b"FT", name(b"Sig")),
@@ -1418,7 +1418,10 @@ fn write_widget(
     dict.insert(b"F", Object::Integer(4));
     dict.insert(b"P", Object::Ref(page_ref));
     if let Some(form) = normal {
-        dict.insert(b"AP", Object::Dict(dictionary([(b"N", Object::Ref(form))])));
+        dict.insert(
+            b"AP",
+            Object::Dict(dictionary(vec![(b"N", Object::Ref(form))])),
+        );
     }
     if let Some(value) = characteristics {
         dict.insert(b"MK", Object::Dict(value));
@@ -1442,7 +1445,7 @@ fn write_widget(
         let uri = Object::String(link.uri.into_bytes());
         store.set_body(
             link_reference,
-            Object::Dict(dictionary([
+            Object::Dict(dictionary(vec![
                 (b"Type", name(b"Annot")),
                 (b"Subtype", name(b"Link")),
                 (b"Rect", rect_object(link.rect)),
@@ -1457,7 +1460,7 @@ fn write_widget(
                 (b"F", Object::Integer(4)),
                 (
                     b"A",
-                    Object::Dict(dictionary([(b"S", name(b"URI")), (b"URI", uri)])),
+                    Object::Dict(dictionary(vec![(b"S", name(b"URI")), (b"URI", uri)])),
                 ),
             ])),
             None,
@@ -1541,7 +1544,7 @@ fn write_appearance(
         store.store_image(reference, mask, decoded)?;
         resources.insert(
             b"XObject",
-            Object::Dict(dictionary([(b"Im", Object::Ref(reference))])),
+            Object::Dict(dictionary(vec![(b"Im", Object::Ref(reference))])),
         );
         contents.extend_from_slice(b"q ");
         operands(
@@ -1576,7 +1579,7 @@ fn write_appearance(
         &mut contents,
     )?;
     let form = objects.reserve()?;
-    let mut dict = dictionary([
+    let mut dict = dictionary(vec![
         (b"Type", name(b"XObject")),
         (b"Subtype", name(b"Form")),
         (b"BBox", Object::Null),
@@ -1875,7 +1878,7 @@ pub fn add_rubric_fields(
         } else {
             let parent = objects.reserve()?;
             let _: Option<ObjRef> = parents.insert(field.name, parent);
-            let dict = dictionary([
+            let dict = dictionary(vec![
                 (b"FT", name(b"Btn")),
                 (b"Ff", Object::Integer(PUSH_BUTTON | 1)),
                 (b"T", pdf_text(field.name)),
@@ -1886,7 +1889,7 @@ pub fn add_rubric_fields(
             parent
         };
         let reference = objects.reserve()?;
-        let widget = dictionary([
+        let widget = dictionary(vec![
             (b"Type", name(b"Annot")),
             (b"Subtype", name(b"Widget")),
             (b"Parent", Object::Ref(parent)),
@@ -2163,7 +2166,7 @@ pub fn prepare_document_timestamp_in(
     let page = store.page_ref(0)?;
     store.set_body(
         field,
-        Object::Dict(dictionary([
+        Object::Dict(dictionary(vec![
             (b"Type", name(b"Annot")),
             (b"Subtype", name(b"Widget")),
             (b"FT", name(b"Sig")),
@@ -2198,7 +2201,7 @@ pub fn prepare_document_timestamp_in(
     store
         .dict_at(form_root, &form_path)?
         .insert(b"SigFlags", Object::Integer(3));
-    let signature_dict = dictionary([
+    let signature_dict = dictionary(vec![
         (
             b"ByteRange",
             Object::Array(vec![Object::Integer(RANGE_PLACEHOLDER); 4]),

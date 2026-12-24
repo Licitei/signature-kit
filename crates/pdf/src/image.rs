@@ -1,7 +1,9 @@
 use crate::ccitt::{self, CcittParams};
 use crate::color::{ColorSpace, cmyk_to_rgb};
-use crate::num::{bounded, f64_to_usize, unit_to_u8, usize_to_f64};
+use crate::gaps::IncompleteReason;
+use crate::num::{bounded, f64_to_usize, unit_to_u8, usize_to_f64, widen};
 use crate::object::{Dict, Object, Resolver, numbers};
+use core::cell::Cell;
 use core::fmt;
 
 const INLINE_FILTERS: [Abbreviation; 7] = [
@@ -360,7 +362,22 @@ fn ccitt_params(resolver: &dyn Resolver, parms: Option<&Dict>, height: usize) ->
         end_of_line: flag(resolver, dict, b"EndOfLine"),
         k_factor: integer(resolver, dict, b"K").unwrap_or(0),
         rows: rows.min(height.max(1)),
+        stopped: Cell::new(false),
     }
+}
+
+fn ccitt_rows(
+    ctx: &ImageContext<'_>,
+    data: &[u8],
+    parms: Option<&Dict>,
+    height: usize,
+) -> Option<Vec<u8>> {
+    let settings = ccitt_params(ctx.resolver, parms, height);
+    let rows = ccitt::decode(data, &settings, ctx.max_bytes)?;
+    if settings.stopped.get() {
+        ctx.resolver.mark(IncompleteReason::Image);
+    }
+    Some(rows)
 }
 
 fn sample(row: &[u8], index: usize, bits: u32) -> u32 {
@@ -759,13 +776,13 @@ fn factors(width: usize, height: usize, device: (f64, f64)) -> (usize, usize) {
     (factor_x, factor_y)
 }
 
-fn dimensions(resolver: &dyn Resolver, dict: &Dict) -> Option<(usize, usize)> {
+pub(crate) fn dimensions(resolver: &dyn Resolver, dict: &Dict) -> Option<(usize, usize)> {
     let width = usize::try_from(integer(resolver, dict, b"Width")?).ok()?;
     let height = usize::try_from(integer(resolver, dict, b"Height")?).ok()?;
     (width > 0 && height > 0 && width.checked_mul(height)? <= MAX_PIXELS).then_some((width, height))
 }
 
-fn unmatte(pixel: &mut [u8; 4], background: [u8; 3], alpha: u32) {
+pub(crate) fn unmatte(pixel: &mut [u8; 4], background: [u8; 3], alpha: u32) {
     if alpha == 0 || alpha >= 255 {
         return;
     }
@@ -801,14 +818,7 @@ fn decode_alpha(ctx: &ImageContext<'_>, object: &Object, form: ImageForm) -> Opt
     let raw = ctx.resolver.stream_data(stream).ok()?;
     let (data, bits) = match filter.as_deref() {
         None => (raw, bits_of(ctx.resolver, dict, form)?),
-        Some(b"CCITTFaxDecode") => (
-            ccitt::decode(
-                &raw,
-                &ccitt_params(ctx.resolver, parms.as_ref(), height),
-                ctx.max_bytes,
-            )?,
-            1,
-        ),
+        Some(b"CCITTFaxDecode") => (ccitt_rows(ctx, &raw, parms.as_ref(), height)?, 1),
         Some(b"DCTDecode") => {
             return Some(Pixels::Jpeg(Raster {
                 height: u32::try_from(height).ok()?,
@@ -839,6 +849,9 @@ fn decode_alpha(ctx: &ImageContext<'_>, object: &Object, form: ImageForm) -> Opt
         .enumerate()
         .all(|(index, value)| usize::from(*value) == index);
     let row_bytes = width.checked_mul(usize::try_from(bits).ok()?)?.div_ceil(8);
+    if data.len() < row_bytes.saturating_mul(height) {
+        ctx.resolver.mark(IncompleteReason::Image);
+    }
     let mut pixels = Vec::with_capacity(width.checked_mul(height)?);
     for y in 0..height {
         let start = y.saturating_mul(row_bytes);
@@ -875,6 +888,12 @@ fn decode_alpha(ctx: &ImageContext<'_>, object: &Object, form: ImageForm) -> Opt
     }))
 }
 
+fn loses_samples(alpha: &Alpha, data: &[u8], layout: &Layout) -> bool {
+    data.len() < layout.row_bytes.saturating_mul(layout.height)
+        || matches!(alpha, Alpha::Plane(plane, _)
+            if widen(plane.width) > layout.width || widen(plane.height) > layout.height)
+}
+
 fn bits_of(resolver: &dyn Resolver, dict: &Dict, form: ImageForm) -> Option<u32> {
     if matches!(form, ImageForm::Stencil) {
         return Some(1);
@@ -891,7 +910,7 @@ fn alpha_source(ctx: &ImageContext<'_>, dict: &Dict, space: &ColorSpace) -> Alph
         match decode_alpha(ctx, smask, ImageForm::Sampled) {
             Some(Pixels::Raster(plane)) => return Alpha::Plane(plane, matte_of(ctx, smask, space)),
             Some(Pixels::Jpeg(jpeg)) => return Alpha::Deferred(jpeg),
-            None => {}
+            None => ctx.resolver.mark(IncompleteReason::Image),
         }
     }
     let Some(mask) = dict.get(b"Mask") else {
@@ -908,6 +927,7 @@ fn alpha_source(ctx: &ImageContext<'_>, dict: &Dict, space: &ColorSpace) -> Alph
                 .map(|value| u32::try_from(f64_to_usize(value)).unwrap_or(u32::MAX))
                 .collect();
             if values.len() < components.saturating_mul(2) {
+                ctx.resolver.mark(IncompleteReason::Image);
                 return Alpha::Opaque;
             }
             Alpha::ColorKey(
@@ -921,7 +941,10 @@ fn alpha_source(ctx: &ImageContext<'_>, dict: &Dict, space: &ColorSpace) -> Alph
         }
         Object::Stream(_) => match decode_alpha(ctx, mask, ImageForm::Stencil) {
             Some(Pixels::Raster(plane)) => Alpha::Plane(plane, None),
-            Some(Pixels::Jpeg(_)) | None => Alpha::Opaque,
+            Some(Pixels::Jpeg(_)) | None => {
+                ctx.resolver.mark(IncompleteReason::Image);
+                Alpha::Opaque
+            }
         },
         Object::Bool(_)
         | Object::Dict(_)
@@ -963,13 +986,17 @@ pub fn decode_image(ctx: &ImageContext<'_>, input: &ImageInput<'_>) -> Option<De
     };
     if input.filter == Some(b"DCTDecode") {
         let smask = dict.get(b"SMask");
+        let mask = smask.and_then(|object| decode_alpha(ctx, object, ImageForm::Sampled));
+        if smask.is_some() && mask.is_none() {
+            resolver.mark(IncompleteReason::Image);
+        }
         return Some(Decoded {
             image: Pixels::Jpeg(Raster {
                 height: u32::try_from(height).ok()?,
                 pixels: input.data.to_vec(),
                 width: u32::try_from(width).ok()?,
             }),
-            mask: smask.and_then(|object| decode_alpha(ctx, object, ImageForm::Sampled)),
+            mask,
             matte: smask.and_then(|object| matte_of(ctx, object, space)),
         });
     }
@@ -977,11 +1004,7 @@ pub fn decode_image(ctx: &ImageContext<'_>, input: &ImageInput<'_>) -> Option<De
     let (data, bits) = match input.filter {
         None => (input.data, bits_of(resolver, dict, form)?),
         Some(b"CCITTFaxDecode") => {
-            ccitt_data = ccitt::decode(
-                input.data,
-                &ccitt_params(resolver, input.parms, height),
-                ctx.max_bytes,
-            )?;
+            ccitt_data = ccitt_rows(ctx, input.data, input.parms, height)?;
             (ccitt_data.as_slice(), 1)
         }
         Some(_) => return None,
@@ -1024,6 +1047,9 @@ pub fn decode_image(ctx: &ImageContext<'_>, input: &ImageInput<'_>) -> Option<De
     } else {
         alpha_source(ctx, dict, space)
     };
+    if loses_samples(&alpha, data, &layout) {
+        resolver.mark(IncompleteReason::Image);
+    }
     let (factor_x, factor_y) = factors(width, height, ctx.device);
     let mut sampler = Downsampler::new(width, height, factor_x, factor_y);
     let mut row_pixels = vec![0_u8; width.checked_mul(4)?];
