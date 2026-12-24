@@ -85,17 +85,13 @@ const facesOf = (
   switch (node.kind) {
     case "text":
       for (const run of node.runs) {
-        if (typeof run === "string") note(appearance);
-        else if (run.kind === "span") note({ ...appearance, ...run.style });
-        else if (
-          run.kind === "pageNumber" ||
-          run.kind === "totalPages" ||
-          run.kind === "pageRef" ||
-          run.kind === "leader"
-        )
-          note({ ...appearance, ...run.style });
-        else if (run.kind === "footnote") {
-          note({ ...appearance, ...run.style });
+        if (typeof run === "string") {
+          note(appearance);
+          continue;
+        }
+        if (run.kind === "hardBreak" || run.kind === "softBreak") continue;
+        note({ ...appearance, ...run.style });
+        if (run.kind === "footnote") {
           for (const part of run.content)
             note({
               ...appearance,
@@ -165,7 +161,9 @@ export const fontsFor = Effect.fn(function* (
 ) {
   const library = yield* FontLibrary;
   const family = options.theme?.fontFamily ?? "Plex Sans";
-  const found = new Map<string, Wanted>();
+  const found = new Map<string, Wanted>([
+    [`${family}/normal/400`, { family, weight: 400, style: "normal" }],
+  ]);
   for (const page of document.pages) {
     const roots = [
       page.header,

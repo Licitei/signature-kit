@@ -1,7 +1,6 @@
 import type { DitherArt, Style } from "../compose.js";
 import type { Brand } from "../letterheads.js";
 import {
-  Art,
   at,
   brief,
   Imprint,
@@ -39,7 +38,7 @@ export const scanline = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =
   const shown = brief(brand);
   const lines = wordmark(brand);
   const scan = (box: Style, art: Partial<DitherArt> & Pick<DitherArt, "source">) =>
-    Art(h, box, {
+    h.dither.style(box).art({
       palette: [ink.primary, WHITE],
       method: "halftoneLines",
       cell: 1.1,

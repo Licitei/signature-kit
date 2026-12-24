@@ -1,11 +1,10 @@
 import { Effect } from "effect";
-import { composeDocument } from "./compose.js";
-import type { ComposeFont } from "./composition/schemas.js";
+import { composeDecoded } from "./compose-decoded.js";
+import type { ComposeFont, ComposeOptions } from "./composition/schemas.js";
 import { fontKey } from "./contracts/fonts.js";
 import type { PdfComposeDocumentInput } from "./contracts/rpc.js";
-import { brandTheme } from "./letterheads.js";
 import { markdownNodes } from "./markdown.js";
-import { Letterhead } from "./pdf-letterheads.js";
+import { Letterhead, letterheadTheme } from "./pdf-letterheads.js";
 import { RubricStrip, rubricSource, SignaturePanel, stampSource } from "./pdf-stamps.js";
 import { renderView } from "./pdf-ui.js";
 import { stampConfig } from "./stamp.js";
@@ -16,9 +15,9 @@ export const composeDocumentInput = Effect.fn(function* (
   registered: ReadonlyArray<ComposeFont>,
 ) {
   const inline = "pages" in input ? undefined : input.options;
-  const options =
+  const options: ComposeOptions =
     registered.length === 0
-      ? inline
+      ? { ...inline }
       : {
           ...inline,
           fonts: Array.from(
@@ -29,8 +28,8 @@ export const composeDocumentInput = Effect.fn(function* (
             ).values(),
           ),
         };
-  if ("pages" in input) return yield* composeDocument(input, options);
-  if ("document" in input) return yield* composeDocument(input.document, options);
+  if ("pages" in input) return yield* composeDecoded(input, options, "document");
+  if ("document" in input) return yield* composeDecoded(input.document, options, "document");
   const { markdown, letterhead, signatories = [], stampPreview } = input;
   const nodes = yield* markdownNodes(markdown);
   const preview =
@@ -58,6 +57,8 @@ export const composeDocumentInput = Effect.fn(function* (
       );
   });
   const settings =
-    letterhead?.brand === undefined ? options : { theme: brandTheme(letterhead.brand), ...options };
-  return yield* composeDocument(document, settings);
+    letterhead?.brand === undefined
+      ? options
+      : { ...options, theme: letterheadTheme({ ...letterhead, theme: options.theme }) };
+  return yield* composeDecoded(document, settings, "document");
 }, Traced.withSpan("local.compose.input"));

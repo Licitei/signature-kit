@@ -1,6 +1,6 @@
 import type { View } from "effect/ui";
 import { EllipseShape, PageCount, RadialTicks, Rosette } from "./compose.js";
-import type { DitherArt, Style, TextStyle, VectorShape } from "./compose.js";
+import type { DitherArt, Style, TextStyle } from "./compose.js";
 import {
   brandHeading,
   brandPrimary,
@@ -25,8 +25,6 @@ export const Note = <M>(h: H<M>, style: Style = {}) => h.text.style({ ...noteSty
 
 export const Hairline = <M>(h: H<M>, style: Style = {}) =>
   h.shape.style({ background: "line", height: 0.5, ...style });
-
-export const Bar = <M>(h: H<M>, style: Style) => h.shape.style(style);
 
 export const PageOf = <M>(h: H<M>, style: Style = {}) =>
   h.fragment.nodes([PageCount({ style: { ...noteStyle, letterSpacing: 0.2, ...style } })]);
@@ -207,11 +205,6 @@ export const Medallion = <M>(
   );
 };
 
-export const Art = <M>(h: H<M>, box: Style, art: DitherArt) => h.dither.style(box).art(art);
-
-export const Lines = <M>(h: H<M>, box: Style, shapes: ReadonlyArray<VectorShape>) =>
-  h.drawing.style(box).shapes(shapes);
-
 export const strong = (color: string) =>
   contrastRatio(color, WHITE) >= 4.5
     ? color
@@ -247,20 +240,6 @@ export const photoSource = (photo: Uint8Array): DitherArt["source"] => ({
   bytes: photo,
   fit: "cover",
 });
-
-export const halves = (text: string): readonly string[] => {
-  const words = text.split(/\s+/);
-  const cuts = words.slice(1).map((_, index) => {
-    const head = words.slice(0, index + 1).join(" ");
-    const tail = words.slice(index + 1).join(" ");
-    return { head, tail, longest: Math.max(head.length, tail.length) };
-  });
-  const best = cuts.reduce(
-    (least, cut) => (least === undefined || cut.longest < least.longest ? cut : least),
-    cuts[0],
-  );
-  return best === undefined ? [text] : [best.head, best.tail];
-};
 
 export const Poster = <M>(
   h: H<M>,
@@ -321,7 +300,7 @@ export const Disc = <M>(
   const top = Math.max(y - radius, page.edge);
   const width = Math.min(x + radius, page.edge + page.wide) - left;
   const height = Math.min(y + radius, page.bottom) - top;
-  return Art(h, at(left, top, width, height), {
+  return h.dither.style(at(left, top, width, height)).art({
     ...art,
     source: {
       kind: "radial",

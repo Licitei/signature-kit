@@ -39,13 +39,8 @@ export const Palette = Schema.Literals([
 ]);
 const Color = Schema.Union([Palette, Hex]);
 const Printable = Schema.String.check(
-  Schema.makeFilter((value: string) =>
-    value.split("").some((character) => {
-      const code = character.charCodeAt(0);
-      return code < 32 || code === 127;
-    })
-      ? "Control characters are not allowed"
-      : true,
+  Schema.makeFilter(
+    (value: string) => !/[^ -~\u0080-\uffff]/.test(value) || "Control characters are not allowed",
   ),
 );
 const Dimension = Schema.Union([Positive, Fraction]);
@@ -473,6 +468,7 @@ const ListFields = {
   kind: Schema.Literal("list"),
   marker: ListMarker,
   start: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 }))),
+  markers: Schema.optional(Schema.Array(Schema.String)),
   markerWidth: Schema.optional(Positive),
   markerStyle: Schema.optional(TextStyleSchema),
 };
@@ -727,14 +723,14 @@ export const BookMasterSchema = Schema.Struct({
 });
 export type BookMaster = typeof BookMasterSchema.Type;
 
+export const PageStyleSchema = Schema.Struct({
+  ...TextStyleSchema.fields,
+  lineHeight: StyleSchema.fields.lineHeight,
+  hyphens: StyleSchema.fields.hyphens,
+});
+
 export const PageSchema = Schema.Struct({
-  style: Schema.optional(
-    Schema.Struct({
-      ...TextStyleSchema.fields,
-      lineHeight: StyleSchema.fields.lineHeight,
-      hyphens: StyleSchema.fields.hyphens,
-    }),
-  ),
+  style: Schema.optional(PageStyleSchema),
   book: Schema.optional(BookMasterSchema),
   background: Schema.optional(NodeSchema),
   body: NodeSchema,

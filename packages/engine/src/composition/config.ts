@@ -27,6 +27,8 @@ export type DitherMethod = typeof DitherMethod.Type;
 const startsWith = (bytes: Uint8Array, signature: readonly number[], offset = 0) =>
   signature.every((value, index) => bytes[offset + index] === value);
 
+export const pageSizes = { A4: [595.2756, 841.8898], Letter: [612, 792] } as const;
+
 export const PhotoFormat = Schema.Literals(["jpeg", "png", "webp"]);
 export type PhotoFormat = typeof PhotoFormat.Type;
 
@@ -121,6 +123,9 @@ export const composeLimits = {
   assetBytes: 64 * 1024 * 1024,
   requestBytes: 128 * 1024 * 1024,
   registryCapacity: 512,
+  depth: 48,
+  children: 100_000,
+  items: 10_000,
 } as const;
 
 export const isArrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>

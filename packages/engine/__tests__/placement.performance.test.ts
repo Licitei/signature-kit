@@ -13,6 +13,7 @@ import {
   stampSize,
   suggestSignerPlacements,
 } from "../src/placement.js";
+import type { PlacementContext } from "../src/placement.js";
 
 const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const fixture = Effect.promise(
@@ -103,3 +104,46 @@ it.effect(
     }).pipe(Effect.provide(layer)),
   60_000,
 );
+
+const ruledTable = (rows: number): PlacementContext => {
+  const cells = Array.from({ length: rows * 8 }, (_, index) => ({
+    x: 30 + (index % 8) * 65,
+    y: 40 + Math.floor(index / 8) * 12,
+  }));
+  const box = [0, 0, 595, rows * 12 + 100] as const;
+  return {
+    pages: [{ pageIndex: 0, mediaBox: box, cropBox: box, rotate: 0 }],
+    textPages: [0],
+    textLimited: false,
+    text: cells.map(({ x, y }, index) => ({
+      page: 0,
+      text: index % 5 === 0 ? "Signature" : "10.00",
+      rect: [x + 2, y + 2, x + 42, y + 9],
+    })),
+    rules: cells.flatMap(({ x, y }) => [
+      { page: 0, rect: [x, y, x + 65, y + 0.5] as const, width: 0.5 },
+      { page: 0, rect: [x, y, x + 0.5, y + 12] as const, width: 0.5 },
+    ]),
+    images: [],
+    fields: [],
+    zones: [],
+  };
+};
+
+it("plans a ruled table in time proportional to its rows", () => {
+  const fastest = (rows: number) => {
+    const context = ruledTable(rows);
+    return Math.min(
+      ...Array.from({ length: 5 }, () => {
+        const started = performance.now();
+        autoPlace(context, [{ role: "Contratada" }]);
+        return performance.now() - started;
+      }),
+    );
+  };
+  fastest(100);
+  const small = fastest(100);
+  const large = fastest(800);
+  console.log(`placement-table-performance ${JSON.stringify({ small, large })}`);
+  expect(large).toBeLessThan(small * 14);
+}, 60_000);

@@ -108,6 +108,22 @@ it("bounds wire growth at its byte limit", () => {
   expect(reserved.finish().buffer.byteLength).toBe(40);
 });
 
+it("prefixes a header and measures blobs in place without copying the body", () => {
+  const wire = new Wire(16, 8, 6);
+  const blob = wire.openBlob();
+  wire.bytes(new Uint8Array([7, 8, 9]));
+  wire.closeBlob(blob);
+  expect(wire.length).toBe(7);
+  const request = wire.finish(new Uint8Array([1, 2, 3, 4]));
+  expect([...request]).toEqual([1, 2, 3, 4, 3, 0, 0, 0, 7, 8, 9]);
+  expect(request.buffer).toBe(wire.finish().buffer);
+  wire.bytes(new Uint8Array(9));
+  expect(wire.overflowed).toBe(false);
+  wire.byte(1);
+  expect(wire.overflowed).toBe(true);
+  expect(wire.length).toBe(16);
+});
+
 it.effect("keeps the public JSON codec as Base64 and round-trips it", () =>
   Effect.gen(function* () {
     const codec = Schema.toCodecJson(ComposeAttachment);

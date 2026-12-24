@@ -330,7 +330,7 @@ layer(testLayer)((it) => {
       expect(page?.imageCount).toBe(1);
       png.fill(0, 8);
       const invalid = yield* Effect.flip(compose(doc));
-      expect(invalid.code).toBe("composeFailed");
+      expect(invalid.code).toBe("unsupportedImage");
       const webp = new TextEncoder().encode("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ");
       const unsupported = yield* Effect.flip(
         compose(Document(Page([Image(webp, { width: 20, height: 20 })]))),

@@ -1,10 +1,10 @@
 import { withFonts } from "./fonts.js";
 import { observeCompose } from "./events.js";
-import { Effect, Schema, SchemaIssue } from "effect";
-import { ComposeError } from "./composition/config.js";
-import { ComposeRuntime, composeSignatureBadge, renderComposition } from "./composition/runtime.js";
+import { Effect, Schema } from "effect";
+import { invalidDocument, renderDecoded } from "./compose-decoded.js";
+import { ComposeRuntime, composeSignatureBadge } from "./composition/runtime.js";
 import type { ComposeRuntimeService } from "./composition/runtime.js";
-import { ComposeOptionsSchema, DocumentSchema } from "./composition/schemas.js";
+import { DocumentSchema } from "./composition/schemas.js";
 import type { ComposeDocument, ComposeOptions } from "./composition/schemas.js";
 
 export * from "./compose-dsl.js";
@@ -74,11 +74,6 @@ export {
 export { ComposeRuntime, composeSignatureBadge };
 export type { ComposeRuntimeService };
 
-const formatIssue = SchemaIssue.makeFormatterDefault();
-
-const invalidDocument = ({ issue }: Schema.SchemaError) =>
-  new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) });
-
 export const composeWithRuntime = Effect.fn(function* (
   runtime: ComposeRuntimeService,
   document: ComposeDocument,
@@ -87,10 +82,7 @@ export const composeWithRuntime = Effect.fn(function* (
   const tree = yield* Schema.decodeUnknownEffect(DocumentSchema, { onExcessProperty: "error" })(
     document,
   ).pipe(Effect.mapError(invalidDocument));
-  const settings = yield* Schema.decodeUnknownEffect(ComposeOptionsSchema, {
-    onExcessProperty: "error",
-  })(options).pipe(Effect.mapError(invalidDocument));
-  return yield* renderComposition(runtime, tree, settings, runtime.fonts);
+  return yield* renderDecoded(runtime, tree, options);
 });
 
 export const compose = Effect.fn(

@@ -1,9 +1,8 @@
-import { Cursor } from "./cursor.js";
+import { Cursor, lowerBound } from "./cursor.js";
 import { LinkUri, PageSchema, ComposeOptionsSchema } from "./composition/schemas.js";
 import { withFonts } from "./fonts.js";
 import { observeCompose } from "./events.js";
 import { absurd, Effect, Result, Schema } from "effect";
-import { Base64 } from "effect/encoding";
 import {
   Document,
   Page,
@@ -30,8 +29,10 @@ import {
   Text,
 } from "./compose.js";
 import type { ComposeNode, Inline, Style, TextStyle } from "./compose.js";
-import { ComposeError, detectPhotoFormat } from "./composition/config.js";
-import { resolveImageBatch } from "./composition/sources.js";
+import { ComposeError, composeLimits } from "./composition/config.js";
+import { readableImage } from "./composition/images.js";
+import { uniqueHeading } from "./composition/headings.js";
+import { imageLabel, InlineImages, resolveImageBatch } from "./composition/sources.js";
 import type { ImageBatchResolver } from "./composition/sources.js";
 import * as Traced from "./tracing.js";
 
@@ -151,11 +152,30 @@ type RawBlock =
       readonly items: readonly RawItem[];
     };
 type Reference = { readonly href: string; readonly title: string | undefined };
-type References = Map<string, Reference>;
+
+class Parsing {
+  readonly references = new Map<string, Reference>();
+  readonly cells = new Cursor();
+  #failure: string | undefined;
+
+  get failure(): string | undefined {
+    return this.#failure;
+  }
+
+  fits(value: number, limit: number, reason: string): boolean {
+    if (value > limit) this.#failure ??= reason;
+    return value <= limit;
+  }
+
+  nests(depth: number): boolean {
+    const limit = composeLimits.depth;
+    return this.fits(depth, limit, `Markdown must not nest more than ${limit} levels`);
+  }
+}
 
 const ATX = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/;
 const THEMATIC = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+const FENCE = /^( {0,3})(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/;
 const QUOTE = /^ {0,3}> ?/;
@@ -163,7 +183,8 @@ const DISPLAY_MATH = /^ {0,3}\$\$/;
 const BULLET = /^( {0,3})([-+*])(?=[ \t]|$)/;
 const ORDERED = /^( {0,3})(\d{1,9})([.)])(?=[ \t]|$)/;
 const TASK = /^\[([ xX])\](?:[ \t]+|$)/;
-const DELIMITER_ROW = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const DELIMITERS = /^(?! {4,}\|)[-:| \t]*$/;
+const DELIMITER = /^:?-+:?$/;
 const DEFINITION =
   /^ {0,3}\[((?:[^\\[\]]|\\.){1,999})\]:[ \t]*(?:<([^<>\n]*)>|(\S+))(?:[ \t]+(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|\(((?:[^()\\]|\\.)*)\)))?[ \t]*$/;
 const ESCAPABLE = /\\([!-/:-@[-`{-~])/g;
@@ -359,7 +380,7 @@ const displayMath = (cursor: LineCursor): RawBlock | undefined => {
   return value === "" ? undefined : { kind: "math", value };
 };
 
-const blockquote = (cursor: LineCursor, references: References): RawBlock => {
+const blockquote = (cursor: LineCursor, parsing: Parsing, depth: number): RawBlock => {
   const inner: string[] = [];
   while (!cursor.done) {
     const next = cursor.peek();
@@ -378,7 +399,7 @@ const blockquote = (cursor: LineCursor, references: References): RawBlock => {
     }
     cursor.advance();
   }
-  return { kind: "blockquote", children: parseBlocks(inner, references) };
+  return { kind: "blockquote", children: parseBlocks(inner, parsing, depth + 1) };
 };
 
 type ListMarker = NonNullable<ReturnType<typeof listMarker>>;
@@ -387,7 +408,8 @@ const listItem = (
   cursor: LineCursor,
   first: ListMarker,
   marker: ListMarker,
-  references: References,
+  parsing: Parsing,
+  depth: number,
 ): { readonly item: RawItem; readonly loose: boolean } => {
   const start = cursor.index;
   const body = [marker.content];
@@ -424,13 +446,13 @@ const listItem = (
   return {
     item: {
       checked: task === null ? undefined : task[1] !== " ",
-      children: parseBlocks(body, references),
+      children: parseBlocks(body, parsing, depth + 1),
     },
     loose: separated || trailing,
   };
 };
 
-const list = (cursor: LineCursor, first: ListMarker, references: References): RawBlock => {
+const list = (cursor: LineCursor, first: ListMarker, parsing: Parsing, depth: number): RawBlock => {
   const items: { readonly item: RawItem; readonly loose: boolean }[] = [];
   while (!cursor.done) {
     const marker = listMarker(cursor.peek());
@@ -441,7 +463,7 @@ const list = (cursor: LineCursor, first: ListMarker, references: References): Ra
     ) {
       break;
     }
-    items.push(listItem(cursor, first, marker, references));
+    items.push(listItem(cursor, first, marker, parsing, depth));
   }
   return {
     kind: "list",
@@ -452,22 +474,28 @@ const list = (cursor: LineCursor, first: ListMarker, references: References): Ra
   };
 };
 
-const table = (cursor: LineCursor): RawBlock | undefined => {
+const maxCells = 500_000;
+
+const table = (cursor: LineCursor, parsing: Parsing): RawBlock | undefined => {
   const line = cursor.peek();
   const next = cursor.peek(1);
-  if (!line.includes("|") || !next.includes("|") || !DELIMITER_ROW.test(next)) return undefined;
+  if (!line.includes("|") || !next.includes("|") || !DELIMITERS.test(next)) return undefined;
   const header = splitRow(line);
   const delimiters = splitRow(next);
-  if (header.length !== delimiters.length) return undefined;
+  if (header.length !== delimiters.length || !delimiters.every((cell) => DELIMITER.test(cell)))
+    return undefined;
   const rows: string[][] = [];
   cursor.advance(2);
   while (!cursor.done) {
     const row = cursor.peek();
     if (blank(row) || interrupts(row)) break;
-    const cells = splitRow(row);
-    rows.push(header.map((_, column) => cells[column] ?? ""));
+    rows.push(splitRow(row));
     cursor.advance();
   }
+  const { cells } = parsing;
+  cells.advance(header.length * (rows.length + 1));
+  if (!parsing.fits(cells.position, maxCells, `Markdown tables must not exceed ${maxCells} cells`))
+    return { kind: "thematicBreak" };
   return { kind: "table", align: delimiters.map(alignment), header, rows };
 };
 
@@ -487,29 +515,43 @@ const paragraphLines = (cursor: LineCursor, body: string[]): number => {
   return 0;
 };
 
-const paragraph = (cursor: LineCursor, references: References): RawBlock | undefined => {
+const paragraph = (cursor: LineCursor, parsing: Parsing): RawBlock | undefined => {
   const body = [cursor.peek().trimStart()];
   cursor.advance();
   const level = paragraphLines(cursor, body);
-  while (body.length > 0) {
-    const definition = DEFINITION.exec(at(body, 0));
+  const first = new Cursor();
+  while (first.position < body.length) {
+    const definition = DEFINITION.exec(at(body, first.position));
     if (definition === null) break;
     const label = normalizeLabel(definition[1] ?? "");
     const title = definition[4] ?? definition[5] ?? definition[6];
-    if (label !== "" && !references.has(label)) {
-      references.set(label, {
+    if (label !== "" && !parsing.references.has(label)) {
+      parsing.references.set(label, {
         href: unescape(definition[2] ?? definition[3] ?? ""),
         title: title === undefined ? undefined : unescape(title),
       });
     }
-    body.shift();
+    first.advance();
   }
-  const text = body.join("\n").trimEnd();
+  const text = body.slice(first.position).join("\n").trimEnd();
   if (text === "") return undefined;
   return level === 0 ? { kind: "paragraph", text } : { kind: "heading", level, text };
 };
 
-const parseBlock = (cursor: LineCursor, references: References): RawBlock | undefined => {
+const trailStart = (text: string, characters: string) => {
+  const cursor = new Cursor(text.length);
+  while (cursor.position > 0 && characters.includes(text.charAt(cursor.position - 1)))
+    cursor.advance(-1);
+  return cursor.position;
+};
+
+const headingText = (text: string) => {
+  const line = text.slice(0, trailStart(text, " \t"));
+  const hashes = trailStart(line, "#");
+  return (/[^ \t]/.test(line.charAt(hashes - 1)) ? line : line.slice(0, hashes)).trim();
+};
+
+const parseBlock = (cursor: LineCursor, parsing: Parsing, depth: number): RawBlock | undefined => {
   const line = cursor.peek();
   if (blank(line)) {
     cursor.advance();
@@ -525,24 +567,25 @@ const parseBlock = (cursor: LineCursor, references: References): RawBlock | unde
     return {
       kind: "heading",
       level: (heading[1] ?? "#").length,
-      text: (heading[2] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim(),
+      text: headingText(heading[2] ?? ""),
     };
   }
   if (THEMATIC.test(line)) {
     cursor.advance();
     return { kind: "thematicBreak" };
   }
-  if (QUOTE.test(line)) return blockquote(cursor, references);
+  if (QUOTE.test(line)) return blockquote(cursor, parsing, depth);
   const first = listMarker(line);
-  if (first !== undefined) return list(cursor, first, references);
-  return table(cursor) ?? paragraph(cursor, references);
+  if (first !== undefined) return list(cursor, first, parsing, depth);
+  return table(cursor, parsing) ?? paragraph(cursor, parsing);
 };
 
-const parseBlocks = (lines: readonly string[], references: References): RawBlock[] => {
+const parseBlocks = (lines: readonly string[], parsing: Parsing, depth = 0): RawBlock[] => {
+  if (!parsing.nests(depth)) return [];
   const cursor = new LineCursor(lines);
   const blocks: RawBlock[] = [];
   while (!cursor.done) {
-    const block = parseBlock(cursor, references);
+    const block = parseBlock(cursor, parsing, depth);
     if (block !== undefined) blocks.push(block);
   }
   return blocks;
@@ -558,7 +601,7 @@ type Delimiter = {
 };
 type Token =
   | { readonly type: "text"; readonly value: string }
-  | { readonly type: "node"; readonly node: MarkdownInline }
+  | { readonly type: "node"; readonly node: MarkdownInline; readonly depth: number }
   | Delimiter;
 type Bracket = { readonly index: number; readonly start: number; readonly image: boolean };
 
@@ -618,7 +661,20 @@ const opens = (candidate: Token | undefined, closer: Delimiter) =>
   candidate.count > 0 &&
   matches(candidate, closer);
 
-const closeEmphasis = (stack: Token[], closer: Delimiter, bottoms: Map<string, number>) => {
+const nested = (tokens: readonly Token[], parsing: Parsing) => {
+  const depth = tokens.reduce(
+    (deepest, token) => (token.type === "node" ? Math.max(deepest, token.depth) : deepest),
+    0,
+  );
+  return { depth: depth + 1, children: parsing.nests(depth + 1) ? toInlines(tokens) : [] };
+};
+
+const closeEmphasis = (
+  stack: Token[],
+  closer: Delimiter,
+  bottoms: Map<string, number>,
+  parsing: Parsing,
+) => {
   while (closer.count > 0) {
     const top = stack.length - 1;
     const key = `${closer.character}${closer.open ? 1 : 0}${closer.length % 3}`;
@@ -633,9 +689,9 @@ const closeEmphasis = (stack: Token[], closer: Delimiter, bottoms: Map<string, n
     }
     const used =
       closer.character === "~" ? closer.count : opener.count >= 2 && closer.count >= 2 ? 2 : 1;
-    const children = toInlines(stack.splice(index + 1, top - index - 1));
+    const { children, depth } = nested(stack.splice(index + 1, top - index - 1), parsing);
     const kind = closer.character === "~" ? "strikethrough" : used === 2 ? "strong" : "emphasis";
-    stack.splice(index + 1, 0, { type: "node", node: { kind, children } });
+    stack.splice(index + 1, 0, { type: "node", node: { kind, children }, depth });
     opener.count -= used;
     closer.count -= used;
     for (const [name, value] of bottoms) if (value > index) bottoms.set(name, index);
@@ -644,37 +700,87 @@ const closeEmphasis = (stack: Token[], closer: Delimiter, bottoms: Map<string, n
   stack.pop();
 };
 
-const resolveEmphasis = (tokens: readonly Token[]): MarkdownInline[] => {
-  if (!tokens.some((token) => token.type === "delimiter")) return toInlines(tokens);
+const resolveEmphasis = (tokens: readonly Token[], parsing: Parsing): readonly Token[] => {
+  if (!tokens.some((token) => token.type === "delimiter")) return tokens;
   const bottoms = new Map<string, number>();
   const stack: Token[] = [];
   for (const token of tokens) {
     stack.push(token);
     if (token.type === "delimiter" && token.close && token.count > 0) {
-      closeEmphasis(stack, token, bottoms);
+      closeEmphasis(stack, token, bottoms, parsing);
     }
   }
-  return toInlines(stack);
+  return stack;
 };
 
-const AUTOLINK = /^<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>/;
+const AUTOLINK = /<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>/y;
 const EMAIL =
-  /^<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/;
-const BARE_LINK = /^(?:https?:\/\/|www\.)[^\s<]*/;
+  /<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/y;
+const BARE_LINK = /(?:https?:\/\/|www\.)/y;
+const UNSPACED = /[^\s<]*/y;
+const ENTITY_AT = /&(?:#[xX][0-9a-fA-F]{1,6}|#\d{1,7}|[A-Za-z][A-Za-z0-9]{1,31});/y;
+const CURRENCY = /[-+]?\d/y;
+const REFERENCE = /\[((?:[^\\[\]]|\\.){0,999})\]/y;
 
-const AUTOLINK_TRAIL = /[?!.,:*_~'"]+$/;
-
-const trimAutolink = (candidate: string) => {
-  const link = candidate.replace(AUTOLINK_TRAIL, "");
-  const excess = link.split(")").length - link.split("(").length;
-  const tail = /[)?!.,:*_~'"]*$/.exec(link)?.[0] ?? "";
-  const closers = [...tail.matchAll(/\)/g)];
-  const removed = Math.min(excess, closers.length);
-  const cut = closers[closers.length - removed]?.index;
-  return removed <= 0 || cut === undefined
-    ? link
-    : link.slice(0, link.length - tail.length + cut).replace(AUTOLINK_TRAIL, "");
+const matchAt = (pattern: RegExp, text: string, position: number) => {
+  pattern.lastIndex = position;
+  return pattern.exec(text);
 };
+
+const runEnd = (text: string, from: number, character: string) => {
+  const cursor = new Cursor(from);
+  while (text.charAt(cursor.position) === character) cursor.advance();
+  return cursor.position;
+};
+
+const AUTOLINK_TRAIL = "?!.,:*_~'\"";
+
+class BareLinks {
+  readonly #from = new Cursor();
+  readonly #excess = new Cursor();
+  #run: { readonly end: number; readonly trimmed: number; readonly cuts: ReadonlyArray<number> } = {
+    end: 0,
+    trimmed: 0,
+    cuts: [],
+  };
+
+  constructor(readonly text: string) {}
+
+  at(position: number): string {
+    if (matchAt(BARE_LINK, this.text, position) === null) return "";
+    if (position >= this.#run.end) this.#scan(position);
+    this.#discount(position);
+    const { trimmed, cuts } = this.#run;
+    const removed = Math.min(this.#excess.position, cuts.length);
+    const end = removed <= 0 ? trimmed : (cuts[cuts.length - removed] ?? trimmed);
+    return this.text.slice(position, end);
+  }
+
+  #scan(position: number) {
+    const run = matchAt(UNSPACED, this.text, position)?.[0] ?? "";
+    const link = run.slice(0, trailStart(run, AUTOLINK_TRAIL));
+    const tail = trailStart(link, `)${AUTOLINK_TRAIL}`);
+    this.#run = {
+      end: position + run.length,
+      trimmed: position + link.length,
+      cuts: Array.from(
+        link.slice(tail).matchAll(/\)/g),
+        ({ index }) => position + trailStart(link.slice(0, tail + index), AUTOLINK_TRAIL),
+      ),
+    };
+    this.#from.moveTo(position);
+    this.#excess.moveTo(link.split(")").length - link.split("(").length);
+  }
+
+  #discount(position: number) {
+    while (this.#from.position < position) {
+      const character = this.text.charAt(this.#from.position);
+      if (character === ")") this.#excess.advance(-1);
+      if (character === "(") this.#excess.advance();
+      this.#from.advance();
+    }
+  }
+}
 
 class TextCursor {
   #position: number;
@@ -693,9 +799,6 @@ class TextCursor {
   char(offset = 0) {
     return this.text.charAt(this.#position + offset);
   }
-  rest() {
-    return this.text.slice(this.#position);
-  }
   advance(count = 1) {
     this.#position += count;
   }
@@ -707,90 +810,30 @@ class TextCursor {
   }
 }
 
-const WHITESPACE = /\s/;
-
-class DestinationScan {
-  #index: number;
-  #depth = 0;
-
-  constructor(
-    readonly text: string,
-    from: number,
-  ) {
-    this.#index = from;
-    while (this.#index < text.length && this.#step());
-  }
-
-  get index(): number {
-    return this.#index;
-  }
-
-  get balanced(): boolean {
-    return this.#depth === 0;
-  }
-
-  #step(): boolean {
-    const code = this.text.charCodeAt(this.#index);
-    if (code === 0x5c && this.#index + 1 < this.text.length) {
-      this.#index += 2;
-      return true;
-    }
-    if (code <= 32 || (code >= 0xa0 && WHITESPACE.test(this.text.charAt(this.#index))))
-      return false;
-    if (code === 0x28) this.#depth += 1;
-    if (code === 0x29) {
-      if (this.#depth === 0) return false;
-      this.#depth -= 1;
-    }
-    this.#index += 1;
-    return true;
-  }
-}
-
-const rawDestination = (cursor: TextCursor): string | undefined => {
-  const scan = new DestinationScan(cursor.text, cursor.position);
-  if (!scan.balanced) return undefined;
-  const href = cursor.text.slice(cursor.position, scan.index);
-  cursor.seek(scan.index);
-  return href;
-};
-
-const angleDestination = (cursor: TextCursor): string | undefined => {
-  const close = cursor.text.indexOf(">", cursor.position);
-  if (close < 0) return undefined;
-  const href = cursor.text.slice(cursor.position + 1, close);
-  if (/[<\n]/.test(href)) return undefined;
-  cursor.seek(close + 1);
-  return href;
-};
-
-const titleEnd = (text: string, start: number, end: string) => {
-  const cursor = new TextCursor(text, start);
-  while (!cursor.done && cursor.char() !== end) cursor.advance(cursor.char() === "\\" ? 2 : 1);
-  return cursor.position;
-};
-
 const SPACING = /[ \t\n]/;
 
-const destination = (text: string, start: number) => {
+const destination = (text: string, start: number, closers: Closers) => {
   if (text.charAt(start) !== "(") return undefined;
-  const cursor = new TextCursor(text, start + 1);
-  cursor.skip(SPACING);
-  const href = cursor.char() === "<" ? angleDestination(cursor) : rawDestination(cursor);
-  if (href === undefined) return undefined;
-  const beforeTitle = cursor.position;
-  cursor.skip(SPACING);
-  const quote = cursor.char();
-  const quoted = cursor.position > beforeTitle && (quote === '"' || quote === "'" || quote === "(");
-  const close = quoted ? titleEnd(text, cursor.position + 1, quote === "(" ? ")" : quote) : 0;
-  if (quoted && close >= text.length) return undefined;
-  const title = quoted ? unescape(text.slice(cursor.position + 1, close)) : undefined;
-  if (quoted) {
-    cursor.seek(close + 1);
-    cursor.skip(SPACING);
-  }
-  if (cursor.char() !== ")") return undefined;
-  return { href: unescape(href), title, end: cursor.position + 1 };
+  const from = closers.gap(start + 1);
+  const angle = text.charAt(from) === "<";
+  const end = angle ? closers.next(">", from) : closers.destination(from);
+  if (end < 0) return undefined;
+  const href = text.slice(angle ? from + 1 : from, end);
+  if (angle && /[<\n]/.test(href)) return undefined;
+  const after = angle ? end + 1 : end;
+  const open = closers.gap(after);
+  const quote = text.charAt(open);
+  const quoted = open > after && (quote === '"' || quote === "'" || quote === "(");
+  const close = quoted ? closers.next(quote === "(" ? ")" : quote, open + 1) : open;
+  if (close < 0) return undefined;
+  const last = quoted ? closers.gap(close + 1) : open;
+  return text.charAt(last) === ")"
+    ? {
+        href: unescape(href),
+        title: quoted ? unescape(text.slice(open + 1, close)) : undefined,
+        end: last + 1,
+      }
+    : undefined;
 };
 
 const plain = (nodes: readonly MarkdownInline[]): string =>
@@ -818,31 +861,81 @@ const plain = (nodes: readonly MarkdownInline[]): string =>
 
 const titled = (title: string | undefined) => (title === undefined ? {} : { title });
 
-const codeSpanClose = (text: string, from: number, run: number) => {
-  const cursor = new TextCursor(text, from);
-  while (!cursor.done) {
-    const found = text.indexOf("`", cursor.position);
-    if (found < 0) return -1;
-    const length = /^`+/.exec(text.slice(found))?.[0].length ?? 1;
-    if (length === run) return found;
-    cursor.seek(found + length);
-  }
-  return -1;
-};
+const PLAIN_DESTINATION = /[^\\()\s\0-\x20]*/y;
+const DESTINATION_STOP = /\\[^]|[()]|[\0-\x20]|\s/g;
 
-const mathClose = (text: string, from: number, display: boolean) => {
-  const cursor = new TextCursor(text, from);
-  while (!cursor.done) {
-    const found = text.indexOf(display ? "$$" : "$", cursor.position);
-    if (found < 0) return -1;
-    const escaped = text.charAt(found - 1) === "\\";
-    const spaced = whitespace(text.charAt(found - 1));
-    const digit = /\d/.test(text.charAt(found + (display ? 2 : 1)));
-    if (!escaped && !spaced && (display || !digit)) return found;
-    cursor.seek(found + 1);
+const CLOSER = {
+  $: /(?<![\\\s])\$(?!\d)/g,
+  $$: /(?<![\\\s])\$(?=\$)/g,
+  ">": />/g,
+  '"': /\\[^]|"/g,
+  "'": /\\[^]|'/g,
+  ")": /\\[^]|\)/g,
+  "`": /`+/g,
+} as const;
+
+class Closers {
+  readonly #positions = new Map<string, Map<string, number[]>>();
+  readonly #gaps = new Map<number, number>();
+  readonly #destinations = new Map<number, number>();
+  readonly #scanned = new Cursor(-1);
+
+  constructor(readonly text: string) {}
+
+  next(kind: keyof typeof CLOSER, from: number, closer: string = kind): number {
+    const positions = (this.#positions.get(kind) ?? this.#index(kind)).get(closer) ?? [];
+    return positions[lowerBound(positions, (position) => position < from)] ?? -1;
   }
-  return -1;
-};
+
+  gap(from: number): number {
+    if (!SPACING.test(this.text.charAt(from))) return from;
+    const known = this.#gaps.get(from);
+    if (known !== undefined) return known;
+    const cursor = new TextCursor(this.text, from);
+    cursor.skip(SPACING);
+    this.#gaps.set(from, cursor.position);
+    return cursor.position;
+  }
+
+  destination(from: number): number {
+    const end = from + (matchAt(PLAIN_DESTINATION, this.text, from)?.[0].length ?? 0);
+    if (!"(\\".includes(this.text.charAt(end)) || end === this.text.length) return end;
+    if (from > this.#scanned.position) this.#scanDestinations(from);
+    return this.#destinations.get(from) ?? -1;
+  }
+
+  #index(kind: keyof typeof CLOSER) {
+    const closers = new Map<string, number[]>();
+    this.#positions.set(kind, closers);
+    for (const { index, 0: found } of this.text.matchAll(CLOSER[kind])) {
+      if (found.startsWith("\\")) continue;
+      const key = kind === "`" ? found : kind;
+      const positions = closers.get(key);
+      if (positions === undefined) closers.set(key, [index]);
+      else positions.push(index);
+    }
+    return closers;
+  }
+
+  #scanDestinations(from: number) {
+    const open = [from];
+    const close = (end: number) => {
+      const start = open.pop();
+      if (start !== undefined) this.#destinations.set(start, end);
+    };
+    this.#scanned.moveTo(this.text.length);
+    DESTINATION_STOP.lastIndex = from;
+    for (const { index, 0: stop } of this.text.matchAll(DESTINATION_STOP)) {
+      if (stop === "(") open.push(index + 1);
+      else if (stop === ")") close(index);
+      else if (stop.length === 1) {
+        this.#scanned.moveTo(index);
+        break;
+      }
+    }
+    close(this.#scanned.position);
+  }
+}
 
 type LinkTarget = {
   readonly href: string;
@@ -853,35 +946,42 @@ type LinkTarget = {
 const linkTarget = (
   text: string,
   position: number,
-  label: string,
-  references: References,
+  label: string | undefined,
+  parsing: Parsing,
+  closers: Closers,
 ): LinkTarget | undefined => {
-  const inline = destination(text, position + 1);
+  const inline = destination(text, position + 1, closers);
   if (inline !== undefined) return inline;
-  const reference = /^\[((?:[^\\[\]]|\\.){0,999})\]/.exec(text.slice(position + 1));
-  const key = normalizeLabel(
-    reference === null || reference[1] === "" ? label : (reference[1] ?? ""),
-  );
-  const found = references.get(key);
+  const { references } = parsing;
+  if (references.size === 0) return undefined;
+  const reference = matchAt(REFERENCE, text, position + 1);
+  const name = reference?.[1] || label;
+  const found = name === undefined ? undefined : references.get(normalizeLabel(name));
   return found === undefined
     ? undefined
     : { ...found, end: position + 1 + (reference === null ? 0 : reference[0].length) };
 };
 
+const MARKED = /[\\`$![\]<*_~\n&]|https?:\/\/|www\./;
 const PLAIN_RUN = /[^\\`$![\]<*_~\n&hw]+/y;
 const PLAIN_STOPS = new Set("\\`$![]<*_~\n&hw");
 
-const parseInlines = (text: string, references: References): MarkdownInline[] => {
+const parseInlines = (text: string, parsing: Parsing): MarkdownInline[] => {
+  if (!MARKED.test(text)) return text === "" ? [] : [{ kind: "text", value: text }];
   const tokens: Token[] = [];
   const brackets: Bracket[] = [];
   const buffer = new TextBuffer();
   const cursor = new TextCursor(text);
+  const closers = new Closers(text);
+  const bareLinks = new BareLinks(text);
+  const lastBracket = new Cursor(-1);
+  const retired = new Cursor();
   const flush = () => {
     if (buffer.text !== "") tokens.push({ type: "text", value: buffer.take() });
   };
   const push = (node: MarkdownInline) => {
     flush();
-    tokens.push({ type: "node", node });
+    tokens.push({ type: "node", node, depth: 0 });
   };
   while (!cursor.done) {
     const position = cursor.position;
@@ -893,7 +993,6 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       continue;
     }
     const character = cursor.char();
-    const rest = cursor.rest();
     if (character === "\\") {
       const next = cursor.char(1);
       if (next === "\n") {
@@ -910,15 +1009,20 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       continue;
     }
     if (character === "`") {
-      const run = /^`+/.exec(rest)?.[0].length ?? 1;
-      const close = codeSpanClose(text, position + run, run);
+      const ticks = text.slice(position, runEnd(text, position, "`"));
+      const run = ticks.length;
+      const from = position + run;
+      const near = from + text.slice(from, from + 256).indexOf(ticks);
+      const close =
+        near >= from && text.charAt(near + run) !== "`" ? near : closers.next("`", from, ticks);
       if (close < 0) {
-        buffer.append("`".repeat(run));
+        buffer.append(ticks);
         cursor.advance(run);
         continue;
       }
-      const code = text.slice(position + run, close).replace(/\n/g, " ");
-      push({ kind: "code", value: /^ [^]*[^ ][^]* $/.test(code) ? code.slice(1, -1) : code });
+      const code = text.slice(from, close).replace(/\n/g, " ");
+      const padded = code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code);
+      push({ kind: "code", value: padded ? code.slice(1, -1) : code });
       cursor.seek(close + run);
       continue;
     }
@@ -928,10 +1032,11 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       const first = cursor.char(open);
       const currency =
         !display &&
-        (/[A-Za-z]/.test(text.charAt(position - 1)) || /^[-+]?\d/.test(text.slice(position + 1)));
+        (/[A-Za-z]/.test(text.charAt(position - 1)) ||
+          matchAt(CURRENCY, text, position + 1) !== null);
       const close =
         !currency && !whitespace(first) && first !== "$"
-          ? mathClose(text, position + open, display)
+          ? closers.next(display ? "$$" : "$", position + open)
           : -1;
       if (close > position + open) {
         push({ kind: "math", value: text.slice(position + open, close).replace(/\\\$/g, "$") });
@@ -946,6 +1051,7 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       flush();
       tokens.push({ type: "text", value: "![" });
       brackets.push({ index: tokens.length - 1, start: position + 2, image: true });
+      lastBracket.moveTo(position + 1);
       cursor.advance(2);
       continue;
     }
@@ -953,42 +1059,49 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       flush();
       tokens.push({ type: "text", value: "[" });
       brackets.push({ index: tokens.length - 1, start: position + 1, image: false });
+      lastBracket.moveTo(position);
       cursor.advance();
       continue;
     }
     if (character === "]") {
       flush();
       const bracket = brackets.pop();
-      const target =
-        bracket === undefined
+      retired.moveTo(Math.min(retired.position, brackets.length));
+      const label =
+        bracket === undefined || lastBracket.position >= bracket.start
           ? undefined
-          : linkTarget(text, position, text.slice(bracket.start, position), references);
+          : text.slice(bracket.start, position);
+      const target =
+        bracket === undefined ? undefined : linkTarget(text, position, label, parsing, closers);
+      lastBracket.moveTo(position);
       if (bracket === undefined || target === undefined) {
         tokens.push({ type: "text", value: "]" });
         cursor.advance();
         continue;
       }
-      const children = resolveEmphasis(tokens.splice(bracket.index + 1));
+      const { children, depth } = nested(
+        resolveEmphasis(tokens.splice(bracket.index + 1), parsing),
+        parsing,
+      );
       tokens.pop();
       tokens.push({
         type: "node",
+        depth,
         node: bracket.image
           ? { kind: "image", src: target.href, alt: plain(children), ...titled(target.title) }
           : { kind: "link", href: target.href, children, ...titled(target.title) },
       });
       if (!bracket.image) {
-        const scan = new Cursor(brackets.length - 1);
-        while (scan.position >= 0) {
-          if (brackets[scan.position]?.image === false) brackets.splice(scan.position, 1);
-          scan.advance(-1);
-        }
+        for (const opener of brackets.splice(retired.position))
+          if (opener.image) brackets.push(opener);
+        retired.moveTo(brackets.length);
       }
       cursor.seek(target.end);
       continue;
     }
     if (character === "<") {
-      const uri = AUTOLINK.exec(rest);
-      const email = uri === null ? EMAIL.exec(rest) : null;
+      const uri = matchAt(AUTOLINK, text, position);
+      const email = uri === null ? matchAt(EMAIL, text, position) : null;
       const address = uri?.[1] ?? email?.[1];
       if (address !== undefined) {
         push({
@@ -1001,11 +1114,9 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       }
     }
     if (character === "*" || character === "_" || character === "~") {
-      const count = (character === "*" ? /^\*+/ : character === "_" ? /^_+/ : /^~+/).exec(rest)?.[0]
-        .length;
-      const length = count ?? 1;
+      const length = runEnd(text, position, character) - position;
       if (character === "~" && length > 2) {
-        buffer.append(rest.slice(0, length));
+        buffer.append(character.repeat(length));
         cursor.advance(length);
         continue;
       }
@@ -1029,14 +1140,15 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
     }
     if (character === "\n") {
       const line = buffer.text;
-      buffer.replace(line.replace(/ +$/, ""));
-      push({ kind: / {2,}$/.test(line) ? "hardBreak" : "softBreak" });
+      const end = trailStart(line, " ");
+      buffer.replace(line.slice(0, end));
+      push({ kind: line.length - end >= 2 ? "hardBreak" : "softBreak" });
       cursor.advance();
       cursor.skip(/ /);
       continue;
     }
     if (character === "&") {
-      const entity = /^&(?:#[xX][0-9a-fA-F]{1,6}|#\d{1,7}|[A-Za-z][A-Za-z0-9]{1,31});/.exec(rest);
+      const entity = matchAt(ENTITY_AT, text, position);
       if (entity !== null) {
         buffer.append(decodeEntities(entity[0]));
         cursor.advance(entity[0].length);
@@ -1044,8 +1156,7 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       }
     }
     if ((character === "h" || character === "w") && /^$|[\s(*_~]/.test(text.charAt(position - 1))) {
-      const bare = BARE_LINK.exec(rest);
-      const link = bare === null ? "" : trimAutolink(bare[0]);
+      const link = bareLinks.at(position);
       if (link.length > (link.startsWith("www.") ? 4 : 8) && /[A-Za-z0-9]/.test(link.slice(-1))) {
         push({
           kind: "link",
@@ -1060,19 +1171,19 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
     cursor.advance();
   }
   flush();
-  return resolveEmphasis(tokens);
+  return toInlines(resolveEmphasis(tokens, parsing));
 };
 
-const resolveBlock = (block: RawBlock, references: References): MarkdownBlock => {
+const resolveBlock = (block: RawBlock, parsing: Parsing): MarkdownBlock => {
   switch (block.kind) {
     case "heading":
       return {
         kind: "heading",
         level: block.level,
-        children: parseInlines(block.text, references),
+        children: parseInlines(block.text, parsing),
       };
     case "paragraph":
-      return { kind: "paragraph", children: parseInlines(block.text, references) };
+      return { kind: "paragraph", children: parseInlines(block.text, parsing) };
     case "code":
       return block.language === ""
         ? { kind: "code", value: block.value }
@@ -1085,13 +1196,15 @@ const resolveBlock = (block: RawBlock, references: References): MarkdownBlock =>
       return {
         kind: "table",
         align: block.align,
-        header: block.header.map((cell) => parseInlines(cell, references)),
-        rows: block.rows.map((row) => row.map((cell) => parseInlines(cell, references))),
+        header: block.header.map((cell) => parseInlines(cell, parsing)),
+        rows: block.rows.map((row) =>
+          block.header.map((_, column) => parseInlines(row[column] ?? "", parsing)),
+        ),
       };
     case "blockquote":
       return {
         kind: "blockquote",
-        children: block.children.map((child) => resolveBlock(child, references)),
+        children: block.children.map((child) => resolveBlock(child, parsing)),
       };
     case "list":
       return {
@@ -1101,28 +1214,34 @@ const resolveBlock = (block: RawBlock, references: References): MarkdownBlock =>
         tight: block.tight,
         items: block.items.map((item) => ({
           ...(item.checked === undefined ? {} : { checked: item.checked }),
-          children: item.children.map((child) => resolveBlock(child, references)),
+          children: item.children.map((child) => resolveBlock(child, parsing)),
         })),
       };
   }
 };
 
-export const parseMarkdown = (source: string): MarkdownDocument => {
+const parseDocument = (source: string): Result.Result<MarkdownDocument, ComposeError> => {
   const lines = source
     .replace(/\r\n?/g, "\n")
     .replaceAll("\u0000", "\ufffd")
     .split("\n")
     .map(expandTabs);
-  const references: References = new Map();
-  const raw = parseBlocks(lines, references);
-  return { children: raw.map((block) => resolveBlock(block, references)) };
+  const parsing = new Parsing();
+  const raw = parseBlocks(lines, parsing);
+  const children =
+    parsing.failure === undefined ? raw.map((block) => resolveBlock(block, parsing)) : [];
+  return parsing.failure === undefined
+    ? Result.succeed({ children })
+    : Result.fail(new ComposeError({ code: "invalidDocument", reason: parsing.failure }));
 };
+
+export const parseMarkdown = (source: string): MarkdownDocument =>
+  Result.getOrThrow(parseDocument(source));
 
 const isLink = Schema.is(LinkUri);
 const MONO = "Plex Mono";
 const BODY_SIZE = 11;
 const HEADING_SIZES = [22, 17, 14, 12.5, 11.5, 11];
-const DATA_IMAGE = /^data:image\/(?:png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/;
 
 const slug = (title: string) =>
   title
@@ -1252,22 +1371,24 @@ const fractionPart = (text: string) =>
   /^[\p{L}\p{N}.,′]+$/u.test(text) || /^\(.*\)$/.test(text) ? text : `(${text})`;
 
 const SPACES = / */y;
+const MATH_DEGREE = /\[[^[\]]*\]/y;
 
 const skipSpaces = (source: string, from: number) => {
   SPACES.lastIndex = from;
   return from + (SPACES.exec(source)?.[0].length ?? 0);
 };
 
-const mathArgument = (source: string, from: number): MathAtom => {
+const mathArgument = (source: string, from: number, depth: number): MathAtom => {
   const start = skipSpaces(source, from);
-  return start >= source.length ? { text: "", end: start } : mathAtom(source, start);
+  return start >= source.length ? { text: "", end: start } : mathAtom(source, start, depth + 1);
 };
 
-const mathAtom = (source: string, start: number): MathAtom => {
+const mathAtom = (source: string, start: number, depth: number): MathAtom => {
+  if (depth > composeLimits.depth) return { text: source.slice(start), end: source.length };
   const character = source.charAt(start);
   if (character === "{") {
     const group = mathGroup(source, start);
-    return { text: inlineMathText(group.text), end: group.end };
+    return { text: mathText(group.text, depth + 1), end: group.end };
   }
   if (character !== "\\") {
     const point = source.codePointAt(start) ?? 0;
@@ -1283,10 +1404,10 @@ const mathAtom = (source: string, start: number): MathAtom => {
     const group = mathGroup(source, end);
     return { text: group.text, end: group.end };
   }
-  if (MATH_STYLE.has(name)) return mathArgument(source, end);
+  if (MATH_STYLE.has(name)) return mathArgument(source, end, depth);
   if (name === "frac" || name === "dfrac" || name === "tfrac") {
-    const numerator = mathArgument(source, end);
-    const denominator = mathArgument(source, numerator.end);
+    const numerator = mathArgument(source, end, depth);
+    const denominator = mathArgument(source, numerator.end, depth);
     return {
       text: `${fractionPart(numerator.text)}/${fractionPart(denominator.text)}`,
       end: denominator.end,
@@ -1295,7 +1416,8 @@ const mathAtom = (source: string, start: number): MathAtom => {
   if (name === "sqrt") {
     const radicand = mathArgument(
       source,
-      source.charAt(end) === "[" ? Math.max(end, source.indexOf("]", end) + 1) : end,
+      end + (matchAt(MATH_DEGREE, source, end)?.[0].length ?? 0),
+      depth,
     );
     const text = radicand.text;
     return { text: `√${text.length > 1 ? `(${text})` : text}`, end: radicand.end };
@@ -1314,7 +1436,7 @@ const scriptDigits = (text: string, script: Exclude<MathScript, "base">) =>
       )
     : undefined;
 
-const mathPieces = (source: string): MathPiece[] => {
+const mathPieces = (source: string, depth = 0): MathPiece[] => {
   const pieces: MathPiece[] = [];
   const emit = (text: string, script: MathScript) => {
     if (text === "") return;
@@ -1327,7 +1449,7 @@ const mathPieces = (source: string): MathPiece[] => {
     const character = cursor.char();
     if ((character === "^" || character === "_") && cursor.position + 1 < source.length) {
       const script = character === "^" ? "sup" : "sub";
-      const atom = mathAtom(source, cursor.position + 1);
+      const atom = mathAtom(source, cursor.position + 1, depth);
       const text = atom.text.replace(/\s+/g, "");
       const digits = scriptDigits(text, script);
       if (digits === undefined) emit(text, script);
@@ -1335,7 +1457,7 @@ const mathPieces = (source: string): MathPiece[] => {
       cursor.seek(atom.end);
       continue;
     }
-    const atom = mathAtom(source, cursor.position);
+    const atom = mathAtom(source, cursor.position, depth);
     emit(atom.text, "base");
     cursor.seek(atom.end);
   }
@@ -1347,14 +1469,16 @@ const mathPieces = (source: string): MathPiece[] => {
   return tidy.filter((piece) => piece.text !== "");
 };
 
-export const inlineMathText = (latex: string): string =>
-  mathPieces(latex)
+const mathText = (latex: string, depth = 0): string =>
+  mathPieces(latex, depth)
     .map((piece) =>
       piece.script === "base"
         ? piece.text
         : `${piece.script === "sup" ? "^" : "_"}${piece.text.length > 1 ? `(${piece.text})` : piece.text}`,
     )
     .join("");
+
+export const inlineMathText = (latex: string): string => mathText(latex);
 
 type Part =
   | Inline
@@ -1365,11 +1489,25 @@ type Part =
       readonly href: string | undefined;
     };
 
+const linkOf = (href: string, links: Compilation["links"]) => {
+  if (!links.has(href))
+    links.set(
+      href,
+      href.startsWith("#") && href.length > 1
+        ? `#${slug(href.slice(1))}`
+        : isLink(href)
+          ? href
+          : undefined,
+    );
+  return links.get(href);
+};
+
 const runs = (
   nodes: readonly MarkdownInline[],
   style: TextStyle,
   href: string | undefined,
   size: number,
+  links: Compilation["links"],
 ): Part[] =>
   nodes.flatMap((node): Part[] => {
     const span = (text: string, look: TextStyle) =>
@@ -1401,67 +1539,48 @@ const runs = (
       case "image":
         return [{ kind: "image", src: node.src, alt: node.alt, href }];
       case "emphasis":
-        return runs(node.children, { ...style, fontStyle: "italic" }, href, size);
+        return runs(node.children, { ...style, fontStyle: "italic" }, href, size, links);
       case "strong":
-        return runs(node.children, { ...style, fontWeight: 700 }, href, size);
+        return runs(node.children, { ...style, fontWeight: 700 }, href, size, links);
       case "strikethrough":
-        return runs(node.children, { ...style, textDecoration: "lineThrough" }, href, size);
+        return runs(node.children, { ...style, textDecoration: "lineThrough" }, href, size, links);
       case "link":
         return runs(
           node.children,
           { ...style, color: "accent", textDecoration: "underline" },
-          node.href.startsWith("#") && node.href.length > 1
-            ? "#" + slug(node.href.slice(1))
-            : isLink(node.href)
-              ? node.href
-              : href,
+          linkOf(node.href, links) ?? href,
           size,
+          links,
         );
     }
   });
 
-const imageBytes = (source: string, options: MarkdownComposeOptions) => {
-  const encoded = DATA_IMAGE.exec(source)?.[1];
-  const decoded = encoded === undefined ? undefined : Base64.decode(encoded.replace(/\s+/g, ""));
-  const bytes =
-    decoded === undefined
-      ? (options.images?.[source] ?? options.resolveImage?.(source))
-      : Result.isSuccess(decoded)
-        ? decoded.success
-        : undefined;
-  const format = bytes === undefined ? undefined : detectPhotoFormat(bytes);
-  if (bytes !== undefined && (format === "png" || format === "jpeg")) return Effect.succeed(bytes);
-  return options.onMissingImage === "alt" || options.onMissingImage === "skip"
-    ? Effect.succeed(undefined)
-    : Effect.fail(
-        new ComposeError({
+const INLINE_IMAGE = /^data:image\/(?:png|jpe?g|webp)[;,]/i;
+
+const imageBytes = (source: string, { options, inline }: Compilation) => {
+  const found = INLINE_IMAGE.test(source)
+    ? inline.decode(source)
+    : Result.succeed(options.images?.[source] ?? options.resolveImage?.(source));
+  if (Result.isSuccess(found) && found.success !== undefined && readableImage(found.success))
+    return Effect.succeed(found.success);
+  if (options.onMissingImage === "alt" || options.onMissingImage === "skip")
+    return Effect.succeed(undefined);
+  return Effect.fail(
+    Result.isFailure(found)
+      ? found.failure
+      : new ComposeError({
           code: "unsupportedImage",
-          reason: `Markdown image "${source}" needs PNG or JPEG bytes in options.images, options.resolveImage or a base64 data URI`,
+          reason: `Markdown image "${imageLabel(source)}" needs PNG, JPEG or WebP bytes in options.images, options.resolveImage or a base64 data URI`,
         }),
-      );
+  );
 };
 
 type Compilation = {
   readonly options: MarkdownComposeOptions;
-  readonly images: Map<string, Uint8Array>;
+  readonly images: Map<string, Uint8Array | undefined>;
+  readonly links: Map<string, string | undefined>;
+  readonly inline: InlineImages;
   readonly headings: Map<string, number>;
-};
-
-const headingId = (base: string, index: number) => {
-  const suffix = `-${index}`;
-  return base.slice(0, 128 - suffix.length) + suffix;
-};
-
-const uniqueHeading = (
-  headings: ReadonlyMap<string, number>,
-  base: string,
-): { readonly id: string; readonly index: number } => {
-  const used = headings.get(base) ?? 0;
-  if (!headings.has(base)) return { id: base, index: used };
-  const index = Array.from({ length: headings.size + 1 }, (_, offset) => used + 1 + offset).find(
-    (candidate) => !headings.has(headingId(base, candidate)),
-  );
-  return index === undefined ? { id: base, index: used } : { id: headingId(base, index), index };
 };
 
 const spacing = (gap: number): Style["margin"] => [0, 0, gap, 0];
@@ -1481,12 +1600,14 @@ const richText = Effect.fnUntraced(function* (
     if (content.some((part) => typeof part === "string" || part.kind !== "hardBreak"))
       pieces.push(text(content));
   };
-  for (const part of runs(nodes, look, undefined, size)) {
+  for (const part of runs(nodes, look, undefined, size, context.links)) {
     if (typeof part === "string" || part.kind !== "image") {
       pending.push(part);
       continue;
     }
-    const bytes = context.images.get(part.src) ?? (yield* imageBytes(part.src, context.options));
+    if (!context.images.has(part.src))
+      context.images.set(part.src, yield* imageBytes(part.src, context));
+    const bytes = context.images.get(part.src);
     if (bytes === undefined) {
       if (context.options.onMissingImage === "alt" && part.alt !== "") {
         const alt = { ...look, fontStyle: "italic", color: "muted" } satisfies TextStyle;
@@ -1497,7 +1618,6 @@ const richText = Effect.fnUntraced(function* (
       continue;
     }
     flush();
-    context.images.set(part.src, bytes);
     const image = Image(bytes, { maxWidth: "100%", align: "start" });
     pieces.push(part.href === undefined ? image : Link(part.href, [image]));
   }
@@ -1529,7 +1649,7 @@ const checkbox = (checked: boolean) =>
     { viewBox: [0, 0, 9, 9] },
   );
 
-const percent = (count: number): `${number}%` => `${Number((100 / count).toFixed(3))}%`;
+const percent = (value: number): `${number}%` => `${Number(Math.min(100, value).toFixed(3))}%`;
 
 const codeBlock = (value: string, margin: Style["margin"]) =>
   Stack(
@@ -1566,10 +1686,7 @@ const compileBlocks = (
         continue;
       }
       const title = plain(block.children).replace(/\s+/g, " ").trim();
-      const base = slug(title);
-      const { id, index } = uniqueHeading(context.headings, base);
-      context.headings.set(base, index);
-      context.headings.set(id, 0);
+      const id = uniqueHeading(context.headings, slug(title));
       nodes.push(
         { kind: "mark", id, title, level: block.level, style: { keepWithNext: true } },
         yield* richText(
@@ -1610,11 +1727,19 @@ const compileBlock = Effect.fnUntraced(function* (
     case "thematicBreak":
       return Rule({ margin: [4, 0, gap + 4, 0] });
     case "table": {
-      const width = percent(Math.max(1, block.header.length));
-      const row = (cells: readonly (readonly MarkdownInline[])[], style: TextStyle) =>
-        Effect.forEach(cells, (cell, column) =>
-          richText(cell, context, Text, cellStyle(block.align[column], width), style, 10),
+      const columns = Math.max(1, block.header.length);
+      const share = Number((100 / columns).toFixed(3));
+      const row = Effect.fnUntraced(function* (
+        cells: readonly (readonly MarkdownInline[])[],
+        style: TextStyle,
+      ) {
+        const nodes = yield* Effect.forEach(cells, (cell, column) =>
+          richText(cell, context, Text, cellStyle(block.align[column], percent(share)), style, 10),
         );
+        const missing = columns - cells.length;
+        if (missing > 0) nodes.push(Stack([], { width: percent(missing * share) }));
+        return nodes;
+      });
       return Table(
         [
           Row(yield* row(block.header, { fontWeight: 700 }), {
@@ -1626,7 +1751,11 @@ const compileBlock = Effect.fnUntraced(function* (
         yield* Effect.forEach(
           block.rows,
           Effect.fnUntraced(function* (cells) {
-            return Row(yield* row(cells, {}), { borderBottomWidth: 0.5, borderColor: "line" });
+            const filled = cells.findLastIndex((cell) => cell.length > 0) + 1;
+            return Row(yield* row(cells.slice(0, Math.max(1, filled)), {}), {
+              borderBottomWidth: 0.5,
+              borderColor: "line",
+            });
           }),
         ),
         { margin, fontSize: 10 },
@@ -1712,7 +1841,7 @@ export const markdownNodes = Effect.fn(function* (
   options: MarkdownComposeOptions = {},
   resolveImages?: ImageBatchResolver,
 ) {
-  const document = parseMarkdown(source);
+  const document = yield* Effect.fromResult(parseDocument(source));
   const settings =
     resolveImages === undefined
       ? options
@@ -1726,7 +1855,13 @@ export const markdownNodes = Effect.fn(function* (
         };
   const nodes: ReadonlyArray<ComposeNode> = yield* compileBlocks(
     document.children,
-    { options: settings, images: new Map(), headings: new Map() },
+    {
+      options: settings,
+      images: new Map(),
+      links: new Map(),
+      inline: new InlineImages(),
+      headings: new Map(),
+    },
     10,
   );
   return nodes;

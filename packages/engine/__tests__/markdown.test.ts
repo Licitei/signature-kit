@@ -5,11 +5,11 @@ import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compose, Document, Page } from "../dist/compose.js";
-import type { ComposeNode } from "../dist/compose.js";
+import { compose, Document, Page, Row, Span, Stack, Table, Text } from "../dist/compose.js";
+import type { ComposeNode, Style } from "../dist/compose.js";
 import {
   inlineMathText,
   markdownNodes,
@@ -263,6 +263,58 @@ describe("parseMarkdown", () => {
     expect(blocks("| a |\n| b |").map((block) => block.kind)).toEqual(["paragraph"]);
   });
 
+  it("removes closing hashes only when a space or tab comes before them", () => {
+    const titles = {
+      "# a ##": "a",
+      "# a\t#\t ": "a",
+      "# a#": "a#",
+      "# a #b": "a #b",
+      "# a # #": "a #",
+      "# ###": "",
+      "#": "",
+      "# a   b": "a   b",
+    };
+    for (const [source, title] of Object.entries(titles))
+      expect(blocks(source)).toEqual([
+        { kind: "heading", level: 1, children: title === "" ? [] : [text(title)] },
+      ]);
+  });
+
+  it("finds a title again when an earlier link searched further ahead", () => {
+    const spec = "\n\n[spec]: https://spec.com";
+    for (const tail of ['> "other" text)', '> "other text)']) {
+      const [paragraph] = blocks(`[spec](<[link](https://example.org "Title")${tail}${spec}`);
+      expect(paragraph?.kind === "paragraph" ? paragraph.children : []).toMatchObject([
+        { kind: "link", href: "https://spec.com" },
+        { kind: "text", value: "(<" },
+        { kind: "link", href: "https://example.org", title: "Title" },
+        { kind: "text" },
+      ]);
+    }
+  });
+
+  it.effect("limits the nesting of quotes, lists, emphasis and images", () =>
+    Effect.gen(function* () {
+      const nested = {
+        quotes: (depth: number) => `${">".repeat(depth)} x`,
+        lists: (depth: number) => `${"- ".repeat(depth)}x`,
+        mixed: (depth: number) => `${"> - ".repeat(depth / 2)}x`,
+        strong: (depth: number) => `${"**".repeat(depth)}x${"**".repeat(depth)}`,
+        images: (depth: number) => `${"![".repeat(depth)}x${"](a)".repeat(depth)}`,
+      };
+      for (const make of Object.values(nested)) {
+        expect(blocks(make(48))).toHaveLength(1);
+        for (const depth of [50, 10_000]) {
+          const error = yield* Effect.flip(markdownNodes(make(depth)));
+          expect(error).toMatchObject({ _tag: "ComposeError", code: "invalidDocument" });
+          expect(error.reason).toContain("48");
+          expect(() => blocks(make(depth))).toThrow(error.reason);
+        }
+      }
+      expect(inlineMathText(`${"{".repeat(10_000)}x${"}".repeat(10_000)}`)).toContain("x");
+    }),
+  );
+
   it("parses thematic breaks without confusing setext or list markers", () => {
     expect(blocks("***\n- - -\n___\n\npara\n---").map((block) => block.kind)).toEqual([
       "thematicBreak",
@@ -285,6 +337,12 @@ describe("parseMarkdown", () => {
       text("Energy "),
       { kind: "math", value: "E=mc^2" },
       text(" costs R$ 10 or $5 and US$ 3."),
+    ]);
+    expect(inlines("a $b `c$` $$d $e$ ``f` g")).toEqual([
+      text("a "),
+      { kind: "math", value: "b `c" },
+      { kind: "code", value: " $$d $e$ ``f" },
+      text(" g"),
     ]);
     expect(blocks("$$\n\\int_0^1 x\\,dx\n$$\n\n$$a^2+b^2$$\n\n```math\nc^2\n```")).toEqual([
       { kind: "math", value: "\\int_0^1 x\\,dx" },
@@ -434,6 +492,43 @@ describe("markdownNodes", () => {
       expect(gif.code).toBe("unsupportedImage");
       const supplied = yield* markdownNodes("![x](logo.png)", { images: { "logo.png": png } });
       expect(kinds(supplied)).toEqual(["image"]);
+      const requested: string[] = [];
+      const resolveImage = (src: string) => {
+        requested.push(src);
+        return png;
+      };
+      const broken = png.slice(0, 8);
+      const rejected = [
+        { source: "![x](data:image/png;base64,R0lG)", images: {} },
+        { source: "![x](data:image/png;base64,@@@)", images: {} },
+        { source: "![x](a.gif)", images: { "a.gif": new TextEncoder().encode("GIF89a") } },
+        { source: "![x](a.png)", images: { "a.png": broken } },
+      ];
+      for (const { source, images } of rejected) {
+        const error = yield* Effect.flip(markdownNodes(source, { images, resolveImage }));
+        expect(error.code).toBe("unsupportedImage");
+      }
+      expect(requested).toEqual([]);
+      const uri = `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
+      const other = Uint8Array.from(png);
+      const [inline] = yield* markdownNodes(`![x](${uri})`, { images: { [uri]: other } });
+      expect(inline?.kind === "image" && inline.bytes !== other).toBe(true);
+    }),
+  );
+
+  it.effect("accepts WebP bytes and WebP data URIs like the compose engine does", () =>
+    Effect.gen(function* () {
+      const webp = yield* Effect.promise(() =>
+        readFile(
+          new URL("../../../crates/compose/tests/fixtures/webp/lossy.webp", import.meta.url),
+        ).then((buffer) => new Uint8Array(buffer)),
+      );
+      const uri = `data:image/webp;base64,${Buffer.from(webp).toString("base64")}`;
+      const nodes = yield* markdownNodes(`![a](photo.webp)\n\n![b](${uri})`, {
+        images: { "photo.webp": webp },
+      });
+      expect(kinds(nodes)).toEqual(["image", "image"]);
+      expect(nodes).toMatchObject([{ bytes: webp }, { bytes: webp }]);
     }),
   );
 
@@ -532,6 +627,49 @@ layer(testLayer)("markdown round trip", (it) => {
       const result = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
       expect(result.status, result.stdout + result.stderr).toBe(0);
     }).pipe(Effect.scoped);
+
+  it.effect.each([
+    [6, "16.667%"],
+    [7, "14.286%"],
+    [11, "9.091%"],
+    [12, "8.333%"],
+  ] as const)("lays out short rows of a %i-column table like full ones", ([columns, width]) =>
+    Effect.gen(function* () {
+      const cell: Style = { width, padding: [4, 6, 4, 6], textAlign: "left" };
+      const row = (cells: ReadonlyArray<string>, header: boolean) =>
+        Row(
+          Array.from({ length: columns }, (_, index) => {
+            const value = cells[index] ?? "";
+            if (value === "") return Stack([], { gap: 4, ...cell });
+            return Text([Span(value, header ? { fontWeight: 700 } : {})], cell);
+          }),
+          header
+            ? { background: "tint", borderBottomWidth: 1, borderColor: "line" }
+            : { borderBottomWidth: 0.5, borderColor: "line" },
+        );
+      const header = Array.from({ length: columns }, (_, index) => `h${index}`);
+      const rows = [
+        ["Hello world", "short"],
+        ["Hello world", "short", ...header.slice(2)],
+        ["Hello world", "", "third"],
+        ["Hello world"],
+      ];
+      const source = [header, header.map(() => "---"), ...rows].map((cells) => cells.join("|"));
+      const page = { size: [451.968, 792], margins: 36 } as const;
+      const full = Table(
+        [row(header, true)],
+        rows.map((cells) => row(cells, false)),
+        { margin: [0, 0, 10, 0], fontSize: 10 },
+      );
+      const documents = [yield* markdownNodes(source.join("\n")), [full]].map((nodes) =>
+        Document(Page(nodes, page)),
+      );
+      const [short, expected] = yield* Effect.forEach(documents, (document) =>
+        Effect.flatMap(withFonts(document), (options) => compose(document, options)),
+      );
+      expect(short).toEqual(expected);
+    }),
+  );
 
   it.effect.each(["code", "blockquote"])("paginates a decorated Markdown %s", (kind) =>
     Effect.gen(function* () {

@@ -31,35 +31,35 @@ const readTiffOrientation = (
   const ifdOffset = view.getUint32(tiff + 4, little);
   const ifd = tiff + ifdOffset;
   if (ifd + 2 > end) return undefined;
-  const count = view.getUint16(ifd, little);
+  const count = Math.min(view.getUint16(ifd, little), Math.floor((end - ifd - 2) / 12));
   const entry = Array.from({ length: count }, (_, index) => ifd + 2 + index * 12).find(
-    (at) => at + 12 > end || view.getUint16(at, little) === 0x0112,
+    (at) => view.getUint16(at, little) === 0x0112,
   );
-  if (entry === undefined || entry + 12 > end) return undefined;
+  if (entry === undefined) return undefined;
   const fieldType = view.getUint16(entry + 2, little);
   const valueCount = view.getUint32(entry + 4, little);
   return fieldType !== 3 || valueCount === 0 ? undefined : view.getUint16(entry + 8, little);
 };
 
-const readPngExifOrientation = (bytes: Uint8Array): number | undefined => {
+type PngChunk = { readonly name: string; readonly start: number; readonly length: number };
+
+function* pngChunks(bytes: Uint8Array): Generator<PngChunk> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const cursor = new Cursor(8);
   while (cursor.position + 12 <= bytes.byteLength) {
-    const offset = cursor.position;
-    const length = view.getUint32(offset, false);
-    const dataStart = offset + 8;
-    const next = dataStart + length + 4;
-    if (next > bytes.byteLength) break;
-    const t0 = bytes[offset + 4];
-    const t1 = bytes[offset + 5];
-    const t2 = bytes[offset + 6];
-    const t3 = bytes[offset + 7];
-    if (t0 === 0x65 && t1 === 0x58 && t2 === 0x49 && t3 === 0x66) {
-      return readTiffOrientation(bytes, dataStart, length);
-    }
-    if (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44) break;
-    cursor.moveTo(next);
+    const start = cursor.position + 8;
+    const length = view.getUint32(start - 8, false);
+    if (start + length + 4 > bytes.byteLength) return;
+    const name = String.fromCharCode(...bytes.subarray(start - 4, start));
+    yield { name, start, length };
+    if (name === "IEND") return;
+    cursor.moveTo(start + length + 4);
   }
+}
+
+const readPngExifOrientation = (bytes: Uint8Array): number | undefined => {
+  for (const { name, start, length } of pngChunks(bytes))
+    if (name === "eXIf") return readTiffOrientation(bytes, start, length);
   return undefined;
 };
 
@@ -83,7 +83,8 @@ const isSofMarker = (marker: number): boolean =>
 
 type JpegSegment = { readonly marker: number; readonly offset: number; readonly length: number };
 
-function* jpegSegments(bytes: Uint8Array, view: DataView): Generator<JpegSegment> {
+function* jpegSegments(bytes: Uint8Array): Generator<JpegSegment> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const cursor = new Cursor(2);
   while (cursor.position < bytes.byteLength) {
     if (bytes[cursor.position] !== 0xff) {
@@ -118,21 +119,20 @@ const jpegExif = (bytes: Uint8Array, { marker, offset, length }: JpegSegment) =>
 const readJpegDimensions = (bytes: Uint8Array): readonly [number, number] | undefined => {
   if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const segments: Array<JpegSegment> = [];
-  for (const segment of jpegSegments(bytes, view)) {
-    segments.push(segment);
-    if (isSofMarker(segment.marker) && segment.length >= 7) break;
+  const exif: Array<JpegSegment> = [];
+  for (const segment of jpegSegments(bytes)) {
+    const { marker, offset, length } = segment;
+    if (exif.length === 0 && jpegExif(bytes, segment)) exif.push(segment);
+    if (!isSofMarker(marker) || length < 7) continue;
+    const height = view.getUint16(offset + 3, false);
+    const width = view.getUint16(offset + 5, false);
+    if (width <= 0 || height <= 0) return undefined;
+    const swapped = exif.some((found) =>
+      swapsOrientation(readTiffOrientation(bytes, found.offset + 8, found.length - 8)),
+    );
+    return swapped ? [height, width] : [width, height];
   }
-  const frame = segments.at(-1);
-  if (frame === undefined || !isSofMarker(frame.marker) || frame.length < 7) return undefined;
-  const exif = segments.find((segment) => jpegExif(bytes, segment));
-  const swapped =
-    exif !== undefined &&
-    swapsOrientation(readTiffOrientation(bytes, exif.offset + 8, exif.length - 8));
-  const height = view.getUint16(frame.offset + 3, false);
-  const width = view.getUint16(frame.offset + 5, false);
-  if (width <= 0 || height <= 0) return undefined;
-  return swapped ? [height, width] : [width, height];
+  return undefined;
 };
 
 const readWebpExifOrientation = (bytes: Uint8Array): number | undefined => {
@@ -208,4 +208,21 @@ export const readImageDimensions = (bytes: Uint8Array): ImageDimensions | undefi
   return format === undefined || size === undefined
     ? undefined
     : { width: size[0], height: size[1], format };
+};
+
+const endsChunks = (bytes: Uint8Array): boolean => {
+  for (const { name } of pngChunks(bytes)) if (name === "IEND") return true;
+  return false;
+};
+
+const complete = (format: PhotoFormat, bytes: Uint8Array): boolean => {
+  if (format === "jpeg") return true;
+  if (format === "png") return endsChunks(bytes);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return view.getUint32(4, true) + 8 <= bytes.byteLength;
+};
+
+export const readableImage = (bytes: Uint8Array): boolean => {
+  const image = readImageDimensions(bytes);
+  return image !== undefined && complete(image.format, bytes);
 };

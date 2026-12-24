@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { PathShape } from "./composition/patterns.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
+import { Row, Stack, Text } from "./composition/nodes.js";
 import { StyleSchema, TextStyleSchema } from "./composition/schemas.js";
 import type {
   ComposeDocument,
@@ -21,6 +22,8 @@ import type {
   TextStyle,
   VectorShape,
 } from "./composition/schemas.js";
+
+export { Box, Image, Link, Row, Stack, Text } from "./composition/nodes.js";
 
 export const createStyles = <const T extends Record<string, Style>>(styles: T): T => styles;
 
@@ -51,18 +54,6 @@ export const Page = (
   ...(options.printSafe === undefined ? {} : { printSafe: options.printSafe }),
 });
 
-export const Box = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
-  kind: "view",
-  style,
-  children,
-});
-
-export const Stack = (children: readonly ComposeNode[], style: Style = {}): ComposeNode =>
-  Box(children, { ...style, direction: "column" });
-
-export const Row = (children: readonly ComposeNode[], style: Style = {}): ComposeNode =>
-  Box(children, { ...style, direction: "row" });
-
 export const Span = (text: string, style: TextStyle = {}): Inline => ({
   kind: "span",
   text,
@@ -83,12 +74,6 @@ export const RunningHead = (level = 1, style: TextStyle = {}): Inline => ({
 });
 export const PageNumber = (style: TextStyle = {}): Inline => ({ kind: "pageNumber", style });
 export const TotalPages = (style: TextStyle = {}): Inline => ({ kind: "totalPages", style });
-
-export const Text = (content: Inline | readonly Inline[], style: Style = {}): ComposeNode => ({
-  kind: "text",
-  style,
-  runs: typeof content === "string" || "kind" in content ? [content] : content,
-});
 
 export const Heading = (content: Inline | readonly Inline[], style: Style = {}): ComposeNode =>
   Text(content, { fontSize: "title", fontWeight: 700, keepTogether: true, ...style });
@@ -405,12 +390,6 @@ export const Facts = (
   );
 };
 
-export const Image = (
-  bytes: Uint8Array,
-  style: Style = {},
-  fit: "contain" | "cover" = "contain",
-): ComposeNode => ({ kind: "image", bytes, fit, style });
-
 export const photoSource = (bytes: Uint8Array): Effect.Effect<PhotoSource, ComposeError> => {
   const format = detectPhotoFormat(bytes);
   return format === undefined
@@ -451,17 +430,12 @@ export const Badge = (label: string, style: Style = {}): ComposeNode =>
     ...style,
   });
 
-export const Link = (
-  uri: string,
-  children: readonly ComposeNode[],
-  style: Style = {},
-): ComposeNode => ({ kind: "link", uri, children, style });
-
 export const List = (
   items: readonly ComposeNode[],
   options: {
     readonly marker?: ListMarker;
     readonly start?: number;
+    readonly markers?: readonly string[];
     readonly markerWidth?: number;
     readonly markerStyle?: TextStyle;
     readonly style?: Style;
@@ -472,6 +446,7 @@ export const List = (
   items,
   style: options.style ?? {},
   ...(options.start === undefined ? {} : { start: options.start }),
+  ...(options.markers === undefined ? {} : { markers: options.markers }),
   ...(options.markerWidth === undefined ? {} : { markerWidth: options.markerWidth }),
   ...(options.markerStyle === undefined ? {} : { markerStyle: options.markerStyle }),
 });

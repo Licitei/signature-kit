@@ -20,7 +20,7 @@ import {
   withManualRedirects,
 } from "../network-policy.js";
 import { Cursor } from "../cursor.js";
-import { ComposeError } from "./config.js";
+import { ComposeError, composeLimits } from "./config.js";
 import * as Traced from "../tracing.js";
 
 export type ByteSource = Uint8Array | Blob | string | URL | Effect.Effect<Uint8Array, ComposeError>;
@@ -140,23 +140,67 @@ const percentDecode = (text: string): Uint8Array => {
   return decoded.slice(0, written.position);
 };
 
-const dataUrlBytes = (url: URL) => {
-  const href = url.href;
+const dataUrlBytes = (href: string): Result.Result<Uint8Array, ComposeError> => {
   const comma = href.indexOf(",");
-  if (comma < 0) return Effect.fail(failed("Data URLs must contain a comma"));
-  const body = percentDecode(href.slice(comma + 1));
-  if (!/;base64$/i.test(href.slice(0, comma))) return Effect.succeed(body);
-  const decoded = Base64.decode(new TextDecoder("latin1").decode(body).replace(/\s+/g, ""));
-  return Result.isSuccess(decoded)
-    ? Effect.succeed(decoded.success)
-    : Effect.fail(failed("Data URL base64 payload is malformed"));
+  if (comma < 0) return Result.fail(failed("Data URLs must contain a comma"));
+  const body = href.slice(comma + 1);
+  if (!/;base64$/i.test(href.slice(0, comma))) return Result.succeed(percentDecode(body));
+  const text = body.includes("%") ? new TextDecoder("latin1").decode(percentDecode(body)) : body;
+  return Result.mapError(Base64.decode(text.replace(/\s+/g, "")), () =>
+    failed("Data URL base64 payload is malformed"),
+  );
 };
+
+export const imageLabel = (source: string) =>
+  source.length > 120 ? `${source.slice(0, 120)}…` : source;
+
+const dataUrlSize = (href: string, limit: number): number => {
+  if (href.length * 3 <= limit) return 0;
+  const start = href.indexOf(",") + 1;
+  const base64 = /;base64$/i.test(href.slice(0, Math.max(0, start - 1)));
+  const read = new Cursor(start);
+  const size = new Cursor();
+  while (read.position < href.length) {
+    const code = href.codePointAt(read.position) ?? 0;
+    const high = code === 37 ? hexValue(href.charCodeAt(read.position + 1)) : -1;
+    const low = high < 0 ? -1 : hexValue(href.charCodeAt(read.position + 2));
+    const value = low < 0 ? code : high * 16 + low;
+    read.advance(low >= 0 ? 3 : code > 0xffff ? 2 : 1);
+    if (base64) size.advance(value <= 32 || value === 61 ? 0 : 1);
+    else size.advance(low >= 0 || code < 0x80 ? 1 : code < 0x800 ? 2 : code <= 0xffff ? 3 : 4);
+  }
+  return base64 ? Math.floor((size.position * 3) / 4) : size.position;
+};
+
+export class InlineImages {
+  readonly #remaining = new Cursor(composeLimits.requestBytes);
+
+  decode(source: string): Result.Result<Uint8Array, ComposeError> {
+    const image = `Image "${imageLabel(source)}"`;
+    const limit = Math.min(composeLimits.assetBytes, this.#remaining.position);
+    if (dataUrlSize(source, limit) > limit)
+      return Result.fail(
+        new ComposeError({
+          code: "invalidDocument",
+          reason: `${image} exceeds the limit of 64 MiB per image or 128 MiB for all images`,
+        }),
+      );
+    return Result.mapBoth(dataUrlBytes(source), {
+      onFailure: ({ reason }) =>
+        new ComposeError({ code: "unsupportedImage", reason: `${image}: ${reason}` }),
+      onSuccess: (bytes) => {
+        this.#remaining.advance(-bytes.length);
+        return bytes;
+      },
+    });
+  }
+}
 
 const urlBytes = Effect.fn(function* (address: string | URL) {
   const href = String(address);
   if (!URL.canParse(href)) return yield* failed("Asset sources must be bytes, a Blob or a URL");
   const url = new URL(href);
-  if (url.protocol === "data:") return yield* dataUrlBytes(url);
+  if (url.protocol === "data:") return yield* Effect.fromResult(dataUrlBytes(url.href));
   const loader = yield* Effect.serviceOption(ResourceLoader);
   return yield* Option.match(loader, {
     onNone: () =>

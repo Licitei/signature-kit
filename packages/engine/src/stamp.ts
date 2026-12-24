@@ -166,7 +166,7 @@ export const stampSize = (config: Pick<StampConfig, "layout" | "width" | "aspect
 };
 
 export const splitName = (text: string): readonly string[] => {
-  const words = text.split(" ");
+  const words = text.split(/\s+/);
   if (words.length < 2) return [text];
   const cuts = words.slice(1).map((_, index) => {
     const head = words.slice(0, index + 1).join(" ");

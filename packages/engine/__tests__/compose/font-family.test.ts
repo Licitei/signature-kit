@@ -3,8 +3,21 @@ import { Deferred, Effect, Fiber, Layer, ManagedRuntime, MutableRef } from "effe
 import { FetchHttpClient } from "effect/http";
 import { readFile } from "node:fs/promises";
 import { afterAll, describe } from "vitest";
-import { ComposeError, composeDocument, Document, Page, Text } from "../../dist/compose.js";
-import { createFontFamily, httpResourceLoaderLayer, networkPolicyLayer } from "../../dist/fonts.js";
+import {
+  ComposeError,
+  composeDocument,
+  Document,
+  Page,
+  Rect,
+  RunningHead,
+  Text,
+} from "../../dist/compose.js";
+import {
+  createFontFamily,
+  fontsFor,
+  httpResourceLoaderLayer,
+  networkPolicyLayer,
+} from "../../dist/fonts.js";
 import { nodeEngineLayer, nodeResourceLoaderLayer } from "../../dist/wasm/node.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http.js";
@@ -19,6 +32,27 @@ const font = (name: string) =>
   readFile(new URL(`../../dist/wasm/${name}`, import.meta.url)).then(
     (buffer) => new Uint8Array(buffer),
   );
+
+describe("fontsFor", () => {
+  it("loads the faces of running heads and of a theme family no text uses", async () => {
+    const head = Document(
+      Page([Text("Corpo")], {
+        header: Text(["Capitulo ", RunningHead(1, { family: "Geist", fontWeight: 700 })]),
+      }),
+    );
+    const blank = Document(Page([Rect({ width: 40, height: 40, background: "accent" })]));
+    const theme = { fontFamily: "Plex Serif" };
+    const faces = (fonts: ReadonlyArray<{ readonly family: string; readonly weight: number }>) =>
+      fonts.map(({ family, weight }) => [family, weight]);
+    expect(faces(await runtime.runPromise(fontsFor(head)))).toEqual([["Geist", 700]]);
+    expect(faces(await runtime.runPromise(fontsFor(blank, { theme })))).toEqual([
+      ["Plex Serif", 400],
+    ]);
+    expect(faces(await runtime.runPromise(fontsFor(blank)))).toEqual([]);
+    for (const compose of [composeDocument(head), composeDocument(blank, { theme })])
+      expect((await runtime.runPromise(compose)).byteLength).toBeGreaterThan(0);
+  });
+});
 
 describe("createFontFamily", () => {
   it.live("shares concurrent loads and keeps successful faces", () =>

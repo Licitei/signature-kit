@@ -1,5 +1,6 @@
 import { Array as Arr, Match, Option, Schema } from "effect";
-import { Cursor } from "./cursor.js";
+import { badgeSize } from "./badge-size.js";
+import { Cursor, lowerBound } from "./cursor.js";
 
 import type { PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
 
@@ -66,8 +67,7 @@ const contentGap = 8;
 const scanStep = 4;
 const overlapTolerance = 0.5;
 
-export const stampSize = (variant: "full" | "compact" = "full"): PlacementSize =>
-  variant === "full" ? { width: 220, height: 70 } : { width: 155, height: 48 };
+export { badgeSize as stampSize };
 
 type Visible = readonly [number, number, number, number];
 
@@ -653,28 +653,57 @@ export const placementWarnings = (
 
 const bandHeight = 32;
 
-type Obstacles = {
-  readonly rects: ReadonlyArray<Visible>;
-  readonly bands: ReadonlyMap<number, ReadonlyArray<number>>;
-};
+const lastBand = Math.floor(14_400 / bandHeight);
+const bandOf = (y: number) => Math.min(lastBand, Math.max(0, Math.floor(y / bandHeight)));
 
-const bandRange = (from: number, to: number): ReadonlyArray<number> =>
-  Array.from({ length: Math.max(0, to - from + 1) }, (_, offset) => from + offset);
+class Bands<A> {
+  readonly items: Array<A> = [];
+  readonly #members = new Map<number, Array<number>>();
+
+  add(item: A, low: number, high: number): this {
+    const index = this.items.push(item) - 1;
+    const band = new Cursor(bandOf(low));
+    while (band.position <= bandOf(high)) {
+      const members = this.#members.get(band.position);
+      if (members === undefined) this.#members.set(band.position, [index]);
+      else members.push(index);
+      band.advance();
+    }
+    return this;
+  }
+
+  some(low: number, high: number, matches: (item: A, index: number) => boolean): boolean {
+    const last = bandOf(high);
+    const band = new Cursor(bandOf(low));
+    const found = (index: number) => {
+      const item = this.items[index];
+      return item !== undefined && matches(item, index);
+    };
+    while (band.position <= last) {
+      if (this.#members.get(band.position)?.some(found) === true) return true;
+      band.advance();
+    }
+    return false;
+  }
+
+  near(low: number, high: number): Array<A> {
+    const found = new Map<number, A>();
+    this.some(low, high, (item, index) => {
+      found.set(index, item);
+      return false;
+    });
+    return [...found].sort(([left], [right]) => left - right).map(([, item]) => item);
+  }
+}
+
+type Obstacles = Bands<Visible>;
 
 const obstacleIndex = (page: PlacementPage, rects: ReadonlyArray<Visible>): Obstacles => {
   const { height } = pageSize(page);
-  const last = Math.max(0, Math.floor(height / bandHeight));
-  const bands = new Map<number, Array<number>>();
-  rects.forEach((rect, index) => {
-    const from = Math.max(0, Math.floor(rect[1] / bandHeight));
-    const to = Math.min(last, Math.floor(rect[3] / bandHeight));
-    bandRange(from, to).forEach((band) => {
-      const members = bands.get(band);
-      if (members === undefined) bands.set(band, [index]);
-      else members.push(index);
-    });
-  });
-  return { rects, bands };
+  return rects.reduce(
+    (bands, rect) => bands.add(rect, rect[1], Math.min(rect[3], height)),
+    new Bands<Visible>(),
+  );
 };
 
 const textObstacles = (indexed: IndexedContext, page: PlacementPage) =>
@@ -712,14 +741,11 @@ const isFree = (
 ) => {
   const grown = inflate(candidate, gap);
   if (placed.some((rect) => blocks(grown, rect))) return false;
-  const from = Math.max(0, Math.floor(grown[1] / bandHeight));
-  const to = Math.floor(grown[3] / bandHeight);
-  const nearby = new Set(bandRange(from, to).flatMap((band) => text.bands.get(band) ?? []));
-  return !Array.from(nearby).some((index) => {
-    const rect = text.rects[index];
-    if (rect === undefined || (own !== undefined && blocks(own, rect))) return false;
-    return blocks(grown, rect);
-  });
+  return !text.some(
+    grown[1],
+    grown[3],
+    (rect) => blocks(grown, rect) && (own === undefined || !blocks(own, rect)),
+  );
 };
 
 const freeSpace = (
@@ -735,14 +761,21 @@ const freeSpace = (
   const text = textObstacles(indexed, page);
   const placed = placedObstacles(indexed.fields(page.pageIndex), page, avoid);
   const { height: pageHeight } = pageSize(page);
-  const start = [...text.rects, ...placed]
+  const start = [...text.items, ...placed]
     .filter((rect) => rect[3] <= pageHeight * 0.85)
     .reduce((bottom, rect) => Math.max(bottom, rect[3] + contentGap), area[1]);
   const { width: pageWidth } = pageSize(page);
-  const body = text.rects.filter((rect) => rect[2] - rect[0] < pageWidth * 0.95);
-  const left = Math.max(area[0], Math.min(...body.map((rect) => rect[0])));
-  const right = Math.min(area[2], Math.max(...body.map((rect) => rect[2])));
-  const top = Math.min(...body.map((rect) => rect[1]));
+  const body = text.items.filter((rect) => rect[2] - rect[0] < pageWidth * 0.95);
+  const [x0, top, x1] = body.reduce(
+    ([left, highest, right], rect) => [
+      Math.min(left, rect[0]),
+      Math.min(highest, rect[1]),
+      Math.max(right, rect[2]),
+    ],
+    [Infinity, Infinity, -Infinity],
+  );
+  const left = Math.max(area[0], x0);
+  const right = Math.min(area[2], x1);
   const bottom =
     Number.isFinite(top) && top > area[1] ? Math.min(area[3], pageHeight - top) : area[3];
   const columns = [
@@ -765,19 +798,26 @@ const freeSpace = (
 
 const maxAnchors = 64;
 
+type SuggestionOptions = PlacementOptions & {
+  readonly size: PlacementSize;
+  readonly avoid?: ReadonlyArray<SignaturePlacement>;
+  readonly corner?: PlacementCorner;
+  readonly anchors?: ReadonlyArray<PlacementAnchor>;
+};
+
 export const suggestPlacement = (
   context: PlacementContext,
-  options: PlacementOptions & {
-    readonly size: PlacementSize;
-    readonly avoid?: ReadonlyArray<SignaturePlacement>;
-    readonly corner?: PlacementCorner;
-    readonly anchors?: ReadonlyArray<PlacementAnchor>;
-  },
+  options: SuggestionOptions,
+): Option.Option<PlacementSuggestion> => suggestIn(indexContext(context), options);
+
+const suggestIn = (
+  indexed: IndexedContext,
+  options: SuggestionOptions,
 ): Option.Option<PlacementSuggestion> => {
+  const { context } = indexed;
   const { width, height } = options.size;
   const margin = options.safeMargin ?? defaultSafeMargin;
   const avoid = options.avoid ?? [];
-  const indexed = indexContext(context);
   if (options.corner !== undefined) {
     const page = context.pages.at(-1);
     if (page === undefined || !indexed.known(page.pageIndex)) return Option.none();
@@ -861,10 +901,11 @@ export const suggestSignerPlacements = (
     readonly signers: number;
   },
 ): ReadonlyArray<PlacementSuggestion> => {
-  const anchors = findAnchors(context);
+  const indexed = indexContext(context);
+  const anchors = anchorsOf(indexed);
   const step = (chosen: ReadonlyArray<PlacementSuggestion>): ReadonlyArray<PlacementSuggestion> => {
     if (chosen.length >= options.signers) return chosen;
-    const next = suggestPlacement(context, {
+    const next = suggestIn(indexed, {
       ...options,
       anchors,
       avoid: chosen.map((suggestion) => suggestion.placement),
@@ -1185,15 +1226,40 @@ const nameLike = (text: string) => {
   );
 };
 
-const pageWords = (indexed: IndexedContext, page: PlacementPage): ReadonlyArray<Word> =>
-  indexed
-    .text(page.pageIndex)
+const middleOf = ({ rect }: Word) => (rect[1] + rect[3]) / 2;
+
+const seek = <A>(
+  items: ReadonlyArray<A>,
+  start: number,
+  step: 1 | -1,
+  matches: (item: A) => boolean,
+): number => {
+  const scan = new Cursor(start);
+  while (true) {
+    const item = items[scan.position];
+    if (item === undefined || matches(item)) return scan.position;
+    scan.advance(step);
+  }
+};
+
+const pageWords = (page: PlacementPage, items: ReadonlyArray<PlacementTextItem>) => {
+  const words = items
     .filter((item) => !blankPattern.test(item.text))
     .map((item) => ({
       rect: toVisible(page, item.rect),
       text: item.text,
       folded: fold(item.text),
     }));
+  return {
+    bands: words.reduce(
+      (all, word) => all.add(word, word.rect[1], word.rect[3]),
+      new Bands<Word>(),
+    ),
+    byBottom: [...words].sort((left, right) => left.rect[3] - right.rect[3]),
+    signatures: words.filter((word) => signatureWord.test(word.folded)),
+  };
+};
+type PageWords = ReturnType<typeof pageWords>;
 
 const underscoreSegments = (
   indexed: IndexedContext,
@@ -1226,21 +1292,17 @@ const pathSegments = (
     .filter((rect) => rect[3] - rect[1] <= axisTolerance + 2 && rect[2] - rect[0] >= minSegment / 2)
     .map((rect) => ({ x0: rect[0], x1: rect[2], y: (rect[1] + rect[3]) / 2 }))
     .sort((left, right) => left.y - right.y || left.x0 - right.x0);
+  const nearby = new Cursor();
   const merged = horizontal.reduce<Array<Segment>>((out, segment) => {
-    const index = out.findIndex(
-      (other) =>
-        Math.abs(other.y - segment.y) <= 2.5 &&
-        segment.x0 <= other.x1 + 1 &&
-        segment.x1 >= other.x0 - 1,
+    while (segment.y - (out[nearby.position]?.y ?? segment.y) > 2.5) nearby.advance();
+    const index = seek(
+      out,
+      nearby.position,
+      1,
+      ({ x0, x1 }) => segment.x0 <= x1 + 1 && segment.x1 >= x0 - 1,
     );
-    const other = out[index];
-    if (other === undefined) out.push(segment);
-    else
-      out[index] = {
-        x0: Math.min(other.x0, segment.x0),
-        x1: Math.max(other.x1, segment.x1),
-        y: Math.min(other.y, segment.y),
-      };
+    const { x0, x1, y } = out[index] ?? segment;
+    out[index] = { x0: Math.min(x0, segment.x0), x1: Math.max(x1, segment.x1), y };
     return out;
   }, []);
   const vertical = rules.filter(
@@ -1253,56 +1315,79 @@ const overlapsX = (rect: Visible, x0: number, x1: number, inset = 2) =>
   rect[2] > x0 + inset && rect[0] < x1 - inset;
 
 const ceilingAbove = (
-  words: ReadonlyArray<Word>,
+  { byBottom }: PageWords,
   horizontal: ReadonlyArray<Segment>,
   segment: Segment,
   top: number,
 ) => {
   const span = segment.x1 - segment.x0;
-  const fromWords = words
-    .filter((word) => overlapsX(word.rect, segment.x0, segment.x1) && word.rect[3] <= segment.y + 1)
-    .filter((word) => (word.rect[1] + word.rect[3]) / 2 < segment.y - 2)
-    .reduce((ceiling, word) => Math.max(ceiling, word.rect[3]), top);
-  return horizontal
-    .filter(
-      (other) =>
-        other.y < segment.y - 2 &&
-        Math.min(other.x1, segment.x1) - Math.max(other.x0, segment.x0) >= span * 0.5,
-    )
-    .reduce((ceiling, other) => Math.max(ceiling, other.y), fromWords);
+  const word = seek(
+    byBottom,
+    lowerBound(byBottom, ({ rect }) => rect[3] <= segment.y + 1) - 1,
+    -1,
+    (word) => overlapsX(word.rect, segment.x0, segment.x1) && middleOf(word) < segment.y - 2,
+  );
+  const rule = seek(
+    horizontal,
+    lowerBound(horizontal, (other) => other.y < segment.y - 2) - 1,
+    -1,
+    (other) => Math.min(other.x1, segment.x1) - Math.max(other.x0, segment.x0) >= span * 0.5,
+  );
+  return Math.max(top, byBottom[word]?.rect[3] ?? top, horizontal[rule]?.y ?? top);
 };
 
-const captionBelow = (words: ReadonlyArray<Word>, segment: Segment, floor: number) => {
+const captionBelow = ({ bands }: PageWords, segment: Segment, floor: number) => {
   const center = (segment.x0 + segment.x1) / 2;
   const half = (segment.x1 - segment.x0) / 2 + 24;
-  const below = words
-    .filter((word) => {
-      const middle = (word.rect[0] + word.rect[2]) / 2;
-      return (
-        word.rect[1] >= segment.y - 3 &&
-        word.rect[1] <= Math.min(segment.y + captionReach * 2, floor) &&
-        Math.abs(middle - center) <= half
-      );
-    })
-    .sort((left, right) => left.rect[1] - right.rect[1]);
-  const kept = below.reduce<{ readonly bottom: number; readonly items: ReadonlyArray<Word> }>(
-    (state, word) =>
-      word.rect[1] - state.bottom > captionGap
-        ? state
-        : { bottom: Math.max(state.bottom, word.rect[3]), items: [...state.items, word] },
-    { bottom: segment.y, items: [] },
-  );
-  return kept.items.filter((word) => word.rect[1] - segment.y <= captionReach * 2);
+  const reach = Math.min(segment.y + captionReach * 2, floor);
+  const bottom = new Cursor(segment.y);
+  const items: Array<Word> = [];
+  const below = bands.near(segment.y - 3, reach).sort((a, b) => a.rect[1] - b.rect[1]);
+  for (const word of below) {
+    const [x0, top, x1, end] = word.rect;
+    if (top < segment.y - 3 || top > reach || top - bottom.position > captionGap) continue;
+    if (Math.abs((x0 + x1) / 2 - center) > half) continue;
+    items.push(word);
+    bottom.moveTo(Math.max(bottom.position, end));
+  }
+  return items;
 };
 
-const sameRow = (words: ReadonlyArray<Word>, segment: Segment) =>
-  words.filter((word) => {
-    const middle = (word.rect[1] + word.rect[3]) / 2;
+const sameRow = ({ bands }: PageWords, segment: Segment) =>
+  bands.near(segment.y - 14, segment.y + 3).filter((word) => {
+    const { rect } = word;
     const nearX =
-      (word.rect[2] <= segment.x0 + 2 && segment.x0 - word.rect[2] <= inlineReach) ||
-      (word.rect[0] >= segment.x1 - 2 && word.rect[0] - segment.x1 <= inlineReach);
-    return nearX && middle >= segment.y - 14 && middle <= segment.y + 3;
+      (rect[2] <= segment.x0 + 2 && segment.x0 - rect[2] <= inlineReach) ||
+      (rect[0] >= segment.x1 - 2 && rect[0] - segment.x1 <= inlineReach);
+    return nearX && middleOf(word) >= segment.y - 14 && middleOf(word) <= segment.y + 3;
   });
+
+const mergeTwins = (slots: ReadonlyArray<Slot>): ReadonlyArray<Slot> => {
+  const out: Array<Slot> = [];
+  const bands = new Bands<number>();
+  for (const slot of slots) {
+    const { line } = slot;
+    if (line === undefined) {
+      out.push(slot);
+      continue;
+    }
+    const twins = bands.near(line[3] - 6, line[3] + 6).filter((index) => {
+      const other = out[index]?.line;
+      return (
+        other !== undefined &&
+        Math.abs(other[3] - line[3]) <= 6 &&
+        Math.min(other[2], line[2]) - Math.max(other[0], line[0]) >
+          0.5 * Math.min(other[2] - other[0], line[2] - line[0])
+      );
+    });
+    const twin = Math.min(out.length, ...twins);
+    const other = out[twin];
+    if (other !== undefined && slot.plausibility <= other.plausibility) continue;
+    out[twin] = slot;
+    bands.add(twin, line[3], line[3]);
+  }
+  return out;
+};
 
 const segmentSlots = (
   context: PlacementContext,
@@ -1311,20 +1396,26 @@ const segmentSlots = (
   margin: number,
   anchors: ReadonlyArray<PlacementAnchor>,
 ): ReadonlyArray<Slot> => {
-  const words = pageWords(indexed, page);
   const { width: pageWidth } = pageSize(page);
   const area = safeArea(page, margin * 0.5);
   const { horizontal, vertical } = pathSegments(indexed, page);
-  const crossing = (segment: Segment) =>
-    vertical.filter(
-      (rect) =>
-        rect[0] > segment.x0 - 3 &&
-        rect[2] < segment.x1 + 3 &&
-        rect[1] <= segment.y + 3 &&
-        rect[3] >= segment.y - 3,
-    );
+  const written = underscoreSegments(indexed, page);
+  const ruled = horizontal.length + written.length > 0;
+  const words = pageWords(page, ruled ? indexed.text(page.pageIndex) : []);
+  const uprights = vertical.reduce(
+    (bands, rect) => bands.add(rect, rect[1], rect[3]),
+    new Bands<Visible>(),
+  );
   const fromPaths = horizontal.flatMap((segment): ReadonlyArray<Slot> => {
-    const walls = crossing(segment);
+    const walls = uprights
+      .near(segment.y - 3, segment.y + 3)
+      .filter(
+        (rect) =>
+          rect[0] > segment.x0 - 3 &&
+          rect[2] < segment.x1 + 3 &&
+          rect[1] <= segment.y + 3 &&
+          rect[3] >= segment.y - 3,
+      );
     const upward = walls.filter((rect) => rect[1] < segment.y - 6);
     if (walls.length >= 2) {
       const xs = [
@@ -1340,17 +1431,16 @@ const segmentSlots = (
         const cell = { x0, x1, y: segment.y };
         const ceiling = ceilingAbove(words, horizontal, cell, area[1]);
         if (cell.y - ceiling < minRegion) return [];
-        const row = words.filter(
-          (word) =>
-            overlapsX(word.rect, segment.x0, segment.x1, 0) &&
-            (word.rect[1] + word.rect[3]) / 2 > ceiling &&
-            (word.rect[1] + word.rect[3]) / 2 < cell.y,
-        );
-        const column = words.some(
-          (word) =>
-            overlapsX(word.rect, x0, x1) &&
-            word.rect[3] <= ceiling + 1 &&
-            signatureWord.test(word.folded),
+        const row = words.bands
+          .near(ceiling, cell.y)
+          .filter(
+            (word) =>
+              overlapsX(word.rect, segment.x0, segment.x1, 0) &&
+              middleOf(word) > ceiling &&
+              middleOf(word) < cell.y,
+          );
+        const column = words.signatures.some(
+          (word) => overlapsX(word.rect, x0, x1) && word.rect[3] <= ceiling + 1,
         );
         const caption = row.map((word) => word.text).join(" ");
         const folded = fold(caption);
@@ -1369,7 +1459,7 @@ const segmentSlots = (
     }
     return lineSlot(words, horizontal, segment, page, area, pageWidth, "", "");
   });
-  const fromText = underscoreSegments(indexed, page).flatMap((segment) =>
+  const fromText = written.flatMap((segment) =>
     lineSlot(
       words,
       horizontal,
@@ -1382,20 +1472,7 @@ const segmentSlots = (
       true,
     ),
   );
-  const merged = [...fromPaths, ...fromText].reduce<Array<Slot>>((out, slot) => {
-    const twin = out.findIndex(
-      (other) =>
-        other.line !== undefined &&
-        slot.line !== undefined &&
-        Math.abs(other.line[3] - slot.line[3]) <= 6 &&
-        Math.min(other.line[2], slot.line[2]) - Math.max(other.line[0], slot.line[0]) >
-          0.5 * Math.min(other.line[2] - other.line[0], slot.line[2] - slot.line[0]),
-    );
-    const other = out[twin];
-    if (other === undefined) out.push(slot);
-    else if (slot.plausibility > other.plausibility) out[twin] = slot;
-    return out;
-  }, []);
+  const merged = mergeTwins([...fromPaths, ...fromText]);
   const labels = anchors
     .filter((anchor) => anchor.page === page.pageIndex && anchor.kind === "label")
     .flatMap((anchor): ReadonlyArray<Slot> => {
@@ -1423,7 +1500,7 @@ const segmentSlots = (
 };
 
 const lineSlot = (
-  words: ReadonlyArray<Word>,
+  words: PageWords,
   horizontal: ReadonlyArray<Segment>,
   segment: Segment,
   page: PlacementPage,
@@ -1446,13 +1523,13 @@ const lineSlot = (
   if (inlineText && !labelled && formLabel.test(prefix.trim()) && !roleInline) return [];
   const ceiling = ceilingAbove(words, horizontal, segment, area[1]);
   if (segment.y - ceiling < minRegion) return [];
-  const floor = horizontal
-    .filter(
-      (other) =>
-        other.y > segment.y + 4 &&
-        overlapsX(visible(other.x0, 0, other.x1, 0), segment.x0, segment.x1),
-    )
-    .reduce((bottom, other) => Math.min(bottom, other.y), area[3] + 40);
+  const next = seek(
+    horizontal,
+    lowerBound(horizontal, (other) => other.y <= segment.y + 4),
+    1,
+    (other) => overlapsX(visible(other.x0, 0, other.x1, 0), segment.x0, segment.x1),
+  );
+  const floor = Math.min(area[3] + 40, horizontal[next]?.y ?? Infinity);
   const below = captionBelow(words, segment, floor);
   const caption = [inline, ...below.map((word) => word.text)].join(" ").trim();
   const folded = fold(caption);
@@ -1461,12 +1538,11 @@ const lineSlot = (
     !hasDocument(caption)
   )
     return [];
-  const above = words.some(
+  const above = words.signatures.some(
     (word) =>
       overlapsX(word.rect, segment.x0 - 40, segment.x1 + 40) &&
       word.rect[3] <= segment.y &&
-      segment.y - word.rect[3] <= 60 &&
-      signatureWord.test(word.folded),
+      segment.y - word.rect[3] <= 60,
   );
   const plausibility =
     0.35 +
@@ -1587,7 +1663,7 @@ export const autoPlace = (
   signers: ReadonlyArray<AutoPlaceSigner>,
   options: AutoPlaceOptions = {},
 ): AutoPlan => {
-  const size = options.size ?? stampSize("full");
+  const size = options.size ?? badgeSize("full");
   const margin = options.safeMargin ?? defaultSafeMargin;
   const indexed = indexContext(context);
   const unknown = context.pages
@@ -1619,7 +1695,10 @@ export const autoPlace = (
         !fields.some(
           (field) =>
             field.page.pageIndex === slot.page.pageIndex &&
-            overlapArea(inflate(field.region, 12), slot.region) > overlapTolerance,
+            overlapArea(
+              inflate(toVisible(slot.page, fromVisible(field.page, field.region)), 12),
+              slot.region,
+            ) > overlapTolerance,
         ),
     );
   const slots = [...[...fields].sort(rowOrder), ...[...lines].sort(rowOrder)];

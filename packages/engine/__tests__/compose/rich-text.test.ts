@@ -1,10 +1,18 @@
 import { expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Effect, Layer } from "effect";
+import { Digest } from "effect/crypto";
+import { Base64 } from "effect/encoding";
+import { readFile } from "node:fs/promises";
 import { describe } from "vitest";
 import type { ComposeNode } from "../../dist/compose.js";
 import { markdownNodes } from "../../dist/markdown.js";
-import { ComposeError } from "../../dist/compose.js";
-import { richText, richTextImageSources } from "../../dist/rich-text.js";
+import { compose, composeDocument, ComposeError, Document, Page } from "../../dist/compose.js";
+import { composeFileLayer } from "../../dist/wasm/compose.js";
+import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
+import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
+import { PdfCore } from "../../dist/wasm/pdf-core.js";
+import { richText, richTextImageSources, richTextNodes } from "../../dist/rich-text.js";
 import type { RichTextNode } from "../../dist/rich-text.js";
 import { squareLogo, wideLogo } from "./letterhead-fixtures.js";
 
@@ -27,7 +35,209 @@ const image = (src: string): RichTextNode => ({ type: "image", attrs: { src } })
 const text = (value: string): RichTextNode => ({ type: "text", text: value });
 const paragraph = (...content: RichTextNode[]): RichTextNode => ({ type: "paragraph", content });
 
+const engineLayer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+);
+const fixture = (path: string) =>
+  Effect.promise(() =>
+    readFile(new URL(`../../../../crates/${path}`, import.meta.url)).then(
+      (buffer) => new Uint8Array(buffer),
+    ),
+  );
+const webpFixture = fixture("compose/tests/fixtures/webp/lossy.webp");
+
+it.effect("sets task list marks on the same line as the task text", () =>
+  Effect.gen(function* () {
+    const nodes = yield* richText({
+      type: "taskList",
+      content: [
+        {
+          type: "taskItem",
+          attrs: { checked: true },
+          content: [
+            paragraph(text("feito ".repeat(40))),
+            {
+              type: "bulletList",
+              content: [{ type: "listItem", content: [paragraph(text("sub"))] }],
+            },
+          ],
+        },
+      ],
+    });
+    const pdf = yield* composeDocument(Document(Page(nodes)));
+    const core = yield* PdfCore;
+    const { text: pages } = yield* core.inspect(pdf, { text: true, links: false, runs: true });
+    const page = pages[0];
+    if (page === undefined) return expect.unreachable();
+    const items = Array.from({ length: page.offsets.length }, (_, index) => ({
+      text: page.text.slice(page.offsets[index], page.offsets[index + 1]),
+      left: page.rects[index * 5] ?? 0,
+      middle: ((page.rects[index * 5 + 1] ?? 0) + (page.rects[index * 5 + 3] ?? 0)) / 2,
+    }));
+    const mark = items.find((item) => item.text.includes("[x]"));
+    const lines = items.filter((item) => item.text.includes("feito"));
+    const [first] = lines;
+    if (mark === undefined || first === undefined) return expect.unreachable();
+    expect(Math.abs(mark.middle - first.middle)).toBeLessThan(2);
+    expect(first.left - mark.left).toBeGreaterThan(18);
+    expect(first.left - mark.left).toBeLessThan(30);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(new Set(lines.map((line) => line.left)).size).toBe(1);
+  }).pipe(Effect.provide(engineLayer)),
+);
+
+it.effect("breaks long task items across pages with one mark each", () =>
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    const task = (words: number, checked: boolean): RichTextNode => ({
+      type: "taskItem",
+      attrs: { checked },
+      content: [paragraph(text(`Inicio ${"feito ".repeat(words)}Fim.`))],
+    });
+    const pagesOf = Effect.fn(function* (...content: ReadonlyArray<RichTextNode>) {
+      const nodes = yield* richText({ type: "taskList", content });
+      return yield* core.text(yield* composeDocument(Document(Page(nodes))), {
+        dropRunningHeaders: false,
+      });
+    });
+    expect(yield* pagesOf(task(600, true))).toHaveLength(1);
+    const pages = yield* pagesOf(task(1400, true), task(3, false));
+    expect(pages).toHaveLength(2);
+    const count = (pattern: RegExp) => pages.join("\n").match(pattern)?.length;
+    expect(count(/feito/g)).toBe(1403);
+    expect(count(/\[x\]/g)).toBe(1);
+    expect(count(/Fim\./g)).toBe(2);
+    expect(pages[0]).toMatch(/^\[x\]\s+Inicio/);
+    expect(pages[1]).toMatch(/\[ \]\s+Inicio feito feito feito Fim\.\s*$/);
+  }).pipe(Effect.provide(engineLayer)),
+);
+
+it.effect("keeps every label in mixed lists and in tasks that start with a list", () =>
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    const item = (...content: ReadonlyArray<RichTextNode>) => ({ type: "listItem", content });
+    const task = (...content: ReadonlyArray<RichTextNode>) => ({
+      type: "taskItem",
+      attrs: { checked: true },
+      content,
+    });
+    const nested = { type: "bulletList", content: [item(paragraph(text("Nested")))] };
+    const mixed = [
+      item(paragraph(text("First"))),
+      task(paragraph(text("Task"))),
+      item(paragraph(text("Last"))),
+    ];
+    const lists = [
+      { type: "taskList", content: [task(nested)] },
+      { type: "taskList", content: [task({ type: "blockquote", content: [nested] })] },
+      { type: "taskList", content: [task(), task(paragraph(text("After")))] },
+      { type: "orderedList", attrs: { start: 9 }, content: mixed },
+      { type: "bulletList", content: mixed },
+    ];
+    const printed = yield* Effect.forEach(lists, (list) =>
+      Effect.gen(function* () {
+        const pdf = yield* composeDocument(Document(Page(yield* richText(list))));
+        return (yield* core.text(pdf)).join(" ").split(/\s+/).join(" ");
+      }),
+    );
+    expect(printed).toEqual([
+      "[x] – Nested",
+      "[x] – Nested",
+      "[x] [x] After",
+      "9. First [x] Task 11. Last",
+      "• First [x] Task • Last",
+    ]);
+  }).pipe(Effect.provide(engineLayer)),
+);
+
 describe("rich text images", () => {
+  it.effect("embeds PNG and WebP images from data URIs and supplied bytes", () =>
+    Effect.gen(function* () {
+      const webp = yield* webpFixture;
+      const uri = (type: string, bytes: Uint8Array) =>
+        `data:image/${type};base64,${Base64.encode(bytes)}`;
+      const content = [
+        paragraph(image(uri("png", squareLogo.bytes))),
+        paragraph(image(uri("webp", webp))),
+        paragraph(image("photo")),
+      ];
+      const options = { images: { photo: webp } };
+      for (const nodes of [
+        yield* richText(content, options),
+        yield* richText(content, options, () => Effect.die("nothing is missing")),
+        richTextNodes(content, options),
+      ]) {
+        expect(kinds(nodes)).toEqual(["image", "image", "image"]);
+        expect(nodes).toMatchObject([
+          { bytes: squareLogo.bytes },
+          { bytes: webp },
+          { bytes: webp },
+        ]);
+        const pdf = yield* composeDocument(Document(Page(nodes)));
+        expect(new TextDecoder("latin1").decode(pdf)).toMatch(/\/Subtype\s*\/Image/);
+      }
+    }).pipe(Effect.provide(engineLayer)),
+  );
+
+  it.effect("reports unreadable images with a typed error instead of dropping them", () =>
+    Effect.gen(function* () {
+      const gif = new TextEncoder().encode("GIF89a");
+      const failures = [
+        { source: "a.gif", options: { images: { "a.gif": gif } } },
+        { source: `data:image/gif;base64,${Base64.encode(gif)}`, options: {} },
+        { source: "data:image/png;base64,@@@", options: {} },
+        ...[
+          squareLogo.bytes.slice(0, 8),
+          squareLogo.bytes.slice(0, -4),
+          Uint8Array.of(0xff, 0xd8, 0xff),
+          (yield* webpFixture).slice(0, 40),
+        ].map((bytes) => ({
+          source: `data:image/png;base64,${Base64.encode(bytes)}`,
+          options: {},
+        })),
+      ];
+      for (const { source, options } of failures) {
+        const content = [paragraph(text("Logo "), image(source))];
+        const error = yield* Effect.flip(richText(content, options));
+        expect(error).toMatchObject({ code: "unsupportedImage" });
+        const late = yield* Effect.flip(compose(Document(Page(richTextNodes(content, options)))));
+        expect(late).toMatchObject({ code: "unsupportedImage" });
+      }
+      const long = yield* Effect.flip(
+        richText([image(`data:image/gif;base64,${"R0lG".repeat(20_000)}`)]),
+      );
+      expect(long.reason.length).toBeLessThan(400);
+    }).pipe(Effect.provide(engineLayer)),
+  );
+
+  it.effect("checks the size of data URIs before decoding them", () =>
+    Effect.gen(function* () {
+      const oversized = `data:image/png;base64,${"A".repeat(90_000_000)}`;
+      const before = process.memoryUsage().arrayBuffers;
+      const error = yield* Effect.flip(richText([image(oversized), image(`${oversized}AAAA`)]));
+      expect(error).toMatchObject({ code: "invalidDocument" });
+      expect(error.reason).toContain("64 MiB");
+      const markdown = yield* Effect.flip(markdownNodes(`![a](${oversized})`));
+      expect(markdown).toMatchObject({ code: "invalidDocument" });
+      expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(8_000_000);
+    }),
+  );
+
+  it.effect(
+    "counts percent escapes, padding and UTF-8 as they decode",
+    () =>
+      Effect.gen(function* () {
+        const limit = 64 * 1024 * 1024;
+        const largest = `${"A".repeat(Math.floor(limit / 3) * 4 + 2)}%3D%3D`;
+        const padded = yield* Effect.flip(richText([image(`data:image/png;base64,${largest}`)]));
+        expect(padded.code).toBe("unsupportedImage");
+        const accents = `${"é".repeat(limit / 2)}a`;
+        const wide = yield* Effect.flip(richText([image(`data:image/png,${accents}`)]));
+        expect(wide.code).toBe("invalidDocument");
+      }),
+    30_000,
+  );
+
   it.effect("keeps inline images inside paragraphs in reading order", () =>
     Effect.gen(function* () {
       const nodes = yield* richText(

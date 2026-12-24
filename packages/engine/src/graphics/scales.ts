@@ -128,7 +128,8 @@ export const timeTicks = (low: number, high: number, count = 6): readonly TimeTi
   }
   const years = months / 12;
   const every = tickStep(0, years, count);
-  const first = Math.ceil(new Date(low).getUTCFullYear() / every) * every;
+  const start = Math.ceil(new Date(low).getUTCFullYear() / every) * every;
+  const first = Date.UTC(start, 0, 1) < low ? start + every : start;
   return tickSeries(
     first,
     (year) => year + every,
