@@ -10,6 +10,7 @@ import {
   LogLevel,
   Option,
   References,
+  Schema,
   Scope,
   Semaphore,
   SynchronizedRef,
@@ -21,7 +22,12 @@ export class WorkerObservability extends Context.Service<
   { readonly install: (config: ObservabilityConfig) => Effect.Effect<void> }
 >()("@signature-kit/browser/WorkerObservability") {}
 
-type ExporterFailure = "exporterUnavailable" | "exporterBuildFailed" | "exporterTimeout";
+class ExporterError extends Schema.TaggedError<ExporterError, { readonly brand: unique symbol }>()(
+  "ExporterError",
+  {
+    code: Schema.Literals(["exporterUnavailable", "exporterBuildFailed", "exporterTimeout"]),
+  },
+) {}
 
 const exporterInstallDeadline = Duration.seconds(1);
 
@@ -52,7 +58,7 @@ const consoleLoggersOf = (config: ObservabilityConfig) =>
 
 const loadExporters = Effect.tryPromise({
   try: () => import("./observability-otlp.js"),
-  catch: (): ExporterFailure => "exporterUnavailable",
+  catch: () => new ExporterError({ code: "exporterUnavailable" }),
 });
 
 type Installed = {
@@ -62,8 +68,8 @@ type Installed = {
   readonly exporters: "none" | "pending" | "ready" | "failed";
 };
 
-const reportExporterFailure = (failure: ExporterFailure) =>
-  Effect.logDebug("SignatureKit telemetry exporters unavailable", failure);
+const reportExporterFailure = ({ code }: ExporterError) =>
+  Effect.logDebug("SignatureKit telemetry exporters unavailable", code);
 
 export const workerObservabilityLayer = Layer.unwrap(
   Effect.gen(function* () {
@@ -81,7 +87,9 @@ export const workerObservabilityLayer = Layer.unwrap(
         (attempt) =>
           Effect.flatMap(loadExporters, ({ otlpExporters }) =>
             Layer.buildWithScope(otlpExporters(config, consoleLoggers), attempt).pipe(
-              Effect.catchDefect(() => Effect.fail<ExporterFailure>("exporterBuildFailed")),
+              Effect.catchDefect(() =>
+                Effect.fail(new ExporterError({ code: "exporterBuildFailed" })),
+              ),
             ),
           ),
         (attempt, exit) => (Exit.isFailure(exit) ? Scope.close(attempt, exit) : Effect.void),
@@ -100,11 +108,11 @@ export const workerObservabilityLayer = Layer.unwrap(
             }),
           ),
         ),
-        Effect.catch((failure) =>
+        Effect.catch((error) =>
           SynchronizedRef.set(
             state,
             Option.some<Installed>({ ...local, exporters: "failed" }),
-          ).pipe(Effect.andThen(reportExporterFailure(failure))),
+          ).pipe(Effect.andThen(reportExporterFailure(error))),
         ),
       );
     const install = (config: ObservabilityConfig) =>
@@ -132,7 +140,8 @@ export const workerObservabilityLayer = Layer.unwrap(
               Fiber.join(started),
               exporterInstallDeadline,
             );
-            if (Option.isNone(joined)) yield* reportExporterFailure("exporterTimeout");
+            if (Option.isNone(joined))
+              yield* reportExporterFailure(new ExporterError({ code: "exporterTimeout" }));
           }),
         );
       });

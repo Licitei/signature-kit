@@ -1,3 +1,5 @@
+import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
+import * as RpcClient from "effect/rpc/RpcClient";
 import { expect, it, onTestFinished } from "vitest";
 import {
   Cause,
@@ -6,9 +8,11 @@ import {
   Effect,
   Exit,
   Fiber,
+  Layer,
   ManagedRuntime,
   Redacted,
   References,
+  Scope,
   Stream,
 } from "effect";
 import {
@@ -20,6 +24,9 @@ import {
 } from "@signature-kit/browser";
 import { localClientLayer, type LocalClientOptions } from "@signature-kit/browser/client";
 import { mountPage, paintPage } from "@signature-kit/browser/viewer";
+import { PROTOCOL_VERSION } from "@signature-kit/engine/rpc";
+import { BitmapOwner, bitmapProtocolLayer } from "../src/bitmap-delivery.js";
+import { rpcClient } from "../src/worker-session.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { interruptAtYield } from "../../../tooling/testing/interrupt-at-yield.js";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
@@ -169,6 +176,57 @@ it("closes the bitmap wherever renderPage is interrupted, at every scheduler yie
   }
   expect(leaked).toEqual([]);
 }, 60_000);
+
+it("keeps no registration for renders cancelled while every worker slot is taken", async () => {
+  const name = crypto.randomUUID();
+  const source = tracked(() => spawn("./block-worker.ts", name));
+  const owners = new Map<string | number, Scope.Scope>();
+  await using runtime = ManagedRuntime.make(
+    bitmapProtocolLayer(owners).pipe(
+      Layer.provide(
+        RpcClient.layerProtocolWorker({
+          minSize: 0,
+          maxSize: 1,
+          concurrency: 16,
+          timeToLive: Duration.infinity,
+        }),
+      ),
+      Layer.provide(BrowserWorker.layer(source.create)),
+    ),
+  );
+  await using connection = scoped(runtime);
+  const rpc = await connection.run(rpcClient);
+  await runtime.runPromise(rpc.Hello({ version: PROTOCOL_VERSION, init: {} }));
+  const { handle } = await runtime.runPromise(
+    rpc.DocumentsOpen({ bytes: new Uint8Array(createPages(1)) }),
+  );
+  const render = (owner: Scope.Scope) =>
+    rpc
+      .PdfRenderPage({ handle, pageIndex: 0, scale: 0.1 })
+      .pipe(Effect.provideService(BitmapOwner, owner));
+  const abandoned = Scope.makeUnsafe();
+  for (const _ of [1, 2]) {
+    await block(name, 500);
+    const controller = new AbortController();
+    const renders = Array.from({ length: 40 }, () =>
+      runtime.runPromiseExit(render(abandoned), { signal: controller.signal }),
+    );
+    await expect.poll(() => owners.size).toBe(40);
+    controller.abort();
+    expect((await Promise.all(renders)).every(Exit.hasInterrupts)).toBe(true);
+    await runtime.runPromise(rpc.PdfInspect({ handle }));
+    await runtime.runPromise(rpc.PdfInspect({ handle }));
+    expect(owners.size).toBe(0);
+  }
+  expect(source.bitmaps.filter(({ width }) => width > 0)).toEqual([]);
+  const owner = Scope.makeUnsafe();
+  const { bitmap } = await runtime.runPromise(render(owner));
+  await runtime.runPromise(Scope.close(abandoned, Exit.void));
+  expect(bitmap.width).toBeGreaterThan(0);
+  expect(owners.size).toBe(0);
+  await runtime.runPromise(Scope.close(owner, Exit.void));
+  expect(bitmap.width).toBe(0);
+}, 20_000);
 
 it("releases a signer revision without respawning the evicted tools worker that held its copy", async () => {
   const { lifecycle, runtime } = lifecycleRuntime(
@@ -325,37 +383,89 @@ it("reports a killed worker as crashed before disposed and announces its replace
   ]);
 }, 20_000);
 
-it("clears a superseded mount's canvas while its caller stays open", async () => {
+const retained = ({ state }: Scope.Scope) =>
+  state._tag === "Open" ? (state.finalizers?.size ?? 1) : 0;
+
+it("releases a superseded mount while its caller stays open", async () => {
   const name = crypto.randomUUID();
-  const canvases: Array<HTMLCanvasElement> = [];
-  await using runtime = ManagedRuntime.make(
-    SignatureKit.layer({ workers: () => spawn("./block-worker.ts", name) }),
-  );
+  const source = tracked(() => spawn("./block-worker.ts", name));
+  await using runtime = ManagedRuntime.make(SignatureKit.layer({ workers: source.create }));
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const revision = await runtime.runPromise(client.openDocument(createPages(2)));
-  await using owner = scoped(runtime);
   const host = document.createElement("div");
-  const recording = new Proxy(document, {
-    get: (target, key) =>
-      key === "createElement"
-        ? (tag: string) => {
-            const element = target.createElement(tag);
-            if (element instanceof HTMLCanvasElement) canvases.push(element);
-            return element;
-          }
-        : Reflect.get(target, key, target),
-  });
-  Object.defineProperty(host, "ownerDocument", { value: recording });
+  const caller = Scope.makeUnsafe();
+  await using owner = scoped(runtime);
   await block(name, 300);
-  const older = owner.run(Effect.exit(mountPage(host, revision, { pageIndex: 0 })));
-  const newer = owner.run(mountPage(host, revision, { pageIndex: 1 }));
-  await newer;
+  const older = runtime.runPromiseExit(
+    mountPage(host, revision, { pageIndex: 0 }).pipe(Scope.provide(caller)),
+  );
+  const mounted = await owner.run(mountPage(host, revision, { pageIndex: 1 }));
   expect(Exit.hasInterrupts(await older)).toBe(true);
-  const mounted = host.querySelector("canvas") ?? expect.fail("Missing canvas");
-  expect(mounted.width).toBeGreaterThan(0);
-  const pages = canvases.filter((canvas) => canvas !== mounted && canvas.width !== 300);
-  expect(pages.map(({ width }) => width)).toEqual([0]);
+  expect(retained(caller)).toBe(0);
+  expect(source.bitmaps.map(({ width }) => width)).toEqual(source.bitmaps.map(() => 0));
+  const canvas = host.querySelector("canvas") ?? expect.fail("Missing canvas");
+  expect(host.childElementCount).toBe(1);
+  expect(canvas.width).toBe(mounted.viewport.width);
+  await owner.close();
+  expect(host.childElementCount).toBe(0);
+  expect([canvas.width, canvas.height]).toEqual([0, 0]);
 }, 20_000);
+
+const hasMediaBox = (value: unknown): value is { readonly mediaBox: unknown } =>
+  typeof value === "object" && value !== null && "mediaBox" in value;
+
+it.each([
+  { moment: "before its page paints", reached: (data: unknown) => findIn(data, hasMediaBox) },
+  { moment: "as its bitmap is handed over", reached: (data: unknown) => findIn(data, isBitmap) },
+])(
+  "leaves nothing mounted when its scope closes $moment",
+  async ({ reached }) => {
+    const signal = { arrived: () => {} };
+    const source = tracked(() => {
+      const worker = tools();
+      worker.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
+        if (reached(data) !== undefined) signal.arrived();
+      });
+      return worker;
+    });
+    await using runtime = ManagedRuntime.make(SignatureKit.layer({ workers: source.create }));
+    const client = await runtime.runPromise(Effect.service(LocalClient));
+    const revision = await runtime.runPromise(client.openDocument(createPages(1)));
+    const live: Array<number> = [];
+    for (const yields of Array.from({ length: 60 }, (_, index) => index - 1)) {
+      const host = document.createElement("div");
+      const canvases = new Set<HTMLCanvasElement>();
+      const owner = Scope.makeUnsafe();
+      const close = () => Effect.runFork(Scope.close(owner, Exit.void));
+      await runtime.runPromise(
+        Effect.gen(function* () {
+          const arrived = yield* Deferred.make<void>();
+          signal.arrived = () => {
+            if (yields < 0) close();
+            Deferred.doneUnsafe(arrived, Effect.void);
+          };
+          const mounting = yield* mountPage(host, revision).pipe(
+            Scope.provide(owner),
+            Effect.exit,
+            Effect.forkChild,
+          );
+          yield* Deferred.await(arrived);
+          for (const _ of Array.from({ length: Math.max(0, yields) })) yield* Effect.yieldNow;
+          for (const canvas of host.querySelectorAll("canvas")) canvases.add(canvas);
+          yield* Scope.close(owner, Exit.void);
+          yield* Fiber.join(mounting);
+          for (const canvas of host.querySelectorAll("canvas")) canvases.add(canvas);
+        }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 1)),
+      );
+      if (host.childElementCount > 0 || [...canvases].some(({ width }) => width > 0))
+        live.push(yields);
+    }
+    expect(live).toEqual([]);
+    await runtime.runPromise(client.inspectPdf(revision.handle));
+    expect(source.bitmaps.filter(({ width }) => width > 0)).toEqual([]);
+  },
+  60_000,
+);
 
 it("composes the stamp of a signer revision and zips signer documents without copying them to tools", async () => {
   const toolsWorker = tracked(tools);

@@ -1,4 +1,4 @@
-import { BitmapDelivery, bitmapDelivery, bitmapProtocolLayer } from "./bitmap-delivery.js";
+import { BitmapOwner, bitmapProtocolLayer } from "./bitmap-delivery.js";
 import { BROWSER_VERSION } from "./version.js";
 import { makeHandleRouting } from "./handle-routing.js";
 import {
@@ -327,7 +327,7 @@ const connectWorker = Effect.fnUntraced(function* (
   ended: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>,
 ) {
   const context = yield* Layer.buildWithScope(
-    bitmapProtocolLayer.pipe(
+    bitmapProtocolLayer(new Map()).pipe(
       Layer.provide(
         RpcClient.layerProtocolWorker({
           minSize: 0,
@@ -530,40 +530,30 @@ export const localClientLayer = (
       });
       const hold = (handle: Handle, change: (held: Holds) => Holds) => {
         const instance = handle.slice(0, handle.indexOf("/"));
-        return Effect.flatMap(signer.owns(handle), (live) =>
-          live
-            ? Ref.update(holds, (held) =>
-                change(
-                  held.instance === instance
-                    ? held
-                    : { ...held, instance, prepared: new Map(), abandoned: new Map() },
-                ),
-              )
-            : Effect.void,
-        );
+        return Ref.update(holds, (held) =>
+          change(
+            held.instance === instance
+              ? held
+              : { ...held, instance, prepared: new Map(), abandoned: new Map() },
+          ),
+        ).pipe(Effect.when(signer.owns(handle)));
       };
       const holdScope = yield* Effect.scope;
       const reconcile = Ref.modify(holds, (held) => {
-        const kept = ([preparationId]: readonly [PreparationId, Handle]) =>
-          held.preparing > 0 || held.prepared.has(preparationId);
-        const abandoned = [...held.abandoned];
-        return [
-          abandoned.filter((entry) => !kept(entry)),
-          { ...held, abandoned: new Map(abandoned.filter(kept)) },
-        ];
+        const ready =
+          held.preparing > 0
+            ? []
+            : [...held.abandoned].filter(([preparationId]) => !held.prepared.has(preparationId));
+        const abandoned = new Map(held.abandoned);
+        for (const [preparationId] of ready) abandoned.delete(preparationId);
+        return [ready, { ...held, abandoned }];
       }).pipe(
         Effect.flatMap((ready) =>
           settleAll(
             ready.map(([preparationId, handle]) =>
-              Effect.flatMap(signer.owns(handle), (live) =>
-                live
-                  ? Effect.ignore(
-                      call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId }), {
-                        handles: [handle],
-                      }),
-                    )
-                  : Effect.void,
-              ),
+              call(signer, "control", (rpc) => rpc.PdfRelease({ preparationId }), {
+                handles: [handle],
+              }).pipe(Effect.ignore, Effect.when(signer.owns(handle))),
             ),
           ),
         ),
@@ -1040,13 +1030,12 @@ export const localClientLayer = (
               "pdf.render",
               Effect.gen(function* () {
                 const handle = yield* localHandle(tools, input.handle);
-                const delivery = yield* bitmapDelivery(rollback);
                 return yield* tool(
                   "PdfRenderPage",
                   (rpc) =>
                     rpc
                       .PdfRenderPage({ ...input, handle })
-                      .pipe(Effect.provideService(BitmapDelivery, delivery)),
+                      .pipe(Effect.provideService(BitmapOwner, rollback)),
                   {
                     kind: input.priority === "thumbnail" ? "thumbnail" : "interactive",
                     handles: [handle],

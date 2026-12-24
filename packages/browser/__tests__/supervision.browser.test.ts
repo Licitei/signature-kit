@@ -35,6 +35,7 @@ import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 import lockedUrl from "./locked.pdf?url";
 import {
+  type Handle,
   type LocalError,
   PdfReadPageInputSchema,
   PreparationId,
@@ -721,6 +722,19 @@ const signerScript = (name: string) => {
         .toBe(count),
     answer: (request = "confirming") => channel.postMessage(`answer ${request}`),
     crash: () => channel.postMessage("crash"),
+    settled: () => {
+      const sender = new BroadcastChannel(name);
+      return new Promise<void>((resolve) => {
+        const receive = ({ data }: MessageEvent<unknown>) => {
+          if (data !== "settled") return;
+          channel.removeEventListener("message", receive);
+          sender.close();
+          resolve();
+        };
+        channel.addEventListener("message", receive);
+        sender.postMessage("settled");
+      });
+    },
   };
 };
 const repeatedPreparation = PreparationId.make("a".repeat(64));
@@ -796,6 +810,7 @@ const preparations = async () => {
   onTestFinished(() => runtime.dispose());
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const script = signerScript(name);
+  const signed: Array<Handle> = [];
   const prepare = (signal?: AbortSignal) =>
     Effect.gen(function* () {
       const pending = yield* Effect.forkChild(client.confirmPdf(repeatedPreparation));
@@ -804,6 +819,7 @@ const preparations = async () => {
       );
       script.answer();
       const { signedRevision } = yield* Fiber.join(pending);
+      signed.push(signedRevision.handle);
       return yield* client.preparePdf(signedRevision, {
         session: { sessionId: crypto.randomUUID(), generation: 1 },
         field: { kind: "existing", name: "Approval" },
@@ -811,7 +827,9 @@ const preparations = async () => {
         policy: "cades",
       });
     }).pipe((effect) => runtime.runPromiseExit(effect, { signal }));
-  return { lifecycle, prepare, script };
+  const answered = () =>
+    runtime.runPromise(client.exportDocument(signed.at(-1) ?? expect.fail("Missing revision")));
+  return { answered, lifecycle, prepare, script };
 };
 
 it("releases an abandoned preparation whose id a dead worker generation also prepared", async () => {
@@ -832,7 +850,7 @@ it("releases an abandoned preparation whose id a dead worker generation also pre
 }, 20000);
 
 it("does not respawn a crashed worker to release a preparation that died with it", async () => {
-  const { lifecycle, prepare, script } = await preparations();
+  const { answered, lifecycle, prepare, script } = await preparations();
   const controller = new AbortController();
   const abandoned = prepare(controller.signal);
   await script.arrived(1, "preparing");
@@ -841,10 +859,12 @@ it("does not respawn a crashed worker to release a preparation that died with it
   controller.abort();
   expect(Exit.hasInterrupts(await abandoned)).toBe(true);
   script.answer("preparing");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await script.arrived(1, "document released");
+  await answered();
   script.crash();
   expect(Exit.isFailure(await pending)).toBe(true);
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await expect.poll(() => lifecycle).toContain("worker.disposed");
+  for (const _ of Array.from({ length: 50 })) await script.settled();
   expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(1);
 }, 20000);
 

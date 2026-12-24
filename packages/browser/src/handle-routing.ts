@@ -32,15 +32,11 @@ export const makeHandleRouting = Effect.fnUntraced(function* (
             }),
           ).pipe(Effect.onError((cause) => Scope.close(rollback, Exit.failCause(cause))));
           yield* Effect.addFinalizer(() =>
-            Effect.flatMap(destination.owns(revision.handle), (live) =>
-              live
-                ? destination
-                    .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }), {
-                      handles: [revision.handle],
-                    })
-                    .pipe(Effect.ignore)
-                : Effect.void,
-            ),
+            destination
+              .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }), {
+                handles: [revision.handle],
+              })
+              .pipe(Effect.ignore, Effect.when(destination.owns(revision.handle))),
           );
           return revision;
         }),

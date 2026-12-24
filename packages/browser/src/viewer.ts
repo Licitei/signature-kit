@@ -555,16 +555,21 @@ export class PageMounts extends Context.Service<
 const installPage = <A, E>(
   owner: Scope.Scope,
   prepare: Effect.Effect<A, E, Scope.Scope>,
-  install: (prepared: A, scope: Scope.Closeable) => Effect.Effect<boolean>,
+  install: (prepared: A, scope: Scope.Closeable) => Effect.Effect<void>,
 ): Effect.Effect<A, E> =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const scope = yield* Scope.fork(owner);
-      const prepared = yield* Effect.exit(restore(prepare).pipe(Scope.provide(scope)));
-      if (Exit.isSuccess(prepared) && (yield* install(prepared.value, scope)))
-        return prepared.value;
-      yield* Scope.close(scope, Exit.void);
-      return yield* Exit.isFailure(prepared) ? Effect.failCause(prepared.cause) : Effect.interrupt;
+      const fiber = yield* Effect.uninterruptibleMask((restore) =>
+        restore(prepare).pipe(
+          Scope.provide(scope),
+          Effect.tap((prepared) => install(prepared, scope)),
+          Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
+        ),
+      ).pipe(Effect.forkIn(owner, { startImmediately: true }));
+      return yield* restore(Fiber.join(fiber)).pipe(
+        Effect.onInterrupt(() => Fiber.interrupt(fiber)),
+      );
     }),
   );
 
@@ -582,7 +587,10 @@ export const mountPage = (
     const { mounted } = yield* installPage(
       owner,
       preparePage(client, measurement, container, revision, options),
-      ({ root }) => mounts.install(container, claim, root),
+      ({ root }) =>
+        Effect.flatMap(mounts.install(container, claim, root), (installed) =>
+          installed ? Effect.void : Effect.interrupt,
+        ),
     );
     return mounted;
   });
@@ -671,10 +679,9 @@ const makeLatest = Effect.gen(function* () {
           Effect.onInterrupt(() =>
             Effect.andThen(
               Fiber.interrupt(fiber),
-              lock.withPermits(1)(
-                Effect.suspend(() =>
-                  Option.isNone(FiberHandle.getUnsafe(active)) ? abandon : Effect.void,
-                ),
+              abandon.pipe(
+                Effect.when(Effect.sync(() => Option.isNone(FiberHandle.getUnsafe(active)))),
+                lock.withPermits(1),
               ),
             ),
           ),
@@ -781,14 +788,14 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
   });
   const reopening = <A, E>(
     attempt: Effect.Effect<A, E>,
-    forget: Effect.Effect<void>,
-  ): Effect.Effect<A, E> =>
+    retry: Effect.Effect<A, E | LocalError>,
+  ): Effect.Effect<A, E | LocalError> =>
     "revision" in settings
       ? attempt
       : Effect.catchIf(
           attempt,
           (error) => isLocalError(error) && error.code === "staleHandle",
-          () => Effect.andThen(forget, attempt),
+          () => retry,
         );
   const current = (given?: Redacted.Redacted<string>) =>
     Effect.gen(function* () {
@@ -796,33 +803,30 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
       if (Option.isSome(decrypted)) return decrypted.value;
       const password = given ?? Option.getOrUndefined(yield* Ref.get(secret));
       if (password === undefined) return yield* original;
+      const decrypt = Effect.flatMap(original, (base) =>
+        install(unlocked, client.decryptPdf(base, password)),
+      );
       const revision = yield* reopening(
-        Effect.flatMap(original, (base) => install(unlocked, client.decryptPdf(base, password))),
-        ScopedRef.set(opened, Effect.succeedNone),
+        decrypt,
+        Effect.andThen(ScopedRef.set(opened, Effect.succeedNone), decrypt),
       );
       yield* Ref.set(secret, Option.some(password));
       return revision;
     }).pipe(opening.withPermits(1));
   const forget = (stale: RevisionRef) =>
     Effect.gen(function* () {
-      const held = [yield* ScopedRef.get(unlocked), yield* ScopedRef.get(opened)];
-      if (
-        !held.some((revision) => Option.exists(revision, ({ handle }) => handle === stale.handle))
-      )
-        return;
-      yield* ScopedRef.set(unlocked, Effect.succeedNone);
-      yield* ScopedRef.set(opened, Effect.succeedNone);
+      for (const held of [unlocked, opened])
+        if (Option.exists(yield* ScopedRef.get(held), ({ handle }) => handle === stale.handle))
+          yield* ScopedRef.set(held, Effect.succeedNone);
     }).pipe(opening.withPermits(1));
   const withCurrent = <A, E>(
     use: (revision: RevisionRef) => Effect.Effect<A, E>,
     password?: Redacted.Redacted<string>,
   ) =>
-    Effect.flatMap(Ref.make(Option.none<RevisionRef>()), (used) =>
+    Effect.flatMap(current(password), (revision) =>
       reopening(
-        Effect.flatMap(current(password), (revision) =>
-          Effect.andThen(Ref.set(used, Option.some(revision)), use(revision)),
-        ),
-        Effect.flatMap(Ref.get(used), Option.match({ onNone: () => Effect.void, onSome: forget })),
+        use(revision),
+        Effect.andThen(forget(revision), Effect.flatMap(current(password), use)),
       ),
     );
   const highlight = Effect.fnUntraced(function* (pageIndex?: number) {
@@ -882,7 +886,6 @@ export const createViewerController = Effect.fnUntraced(function* (settings: Vie
           yield* Effect.sync(() => insertPage(host.value, root));
           yield* adopt(page, Option.some(mounted), scope);
           yield* show(Option.some(mounted));
-          return true;
         }),
     );
   });

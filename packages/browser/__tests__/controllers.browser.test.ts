@@ -42,6 +42,7 @@ import lockedUrl from "./locked.pdf?url";
 import fontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 import { recordStream } from "./record.js";
+import { renderThumbnail } from "../src/thumbnails.js";
 
 const worker = () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 const kitRuntime = (settings: Parameters<typeof SignatureKit.layer>[0] = { workers: worker }) =>
@@ -208,6 +209,21 @@ it("shares concurrent leases and evicts unpinned URLs", async () => {
   await expect(owner.run(warm.acquire(0))).rejects.toMatchObject({ code: "runtimeClosed" });
 });
 
+it("clears the canvas of a thumbnail after a successful and after a failed render", async () => {
+  await using runtime = kitRuntime();
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const revision = await runtime.runPromise(client.openDocument(createPages(1)));
+  const canvas = document.createElement("canvas");
+  const image = await runtime.runPromise(renderThumbnail(client, canvas, revision, 0, 1));
+  expect(image.blob.size).toBeGreaterThan(0);
+  expect([canvas.width, canvas.height]).toEqual([0, 0]);
+  canvas.width = canvas.height = 100;
+  await expect(
+    runtime.runPromise(renderThumbnail(client, canvas, revision, 4, 1)),
+  ).rejects.toBeDefined();
+  expect([canvas.width, canvas.height]).toEqual([0, 0]);
+});
+
 const blockWorker = (name: string) =>
   ManagedRuntime.make(
     localClientLayer(
@@ -303,6 +319,47 @@ it("closes the thumbnail store and ends every cache fiber once the last lease is
   await expect(fetch(held.url)).rejects.toBeDefined();
   await expect.poll(() => live.size).toBe(0);
   await expect(owner.run(cache.acquire(0))).rejects.toMatchObject({ code: "runtimeClosed" });
+});
+
+it("cancels a thumbnail its last borrower abandons without waiting and keeps it for the others", async () => {
+  const name = crypto.randomUUID();
+  const events: string[] = [];
+  await using runtime = kitRuntime({
+    workers: () =>
+      new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name }),
+    telemetry: { sampleRate: 1 },
+  });
+  await runtime.runPromise(
+    recordStream(
+      SignatureKit.use(({ telemetry }) => telemetry.subscribe),
+      (event) => events.push(event.type),
+    ),
+  );
+  await using owner = scoped(runtime);
+  const cache = await owner.run(createThumbnailCache({ source: createPages(3) }));
+  const first = await lease(runtime, cache.acquire(0));
+  await first.release();
+  await block(name, 1000);
+  const answered = { gate: false };
+  const channel = new BroadcastChannel(name);
+  channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
+    if (typeof data === "number") answered.gate = true;
+  });
+  const alone = await abandon(runtime, Effect.scoped(cache.acquire(1)));
+  const staying = lease(runtime, cache.acquire(2));
+  const leaving = await abandon(runtime, Effect.scoped(cache.acquire(2)));
+  expect(answered.gate).toBe(false);
+  expect([alone, leaving].every(Exit.hasInterrupts)).toBe(true);
+  const kept = await staying;
+  expect((await fetch(kept.url)).ok).toBe(true);
+  const shared = await lease(runtime, cache.acquire(2));
+  expect(shared.url).toBe(kept.url);
+  await kept.release();
+  await shared.release();
+  channel.close();
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  await runtime.runPromise(client.instanceId);
+  await expect.poll(() => events).toEqual(["pdf.rendered", "pdf.rendered"]);
 });
 
 it("rejects a non-positive zoom with a schema defect and settles a cancelled render as ready", async () => {

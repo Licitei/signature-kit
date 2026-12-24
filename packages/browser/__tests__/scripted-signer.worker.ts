@@ -99,7 +99,14 @@ BrowserRuntime.runMain(
               channel.postMessage("released");
             }),
           DocumentsRelease: ({ handle }) =>
-            live(handle).pipe(Effect.andThen(Effect.sync(() => void released.add(handle)))),
+            live(handle).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  released.add(handle);
+                  channel.postMessage("document released");
+                }),
+              ),
+            ),
           DocumentsExport: ({ handle }) => live(handle).pipe(Effect.as(new Uint8Array([1, 2, 3]))),
         }),
       ),

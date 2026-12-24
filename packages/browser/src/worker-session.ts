@@ -330,10 +330,11 @@ export const supervise = Effect.fn(function* (
       }),
   });
   const stop = ({ generation }: Session, crashed: boolean) =>
-    Effect.flatMap(retire(generation, crashed), (live) =>
-      live ? expire(generation) : Effect.void,
-    ).pipe(Effect.asVoid, Effect.uninterruptible);
-  const kill = (session: Session) => stop(session, true);
+    expire(generation).pipe(
+      Effect.when(retire(generation, crashed)),
+      Effect.asVoid,
+      Effect.uninterruptible,
+    );
   const probe = Ref.get(current).pipe(
     Effect.flatMap(
       Option.match({
@@ -344,7 +345,7 @@ export const supervise = Effect.fn(function* (
             Effect.catch(() =>
               Ref.get(usage).pipe(
                 Effect.flatMap(({ calls, orphans }) =>
-                  calls === orphans ? kill(session) : Effect.void,
+                  calls === orphans ? stop(session, true) : Effect.void,
                 ),
               ),
             ),
@@ -568,7 +569,7 @@ export const supervise = Effect.fn(function* (
         ).pipe(
           Effect.tapError((error) =>
             Schema.is(LocalError)(error) && error.code === "workerTimeout" && kind !== "thumbnail"
-              ? kill(session)
+              ? stop(session, true)
               : Effect.void,
           ),
         ),
@@ -584,7 +585,7 @@ export const supervise = Effect.fn(function* (
       effect.pipe(
         Effect.timeoutOrElse({
           duration: duration("control"),
-          orElse: () => kill(session),
+          orElse: () => stop(session, true),
         }),
         Effect.exit,
         Effect.asVoid,
