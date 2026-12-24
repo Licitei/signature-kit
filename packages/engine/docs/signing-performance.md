@@ -232,8 +232,10 @@ the same way differ by up to 2%.
 of the replays did not change; stack use inside it did, from 6,416 to 6,560 bytes
 for a signing run at nesting depth 63.
 
-JavaScriptCore (Bun 1.4.3) agrees on `tools`, `signing`, `compose` and `parsers`,
-but gains less on `compose-art` (0.97), so expect less there in Safari.
+JavaScriptCore (Bun 1.4.3) agrees on `tools`, `compose` and `parsers`, and gains
+a little more on `codecs` (0.91) and less on `compose-art` (0.97). In `signing` it
+is slower: preparing a signature takes 3% longer, revision changes 3% to 4% and
+signature scans 5% to 7%, about 0.02 ms per scan. Expect the same in Safari.
 
 The replays returned 98,221 result blocks and 6,946 numbers, and every one was
 identical between the two builds. They include 5,103 signature scans per PDF
