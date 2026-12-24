@@ -206,7 +206,46 @@ session's cached CMS signer. Chromium timings include both worker RPC calls.
 | Chromium worker, telemetry | 200 pages     |    19.20 / 30.50 |    11.80 / 20.90 |    14.90 / 27.70 |
 | Chromium worker, telemetry | 21 MiB        |    43.30 / 84.80 |    25.00 / 33.60 |    25.30 / 40.70 |
 
-Use Rust `opt-level = 2`. Compared with `s`, text extraction was 8.8% faster per page, rendering was 23.9% faster per page, and the large signature scan was 20.5% faster. Levels `2` and `3` were within the observed run ranges on text and render. Their signing results varied by runtime. Level `2` saves 51,498 raw bytes and 13,773 gzip bytes against `3`. The budget increases from 1144 to 1184 KiB, leaving 14,187 bytes above the measured artifact.
+These builds chose Rust `opt-level = 2`; [Build settings per engine](#build-settings-per-engine) replaces that choice. Compared with `s`, text extraction was 8.8% faster per page, rendering was 23.9% faster per page, and the large signature scan was 20.5% faster. Levels `2` and `3` were within the observed run ranges on text and render. Their signing results varied by runtime. Level `2` saves 51,498 raw bytes and 13,773 gzip bytes against `3`. The budget increases from 1144 to 1184 KiB, leaving 14,187 bytes above the measured artifact.
+
+## Build settings per engine
+
+Measured on 2026-12-23 with Rust 1.99.1, Binaryen 130 and Node 26.15.1. Each
+variant was built from the same directory. The raw ABI calls of the test suite
+and the benchmarks were recorded once and replayed against both builds, in
+alternating order in one process. Time is the geometric mean of the per-workload
+ratio of fastest runs, new over previous. Two copies of the same build measured
+the same way differ by up to 2%.
+
+| Engine        | Setting                                                              |             Raw bytes |    Raw |  Gzip | Brotli | Time |
+| ------------- | -------------------------------------------------------------------- | --------------------: | -----: | ----: | -----: | ---: |
+| `tools`       | opt-level `3`, LLVM inline threshold 100                             | 1,988,538 → 1,760,639 | −11.5% | −8.0% |  −6.0% | 1.00 |
+| `signing`     | opt-level `2`, LLVM inline threshold 100                             |   1,056,757 → 929,054 | −12.1% | −8.6% |  −6.3% | 1.00 |
+| `compose`     | opt-level `3`, LLVM inline threshold 100                             |     346,034 → 308,988 | −10.7% | −7.5% |  −5.1% | 0.98 |
+| `compose-art` | opt-level `s`, with `flate` and `pdf-core` at `2`                    |     785,964 → 808,878 |  +2.9% | +2.5% |  +1.9% | 0.89 |
+| `parsers`     | opt-level `z`, with `rtf` at `2` and `docx`, `xlsx` and `xml` at `s` |     175,296 → 189,071 |  +7.9% | +6.4% |  +4.8% | 0.92 |
+| `codecs`      | fat LTO, opt-level `z`, with `crypto` at `2` and `x509` at `s`       |     225,867 → 218,505 |  −3.3% | −1.4% |  −1.6% | 0.95 |
+
+For `compose`, plain documents take the same time and letterheads 2% to 3% less.
+In `codecs`, reading a timestamp response takes 7% to 11% longer, about 5% for
+unpadding and finishing a signature. Peak linear memory of the replays did not
+change; stack use inside it did, from 6,416 to 6,560 bytes for a signing run at
+nesting depth 63.
+
+JavaScriptCore (Bun 1.4.3) agrees on `tools`, `compose` and `parsers`. It gains
+less on `compose-art` (0.97) and varies on `codecs` (0.88 to 0.98). In `signing`,
+signature scans took 2% to 6% longer in four runs, against up to 2% for a copy of
+the same build. Expect the same in Safari.
+
+The replays returned 100,188 result blocks and 6,946 numbers, and every one was
+identical between the two builds. They include 5,221 signature scans per PDF
+engine that found signatures.
+
+The previous `-O2` builds used LLVM's default inline threshold of 225; `-O3` uses 250. A lower one stops large functions from being copied into several callers; at
+75 the tools and compose engines were about 5% slower. `build-wasm.sh` sets the
+complete compiler flags of each engine and ignores `RUSTFLAGS`,
+`CARGO_ENCODED_RUSTFLAGS`, `CARGO_PROFILE_*` and `RUSTUP_TOOLCHAIN` from the
+environment.
 
 ## Final comparison with 1.x and the previous cut
 
