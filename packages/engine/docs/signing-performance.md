@@ -219,26 +219,26 @@ the same way differ by up to 2%.
 
 | Engine        | Setting                                                              |             Raw bytes |    Raw |  Gzip | Brotli | Time |
 | ------------- | -------------------------------------------------------------------- | --------------------: | -----: | ----: | -----: | ---: |
-| `tools`       | opt-level `3`, LLVM inline threshold 100                             | 1,987,923 → 1,784,450 | −10.2% | −7.8% |  −6.0% | 1.00 |
-| `signing`     | opt-level `2`, LLVM inline threshold 100                             |   1,055,872 → 928,626 | −12.1% | −8.6% |  −6.2% | 1.02 |
+| `tools`       | opt-level `3`, LLVM inline threshold 100                             | 1,988,538 → 1,760,639 | −11.5% | −8.0% |  −6.0% | 1.00 |
+| `signing`     | opt-level `2`, LLVM inline threshold 100                             |   1,056,757 → 929,054 | −12.1% | −8.6% |  −6.3% | 1.00 |
 | `compose`     | opt-level `3`, LLVM inline threshold 100                             |     346,034 → 308,988 | −10.7% | −7.5% |  −5.1% | 0.98 |
-| `compose-art` | opt-level `s`, with `flate` and `pdf-core` at `2`                    |     786,019 → 808,935 |  +2.9% | +2.5% |  +1.7% | 0.89 |
+| `compose-art` | opt-level `s`, with `flate` and `pdf-core` at `2`                    |     785,964 → 808,878 |  +2.9% | +2.5% |  +1.9% | 0.89 |
 | `parsers`     | opt-level `z`, with `rtf` at `2` and `docx`, `xlsx` and `xml` at `s` |     175,296 → 189,071 |  +7.9% | +6.4% |  +4.8% | 0.92 |
-| `codecs`      | fat LTO, opt-level `z`, with `crypto` at `2` and `x509` at `s`       |     233,512 → 222,180 |  −4.9% | −1.9% |  −2.1% | 0.94 |
+| `codecs`      | fat LTO, opt-level `z`, with `crypto` at `2` and `x509` at `s`       |     225,867 → 218,505 |  −3.3% | −1.4% |  −1.6% | 0.95 |
 
-`signing` is within that spread: its control copy measured 1.01 to 1.02. For
-`compose`, plain documents take the same time and letterheads 2% to 3% less. In
-`codecs`, reading a timestamp response takes about 7% longer. Peak linear memory
-of the replays did not change; stack use inside it did, from 6,416 to 6,560 bytes
-for a signing run at nesting depth 63.
+For `compose`, plain documents take the same time and letterheads 2% to 3% less.
+In `codecs`, reading a timestamp response takes 7% to 11% longer, about 5% for
+unpadding and finishing a signature. Peak linear memory of the replays did not
+change; stack use inside it did, from 6,416 to 6,560 bytes for a signing run at
+nesting depth 63.
 
-JavaScriptCore (Bun 1.4.3) agrees on `tools`, `compose` and `parsers`, and gains
-a little more on `codecs` (0.91) and less on `compose-art` (0.97). In `signing` it
-is slower: preparing a signature takes 3% longer, revision changes 3% to 4% and
-signature scans 5% to 7%, about 0.02 ms per scan. Expect the same in Safari.
+JavaScriptCore (Bun 1.4.3) agrees on `tools`, `compose` and `parsers`. It gains
+less on `compose-art` (0.97) and varies on `codecs` (0.88 to 0.98). In `signing`,
+signature scans took 2% to 6% longer in four runs, against up to 2% for a copy of
+the same build. Expect the same in Safari.
 
-The replays returned 98,221 result blocks and 6,946 numbers, and every one was
-identical between the two builds. They include 5,103 signature scans per PDF
+The replays returned 100,188 result blocks and 6,946 numbers, and every one was
+identical between the two builds. They include 5,221 signature scans per PDF
 engine that found signatures.
 
 The previous `-O2` builds used LLVM's default inline threshold of 225; `-O3` uses 250. A lower one stops large functions from being copied into several callers; at
