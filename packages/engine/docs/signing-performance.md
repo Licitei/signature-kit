@@ -206,7 +206,29 @@ session's cached CMS signer. Chromium timings include both worker RPC calls.
 | Chromium worker, telemetry | 200 pages     |    19.20 / 30.50 |    11.80 / 20.90 |    14.90 / 27.70 |
 | Chromium worker, telemetry | 21 MiB        |    43.30 / 84.80 |    25.00 / 33.60 |    25.30 / 40.70 |
 
-Use Rust `opt-level = 2`. Compared with `s`, text extraction was 8.8% faster per page, rendering was 23.9% faster per page, and the large signature scan was 20.5% faster. Levels `2` and `3` were within the observed run ranges on text and render. Their signing results varied by runtime. Level `2` saves 51,498 raw bytes and 13,773 gzip bytes against `3`. The budget increases from 1144 to 1184 KiB, leaving 14,187 bytes above the measured artifact.
+These builds chose Rust `opt-level = 2`; [Build settings per engine](#build-settings-per-engine) replaces that choice. Compared with `s`, text extraction was 8.8% faster per page, rendering was 23.9% faster per page, and the large signature scan was 20.5% faster. Levels `2` and `3` were within the observed run ranges on text and render. Their signing results varied by runtime. Level `2` saves 51,498 raw bytes and 13,773 gzip bytes against `3`. The budget increases from 1144 to 1184 KiB, leaving 14,187 bytes above the measured artifact.
+
+## Build settings per engine
+
+Measured on 2026-12-23 with Rust 1.99.1, Binaryen 130 and Node 26.15.1. Each
+variant was built from the same directory. The raw ABI calls of the test suite
+and the benchmarks were recorded once and replayed against both builds, in
+alternating order in one process. Time is the geometric mean of the per-workload
+ratio of fastest runs, new over previous. Two builds of the same code differ by
+about 1%.
+
+| Engine        | Setting                                                                |        Raw bytes | Raw    | Gzip  | Brotli | Time |
+| ------------- | ---------------------------------------------------------------------- | ---------------: | -----: | ----: | -----: | ---: |
+| `tools`       | opt-level `3`, LLVM inline threshold 100                               | 1,987,923 → 1,784,450 | −10.2% | −7.8% |  −6.0% | 1.01 |
+| `signing`     | opt-level `2`, LLVM inline threshold 100                               |   1,055,872 → 928,626 | −12.1% | −8.6% |  −6.2% | 0.99 |
+| `compose`     | opt-level `3`, LLVM inline threshold 100                               |     346,034 → 308,988 | −10.7% | −7.5% |  −5.1% | 0.99 |
+| `compose-art` | opt-level `s`, with `flate` and `pdf-core` at `2`                      |     786,019 → 808,935 |  +2.9% | +2.5% |  +1.7% | 0.89 |
+| `parsers`     | opt-level `z`, with `rtf` at `2` and `docx`, `xlsx` and `xml` at `s`   |     175,296 → 189,071 |  +7.9% | +6.4% |  +4.8% | 0.92 |
+| `codecs`      | fat LTO, opt-level `z`, with `crypto` at `2` and `x509` at `s`         |     233,512 → 222,180 |  −4.9% | −1.9% |  −2.1% | 0.92 |
+
+Every recorded output was byte-identical between the two builds. LLVM's default
+inline threshold is 225. A lower one stops large functions from being copied into
+several callers; at 75 the tools and compose engines were about 5% slower.
 
 ## Final comparison with 1.x and the previous cut
 

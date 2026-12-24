@@ -12,9 +12,10 @@ ENGINE="$ROOT/packages/engine"
 OUT_DIR="$ENGINE/dist/wasm"
 OUT="$OUT_DIR/signature-kit.wasm"
 FEATURES=()
-OPT_LEVEL=2
+OPT_LEVEL=3
 WASM_OPT_LEVEL=-O3
-PROFILE=()
+INLINE_100=(--config 'target.wasm32-unknown-unknown.rustflags=["-Cllvm-args=-inline-threshold=100"]')
+PROFILE=("${INLINE_100[@]}")
 MODE="all"
 RAW_PATH=""
 
@@ -23,33 +24,49 @@ while [[ $# -gt 0 ]]; do
     --tools)
       OUT="$OUT_DIR/signature-kit.wasm"
       FEATURES=()
+      OPT_LEVEL=3
       ;;
     --signing)
       OUT="$OUT_DIR/signature-kit-signing.wasm"
       FEATURES=(--no-default-features --features signing)
+      OPT_LEVEL=2
       ;;
     --compose)
       OUT="$OUT_DIR/compose.wasm"
       FEATURES=(--no-default-features --features compose)
+      OPT_LEVEL=3
       ;;
     --compose-art)
       OUT="$OUT_DIR/compose-art.wasm"
       FEATURES=(--no-default-features --features art)
       OPT_LEVEL=s
       WASM_OPT_LEVEL=-Oz
+      PROFILE=(
+        --config 'profile.release.package.signature-kit-flate.opt-level=2'
+        --config 'profile.release.package.signature-kit-pdf-core.opt-level=2'
+      )
       ;;
     --parsers)
       OUT="$OUT_DIR/parsers.wasm"
       FEATURES=(--no-default-features --features parsers)
       OPT_LEVEL=z
       WASM_OPT_LEVEL=-Oz
+      PROFILE=(
+        --config 'profile.release.package.signature-kit-docx.opt-level="s"'
+        --config 'profile.release.package.signature-kit-rtf.opt-level=2'
+        --config 'profile.release.package.signature-kit-xlsx.opt-level="s"'
+        --config 'profile.release.package.signature-kit-xml.opt-level="s"'
+      )
       ;;
     --codecs)
       OUT="$OUT_DIR/codecs.wasm"
       FEATURES=(--no-default-features --features codecs)
       OPT_LEVEL=z
       WASM_OPT_LEVEL=-Oz
-      PROFILE=(--config 'profile.release.lto="thin"' --config 'profile.release.package.signature-kit-crypto.opt-level=2')
+      PROFILE=(
+        --config 'profile.release.package.signature-kit-crypto.opt-level=2'
+        --config 'profile.release.package.signature-kit-x509.opt-level="s"'
+      )
       ;;
     --build-only)
       [[ $# -ge 2 ]] || { echo "missing path for --build-only" >&2; exit 2; }
