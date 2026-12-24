@@ -214,28 +214,36 @@ Measured on 2026-12-23 with Rust 1.99.1, Binaryen 130 and Node 26.15.1. Each
 variant was built from the same directory. The raw ABI calls of the test suite
 and the benchmarks were recorded once and replayed against both builds, in
 alternating order in one process. Time is the geometric mean of the per-workload
-ratio of fastest runs, new over previous. Two builds of the same code differ by
-about 1%.
+ratio of fastest runs, new over previous. Two copies of the same build measured
+the same way differ by up to 2%.
 
 | Engine        | Setting                                                              |             Raw bytes |    Raw |  Gzip | Brotli | Time |
 | ------------- | -------------------------------------------------------------------- | --------------------: | -----: | ----: | -----: | ---: |
 | `tools`       | opt-level `3`, LLVM inline threshold 100                             | 1,987,923 → 1,784,450 | −10.2% | −7.8% |  −6.0% | 1.00 |
-| `signing`     | opt-level `2`, LLVM inline threshold 100                             |   1,055,872 → 928,626 | −12.1% | −8.6% |  −6.2% | 0.99 |
-| `compose`     | opt-level `3`, LLVM inline threshold 100                             |     346,034 → 308,988 | −10.7% | −7.5% |  −5.1% | 0.93 |
+| `signing`     | opt-level `2`, LLVM inline threshold 100                             |   1,055,872 → 928,626 | −12.1% | −8.6% |  −6.2% | 1.02 |
+| `compose`     | opt-level `3`, LLVM inline threshold 100                             |     346,034 → 308,988 | −10.7% | −7.5% |  −5.1% | 0.98 |
 | `compose-art` | opt-level `s`, with `flate` and `pdf-core` at `2`                    |     786,019 → 808,935 |  +2.9% | +2.5% |  +1.7% | 0.89 |
 | `parsers`     | opt-level `z`, with `rtf` at `2` and `docx`, `xlsx` and `xml` at `s` |     175,296 → 189,071 |  +7.9% | +6.4% |  +4.8% | 0.92 |
-| `codecs`      | fat LTO, opt-level `z`, with `crypto` at `2` and `x509` at `s`       |     233,512 → 222,180 |  −4.9% | −1.9% |  −2.1% | 0.92 |
+| `codecs`      | fat LTO, opt-level `z`, with `crypto` at `2` and `x509` at `s`       |     233,512 → 222,180 |  −4.9% | −1.9% |  −2.1% | 0.94 |
 
-For `compose`, plain documents take the same time and letterheads take 10% less.
-Peak memory did not change in any engine.
+`signing` is within that spread: its control copy measured 1.01 to 1.02. For
+`compose`, plain documents take the same time and letterheads 2% to 3% less. In
+`codecs`, reading a timestamp response takes about 7% longer. Peak linear memory
+of the replays did not change; stack use inside it did, from 6,416 to 6,560 bytes
+for a signing run at nesting depth 63.
 
-JavaScriptCore (Bun 1.4.3) agrees on `tools` (0.99), `signing` (0.99), `parsers`
-(0.91) and `codecs` (0.88), but gains less on `compose` (0.99) and `compose-art`
-(0.97), so expect less there in Safari.
+JavaScriptCore (Bun 1.4.3) agrees on `tools`, `signing`, `compose` and `parsers`,
+but gains less on `compose-art` (0.97), so expect less there in Safari.
 
-Every recorded output was byte-identical between the two builds. LLVM's default
-inline threshold is 225. A lower one stops large functions from being copied into
-several callers; at 75 the tools and compose engines were about 5% slower.
+The replays returned 98,221 result blocks and 6,946 numbers, and every one was
+identical between the two builds. They include 5,103 signature scans per PDF
+engine that found signatures.
+
+The previous `-O2` builds used LLVM's default inline threshold of 225; `-O3` uses 250. A lower one stops large functions from being copied into several callers; at
+75 the tools and compose engines were about 5% slower. `build-wasm.sh` sets the
+complete compiler flags of each engine and ignores `RUSTFLAGS`,
+`CARGO_ENCODED_RUSTFLAGS`, `CARGO_PROFILE_*` and `RUSTUP_TOOLCHAIN` from the
+environment.
 
 ## Final comparison with 1.x and the previous cut
 
