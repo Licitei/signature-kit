@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,50 +82,51 @@ const variantKeys = async (root: string): Promise<Map<string, string>> => {
   return map;
 };
 
+const initialFiles = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain.toml",
+  "crates/wasm/Cargo.toml",
+  "crates/wasm/src/lib.rs",
+  "crates/wasm/src/parsers.rs",
+  ...["csv", "docx", "rtf", "xlsx", "xml"].flatMap((name) => [
+    `crates/${name}/Cargo.toml`,
+    `crates/${name}/src/lib.rs`,
+  ]),
+  "crates/wasm/scripts/build-wasm.sh",
+  "crates/wasm/scripts/build-wasm-cached.sh",
+  "crates/wasm/scripts/wasm-cache.sh",
+  "crates/flate/Cargo.toml",
+  "crates/flate/src/lib.rs",
+  "crates/pdf/Cargo.toml",
+  "crates/pdf/build.rs",
+  "crates/pdf/src/lib.rs",
+  "crates/pdf/data/cmap.txt",
+  "crates/font/Cargo.toml",
+  "crates/font/src/lib.rs",
+  "crates/compose/Cargo.toml",
+  "crates/compose/src/lib.rs",
+  "crates/compose/data/hyph.bin",
+  "crates/compose/tests/integration.rs",
+  "crates/crypto/Cargo.toml",
+  "crates/crypto/src/lib.rs",
+  "crates/cms/Cargo.toml",
+  "crates/cms/src/lib.rs",
+  "crates/der/Cargo.toml",
+  "crates/der/src/lib.rs",
+  "crates/pkcs12/Cargo.toml",
+  "crates/pkcs12/src/lib.rs",
+  "crates/x509/Cargo.toml",
+  "crates/x509/src/lib.rs",
+  "crates/zip/Cargo.toml",
+  "crates/zip/src/lib.rs",
+  "crates/trace/Cargo.toml",
+  "crates/trace/src/lib.rs",
+];
+
 it("isolates per-variant cache keys to the crates each variant depends on", async () => {
   const root = await mkdtemp(join(tmpdir(), "signature-kit-wasm-keys-"));
   roots.push(root);
-  const initialFiles = [
-    "Cargo.toml",
-    "Cargo.lock",
-    "rust-toolchain.toml",
-    "crates/wasm/Cargo.toml",
-    "crates/wasm/src/lib.rs",
-    "crates/wasm/src/parsers.rs",
-    ...["csv", "docx", "rtf", "xlsx", "xml"].flatMap((name) => [
-      `crates/${name}/Cargo.toml`,
-      `crates/${name}/src/lib.rs`,
-    ]),
-    "crates/wasm/scripts/build-wasm.sh",
-    "crates/wasm/scripts/build-wasm-cached.sh",
-    "crates/wasm/scripts/wasm-cache.sh",
-    "crates/flate/Cargo.toml",
-    "crates/flate/src/lib.rs",
-    "crates/pdf/Cargo.toml",
-    "crates/pdf/build.rs",
-    "crates/pdf/src/lib.rs",
-    "crates/pdf/data/cmap.txt",
-    "crates/font/Cargo.toml",
-    "crates/font/src/lib.rs",
-    "crates/compose/Cargo.toml",
-    "crates/compose/src/lib.rs",
-    "crates/compose/data/hyph.bin",
-    "crates/compose/tests/integration.rs",
-    "crates/crypto/Cargo.toml",
-    "crates/crypto/src/lib.rs",
-    "crates/cms/Cargo.toml",
-    "crates/cms/src/lib.rs",
-    "crates/der/Cargo.toml",
-    "crates/der/src/lib.rs",
-    "crates/pkcs12/Cargo.toml",
-    "crates/pkcs12/src/lib.rs",
-    "crates/x509/Cargo.toml",
-    "crates/x509/src/lib.rs",
-    "crates/zip/Cargo.toml",
-    "crates/zip/src/lib.rs",
-    "crates/trace/Cargo.toml",
-    "crates/trace/src/lib.rs",
-  ];
   await Promise.all(initialFiles.map((file) => seedFile(root, file, `v1:${file}`)));
 
   const base = await variantKeys(root);
@@ -199,3 +200,136 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
     expect(afterTrace.get(variant)).not.toBe(key);
   }
 });
+
+const repository = fileURLToPath(new URL("../../../", import.meta.url));
+const inlineFlag = "-Cllvm-args=-inline-threshold=100";
+const expectedFlags = new Map([
+  ["signature-kit-signing.wasm", inlineFlag],
+  ["signature-kit.wasm", inlineFlag],
+  ["compose.wasm", inlineFlag],
+  ["compose-art.wasm", ""],
+  ["codecs.wasm", ""],
+  ["parsers.wasm", ""],
+]);
+
+const seedBuildableCrate = async (root: string) => {
+  await Promise.all(initialFiles.map((file) => seedFile(root, file, "")));
+  await cp(join(repository, "crates/wasm/scripts"), join(root, "crates/wasm/scripts"), {
+    recursive: true,
+  });
+  await cp(join(repository, "rust-toolchain.toml"), join(root, "rust-toolchain.toml"));
+  await seedFile(
+    root,
+    "Cargo.toml",
+    '[workspace]\nmembers = ["crates/wasm"]\nresolver = "3"\n[profile.release]\nlto = true\npanic = "abort"\n',
+  );
+  await seedFile(
+    root,
+    "Cargo.lock",
+    'version = 4\n\n[[package]]\nname = "signature-kit-wasm"\nversion = "0.0.0"\n',
+  );
+  await seedFile(
+    root,
+    "crates/wasm/Cargo.toml",
+    '[package]\nname = "signature-kit-wasm"\nversion = "0.0.0"\nedition = "2024"\n[lib]\ncrate-type = ["cdylib"]\n[features]\ndefault = ["tools"]\ntools = []\nsigning = []\ncompose = []\nart = []\nparsers = []\ncodecs = []\n',
+  );
+  await seedFile(
+    root,
+    "crates/wasm/build.rs",
+    `fn main() {
+    let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default().replace('\\u{1f}', " ");
+    println!("cargo::rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
+    println!("cargo::rustc-env=EFFECTIVE_FLAGS=<flags:{flags}>");
+}
+`,
+  );
+  await seedFile(
+    root,
+    "crates/wasm/src/lib.rs",
+    `#[unsafe(no_mangle)]
+pub extern "C" fn effective_flags() -> *const u8 {
+    env!("EFFECTIVE_FLAGS").as_ptr()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_assertions() -> *const u8 {
+    if cfg!(debug_assertions) { "<assertions:on>".as_ptr() } else { "<assertions:off>".as_ptr() }
+}
+`,
+  );
+  await seedFile(root, "packages/engine/scripts/build-compose-fonts.ts", "");
+  await symlink(
+    join(repository, "packages/engine/node_modules"),
+    join(root, "packages/engine/node_modules"),
+  );
+};
+
+const ambientNames = /^(RUSTFLAGS|CARGO_(ENCODED_|BUILD_|TARGET_|PROFILE_|INCREMENTAL).*)$/;
+
+it.each<{ readonly name: string; readonly env: NodeJS.ProcessEnv; readonly config?: string }>([
+  { name: "RUSTFLAGS=-Dwarnings", env: { RUSTFLAGS: "-Dwarnings" } },
+  { name: "an empty RUSTFLAGS", env: { RUSTFLAGS: "" } },
+  { name: "an empty CARGO_ENCODED_RUSTFLAGS", env: { CARGO_ENCODED_RUSTFLAGS: "" } },
+  {
+    name: "target flags and a release profile",
+    env: {
+      CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: "-Dwarnings",
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true",
+    },
+  },
+  {
+    name: "string-valued target flags in a cargo config",
+    env: {},
+    config: '[target.wasm32-unknown-unknown]\nrustflags = "-Dwarnings"\n',
+  },
+])(
+  "builds and caches the same modules with $name, whichever build fills the cache",
+  async ({ env, config }) => {
+    const root = await mkdtemp(join(tmpdir(), "signature-kit-wasm-flags-"));
+    roots.push(root);
+    await seedBuildableCrate(root);
+    const clean = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !ambientNames.test(name)),
+    );
+    const configPath = join(root, ".cargo/config.toml");
+    const build = async (cacheName: string, ambient: boolean) => {
+      await rm(join(root, "packages/engine/dist"), { recursive: true, force: true });
+      await rm(configPath, { force: true });
+      if (ambient && config !== undefined) await seedFile(root, ".cargo/config.toml", config);
+      const { stdout } = await run(
+        "bash",
+        [join(root, "crates/wasm/scripts/build-wasm-cached.sh")],
+        {
+          env: {
+            ...clean,
+            ...(ambient ? env : {}),
+            CARGO_TARGET_DIR: join(root, `target-${cacheName}`),
+            SIGNATURE_KIT_WASM_CACHE: join(root, cacheName),
+          },
+        },
+      );
+      const modules = await Promise.all(
+        [...expectedFlags.keys()].map(async (name) => {
+          const bytes = await readFile(join(root, "packages/engine/dist/wasm", name));
+          return [name, bytes.toString("latin1")] as const;
+        }),
+      );
+      return { stdout, modules: new Map(modules) };
+    };
+
+    const ambientFirst = await build("ambient-first", true);
+    const cleanAfter = await build("ambient-first", false);
+    const cleanFirst = await build("clean-first", false);
+    const ambientAfter = await build("clean-first", true);
+
+    expect(cleanAfter.stdout).toContain("(6/6 hit)");
+    expect(ambientAfter.stdout).toContain("(6/6 hit)");
+    for (const [name, flags] of expectedFlags) {
+      for (const { modules } of [ambientFirst, cleanAfter, cleanFirst, ambientAfter]) {
+        expect(modules.get(name)).toContain(`<flags:${flags}>`);
+        expect(modules.get(name)).toContain("<assertions:off>");
+      }
+      expect(ambientFirst.modules.get(name)).toBe(cleanFirst.modules.get(name));
+    }
+  },
+  120_000,
+);

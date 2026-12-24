@@ -14,8 +14,8 @@ OUT="$OUT_DIR/signature-kit.wasm"
 FEATURES=()
 OPT_LEVEL=3
 WASM_OPT_LEVEL=-O3
-INLINE_100=(--config 'target.wasm32-unknown-unknown.rustflags=["-Cllvm-args=-inline-threshold=100"]')
-PROFILE=("${INLINE_100[@]}")
+RUST_FLAGS="-Cllvm-args=-inline-threshold=100"
+PROFILE=()
 MODE="all"
 RAW_PATH=""
 
@@ -41,6 +41,7 @@ while [[ $# -gt 0 ]]; do
       FEATURES=(--no-default-features --features art)
       OPT_LEVEL=s
       WASM_OPT_LEVEL=-Oz
+      RUST_FLAGS=""
       PROFILE=(
         --config 'profile.release.package.signature-kit-flate.opt-level=2'
         --config 'profile.release.package.signature-kit-pdf-core.opt-level=2'
@@ -51,6 +52,7 @@ while [[ $# -gt 0 ]]; do
       FEATURES=(--no-default-features --features parsers)
       OPT_LEVEL=z
       WASM_OPT_LEVEL=-Oz
+      RUST_FLAGS=""
       PROFILE=(
         --config 'profile.release.package.signature-kit-docx.opt-level="s"'
         --config 'profile.release.package.signature-kit-rtf.opt-level=2'
@@ -63,6 +65,7 @@ while [[ $# -gt 0 ]]; do
       FEATURES=(--no-default-features --features codecs)
       OPT_LEVEL=z
       WASM_OPT_LEVEL=-Oz
+      RUST_FLAGS=""
       PROFILE=(
         --config 'profile.release.package.signature-kit-crypto.opt-level=2'
         --config 'profile.release.package.signature-kit-x509.opt-level="s"'
@@ -89,7 +92,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 run_cargo() {
-  CARGO_TARGET_DIR="$TARGET_DIR" CARGO_PROFILE_RELEASE_OPT_LEVEL="$OPT_LEVEL" cargo build "${PROFILE[@]}" --locked --release --target wasm32-unknown-unknown --package signature-kit-wasm "${FEATURES[@]}"
+  local name
+  for name in "${!CARGO_PROFILE_@}"; do
+    unset "$name"
+  done
+  unset RUSTUP_TOOLCHAIN
+  CARGO_TARGET_DIR="$TARGET_DIR" CARGO_ENCODED_RUSTFLAGS="$RUST_FLAGS" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_OPT_LEVEL="$OPT_LEVEL" cargo build "${PROFILE[@]}" --locked --release --target wasm32-unknown-unknown --package signature-kit-wasm "${FEATURES[@]}"
 }
 
 resolve_wasm_opt() {
