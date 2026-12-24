@@ -76,9 +76,11 @@ export const openA1Pkcs12 = <A, E, R>(
               code:
                 error.code === CryptoErrorCodeValue.wrongPassword
                   ? "wrongPassword"
-                  : error.code === CryptoErrorCodeValue.unavailableContext
-                    ? "operationUnavailable"
-                    : "invalidPkcs12",
+                  : error.code === CryptoErrorCodeValue.limitExceeded
+                    ? "pkcs12LimitExceeded"
+                    : error.code === CryptoErrorCodeValue.unavailableContext
+                      ? "operationUnavailable"
+                      : "invalidPkcs12",
             }),
       ),
       Effect.tap(({ chain }) => Effect.annotateCurrentSpan("certificateCount", chain.length + 1)),
@@ -90,13 +92,13 @@ export const openA1Pkcs12 = <A, E, R>(
   );
 
 const a1KeyKind = (certificate: CodecCertificate): Effect.Effect<A1KeyKind, LocalError> => {
-  const publicKey = certificate.profile?.publicKey;
-  if (publicKey?.kind === "rsa" && publicKey.bits > 0)
+  const publicKey = certificate.profile.publicKey;
+  if (publicKey.kind === "rsa" && publicKey.bits > 0)
     return Effect.succeed({ kind: "rsa", bits: publicKey.bits });
-  if (publicKey?.kind === "ec" && publicKey.bits === 256) {
+  if (publicKey.kind === "ec" && publicKey.bits === 256) {
     return Effect.succeed({ kind: "ecdsa", namedCurve: "P-256" });
   }
-  if (publicKey?.kind === "ec" && publicKey.bits === 384) {
+  if (publicKey.kind === "ec" && publicKey.bits === 384) {
     return Effect.succeed({ kind: "ecdsa", namedCurve: "P-384" });
   }
   return Effect.fail(new LocalError({ code: "keyImportFailed" }));
@@ -163,7 +165,7 @@ export const a1SessionCertificate = Effect.fn(function* (
     profile,
     keyKind: yield* a1KeyKind(certificate),
     publicKeyDer: certificate.publicKeyDer,
-    bits: certificate.profile?.publicKey.bits,
+    bits: certificate.profile.publicKey.bits,
   };
 });
 

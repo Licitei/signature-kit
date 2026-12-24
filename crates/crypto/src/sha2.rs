@@ -1,4 +1,4 @@
-use crate::block::{Blocks, padded};
+use crate::block::Blocks;
 use crate::secret::wipe;
 #[cfg(feature = "trace")]
 use signature_kit_trace::{self as trace, Counter, Span};
@@ -24,7 +24,7 @@ macro_rules! round {
 }
 
 macro_rules! sha2 {
-    ($name:ident, $compress:ident, $compress_words:ident, $blocks:ident, $word:ty, $length:ty, $block:literal, $size:literal, $state_size:literal, $rounds:literal,
+    ($compress:ident, $compress_words:ident, $blocks:ident, $word:ty, $block:literal, $size:literal, $state_size:literal, $rounds:literal,
      $constants:ident, [$s0a:expr, $s0b:expr, $s0c:expr], [$s1a:expr, $s1b:expr, $s1c:expr],
      [$s2a:expr, $s2b:expr, $s2c:expr], [$s3a:expr, $s3b:expr, $s3c:expr]) => {
         #[inline(never)]
@@ -117,51 +117,6 @@ macro_rules! sha2 {
                 *bytes = word.to_be_bytes();
             }
             true
-        }
-
-        fn $name(parts: &[&[u8]], mut hash: [$word; 8]) -> [$word; 8] {
-            let mut compress = |block: &[u8; $block]| $compress(&mut hash, block);
-            let size = parts
-                .iter()
-                .map(|part| part.len())
-                .fold(0_usize, usize::saturating_add);
-            let bits = <$length>::try_from(size).unwrap_or(0).wrapping_mul(8);
-            let mut tail = [0_u8; $block];
-            let mut used = 0_usize;
-            for &part in parts {
-                let mut next = part;
-                if used != 0 {
-                    let space = tail.len().saturating_sub(used).min(part.len());
-                    if let Some((head, rest)) = part.split_at_checked(space) {
-                        if let Some(slot) = tail.get_mut(used..used.saturating_add(space)) {
-                            slot.copy_from_slice(head);
-                        }
-                        used = used.saturating_add(space);
-                        if used < $block {
-                            continue;
-                        }
-                        compress(&tail);
-                        next = rest;
-                    }
-                }
-                let (blocks, remaining) = next.as_chunks::<$block>();
-                for block in blocks {
-                    compress(block);
-                }
-                used = remaining.len();
-                if let Some(slot) = tail.get_mut(..used) {
-                    slot.copy_from_slice(remaining);
-                }
-            }
-            let padding = padded(
-                tail.get(..used).unwrap_or_default(),
-                $block,
-                &bits.to_be_bytes(),
-            );
-            for block in padding.as_chunks::<$block>().0 {
-                compress(block);
-            }
-            hash
         }
     };
 }
@@ -373,7 +328,7 @@ impl Sha256 {
         for (slot, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             *slot = word.to_be_bytes();
         }
-        self.state.fill(0);
+        wipe(&mut self.state);
     }
 
     pub(crate) const fn new() -> Self {
@@ -395,7 +350,7 @@ impl Sha256 {
 
     pub(crate) fn wipe(&mut self) {
         self.blocks.wipe();
-        self.state.fill(0);
+        wipe(&mut self.state);
     }
 }
 
@@ -414,7 +369,7 @@ impl Sha512 {
         for (slot, word) in out.as_chunks_mut::<8>().0.iter_mut().zip(self.state) {
             *slot = word.to_be_bytes();
         }
-        self.state.fill(0);
+        wipe(&mut self.state);
     }
 
     pub(crate) const fn new(variant: Sha512Variant) -> Self {
@@ -435,17 +390,15 @@ impl Sha512 {
 
     pub(crate) fn wipe(&mut self) {
         self.blocks.wipe();
-        self.state.fill(0);
+        wipe(&mut self.state);
     }
 }
 
 sha2!(
-    sha256_words,
     sha256_compress,
     sha256_compress_words,
     sha256_blocks,
     u32,
-    u64,
     64,
     4,
     32,
@@ -457,12 +410,10 @@ sha2!(
     [6, 5, 14_u32]
 );
 sha2!(
-    sha512_words,
     sha512_compress,
     sha512_compress_words,
     sha512_blocks,
     u64,
-    u128,
     128,
     8,
     64,
@@ -491,11 +442,12 @@ pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
             .iter()
             .fold(0_usize, |total, part| total.saturating_add(part.len())),
     );
-    let words = sha256_words(parts, SHA256_INITIAL);
-    let mut digest = [0_u8; 32];
-    for (slot, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-        slot.copy_from_slice(&word.to_be_bytes());
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part);
     }
+    let mut digest = [0_u8; 32];
+    hasher.finish(&mut digest);
     digest
 }
 
@@ -516,15 +468,16 @@ pub fn sha512_parts(parts: &[&[u8]], variant: Sha512Variant) -> Vec<u8> {
             .iter()
             .fold(0_usize, |total, part| total.saturating_add(part.len())),
     );
-    let (initial, words) = match variant {
-        Sha512Variant::Sha384 => (SHA384_INITIAL, 6),
-        Sha512Variant::Sha512 => (SHA512_INITIAL, 8),
+    let mut hasher = Sha512::new(variant);
+    for part in parts {
+        hasher.update(part);
+    }
+    let mut digest = match variant {
+        Sha512Variant::Sha384 => vec![0; 48],
+        Sha512Variant::Sha512 => vec![0; 64],
     };
-    sha512_words(parts, initial)
-        .into_iter()
-        .take(words)
-        .flat_map(u64::to_be_bytes)
-        .collect()
+    hasher.finish(&mut digest);
+    digest
 }
 
 pub(crate) fn sha256_hmac_iterate(

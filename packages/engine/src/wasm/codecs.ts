@@ -8,6 +8,7 @@ import {
   Option,
   RcRef,
   Redacted,
+  Result,
   Schema,
   Semaphore,
 } from "effect";
@@ -519,7 +520,7 @@ export const CodecCertificateSchema = Schema.Struct({
   holderKind: HolderKindSchema,
   cpf: OptionalText,
   cnpj: OptionalText,
-  profile: Schema.UndefinedOr(CodecCertificateProfileSchema),
+  profile: CodecCertificateProfileSchema,
 });
 export type CodecCertificate = typeof CodecCertificateSchema.Type;
 
@@ -537,11 +538,14 @@ export const SignatureCheckSchema = Schema.Struct({
 export type SignatureCheck = typeof SignatureCheckSchema.Type;
 
 export const CertificationPathFailure = Schema.Literals([
+  "anchorSignatureInvalid",
   "issuerNotFound",
   "keyCertSignMissing",
   "notCertificateAuthority",
   "outsideValidity",
   "pathLengthExceeded",
+  "pathSignatureInvalid",
+  "searchLimitReached",
   "signingKeyUsageMissing",
   "tooLong",
   "tooManyCandidates",
@@ -549,12 +553,19 @@ export const CertificationPathFailure = Schema.Literals([
 ]);
 export type CertificationPathFailure = (typeof CertificationPathFailure)["Type"];
 
+export const CandidatePathSchema = Schema.Struct({
+  chain: Schema.Array(Schema.Uint8Array),
+  checks: Schema.Array(SignatureCheckSchema),
+});
+export type CandidatePath = typeof CandidatePathSchema.Type;
+
 export const CertificationPathSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("notEvaluated") }),
   Schema.Struct({
     kind: Schema.Literal("valid"),
-    chain: Schema.Array(Schema.Uint8Array),
-    checks: Schema.Array(SignatureCheckSchema),
+    ...CandidatePathSchema.fields,
+    alternatives: Schema.Array(CandidatePathSchema),
+    complete: Schema.Boolean,
   }),
   Schema.Struct({ kind: Schema.Literal("failed"), reason: CertificationPathFailure }),
 ]);
@@ -585,6 +596,7 @@ export const SignerReportSchema = Schema.Struct({
   serialNumber: OptionalText,
   signature: Schema.Uint8Array,
   timestampTokens: Schema.Array(Schema.Uint8Array),
+  matchingCertificates: Schema.Int,
   certificate: OptionalBytes,
   commonName: OptionalText,
   timestampAuthority: Schema.Boolean,
@@ -626,6 +638,7 @@ export const SignedDataRequestSchema = Schema.Struct({
   at: Schema.Date,
   inspect: Schema.optional(Schema.Boolean),
   timestamp: Schema.optional(Schema.Boolean),
+  signer: Schema.optional(Schema.Int),
 });
 export type SignedDataRequest = (typeof SignedDataRequestSchema)["Type"];
 
@@ -700,9 +713,14 @@ const readCheck = (read: Reader): SignatureCheck => {
 const readPath = (read: Reader): CertificationPath => {
   const kind = read.u32();
   if (kind === PATH_VALID) {
-    const chain = read.list(read.bytes);
-    const checks = read.list(() => readCheck(read), CHECK_MINIMUM);
-    return { kind: "valid", chain, checks };
+    const complete = read.u32() === 1;
+    const [first, ...alternatives] = read.list(() => {
+      const chain = read.list(read.bytes);
+      return { chain, checks: read.list(() => readCheck(read), CHECK_MINIMUM) };
+    }, 8);
+    if (first !== undefined) return { kind: "valid", ...first, alternatives, complete };
+    read.invalid("The codecs result has no certification path.");
+    return { kind: "notEvaluated" };
   }
   if (kind === PATH_FAILED) {
     return { kind: "failed", reason: read.named(CertificationPathFailure.literals) };
@@ -734,6 +752,7 @@ const readSigner = (read: Reader, inspect: boolean): SignerReport => {
   const serialNumber = read.optionalText();
   const signature = read.bytes();
   const timestampTokens = read.list(read.bytes);
+  const matchingCertificates = read.u32();
   const certificate = read.optionalBytes();
   const commonName = read.optionalText();
   const timestampAuthority = read.flag();
@@ -751,6 +770,7 @@ const readSigner = (read: Reader, inspect: boolean): SignerReport => {
     serialNumber,
     signature,
     timestampTokens,
+    matchingCertificates,
     certificate,
     commonName,
     timestampAuthority,
@@ -859,7 +879,7 @@ const readCertificate = (read: Reader): CodecCertificate => {
   const holderKind = read.named(HolderKindSchema.literals);
   const cpf = read.optionalText();
   const cnpj = read.optionalText();
-  const profile = read.flag() ? readCertificateProfile(read) : undefined;
+  const profile = readCertificateProfile(read);
   return {
     serialNumber,
     subject,
@@ -1025,6 +1045,7 @@ export const makeCodecs = Effect.fnUntraced(function* (
           list(request.roots ?? []),
           i64(request.at.getTime()),
           u32((request.inspect === true ? 1 : 0) | (request.timestamp === true ? 2 : 0)),
+          u32(request.signer ?? 0),
         ],
         (read) => readSignedData(read, request.inspect === true),
         cmsFailure(operation),
@@ -1153,6 +1174,10 @@ const verifyWith = (
       return curve === undefined
         ? unsupportedKey("The ECDSA curve is not supported.")
         : KeyFormat.decodePublic(KeyFormat.spki, { ...curve, hash: algorithm }, check.spki).pipe(
+            Effect.catchIf(
+              () => check.spki.at(-check.signature.length - 1) !== 4,
+              () => unsupportedKey("This runtime cannot import a compressed EC public key."),
+            ),
             Effect.flatMap((key) => signature.verify(key, check.signature, data)),
           );
     }),
@@ -1166,3 +1191,34 @@ export const verifySignatureCheck = (
   data: Uint8Array | undefined = check.data,
 ): Effect.Effect<boolean, EffectCryptoError.CryptoError> =>
   data === undefined ? Effect.succeed(false) : verifyWith(signature, check, data);
+
+export const verifyPath = Effect.fnUntraced(function* (
+  signature: Signature.Signature["Service"],
+  path: CertificationPath,
+) {
+  if (path.kind !== "valid")
+    return { path: undefined, failure: path.kind === "failed" ? path.reason : undefined };
+  const faults: Array<EffectCryptoError.CryptoError> = [];
+  const anchored: Array<boolean> = [];
+  for (const candidate of [path, ...path.alternatives]) {
+    const outcome = yield* Effect.forEach(candidate.checks, (check) =>
+      verifySignatureCheck(signature, check),
+    ).pipe(Effect.result);
+    if (Result.isFailure(outcome)) {
+      faults.push(outcome.failure);
+      continue;
+    }
+    if (outcome.success.every(Boolean)) return { path: candidate, failure: undefined };
+    anchored.push(
+      outcome.success.at(-1) === true || candidate.checks.at(-1)?.scheme === "unsupported",
+    );
+  }
+  const [fault] = faults;
+  if (fault !== undefined) return yield* fault;
+  const failure: CertificationPathFailure = !path.complete
+    ? "searchLimitReached"
+    : anchored.includes(true)
+      ? "pathSignatureInvalid"
+      : "anchorSignatureInvalid";
+  return { path: undefined, failure };
+});

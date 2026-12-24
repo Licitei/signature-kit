@@ -7,7 +7,7 @@ import { digestAlgorithm } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
 import { icpBrasilTrustStoreSource } from "./validation/icp-brasil-roots.js";
 import { loadTrustStore } from "./validation/trust-store.js";
-import { verifySignatureCheck } from "./wasm/codecs.js";
+import { verifyPath } from "./wasm/codecs.js";
 import type { CodecsService } from "./wasm/codecs.js";
 
 export type SignerChain = {
@@ -45,15 +45,12 @@ export const trustedWindow = Effect.fnUntraced(function* (
     { cms: template.template, roots: [...roots], at },
     CmsOperationValue.verify,
   );
-  const path = report.signer?.path;
-  if (path?.kind !== "valid") return undefined;
+  if (report.signer === undefined) return undefined;
+  const { path } = yield* verifyPath(signature, report.signer.path);
+  if (path === undefined || path.checks.length === 0) return undefined;
   const anchor = path.chain.at(-1);
   if (anchor === undefined || !roots.some((root) => Bytes.Equivalence(root, anchor)))
     return undefined;
-  const checks = yield* Effect.forEach(path.checks, (check) =>
-    verifySignatureCheck(signature, check),
-  );
-  if (checks.length === 0 || !checks.every(Boolean)) return undefined;
   const validity = yield* Effect.forEach(path.chain, (der) => codecs.certificate(der));
   return {
     notBefore: Math.max(...validity.map(({ notBefore }) => notBefore.getTime())),

@@ -27,6 +27,7 @@ impl Sha1 {
                 compress(state, block);
             });
         let digest = encode(&self.state);
+        self.wipe();
         *self = Self::new();
         digest
     }
@@ -48,7 +49,7 @@ impl Sha1 {
 
     pub(crate) fn wipe(&mut self) {
         self.blocks.wipe();
-        self.state.fill(0);
+        wipe(&mut self.state);
     }
 }
 

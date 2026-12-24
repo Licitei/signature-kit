@@ -3,16 +3,11 @@ use core::{error, fmt};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum ErrorCode {
-    Chain,
     Decode,
-    DigestMismatch,
     Encode,
-    Policy,
     Sign,
     Timestamp,
-    Unknown,
     UnsupportedAlgorithm,
-    Verify,
 }
 
 impl ErrorCode {
@@ -20,16 +15,11 @@ impl ErrorCode {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Chain => "cms.CHAIN_ERROR",
             Self::Decode => "cms.DECODE_ERROR",
-            Self::DigestMismatch => "cms.DIGEST_MISMATCH",
             Self::Encode => "cms.ENCODE_ERROR",
-            Self::Policy => "cms.POLICY_ERROR",
             Self::Sign => "cms.SIGN_ERROR",
             Self::Timestamp => "cms.TIMESTAMP_ERROR",
-            Self::Unknown => "cms.UNKNOWN",
             Self::UnsupportedAlgorithm => "cms.UNSUPPORTED_ALGORITHM",
-            Self::Verify => "cms.VERIFY_ERROR",
         }
     }
 }
@@ -87,13 +77,8 @@ mod tests {
             (ErrorCode::Encode, "cms.ENCODE_ERROR"),
             (ErrorCode::Decode, "cms.DECODE_ERROR"),
             (ErrorCode::Sign, "cms.SIGN_ERROR"),
-            (ErrorCode::Verify, "cms.VERIFY_ERROR"),
-            (ErrorCode::DigestMismatch, "cms.DIGEST_MISMATCH"),
-            (ErrorCode::Chain, "cms.CHAIN_ERROR"),
             (ErrorCode::UnsupportedAlgorithm, "cms.UNSUPPORTED_ALGORITHM"),
             (ErrorCode::Timestamp, "cms.TIMESTAMP_ERROR"),
-            (ErrorCode::Policy, "cms.POLICY_ERROR"),
-            (ErrorCode::Unknown, "cms.UNKNOWN"),
         ];
         for (code, text) in catalog {
             assert_eq!(code.as_str(), text);

@@ -6,6 +6,7 @@ use core::fmt;
 pub enum ErrorCode {
     CipherError,
     CorruptedFile,
+    LimitExceeded,
 }
 
 impl ErrorCode {
@@ -15,6 +16,7 @@ impl ErrorCode {
         match self {
             Self::CipherError => "crypto.CIPHER_ERROR",
             Self::CorruptedFile => "crypto.CORRUPTED_FILE",
+            Self::LimitExceeded => "crypto.LIMIT_EXCEEDED",
         }
     }
 }
@@ -65,6 +67,7 @@ mod tests {
     fn codes_match_the_typescript_catalog() {
         assert_eq!(ErrorCode::CipherError.as_str(), "crypto.CIPHER_ERROR");
         assert_eq!(ErrorCode::CorruptedFile.as_str(), "crypto.CORRUPTED_FILE");
+        assert_eq!(ErrorCode::LimitExceeded.as_str(), "crypto.LIMIT_EXCEEDED");
         let error = Error::new(ErrorCode::CipherError, "Invalid PKCS#7 padding.");
         assert_eq!(error.to_string(), "Invalid PKCS#7 padding.");
     }

@@ -1,15 +1,14 @@
-use core::cmp::Ordering;
+use signature_kit_crypto::hash::Hash;
+use signature_kit_der::{Form, Mode, Reason, Tag, Tlv, Writer, oid_and_value, parse};
 
-use signature_kit_der::{Form, Mode, Reason, Tag, Tlv, Writer, parse};
-
-use crate::algorithm::{HashAlgorithm, SignatureAlgorithm};
+use crate::algorithm::SignatureAlgorithm;
 use crate::error::{Error, ErrorCode};
 use crate::oids::{
     CONTENT_TYPE, DATA, ECDSA_SHA256, ECDSA_SHA384, MESSAGE_DIGEST, SIGNATURE_POLICY, SIGNED_DATA,
     SIGNING_CERTIFICATE_V2, SIGNING_TIME, SPURI, TIMESTAMP_TOKEN,
 };
 use crate::signed_data::{
-    children, content_info_fields, der_integer, der_oid, expect, next_child, sequence, unpad,
+    DerResult, children, content_info_fields, der_integer, expect, next_child, sequence,
 };
 use crate::timestamp::parse_timestamp_token;
 
@@ -21,25 +20,12 @@ const SIGNED_ATTRIBUTES: &str = "Failed to encode the CMS signed attributes.";
 const UTC_TIME_END: i64 = 2_524_608_000;
 const UTC_TIME_START: i64 = -631_152_000;
 
-pub const ICP_BRASIL_AD_RB_V11: Policy<'static> = Policy {
-    hash: &[
-        0x44, 0xfc, 0x58, 0x16, 0xeb, 0x2d, 0x70, 0x5d, 0x8c, 0x8f, 0x02, 0x2a, 0x7f, 0x93, 0xb3,
-        0xfb, 0x49, 0xed, 0xfa, 0xe1, 0xa7, 0xb9, 0x14, 0x9e, 0xf6, 0xfa, 0xb8, 0x33, 0xe9, 0xbb,
-        0x63, 0xf8,
-    ],
-    hash_algorithm: HashAlgorithm::Sha256,
-    oid: "2.16.76.1.7.1.11.1.1",
-    uri: "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_1.der",
-};
-
-type DerResult<T> = Result<T, signature_kit_der::Error>;
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct DetachedRequest<'data> {
     pub certificate: &'data [u8],
     pub chain: &'data [&'data [u8]],
-    pub hash: HashAlgorithm,
+    pub hash: Hash,
     pub issuer: &'data [u8],
     pub message_digest: &'data [u8],
     pub policy: Option<Policy<'data>>,
@@ -61,7 +47,7 @@ pub struct DetachedTemplate {
 #[non_exhaustive]
 pub struct Policy<'data> {
     pub hash: &'data [u8],
-    pub hash_algorithm: HashAlgorithm,
+    pub hash_algorithm: Hash,
     pub oid: &'data str,
     pub uri: &'data str,
 }
@@ -87,7 +73,7 @@ impl<'data> DetachedRequest<'data> {
         certificate: &'data [u8],
         issuer: &'data [u8],
         serial: &'data [u8],
-        hash: HashAlgorithm,
+        hash: Hash,
         message_digest: &'data [u8],
         signature_len: usize,
     ) -> Self {
@@ -142,7 +128,7 @@ impl<'data> Policy<'data> {
     #[must_use]
     pub const fn new(
         oid: &'data str,
-        hash_algorithm: HashAlgorithm,
+        hash_algorithm: Hash,
         hash: &'data [u8],
         uri: &'data str,
     ) -> Self {
@@ -158,14 +144,14 @@ impl<'data> Policy<'data> {
 /// # Errors
 ///
 /// Returns a timestamp error when `tst_token_der` is not a valid RFC 3161 timestamp token, a
-/// decode error when `cms_der` is not a single-signer DER CMS `SignedData`, or an encode error
+/// decode error when `cms_der` is not a single-signer CMS `SignedData`, or an encode error
 /// when the unsigned attributes cannot be re-encoded.
 pub fn attach_signature_timestamp(cms_der: &[u8], tst_token_der: &[u8]) -> Result<Vec<u8>, Error> {
     let _token = parse_timestamp_token(tst_token_der)?;
     let mut attr = Writer::new();
     write_attribute(&mut attr, &TIMESTAMP_TOKEN, tst_token_der);
     let attr_der = attr.finish();
-    let parts = split_single_signer(cms_der)
+    let parts = split_single_signer(cms_der, Mode::Ber)
         .map_err(|source| Error::asn1(ErrorCode::Decode, MALFORMED_CMS, source))?;
     reassemble_single_signer(&parts, None, Some(&attr_der))
         .map_err(|source| Error::asn1(ErrorCode::Encode, MALFORMED_CMS, source))
@@ -177,11 +163,11 @@ pub fn attach_signature_timestamp(cms_der: &[u8], tst_token_der: &[u8]) -> Resul
 /// message digest of the wrong length or an out-of-range signature length, a decode error for
 /// malformed certificate inputs and an encode error when the signed attributes cannot be encoded.
 pub fn build_detached(request: &DetachedRequest<'_>) -> Result<DetachedTemplate, Error> {
-    if request.hash == HashAlgorithm::Sha1
+    if request.hash == Hash::Sha1
         || (request.signature_algorithm == SignatureAlgorithm::EcdsaSha256
-            && request.hash != HashAlgorithm::Sha256)
+            && request.hash != Hash::Sha256)
         || (request.signature_algorithm == SignatureAlgorithm::EcdsaSha384
-            && request.hash != HashAlgorithm::Sha384)
+            && request.hash != Hash::Sha384)
     {
         return Err(Error::new(
             ErrorCode::UnsupportedAlgorithm,
@@ -200,25 +186,20 @@ pub fn build_detached(request: &DetachedRequest<'_>) -> Result<DetachedTemplate,
             "The signature length is out of range.",
         ));
     }
-    let signer = canonical(request.certificate, Tag::SEQUENCE)
-        .map_err(|source| Error::asn1(ErrorCode::Decode, CERTIFICATES, source))?;
-    let issuer = canonical(request.issuer, Tag::SEQUENCE)
-        .map_err(|source| Error::asn1(ErrorCode::Decode, CERTIFICATES, source))?;
-    let serial = canonical(request.serial, Tag::INTEGER)
-        .map_err(|source| Error::asn1(ErrorCode::Decode, CERTIFICATES, source))?;
+    let signer = element(request.certificate, Tag::SEQUENCE)?;
+    let issuer = element(request.issuer, Tag::SEQUENCE)?;
+    let serial = element(request.serial, Tag::INTEGER)?;
     let mut certificates = Vec::with_capacity(request.chain.len().saturating_add(1));
-    certificates.push(signer.clone());
+    certificates.push(signer);
     for certificate in request.chain {
-        let encoded = canonical(certificate, Tag::SEQUENCE)
-            .map_err(|source| Error::asn1(ErrorCode::Decode, CERTIFICATES, source))?;
-        let index = certificates
-            .partition_point(|existing: &Vec<u8>| compare_der(existing, &encoded).is_le());
-        certificates.insert(index, encoded);
+        let encoded = element(certificate, Tag::SEQUENCE)?;
+        if let Err(index) = certificates.binary_search(&encoded) {
+            certificates.insert(index, encoded);
+        }
     }
-    let certificate_hash = HashAlgorithm::Sha256.digest(&signer);
-    let signed_attributes =
-        signed_attributes(request, certificate_hash.as_bytes(), &issuer, &serial)
-            .map_err(|source| Error::asn1(ErrorCode::Encode, SIGNED_ATTRIBUTES, source))?;
+    let certificate_hash = Hash::Sha256.digest(signer);
+    let signed_attributes = signed_attributes(request, certificate_hash.as_bytes(), issuer, serial)
+        .map_err(|source| Error::asn1(ErrorCode::Encode, SIGNED_ATTRIBUTES, source))?;
     let attributes_content = parse(&signed_attributes, Mode::Der)
         .map_err(|source| Error::asn1(ErrorCode::Encode, SIGNED_ATTRIBUTES, source))?
         .content();
@@ -226,8 +207,8 @@ pub fn build_detached(request: &DetachedRequest<'_>) -> Result<DetachedTemplate,
     write_oid_sequence(&mut digest_writer, request.hash.oid(), Parameters::Absent);
     let digest_alg = digest_writer.finish();
     let mut sid_body = Vec::with_capacity(issuer.len().saturating_add(serial.len()));
-    sid_body.extend_from_slice(&issuer);
-    sid_body.extend_from_slice(&serial);
+    sid_body.extend_from_slice(issuer);
+    sid_body.extend_from_slice(serial);
 
     let mut signer_body = Writer::new();
     signer_body.integer_u64(1);
@@ -246,15 +227,11 @@ pub fn build_detached(request: &DetachedRequest<'_>) -> Result<DetachedTemplate,
     signer_body.octet_string(&vec![0; request.signature_len]);
     let signer_info = wrap(Tag::SEQUENCE, &signer_body.finish());
 
-    let mut certs_body = Vec::new();
-    for certificate in &certificates {
-        certs_body.extend_from_slice(certificate);
-    }
     let mut envelope_body = Writer::new();
     envelope_body.integer_u64(1);
     envelope_body.primitive(Tag::SET, &digest_alg);
     write_oid_sequence(&mut envelope_body, &DATA, Parameters::Absent);
-    envelope_body.primitive(Tag::context(0, Form::Constructed), &certs_body);
+    envelope_body.primitive(Tag::context(0, Form::Constructed), &certificates.concat());
     envelope_body.primitive(Tag::SET, &signer_info);
 
     let template = wrap_content_info(&wrap(Tag::SEQUENCE, &envelope_body.finish()));
@@ -309,50 +286,13 @@ pub fn finish(template: &[u8], signature: &[u8]) -> Result<Vec<u8>, Error> {
     }
 }
 
-/// # Errors
-///
-/// Returns a decode error when `template` is not a detached template.
-pub fn matches_template(template: &[u8], cms: &[u8]) -> Result<bool, Error> {
-    let parts = template_parts(template)?;
-    let offset = template
-        .len()
-        .checked_sub(parts.sig.content().len())
-        .ok_or(Error::new(ErrorCode::Decode, MALFORMED_TEMPLATE))?;
-    if cms.len() >= template.len()
-        && cms.get(..offset) == template.get(..offset)
-        && cms
-            .get(template.len()..)
-            .is_some_and(|tail| tail.iter().all(|byte| *byte == 0))
-    {
-        return Ok(true);
-    }
-    if !parts.is_ecdsa {
-        return Ok(false);
-    }
-    let Ok(unpadded) = unpad(cms) else {
-        return Ok(false);
+fn element(bytes: &[u8], tag: Tag) -> Result<&[u8], Error> {
+    let valid = match parse(bytes, Mode::Der) {
+        Ok(tlv) if tag.matches(tlv) => Ok(bytes),
+        Ok(_) => Err(Reason::UnexpectedTag.into()),
+        Err(source) => Err(source),
     };
-    let Ok(actual) = split_single_signer(unpadded) else {
-        return Ok(false);
-    };
-    let signature = actual.sig.content();
-    if actual.unsigned.is_some() || signature.is_empty() || signature.len() > MAX_SIGNATURE_LEN {
-        return Ok(false);
-    }
-    let Ok(rebuilt) = reassemble_single_signer(&parts, Some(signature), None) else {
-        return Ok(false);
-    };
-    Ok(rebuilt.as_slice() == unpadded)
-}
-
-fn canonical(bytes: &[u8], tag: Tag) -> DerResult<Vec<u8>> {
-    let tlv = parse(bytes, Mode::Ber)?;
-    if !tag.matches(tlv) {
-        return Err(Reason::UnexpectedTag.into());
-    }
-    let mut writer = Writer::new();
-    write_canonical(&mut writer, tlv)?;
-    Ok(writer.finish())
+    valid.map_err(|source| Error::asn1(ErrorCode::Decode, CERTIFICATES, source))
 }
 
 fn check_ecdsa_der(signature: &[u8]) -> DerResult<bool> {
@@ -365,19 +305,6 @@ fn check_ecdsa_der(signature: &[u8]) -> DerResult<bool> {
         && !second.is_negative()
         && first.bytes().iter().any(|byte| *byte != 0)
         && second.bytes().iter().any(|byte| *byte != 0))
-}
-
-fn compare_der(left: &[u8], right: &[u8]) -> Ordering {
-    let length = left.len().max(right.len());
-    for index in 0..length {
-        let byte_left = left.get(index).copied().unwrap_or_default();
-        let byte_right = right.get(index).copied().unwrap_or_default();
-        let ordering = byte_left.cmp(&byte_right);
-        if ordering.is_ne() {
-            return ordering;
-        }
-    }
-    Ordering::Equal
 }
 
 fn policy_value(policy: Policy<'_>) -> DerResult<Vec<u8>> {
@@ -421,7 +348,7 @@ fn reassemble_single_signer(
         }
         combined.extend_from_slice(extra);
         let set_der = wrap_set(&combined);
-        let sorted = parse(&set_der, Mode::Der)?.content();
+        let sorted = parse(&set_der, Mode::Ber)?.content();
         signer_body.primitive(Tag::context(1, Form::Constructed), sorted);
     } else if let Some(existing) = parts.unsigned {
         signer_body.raw(existing.raw());
@@ -487,8 +414,8 @@ fn signing_time(writer: &mut Writer, unix_millis: i64) -> DerResult<()> {
 }
 
 #[inline(never)]
-fn split_single_signer(cms_der: &[u8]) -> DerResult<SingleSignerParts<'_>> {
-    let (content_type, signed_data_tlv) = content_info_fields(parse(cms_der, Mode::Der)?)?;
+fn split_single_signer(cms_der: &[u8], mode: Mode) -> DerResult<SingleSignerParts<'_>> {
+    let (content_type, signed_data_tlv) = content_info_fields(parse(cms_der, mode)?)?;
     if content_type != SIGNED_DATA || !Tag::SEQUENCE.matches(signed_data_tlv) {
         return Err(Reason::UnexpectedTag.into());
     }
@@ -536,10 +463,7 @@ fn split_single_signer(cms_der: &[u8]) -> DerResult<SingleSignerParts<'_>> {
         }
     }
     let sig = sig_tlv.ok_or(Reason::MissingElement)?;
-    let sig_alg_oid = der_oid(expect(
-        &mut sequence(prev_tlv.ok_or(Reason::MissingElement)?)?,
-        Tag::OID,
-    )?)?;
+    let (sig_alg_oid, _) = oid_and_value(prev_tlv.ok_or(Reason::MissingElement)?)?;
     let is_ecdsa = sig_alg_oid == ECDSA_SHA256 || sig_alg_oid == ECDSA_SHA384;
     let signer_prefix = signer_content
         .get(..signer_prefix_len)
@@ -555,7 +479,7 @@ fn split_single_signer(cms_der: &[u8]) -> DerResult<SingleSignerParts<'_>> {
 
 #[inline(never)]
 fn template_parts(template: &[u8]) -> Result<SingleSignerParts<'_>, Error> {
-    let parts = split_single_signer(template)
+    let parts = split_single_signer(template, Mode::Der)
         .map_err(|source| Error::asn1(ErrorCode::Decode, MALFORMED_TEMPLATE, source))?;
     if parts.unsigned.is_none()
         && parts.sig.content().iter().all(|byte| *byte == 0)
@@ -607,25 +531,6 @@ fn write_attribute(writer: &mut Writer, kind: &[u8], value: &[u8]) {
     writer.primitive(Tag::SEQUENCE, &inner.finish());
 }
 
-fn write_canonical(writer: &mut Writer, tlv: Tlv<'_>) -> DerResult<()> {
-    if tlv.form() == Form::Primitive {
-        writer.primitive(tlv.tag(), tlv.content());
-        return Ok(());
-    }
-    let mut elems = children(tlv)?;
-    let mut body = Writer::new();
-    while let Some(child) = next_child(&mut elems)? {
-        write_canonical(&mut body, child)?;
-    }
-    let inner = body.finish();
-    if tlv.tag() == Tag::SET {
-        writer.raw(&wrap_set(&inner));
-    } else {
-        writer.primitive(tlv.tag(), &inner);
-    }
-    Ok(())
-}
-
 #[inline(never)]
 fn write_oid_sequence(writer: &mut Writer, encoded_oid: &[u8], parameters: Parameters) {
     let mut inner = Writer::new();
@@ -634,18 +539,4 @@ fn write_oid_sequence(writer: &mut Writer, encoded_oid: &[u8], parameters: Param
         inner.null();
     }
     writer.primitive(Tag::SEQUENCE, &inner.finish());
-}
-
-#[cfg(test)]
-mod tests {
-    use core::cmp::Ordering;
-
-    use super::compare_der;
-
-    #[test]
-    fn compare_der_pads_with_zeros_like_the_typescript_sort() {
-        assert_eq!(compare_der(&[1, 2], &[1, 2, 0]), Ordering::Equal);
-        assert_eq!(compare_der(&[1, 2], &[1, 2, 1]), Ordering::Less);
-        assert_eq!(compare_der(&[2], &[1, 9]), Ordering::Greater);
-    }
 }

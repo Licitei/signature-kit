@@ -20,8 +20,8 @@ mod write;
 
 pub use decode::{Class, Form, MAX_DEPTH, Mode, Reader, Tag, Tlv, parse, parse_prefix};
 pub use error::{Error, ErrorCode, Reason};
-pub use oid::{Oid, oid};
-pub use time::{Time, generalized_time, strict_generalized_time, time, utc_time};
+pub use oid::{Oid, oid, oid_and_value};
+pub use time::{Time, generalized_time, strict_generalized_time, utc_time};
 pub use value::{
     BitString, Integer, bit_string, boolean, integer, null, octets, string, utf16be_text,
     utf32be_text,

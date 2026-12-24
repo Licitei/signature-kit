@@ -1,4 +1,4 @@
-use signature_kit_der::{self as der, Oid, Reader, Tag, Tlv};
+use signature_kit_der::{self as der, Class, Form, Oid, Reader, Tag, Tlv, Writer};
 
 use crate::error::Error;
 use crate::oids;
@@ -25,6 +25,8 @@ pub struct Attribute<'data> {
 #[non_exhaustive]
 pub struct Name<'data> {
     pub attributes: Vec<Attribute<'data>>,
+    /// The normalized form that [`Name::matches`] compares.
+    pub canonical: Vec<u8>,
     pub raw: &'data [u8],
 }
 
@@ -37,11 +39,15 @@ impl<'data> Name<'data> {
     #[inline]
     #[must_use]
     pub fn display(&self) -> String {
+        self.fields().display()
+    }
+
+    pub(crate) fn fields(&self) -> Fields {
         let mut fields = Fields::default();
         for attribute in &self.attributes {
             fields.insert(label(attribute.oid), attribute.text.clone());
         }
-        fields.display()
+        fields
     }
 
     #[inline]
@@ -60,6 +66,15 @@ impl<'data> Name<'data> {
         self.attributes.is_empty()
     }
 
+    /// Compares names with a subset of RFC 5280 section 7.1: RDN by RDN, ignoring the string type,
+    /// the case of ASCII and Latin-1 letters, and insignificant ASCII spaces. There is no Unicode
+    /// normalization, and values that are not valid text only match byte for byte.
+    #[inline]
+    #[must_use]
+    pub fn matches(&self, other: &Name<'_>) -> bool {
+        self.canonical == other.canonical
+    }
+
     /// # Errors
     ///
     /// Returns `X509_PARSE_FAILED` when `tlv` is not a `SEQUENCE OF SET OF AttributeTypeAndValue`.
@@ -69,6 +84,7 @@ impl<'data> Name<'data> {
             return Err(Error::x509("Name is not a SEQUENCE"));
         }
         let mut attributes = Vec::new();
+        let mut canonical = Writer::new();
         let mut rdns = Reader::children(tlv)?;
         while let Some(rdn) = rdns.next()? {
             if !Tag::SET.matches(rdn) {
@@ -78,25 +94,25 @@ impl<'data> Name<'data> {
             if members.is_empty() {
                 return Err(Error::x509("RelativeDistinguishedName is empty"));
             }
+            let start = attributes.len();
             while let Some(member) = members.next()? {
-                if !Tag::SEQUENCE.matches(member) {
-                    return Err(Error::x509("AttributeTypeAndValue is not a SEQUENCE"));
-                }
-                let mut pair = Reader::children(member)?;
-                let oid = der::oid(pair.expect(Tag::OID)?)?;
-                let value = pair
-                    .next()?
-                    .ok_or(Error::x509("AttributeTypeAndValue has no value"))?;
-                pair.finish()?;
+                let (oid, found) = der::oid_and_value(member)?;
+                let value = found.ok_or(Error::x509("AttributeTypeAndValue has no value"))?;
                 attributes.push(Attribute {
                     oid,
                     text: directory_text(value),
                     value,
                 });
             }
+            canonical.set(|set| {
+                for attribute in attributes.get(start..).unwrap_or_default() {
+                    write_canonical(set, attribute);
+                }
+            });
         }
         Ok(Self {
             attributes,
+            canonical: canonical.finish(),
             raw: tlv.raw(),
         })
     }
@@ -107,19 +123,19 @@ impl Fields {
         let mut parts = Vec::new();
         for (_, short) in ORDER {
             if let Some(value) = self.value(short) {
-                parts.push([short, "=", value].concat());
+                parts.push(pair(short, "=", value));
             }
         }
         for (key, value) in &self.entries {
             let ordered = ORDER.iter().any(|(_, short)| short == key);
             if !ordered && !value.is_empty() {
-                parts.push([key.as_str(), "=", value.as_str()].concat());
+                parts.push(pair(key, "=", value));
             }
         }
-        parts.join(", ")
+        joined(&parts, ", ")
     }
 
-    pub(crate) fn insert(&mut self, key: String, value: String) {
+    fn insert(&mut self, key: String, value: String) {
         if let Some(entry) = self.entries.iter_mut().find(|(known, _)| *known == key) {
             entry.1 = value;
         } else {
@@ -136,7 +152,66 @@ impl Fields {
     }
 }
 
-pub(crate) fn label(oid: Oid<'_>) -> String {
+fn folded(text: &str) -> Vec<u8> {
+    let mut found = Vec::new();
+    let mut spaced = false;
+    for byte in text.bytes() {
+        if byte.is_ascii_whitespace() {
+            spaced = !found.is_empty();
+        } else {
+            if spaced {
+                found.push(b' ');
+            }
+            spaced = false;
+            let accented = found.last() == Some(&0xc3) && matches!(byte, 0x80..=0x96 | 0x98..=0x9e);
+            found.push(if accented {
+                byte | 0x20
+            } else {
+                byte.to_ascii_lowercase()
+            });
+        }
+    }
+    found
+}
+
+fn write_canonical(writer: &mut Writer, attribute: &Attribute<'_>) {
+    let value = attribute.value;
+    let textual = value.class() == Class::Universal
+        && value.form() == Form::Primitive
+        && matches!(value.number(), 12 | 19 | 20 | 22 | 26 | 28 | 30)
+        && attribute
+            .text
+            .chars()
+            .all(|found| found != char::REPLACEMENT_CHARACTER);
+    writer.sequence(|pair| {
+        pair.oid(attribute.oid.as_bytes());
+        if textual {
+            pair.primitive(Tag::UTF8_STRING, &folded(&attribute.text));
+        } else {
+            pair.raw(value.raw());
+        }
+    });
+}
+
+pub(crate) fn joined(parts: &[String], separator: &str) -> String {
+    let mut text = String::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index != 0 {
+            text.push_str(separator);
+        }
+        text.push_str(part);
+    }
+    text
+}
+
+pub(crate) fn pair(left: &str, separator: &str, right: &str) -> String {
+    let mut text = left.to_owned();
+    text.push_str(separator);
+    text.push_str(right);
+    text
+}
+
+fn label(oid: Oid<'_>) -> String {
     ORDER
         .iter()
         .find(|(encoded, _)| oid == **encoded)

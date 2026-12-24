@@ -267,6 +267,43 @@ describe("local A1 sessions", () => {
     ),
   );
 
+  it.effect("tells a file over the key derivation limit from a damaged file", () =>
+    Effect.gen(function* () {
+      const a1 = yield* A1Sessions;
+      const manifest = yield* Effect.promise(() =>
+        readFile(
+          new URL("../../../crates/pkcs12/tests/fixtures/strictness.manifest", import.meta.url),
+          "utf8",
+        ),
+      );
+      const code = (name: string) => {
+        const [, , secret = "", hex = ""] =
+          manifest
+            .split("\n")
+            .map((row) => row.split(" "))
+            .find(([, label]) => label === name) ?? [];
+        return a1
+          .open({
+            pfx: Redacted.make(new Uint8Array(Buffer.from(hex, "hex"))),
+            password: Redacted.make(secret),
+          })
+          .pipe(
+            Effect.flip,
+            Effect.map((error) => error.code),
+          );
+      };
+      expect(yield* code("mac-rounds-over-limit")).toBe("pkcs12LimitExceeded");
+      expect(yield* code("key-rounds-over-limit")).toBe("pkcs12LimitExceeded");
+      expect(yield* code("pfx-trailing")).toBe("invalidPkcs12");
+    }).pipe(
+      Effect.provide(
+        localRuntimeLayer().pipe(
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer)),
+        ),
+      ),
+    ),
+  );
+
   it.effect("parses once per open, classifies SANs and records only allowed attributes", () =>
     Effect.gen(function* () {
       const cpf = yield* readSanFixture("ecpf");

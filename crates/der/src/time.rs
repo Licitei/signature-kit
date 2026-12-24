@@ -1,4 +1,4 @@
-use crate::decode::{Class, Tlv};
+use crate::decode::{Mode, Tlv};
 use crate::error::{Error, Reason};
 use crate::value::string_content;
 
@@ -15,6 +15,7 @@ pub struct Time {
 enum Fraction {
     Allow,
     Forbid,
+    Minimal,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,7 +39,11 @@ pub(crate) struct Civil {
 /// Returns a structure error for another tag and a decode error for invalid content.
 #[inline]
 pub fn generalized_time(tlv: Tlv<'_>) -> Result<Time, Error> {
-    parse_time(&string_content(tlv, 24)?, Year::Four, Fraction::Allow)
+    let fraction = match tlv.mode() {
+        Mode::Ber => Fraction::Allow,
+        Mode::Der => Fraction::Minimal,
+    };
+    parse_time(&string_content(tlv, 24)?, Year::Four, fraction)
 }
 
 /// # Errors
@@ -48,18 +53,6 @@ pub fn generalized_time(tlv: Tlv<'_>) -> Result<Time, Error> {
 #[inline]
 pub fn strict_generalized_time(tlv: Tlv<'_>) -> Result<i64, Error> {
     parse_time(&string_content(tlv, 24)?, Year::Four, Fraction::Forbid).map(|value| value.seconds)
-}
-
-/// # Errors
-///
-/// Returns a structure error for another tag and a decode error for invalid content.
-#[inline]
-pub fn time(tlv: Tlv<'_>) -> Result<i64, Error> {
-    match (tlv.class(), tlv.number()) {
-        (Class::Universal, 23) => utc_time(tlv),
-        (Class::Universal, 24) => generalized_time(tlv).map(|value| value.seconds),
-        _ => Err(Error::new(Reason::UnexpectedTag)),
-    }
 }
 
 /// # Errors
@@ -185,7 +178,8 @@ fn parse_fields(text: &[u8], year_kind: Year, fraction_mode: Fraction) -> Option
     let millis = match rest {
         [] => 0,
         [b'.', fraction @ ..]
-            if fraction_mode == Fraction::Allow
+            if fraction_mode != Fraction::Forbid
+                && !(fraction_mode == Fraction::Minimal && fraction.ends_with(b"0"))
                 && !fraction.is_empty()
                 && fraction.iter().all(u8::is_ascii_digit) =>
         {

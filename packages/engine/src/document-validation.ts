@@ -199,7 +199,7 @@ const validatePdf = Effect.fn(function* (
     if (!isDocumentFault(signing.failure)) return yield* signing.failure;
     return unreadableReport(sha256, byteLength, validatedAt, options.mode, store, signing.failure);
   }
-  const { roots, anchorDigests, anchorSubjects } = yield* trustIndex;
+  const { roots, anchorDigests } = yield* trustIndex;
   const certificates = yield* makeCertificates(services.codecs, services.digest);
   const verifyOptions = { trust: roots, tsaTrust: roots, at: validatedAt };
   const first = yield* readVerification(
@@ -292,7 +292,6 @@ const validatePdf = Effect.fn(function* (
         revisions,
         validatedAt,
         anchorDigests,
-        anchorSubjects,
         verifiedTimestamps: pass.verifiedTimestamps,
         fetched,
         certificates,
@@ -373,29 +372,26 @@ const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined)
       Effect.gen(function* () {
         const roots = store.anchors.map(({ certificate }) => certificate);
         const anchorDigests = new Map(store.anchors.map((anchor) => [anchor.sha256, anchor]));
-        const subjects = yield* Effect.forEach(store.anchors, ({ id, certificate, sha256 }) =>
-          services.codecs.certificate(certificate).pipe(
-            Effect.map(({ subject }) => subject.raw),
-            Effect.catchTags({
-              CertificateError: (cause) =>
-                embeddedAnchorDigests.has(sha256)
-                  ? Effect.die(`Trust anchor ${id} is not a decodable X.509 certificate.`)
-                  : Effect.fail(
-                      new ValidationError({
-                        code: "invalidTrustAnchor",
-                        issueMessage: `Trust anchor ${id}: ${cause.code}`,
-                      }),
-                    ),
-              PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
-            }),
-          ),
+        yield* Effect.forEach(
+          store.anchors,
+          ({ id, certificate, sha256 }) =>
+            services.codecs.certificate(certificate).pipe(
+              Effect.catchTags({
+                CertificateError: (cause) =>
+                  embeddedAnchorDigests.has(sha256)
+                    ? Effect.die(`Trust anchor ${id} is not a decodable X.509 certificate.`)
+                    : Effect.fail(
+                        new ValidationError({
+                          code: "invalidTrustAnchor",
+                          issueMessage: `Trust anchor ${id}: ${cause.code}`,
+                        }),
+                      ),
+                PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
+              }),
+            ),
+          { discard: true },
         );
-        return {
-          store,
-          roots,
-          anchorDigests,
-          anchorSubjects: new Set(subjects),
-        } satisfies TrustIndex;
+        return { store, roots, anchorDigests } satisfies TrustIndex;
       }),
       (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
     );

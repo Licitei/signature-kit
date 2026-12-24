@@ -5,8 +5,13 @@ use crate::secret::{SecretBytes, wipe};
 use crate::sha2::sha256_hmac_iterate;
 
 pub const MAX_DERIVED_KEY_LEN: usize = 1024;
-pub const MAX_KDF_ITERATIONS: u64 = 10_000_000;
-pub const MAX_KDF_WORK: u64 = 10_000_000;
+pub const MAX_KDF_ITERATIONS: u64 = 1_000_000;
+/// Hash compressions one PKCS#12 file may cost, enough for the MAC, certificate
+/// and key derivations of files written with [`MAX_KDF_ITERATIONS`].
+pub const MAX_KDF_WORK: u64 = 6_000_000;
+
+const PBKDF2_COMPRESSIONS: u64 = 2;
+const PKCS12_COMPRESSIONS: u64 = 1;
 
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -15,26 +20,27 @@ pub struct KdfBudget {
 }
 
 impl KdfBudget {
-    fn consume(&mut self, iterations: u64, key_len: usize, hash: Hash) -> Result<(), Error> {
-        if iterations == 0 || iterations > MAX_KDF_ITERATIONS {
+    fn consume(
+        &mut self,
+        iterations: u64,
+        compressions: u64,
+        key_len: usize,
+        hash: Hash,
+    ) -> Result<(), Error> {
+        if iterations == 0 || key_len > MAX_DERIVED_KEY_LEN {
             return Err(Error::new(
                 ErrorCode::CorruptedFile,
-                "Unreasonable KDF iteration count.",
-            ));
-        }
-        if key_len > MAX_DERIVED_KEY_LEN {
-            return Err(Error::new(
-                ErrorCode::CorruptedFile,
-                "Unreasonable KDF output length.",
+                "Unreasonable KDF parameters.",
             ));
         }
         let blocks = u64::try_from(key_len.div_ceil(hash.output_len())).unwrap_or(u64::MAX);
         let work = iterations
-            .checked_mul(blocks)
-            .filter(|&work| work <= self.remaining)
+            .checked_mul(compressions)
+            .and_then(|work| work.checked_mul(blocks))
+            .filter(|&work| iterations <= MAX_KDF_ITERATIONS && work <= self.remaining)
             .ok_or(Error::new(
-                ErrorCode::CorruptedFile,
-                "KDF work budget exceeded.",
+                ErrorCode::LimitExceeded,
+                "KDF work exceeds the limit.",
             ))?;
         self.remaining = self.remaining.saturating_sub(work);
         Ok(())
@@ -91,16 +97,24 @@ pub fn bmp_password(password: &str) -> SecretBytes {
     SecretBytes::from_vec(bytes)
 }
 
-fn repeat_to_multiple(data: &[u8], block: usize) -> Vec<u8> {
-    let len = data.len().div_ceil(block).saturating_mul(block);
-    data.iter().copied().cycle().take(len).collect()
+const fn padded_len(data: &[u8], block: usize) -> usize {
+    data.len().div_ceil(block).saturating_mul(block)
+}
+
+fn fill_repeated(target: &mut [u8], data: &[u8]) {
+    for chunk in target.chunks_mut(data.len().max(1)) {
+        for (slot, &byte) in chunk.iter_mut().zip(data) {
+            *slot = byte;
+        }
+    }
 }
 
 /// # Errors
 ///
-/// Returns [`ErrorCode::CorruptedFile`] when `iterations` is zero or above
-/// [`MAX_KDF_ITERATIONS`], when `key_len` is above [`MAX_DERIVED_KEY_LEN`], or
-/// when the work would exceed what remains in `budget`.
+/// Returns [`ErrorCode::CorruptedFile`] when `iterations` is zero or `key_len` is
+/// above [`MAX_DERIVED_KEY_LEN`], and [`ErrorCode::LimitExceeded`] when
+/// `iterations` is above [`MAX_KDF_ITERATIONS`] or the work would exceed what
+/// remains in `budget`. Both are checked before any hashing.
 #[inline]
 pub fn pbkdf2(
     hash: Hash,
@@ -110,14 +124,12 @@ pub fn pbkdf2(
     key_len: usize,
     budget: &mut KdfBudget,
 ) -> Result<SecretBytes, Error> {
-    budget.consume(iterations, key_len, hash)?;
+    budget.consume(iterations, PBKDF2_COMPRESSIONS, key_len, hash)?;
     let prf = Hmac::new(hash, password);
     let mut states = prf.sha256_states();
-    let mut output = SecretBytes::from_vec(Vec::with_capacity(key_len));
+    let mut output = SecretBytes::from_vec(vec![0; key_len]);
     let mut block = [0_u8; MAX_OUTPUT_LEN];
-    let mut index = 0_u32;
-    while output.len() < key_len {
-        index = index.wrapping_add(1);
+    for (index, chunk) in (1_u32..).zip(output.expose_mut().chunks_mut(hash.output_len())) {
         let mut chain = prf.compute(&[salt, &index.to_be_bytes()]);
         for (slot, &byte) in block.iter_mut().zip(chain.as_bytes()) {
             *slot = byte;
@@ -132,8 +144,9 @@ pub fn pbkdf2(
                 }
             }
         }
-        let take = key_len.saturating_sub(output.len()).min(hash.output_len());
-        output.extend(block.get(..take).unwrap_or_default());
+        for (slot, &byte) in chunk.iter_mut().zip(&block) {
+            *slot = byte;
+        }
     }
     if let Some((inner, outer)) = &mut states {
         wipe(inner);
@@ -145,9 +158,10 @@ pub fn pbkdf2(
 
 /// # Errors
 ///
-/// Returns [`ErrorCode::CorruptedFile`] when `iterations` is zero or above
-/// [`MAX_KDF_ITERATIONS`], when `key_len` is above [`MAX_DERIVED_KEY_LEN`], or
-/// when the work would exceed what remains in `budget`.
+/// Returns [`ErrorCode::CorruptedFile`] when `iterations` is zero or `key_len` is
+/// above [`MAX_DERIVED_KEY_LEN`], and [`ErrorCode::LimitExceeded`] when
+/// `iterations` is above [`MAX_KDF_ITERATIONS`] or the work would exceed what
+/// remains in `budget`. Both are checked before any hashing.
 #[inline]
 pub fn pkcs12_kdf(
     hash: Hash,
@@ -158,28 +172,27 @@ pub fn pkcs12_kdf(
     key_len: usize,
     budget: &mut KdfBudget,
 ) -> Result<SecretBytes, Error> {
-    budget.consume(iterations, key_len, hash)?;
+    budget.consume(iterations, PKCS12_COMPRESSIONS, key_len, hash)?;
     let block_len = hash.block_len();
     let diversifier = vec![purpose.id(); block_len];
-    let mut input = repeat_to_multiple(salt, block_len);
-    let mut password = repeat_to_multiple(bmp_password, block_len);
-    input.append(&mut password);
-    wipe(&mut password);
-    let mut output = SecretBytes::from_vec(Vec::with_capacity(key_len));
+    let salt_len = padded_len(salt, block_len);
+    let password_len = padded_len(bmp_password, block_len);
+    let mut input = vec![0; salt_len.saturating_add(password_len)];
+    let (salt_blocks, password_blocks) = input.split_at_mut(salt_len);
+    fill_repeated(salt_blocks, salt);
+    fill_repeated(password_blocks, bmp_password);
+    let mut addend = vec![0; block_len];
+    let mut output = SecretBytes::from_vec(vec![0; key_len]);
     let mut hasher = Hasher::new(hash);
-    loop {
+    for block in output.expose_mut().chunks_mut(hash.output_len()) {
         hasher.update(&diversifier);
         hasher.update(&input);
         let first = hasher.finish();
         let digest = hash.iterate(&first, iterations.saturating_sub(1));
-        let take = key_len
-            .saturating_sub(output.len())
-            .min(digest.as_bytes().len());
-        output.extend(digest.as_bytes().get(..take).unwrap_or_default());
-        if output.len() >= key_len {
-            break;
+        for (slot, &byte) in block.iter_mut().zip(digest.as_bytes()) {
+            *slot = byte;
         }
-        let mut addend = repeat_to_multiple(digest.as_bytes(), block_len);
+        fill_repeated(&mut addend, digest.as_bytes());
         for chunk in input.chunks_exact_mut(block_len) {
             let mut carry = 1_u16;
             for (byte, &add) in chunk.iter_mut().rev().zip(addend.iter().rev()) {
@@ -191,8 +204,8 @@ pub fn pkcs12_kdf(
                 carry = u16::from(high);
             }
         }
-        wipe(&mut addend);
     }
+    wipe(&mut addend);
     wipe(&mut input);
     Ok(output)
 }
@@ -356,19 +369,30 @@ mod tests {
         );
         assert_eq!(key.unwrap().len(), 24);
         assert_eq!(budget.remaining(), 1_000);
-        let exhausted = pbkdf2(Hash::Sha256, b"pw", b"salt", 1_001, 16, &mut budget).unwrap_err();
-        assert_eq!(exhausted.code(), ErrorCode::CorruptedFile);
+        let exhausted = pbkdf2(Hash::Sha256, b"pw", b"salt", 501, 16, &mut budget).unwrap_err();
+        assert_eq!(exhausted.code(), ErrorCode::LimitExceeded);
         assert_eq!(budget.remaining(), 1_000);
+        assert_eq!(
+            pbkdf2(Hash::Sha256, b"pw", b"salt", 500, 16, &mut budget)
+                .unwrap()
+                .len(),
+            16
+        );
+        assert_eq!(budget.remaining(), 0);
         assert_eq!(KdfBudget::default().remaining(), MAX_KDF_WORK);
     }
 
     #[test]
     fn iteration_bounds_are_enforced() {
         let mut budget = KdfBudget::new(u64::MAX);
-        for iterations in [0, MAX_KDF_ITERATIONS + 1, u64::MAX] {
+        for (iterations, expected) in [
+            (0, ErrorCode::CorruptedFile),
+            (MAX_KDF_ITERATIONS + 1, ErrorCode::LimitExceeded),
+            (u64::MAX, ErrorCode::LimitExceeded),
+        ] {
             let first =
                 pbkdf2(Hash::Sha1, b"pw", b"salt", iterations, 20, &mut budget).unwrap_err();
-            assert_eq!(first.code(), ErrorCode::CorruptedFile);
+            assert_eq!(first.code(), expected);
             let second = pkcs12_kdf(
                 Hash::Sha1,
                 b"pw",
@@ -379,10 +403,27 @@ mod tests {
                 &mut budget,
             )
             .unwrap_err();
-            assert_eq!(second.code(), ErrorCode::CorruptedFile);
+            assert_eq!(second.code(), expected);
         }
         let error = pbkdf2(Hash::Sha1, b"pw", b"salt", 1, 4096, &mut budget).unwrap_err();
         assert_eq!(error.code(), ErrorCode::CorruptedFile);
+    }
+
+    #[test]
+    fn empty_outputs_run_no_iterations() {
+        let mut budget = KdfBudget::new(0);
+        for purpose in [Pkcs12Purpose::Iv, Pkcs12Purpose::Key, Pkcs12Purpose::Mac] {
+            let key = pkcs12_kdf(
+                Hash::Sha1,
+                &[0, 0],
+                b"salt",
+                MAX_KDF_ITERATIONS,
+                purpose,
+                0,
+                &mut budget,
+            );
+            assert!(key.unwrap().is_empty());
+        }
     }
 
     #[test]

@@ -73,6 +73,12 @@ export const makeCertificates = Effect.fnUntraced(function* (
   }) satisfies Certificates;
 });
 
+const issuerLookupFailures: ReadonlySet<SignatureEvidence["pathFailure"]> = new Set([
+  "anchorSignatureInvalid",
+  "issuerNotFound",
+  "pathSignatureInvalid",
+]);
+
 export const fetchOnline = Effect.fn(function* (
   network: Network,
   services: VerificationServices,
@@ -143,7 +149,7 @@ export const fetchOnline = Effect.fn(function* (
     const signerDer = entry.signerReport.certificate;
     if (signerDer === undefined) continue;
     const path = entry.certificatePath;
-    if (path.length === 0 && entry.pathFailure === "issuerNotFound") {
+    if (path.length === 0 && issuerLookupFailures.has(entry.pathFailure)) {
       yield* Effect.reduce(
         Array.from({ length: 4 }),
         (): Uint8Array | undefined => signerDer,

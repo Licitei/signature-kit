@@ -120,17 +120,25 @@ impl Writer {
         }
     }
 
-    #[cfg(all(test, feature = "pdf-abi"))]
+    #[cfg(all(test, any(feature = "pdf-abi", feature = "codecs")))]
     pub(crate) fn payload(mut self) -> Vec<u8> {
         self.payload_mut().to_vec()
     }
 
-    #[cfg(any(feature = "pdf-abi", feature = "parsers"))]
+    #[cfg(any(
+        feature = "pdf-abi",
+        feature = "parsers",
+        all(test, feature = "codecs")
+    ))]
     pub(crate) const fn payload_len(&self) -> usize {
         self.len.saturating_sub(RESULT_HEADER_LEN)
     }
 
-    #[cfg(any(feature = "pdf-abi", feature = "parsers"))]
+    #[cfg(any(
+        feature = "pdf-abi",
+        feature = "parsers",
+        all(test, feature = "codecs")
+    ))]
     pub(crate) const fn payload_mut(&mut self) -> &mut [u8] {
         if !matches!(self.state, WriterState::Writing) || self.data.is_null() {
             return &mut [];

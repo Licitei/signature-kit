@@ -931,14 +931,14 @@ it("replaces a worker that fails to spawn or answers a skewed Hello and terminat
   expect(lifecycle.filter((type) => type === "worker.ready")).toHaveLength(1);
 }, 15000);
 
-it("rejects a worker that still announces protocol 23", async () => {
-  expect(PROTOCOL_VERSION).toBe(24);
+it("rejects a worker that still announces protocol 24", async () => {
+  expect(PROTOCOL_VERSION).toBe(25);
   await using runtime = ManagedRuntime.make(
     localClientLayer(
       () =>
         new Worker(new URL("./skewed-hello.worker.ts", import.meta.url), {
           type: "module",
-          name: `${crypto.randomUUID()}:23`,
+          name: `${crypto.randomUUID()}:24`,
         }),
     ),
   );

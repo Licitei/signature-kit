@@ -9,6 +9,7 @@ import {
   LocalError,
   LocalErrorCode,
   PreparationId,
+  localErrorMessages,
 } from "@signature-kit/engine/rpc";
 import type { A1SessionBinding, BatchSnapshot } from "@signature-kit/engine/rpc";
 import { Context, Effect, Exit, Layer, Option, Redacted, Ref, Schema, Stream } from "effect";
@@ -294,7 +295,9 @@ const failureCopy = (code: LocalErrorCode) =>
         ? "O certificado está vencido."
         : code === "workerUnavailable"
           ? "O worker local não respondeu."
-          : "Não foi possível concluir esta etapa.";
+          : code === "pkcs12LimitExceeded"
+            ? localErrorMessages["pt-BR"].pkcs12LimitExceeded
+            : "Não foi possível concluir esta etapa.";
 
 const BatchDemoDef = Html.component({
   name: "BatchDemo",

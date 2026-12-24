@@ -83,14 +83,3 @@ impl<const N: usize> Blocks<N> {
         self.used = 0;
     }
 }
-
-pub(crate) fn padded(data: &[u8], block: usize, length: &[u8]) -> Vec<u8> {
-    let end = data.len().saturating_add(1).saturating_add(length.len());
-    let zeros = end.wrapping_neg() & block.saturating_sub(1);
-    let mut input = Vec::with_capacity(end.saturating_add(zeros));
-    input.extend_from_slice(data);
-    input.push(0x80);
-    input.resize(input.len().saturating_add(zeros), 0);
-    input.extend_from_slice(length);
-    input
-}

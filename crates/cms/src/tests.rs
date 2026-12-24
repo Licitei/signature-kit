@@ -2,6 +2,7 @@ use core::str::from_utf8;
 use std::fs;
 use std::path::PathBuf;
 
+use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{ErrorCode as Asn1Code, Form, Mode, Oid, Reader, Tag, Writer, parse};
 
 use super::*;
@@ -11,6 +12,16 @@ use crate::oids::{
     TIMESTAMP_TOKEN, TST_INFO,
 };
 
+const AD_RB: Policy<'static> = Policy::new(
+    "2.16.76.1.7.1.11.1.1",
+    Hash::Sha256,
+    &[
+        0x44, 0xfc, 0x58, 0x16, 0xeb, 0x2d, 0x70, 0x5d, 0x8c, 0x8f, 0x02, 0x2a, 0x7f, 0x93, 0xb3,
+        0xfb, 0x49, 0xed, 0xfa, 0xe1, 0xa7, 0xb9, 0x14, 0x9e, 0xf6, 0xfa, 0xb8, 0x33, 0xe9, 0xbb,
+        0x63, 0xf8,
+    ],
+    "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_1.der",
+);
 const CA: &[u8] = include_bytes!("../tests/fixtures/ca.der");
 const CRL: &[u8] = include_bytes!("../tests/fixtures/revoked-crl.der");
 const OCSP: &[u8] = include_bytes!("../tests/fixtures/good.der");
@@ -21,7 +32,7 @@ const TSA: &[u8] = include_bytes!("../tests/fixtures/tsa.der");
 struct Case {
     chain: Vec<&'static [u8]>,
     digest: Vec<u8>,
-    hash: HashAlgorithm,
+    hash: Hash,
     name: String,
     policy: Option<Policy<'static>>,
     signing_time: Option<i64>,
@@ -46,19 +57,21 @@ impl Default for Synthetic<'_> {
             content_type: &DATA,
             revocations: Vec::new(),
             sid: identity_sid(SIGNER),
-            signed: Some(Vec::new()),
+            signed: Some(vec![written(|writer| {
+                attribute(writer, &CONTENT_TYPE, &[&oid_value(&DATA)]);
+            })]),
             signers: 1,
             unsigned: Vec::new(),
         }
     }
 }
 
-fn algorithm(name: &str) -> HashAlgorithm {
+fn algorithm(name: &str) -> Hash {
     match name {
-        "sha1" => HashAlgorithm::Sha1,
-        "sha256" => HashAlgorithm::Sha256,
-        "sha384" => HashAlgorithm::Sha384,
-        "sha512" => HashAlgorithm::Sha512,
+        "sha1" => Hash::Sha1,
+        "sha256" => Hash::Sha256,
+        "sha384" => Hash::Sha384,
+        "sha512" => Hash::Sha512,
         other => panic!("unknown hash {other}"),
     }
 }
@@ -80,10 +93,10 @@ fn cases() -> Vec<Case> {
         .map(|line| {
             let fields: Vec<&str> = line.split(' ').collect();
             let policy = match fields[4] {
-                "adrb" => Some(ICP_BRASIL_AD_RB_V11),
+                "adrb" => Some(AD_RB),
                 "custom" => Some(Policy::new(
                     "2.16.76.1.7.1.11.1.2",
-                    HashAlgorithm::Sha512,
+                    Hash::Sha512,
                     custom_policy_hash(),
                     "http://example.test/policy.der",
                 )),
@@ -175,13 +188,11 @@ fn synthetic(spec: &Synthetic<'_>) -> Vec<u8> {
         writer.sequence(|info| {
             info.integer_u64(1);
             info.raw(&spec.sid);
-            info.sequence(|digest| digest.oid(HashAlgorithm::Sha256.oid()));
+            info.sequence(|digest| digest.oid(Hash::Sha256.oid()));
             if let Some(signed) = &spec.signed {
-                info.context(0, Form::Constructed, |set| {
-                    for entry in signed {
-                        set.raw(entry);
-                    }
-                });
+                let mut entries = signed.clone();
+                entries.sort();
+                info.primitive(Tag::context(0, Form::Constructed), &entries.concat());
             }
             info.sequence(|algorithm| {
                 algorithm.oid(&RSA_ENCRYPTION);
@@ -200,8 +211,7 @@ fn synthetic(spec: &Synthetic<'_>) -> Vec<u8> {
     let signed_data = written(|writer| {
         writer.sequence(|signed| {
             signed.integer_u64(3);
-            signed
-                .set(|digests| digests.sequence(|digest| digest.oid(HashAlgorithm::Sha256.oid())));
+            signed.set(|digests| digests.sequence(|digest| digest.oid(Hash::Sha256.oid())));
             signed.sequence(|encapsulated| {
                 encapsulated.oid(spec.content_type);
                 if let Some(content) = spec.content {
@@ -280,7 +290,7 @@ fn request_for<'data>(
     request
 }
 
-fn check_parsed_template(case: &Case, template: &[u8], attributes: &[u8]) {
+fn check_parsed_template(case: &Case, certificates: usize, template: &[u8], attributes: &[u8]) {
     let (issuer, serial) = identity(SIGNER);
     let parsed = parse_signed_data(template).unwrap();
     assert_eq!(parsed.version, 1);
@@ -288,19 +298,16 @@ fn check_parsed_template(case: &Case, template: &[u8], attributes: &[u8]) {
     assert_eq!(parsed.digest_algorithms[0], *case.hash.oid());
     assert_eq!(parsed.content_type, DATA);
     assert_eq!(parsed.content, None);
-    assert_eq!(
-        parsed.certificates.len(),
-        case.chain.len().saturating_add(1)
-    );
+    assert_eq!(parsed.certificates.len(), certificates);
     assert!(parsed.certificates.contains(&SIGNER));
     assert_eq!(parsed.other_certificates, 0);
     assert_eq!(parsed.embedded_revocation(), Revocation::default());
-    let info = parsed.single_signer().unwrap();
+    let info = &parsed.signer_infos[0];
     assert_eq!(info.version, 1);
-    let SignerIdentifier::IssuerAndSerial {
+    let SignerIdentifier::IssuerAndSerial(IssuerSerial {
         issuer: found,
         serial: number,
-    } = &info.sid
+    }) = &info.sid
     else {
         panic!("expected issuer and serial");
     };
@@ -365,10 +372,7 @@ fn assert_ess_issuer_serial(info: &SignerInfo<'_>, expected_issuer: &[u8], expec
     let mut certs = Reader::children(outer.expect(Tag::SEQUENCE).unwrap()).unwrap();
     let mut entry = Reader::children(certs.expect(Tag::SEQUENCE).unwrap()).unwrap();
     let hash_tlv = entry.expect(Tag::OCTET_STRING).unwrap();
-    assert_eq!(
-        hash_tlv.content(),
-        HashAlgorithm::Sha256.digest(SIGNER).as_bytes()
-    );
+    assert_eq!(hash_tlv.content(), Hash::Sha256.digest(SIGNER).as_bytes());
     let mut issuer_serial = Reader::children(entry.expect(Tag::SEQUENCE).unwrap()).unwrap();
     let mut general_names = Reader::children(issuer_serial.expect(Tag::SEQUENCE).unwrap()).unwrap();
     let mut dir_name = Reader::children(
@@ -396,9 +400,11 @@ fn detached_templates_match_typescript_goldens() {
             built.signature_offset,
             built.template.len().saturating_sub(256)
         );
-        check_parsed_template(&case, &built.template, &built.signed_attributes);
+        let embedded = case.chain.len().saturating_add(1);
+        let unique = embedded.saturating_sub(usize::from(case.chain.contains(&SIGNER)));
+        check_parsed_template(&case, unique, &built.template, &built.signed_attributes);
         let parsed = parse_signed_data(&built.template).unwrap();
-        let info = parsed.single_signer().unwrap();
+        let info = &parsed.signer_infos[0];
         assert_ess_issuer_serial(info, issuer, serial);
         if let Some(expected_policy) = case.policy {
             let parsed_policy = info.signature_policy().unwrap().unwrap();
@@ -413,7 +419,7 @@ fn detached_templates_match_typescript_goldens() {
         }
         let legacy_attributes = fixture(&format!("{}.attrs.der", case.name));
         let legacy_template = fixture(&format!("{}.template.der", case.name));
-        check_parsed_template(&case, &legacy_template, &legacy_attributes);
+        check_parsed_template(&case, embedded, &legacy_template, &legacy_attributes);
     }
 }
 
@@ -425,7 +431,7 @@ fn finishes_and_matches_templates() {
         SIGNER,
         issuer,
         serial,
-        HashAlgorithm::Sha256,
+        Hash::Sha256,
         &digest,
         256,
     ))
@@ -435,25 +441,14 @@ fn finishes_and_matches_templates() {
     assert_eq!(cms.len(), built.template.len());
     assert_eq!(&cms[built.signature_offset..], signature.as_slice());
     assert_eq!(
-        parse_signed_data(&cms)
-            .unwrap()
-            .single_signer()
-            .unwrap()
+        parse_signed_data(&cms).unwrap().signer_infos[0]
             .signature
             .as_ref(),
         signature.as_slice()
     );
-    assert!(matches_template(&built.template, &cms).unwrap());
     let mut padded = cms.clone();
     padded.extend_from_slice(&[0; 64]);
-    assert!(matches_template(&built.template, &padded).unwrap());
     assert_eq!(unpad(&padded).unwrap(), cms.as_slice());
-    padded.push(1);
-    assert!(!matches_template(&built.template, &padded).unwrap());
-    let mut altered = cms.clone();
-    altered[10] ^= 1;
-    assert!(!matches_template(&built.template, &altered).unwrap());
-    assert!(!matches_template(&built.template, &cms[..cms.len().saturating_sub(1)]).unwrap());
     assert_eq!(
         failure(finish(&built.template, &signature[..255])),
         (
@@ -466,7 +461,6 @@ fn finishes_and_matches_templates() {
         failure(finish(&cms, &signature)),
         (ErrorCode::Decode, "The CMS template is malformed.", None)
     );
-    assert_eq!(failure(matches_template(&cms, &cms)).0, ErrorCode::Decode);
     let mut indefinite = vec![0x30, 0x80];
     indefinite.extend_from_slice(parse(&built.template, Mode::Der).unwrap().content());
     indefinite.extend_from_slice(&[0, 0]);
@@ -485,38 +479,39 @@ fn finishes_and_matches_templates() {
 }
 
 #[test]
-fn builder_canonicalizes_ber_certificates_like_the_typescript_codec() {
+fn builder_embeds_certificates_unchanged_and_once() {
     let (issuer, serial) = identity(SIGNER);
     let digest = [3_u8; 48];
-    let mut ber_signer = vec![0x30, 0x80];
-    ber_signer.extend_from_slice(parse(SIGNER, Mode::Der).unwrap().content());
-    ber_signer.extend_from_slice(&[0, 0]);
-    let chain = [CA];
-    let direct = build_detached(
-        &DetachedRequest::new(SIGNER, issuer, serial, HashAlgorithm::Sha384, &digest, 512)
-            .with_chain(&chain),
-    )
-    .unwrap();
-    let canonical = build_detached(
-        &DetachedRequest::new(
-            &ber_signer,
-            issuer,
-            serial,
-            HashAlgorithm::Sha384,
-            &digest,
-            512,
+    let unsorted = [0x30, 8, 0x31, 6, 2, 1, 2, 2, 1, 1];
+    let request = |chain: &[&[u8]]| {
+        build_detached(
+            &DetachedRequest::new(SIGNER, issuer, serial, Hash::Sha384, &digest, 512)
+                .with_chain(chain),
         )
-        .with_chain(&chain),
-    )
-    .unwrap();
-    assert_eq!(direct, canonical);
+    };
+    let built = request(&[CA, &unsorted, SIGNER, CA]).unwrap();
+    let parsed = parse_signed_data(&built.template).unwrap();
+    let mut expected = vec![SIGNER, CA, unsorted.as_slice()];
+    expected.sort();
+    assert_eq!(parsed.certificates, expected);
+    let mut indefinite = vec![0x30, 0x80];
+    indefinite.extend_from_slice(parse(CA, Mode::Der).unwrap().content());
+    indefinite.extend_from_slice(&[0, 0]);
+    assert_eq!(
+        failure(request(&[&indefinite])),
+        (
+            ErrorCode::Decode,
+            "Failed to read the CMS certificates and signer identity.",
+            Some(Asn1Code::Decode)
+        )
+    );
 }
 
 #[test]
 fn builder_rejects_invalid_requests() {
     let (issuer, serial) = identity(SIGNER);
     let digest = [1_u8; 32];
-    let base = DetachedRequest::new(SIGNER, issuer, serial, HashAlgorithm::Sha256, &digest, 256);
+    let base = DetachedRequest::new(SIGNER, issuer, serial, Hash::Sha256, &digest, 256);
     let certificates = "Failed to read the CMS certificates and signer identity.";
     let attributes = "Failed to encode the CMS signed attributes.";
     let with = |certificate, issuer_name, serial_number, hash, message_digest, length| {
@@ -530,11 +525,11 @@ fn builder_rejects_invalid_requests() {
         )))
     };
     assert_eq!(
-        with(SIGNER, issuer, serial, HashAlgorithm::Sha1, &[0; 20], 256).0,
+        with(SIGNER, issuer, serial, Hash::Sha1, &[0; 20], 256).0,
         ErrorCode::UnsupportedAlgorithm
     );
     assert_eq!(
-        with(SIGNER, issuer, serial, HashAlgorithm::Sha512, &digest, 256),
+        with(SIGNER, issuer, serial, Hash::Sha512, &digest, 256),
         (
             ErrorCode::Sign,
             "The message digest has the wrong length for the selected algorithm.",
@@ -542,30 +537,15 @@ fn builder_rejects_invalid_requests() {
         )
     );
     assert_eq!(
-        with(
-            SIGNER,
-            issuer,
-            serial,
-            HashAlgorithm::Sha256,
-            &digest,
-            0x2001
-        )
-        .0,
+        with(SIGNER, issuer, serial, Hash::Sha256, &digest, 0x2001).0,
         ErrorCode::Sign
     );
     assert_eq!(
-        with(
-            &SIGNER[..100],
-            issuer,
-            serial,
-            HashAlgorithm::Sha256,
-            &digest,
-            256
-        ),
+        with(&SIGNER[..100], issuer, serial, Hash::Sha256, &digest, 256),
         (ErrorCode::Decode, certificates, Some(Asn1Code::Decode))
     );
     assert_eq!(
-        with(SIGNER, serial, serial, HashAlgorithm::Sha256, &digest, 256),
+        with(SIGNER, serial, serial, Hash::Sha256, &digest, 256),
         (ErrorCode::Decode, certificates, Some(Asn1Code::Structure))
     );
     let chain = [serial];
@@ -573,7 +553,7 @@ fn builder_rejects_invalid_requests() {
         failure(build_detached(&base.clone().with_chain(&chain))),
         (ErrorCode::Decode, certificates, Some(Asn1Code::Structure))
     );
-    let invalid = Policy::new("3.1", HashAlgorithm::Sha256, &digest, "http://example.test");
+    let invalid = Policy::new("3.1", Hash::Sha256, &digest, "http://example.test");
     assert_eq!(
         failure(build_detached(&base.clone().with_policy(invalid))),
         (ErrorCode::Encode, attributes, Some(Asn1Code::Oid))
@@ -596,7 +576,7 @@ fn timestamp_requests_match_pkijs_goldens() {
             "{}",
             fields[0]
         );
-        let mut elements = Reader::children(parse(&request.der, Mode::Ber).unwrap()).unwrap();
+        let mut elements = Reader::children(parse(&request.der, Mode::Der).unwrap()).unwrap();
         let _version = elements.expect(Tag::INTEGER).unwrap();
         let _imprint = elements.expect(Tag::SEQUENCE).unwrap();
         assert_eq!(
@@ -605,14 +585,14 @@ fn timestamp_requests_match_pkijs_goldens() {
         );
     }
     assert_eq!(
-        failure(timestamp_request(HashAlgorithm::Sha256, &[0; 20], [0; 16])),
+        failure(timestamp_request(Hash::Sha256, &[0; 20], [0; 16])),
         (
             ErrorCode::Timestamp,
             "The imprint length does not match its hash algorithm.",
             None
         )
     );
-    let sha1 = timestamp_request(HashAlgorithm::Sha1, &[0; 20], [0xff; 16]).unwrap();
+    let sha1 = timestamp_request(Hash::Sha1, &[0; 20], [0xff; 16]).unwrap();
     assert_eq!(sha1.nonce[0], 0x7f);
 }
 
@@ -621,9 +601,7 @@ fn parses_the_openssl_timestamp_token_fixture() {
     let token = parse_timestamp_token(TOKEN).unwrap();
     assert_eq!(token.version, 3);
     assert_eq!(token.content_type, TST_INFO);
-    let hash = token
-        .single_signer()
-        .unwrap()
+    let hash = token.signer_infos[0]
         .timestamp_signing_certificate()
         .unwrap()
         .unwrap();
@@ -632,7 +610,7 @@ fn parses_the_openssl_timestamp_token_fixture() {
     let info = parse_tst_info(token.content.as_deref().unwrap()).unwrap();
     assert_eq!(info.version, 1);
     assert_eq!(oid_text(info.policy), "1.3.6.1.4.1.12345.1");
-    assert_eq!(info.hash_algorithm, *HashAlgorithm::Sha256.oid());
+    assert_eq!(info.hash_algorithm, *Hash::Sha256.oid());
     assert_eq!(
         info.hashed_message.as_ref(),
         hex("0f234662d7e0ba09506c47a82d9b8b41c44ef5090e200640bb901be9b15eebfa").as_slice()
@@ -723,7 +701,7 @@ fn tst_info_bytes(version: u64, first_extension_critical: u8) -> Vec<u8> {
             info.integer_u64(version);
             info.oid(&DATA);
             info.sequence(|imprint| {
-                imprint.sequence(|identifier| identifier.oid(HashAlgorithm::Sha1.oid()));
+                imprint.sequence(|identifier| identifier.oid(Hash::Sha1.oid()));
                 imprint.octet_string(&[4; 20]);
             });
             info.integer_u64(77);
@@ -852,7 +830,7 @@ fn reads_certificates_revocations_and_unsigned_attributes() {
     let revocation = parsed.embedded_revocation();
     assert_eq!(revocation.crls, vec![CRL, CRL, CRL]);
     assert_eq!(revocation.ocsps, vec![OCSP, OCSP, OCSP]);
-    let info = parsed.single_signer().unwrap();
+    let info = &parsed.signer_infos[0];
     assert_eq!(
         info.sid,
         SignerIdentifier::SubjectKeyIdentifier(vec![1, 2, 3].into())
@@ -876,7 +854,7 @@ fn reads_constructed_subject_key_identifiers_and_rejects_unknown_revocations() {
         ..Synthetic::default()
     });
     let parsed = parse_signed_data(&bytes).unwrap();
-    let info = parsed.single_signer().unwrap();
+    let info = &parsed.signer_infos[0];
     assert_eq!(
         info.sid,
         SignerIdentifier::SubjectKeyIdentifier(vec![1, 2].into())
@@ -899,6 +877,39 @@ fn reads_constructed_subject_key_identifiers_and_rejects_unknown_revocations() {
             Some(Asn1Code::Structure)
         )
     );
+}
+
+#[test]
+fn signed_attributes_must_be_der() {
+    let sorted = synthetic(&Synthetic::default());
+    let parsed = parse_signed_data(&sorted).unwrap();
+    let attributes = parsed.signer_infos[0].signed_attributes.as_ref().unwrap();
+    assert_eq!(attributes.der[0], 0x31);
+    assert_eq!(attributes.der[1..], attributes.raw[1..]);
+    assert_eq!(
+        failure(parse_signed_data(&signed_attribute_list(Vec::new()))).2,
+        Some(Asn1Code::Structure)
+    );
+    let unsorted = written(|writer| {
+        writer.sequence(|entry| {
+            entry.oid(&DATA);
+            entry.primitive(Tag::SET, &[2, 1, 2, 2, 1, 1]);
+        });
+    });
+    let mut long = attributes.attributes.first().map_or_else(Vec::new, |_| {
+        written(|writer| attribute(writer, &CONTENT_TYPE, &[&oid_value(&DATA)]))
+    });
+    long.insert(1, 0x81);
+    for entry in [unsorted, long] {
+        assert_eq!(
+            failure(parse_signed_data(&signed_attribute_list(vec![entry]))),
+            (
+                ErrorCode::Decode,
+                "Failed to parse the CMS SignedData.",
+                Some(Asn1Code::Decode)
+            )
+        );
+    }
 }
 
 fn signed_attribute_list(attributes: Vec<Vec<u8>>) -> Vec<u8> {
@@ -926,7 +937,60 @@ fn reads_signing_times_with_typescript_semantics() {
 }
 
 #[test]
-fn reads_policy_ids_and_value_oids_with_typescript_semantics() {
+fn reads_signature_policy_identifiers() {
+    let policy_of = |values: &[&[u8]], copies: usize| {
+        let entry = written(|writer| attribute(writer, &SIGNATURE_POLICY, values));
+        let mut entries = vec![entry; copies];
+        entries.push(written(|writer| {
+            attribute(writer, &CONTENT_TYPE, &[&oid_value(&DATA)]);
+        }));
+        let bytes = signed_attribute_list(entries);
+        let parsed = parse_signed_data(&bytes).unwrap();
+        parsed.signer_infos[0]
+            .signature_policy()
+            .map(|found| found.map(|policy| (oid_text(policy.oid), policy.hash.is_some())))
+    };
+    let identifier = |body: &dyn Fn(&mut Writer)| written(|writer| writer.sequence(body));
+    let hashed = identifier(&|fields| {
+        fields.oid(&DATA);
+        fields.sequence(|hash| {
+            hash.sequence(|algorithm| algorithm.oid(Hash::Sha256.oid()));
+            hash.octet_string(&[1; 32]);
+        });
+    });
+    let bare = identifier(&|fields| fields.oid(&DATA));
+    let id = "1.2.840.113549.1.7.1".to_owned();
+    assert_eq!(policy_of(&[&hashed], 1).unwrap(), Some((id.clone(), true)));
+    assert_eq!(policy_of(&[&bare], 1).unwrap(), Some((id, false)));
+    assert_eq!(policy_of(&[&[5, 0]], 1).unwrap(), None);
+    assert_eq!(policy_of(&[], 0).unwrap(), None);
+    let nested = identifier(&|fields| fields.sequence(|inner| inner.oid(&DATA)));
+    let short_hash = identifier(&|fields| {
+        fields.oid(&DATA);
+        fields.sequence(|hash| hash.octet_string(&[1; 32]));
+    });
+    let trailing = identifier(&|fields| {
+        fields.oid(&DATA);
+        fields.null();
+    });
+    for value in [&nested, &short_hash, &trailing, &vec![2, 1, 1]] {
+        let (code, reason, asn1) = failure(policy_of(&[value], 1));
+        assert_eq!(
+            (code, reason),
+            (ErrorCode::Decode, "Invalid CMS signed attribute value.")
+        );
+        assert_eq!(asn1, Some(Asn1Code::Structure));
+    }
+    assert_eq!(
+        failure(policy_of(&[&[6, 1, 0x80]], 1)).2,
+        Some(Asn1Code::Structure)
+    );
+    assert_eq!(failure(policy_of(&[&bare, &hashed], 1)).2, None);
+    assert_eq!(failure(policy_of(&[&bare], 2)).2, None);
+}
+
+#[test]
+fn lists_the_oids_inside_attribute_values() {
     let nested = written(|value| {
         value.sequence(|outer| {
             outer.sequence(|inner| inner.oid(&DATA));
@@ -934,7 +998,7 @@ fn reads_policy_ids_and_value_oids_with_typescript_semantics() {
         });
     });
     let policy = written(|writer| attribute(writer, &SIGNATURE_POLICY, &[&[2, 1, 1], &nested]));
-    let bad_oid = written(|writer| attribute(writer, &SIGNATURE_POLICY, &[&[6, 1, 0x80]]));
+    let bad_oid = written(|writer| attribute(writer, &REVOCATION_ARCHIVAL, &[&[6, 1, 0x80]]));
     let bytes = signed_attribute_list(vec![policy, bad_oid]);
     let parsed = parse_signed_data(&bytes).unwrap();
     let attributes = &parsed.signer_infos[0]
@@ -942,43 +1006,22 @@ fn reads_policy_ids_and_value_oids_with_typescript_semantics() {
         .as_ref()
         .unwrap()
         .attributes;
+    let oids = |index: usize| {
+        attributes[index]
+            .value_oids()
+            .map(|found| found.into_iter().map(oid_text).collect::<Vec<_>>())
+    };
     assert_eq!(
-        oid_text(attributes[0].signature_policy_id().unwrap().unwrap()),
-        "1.2.840.113549.1.7.1"
-    );
-    let oids: Vec<String> = attributes[0]
-        .value_oids()
-        .unwrap()
-        .into_iter()
-        .map(oid_text)
-        .collect();
-    assert_eq!(
-        oids,
+        oids(1).unwrap(),
         vec!["1.2.840.113549.1.7.1", "1.2.840.113549.1.9.16.1.4"]
     );
-    assert_eq!(
-        failure(attributes[1].signature_policy_id()),
-        (
-            ErrorCode::Decode,
-            "Invalid CMS signed attribute value.",
-            Some(Asn1Code::Oid)
-        )
-    );
-    assert_eq!(failure(attributes[1].value_oids()).2, Some(Asn1Code::Oid));
+    assert_eq!(failure(oids(0)).2, Some(Asn1Code::Oid));
     assert_eq!(single_value(attributes, &SIGNATURE_POLICY), None);
-    assert_eq!(single_value(attributes, &REVOCATION_ARCHIVAL), None);
-    let integer_only = written(|writer| attribute(writer, &SIGNATURE_POLICY, &[&[2, 1, 1]]));
-    let single = signed_attribute_list(vec![integer_only]);
-    let single_parsed = parse_signed_data(&single).unwrap();
-    let only = &single_parsed.signer_infos[0]
-        .signed_attributes
-        .as_ref()
-        .unwrap()
-        .attributes;
-    assert_eq!(only[0].signature_policy_id().unwrap(), None);
     assert_eq!(
-        single_value(only, &SIGNATURE_POLICY).unwrap().raw(),
-        &[2, 1, 1]
+        single_value(attributes, &REVOCATION_ARCHIVAL)
+            .unwrap()
+            .raw(),
+        &[6, 1, 0x80]
     );
 }
 
@@ -998,7 +1041,7 @@ fn ess_v2(identifier: &dyn Fn(&mut Writer)) -> Vec<u8> {
     written(|writer| attribute(writer, &SIGNING_CERTIFICATE_V2, &[&value]))
 }
 
-fn ess_hash_of(certificate_attribute: &[u8]) -> Result<Option<(HashAlgorithm, bool)>, Error> {
+fn ess_hash_of(certificate_attribute: &[u8]) -> Result<Option<(Hash, bool)>, Error> {
     let bytes = signed_attribute_list(timestamp_attributes(certificate_attribute));
     let parsed = parse_signed_data(&bytes)?;
     parsed.signer_infos[0]
@@ -1008,30 +1051,29 @@ fn ess_hash_of(certificate_attribute: &[u8]) -> Result<Option<(HashAlgorithm, bo
 
 #[test]
 fn reads_ess_signing_certificates() {
-    let sha1 = HashAlgorithm::Sha1.digest(TSA);
-    let sha256 = HashAlgorithm::Sha256.digest(TSA);
-    let sha384 = HashAlgorithm::Sha384.digest(TSA);
+    let sha1 = Hash::Sha1.digest(TSA);
+    let sha256 = Hash::Sha256.digest(TSA);
+    let sha384 = Hash::Sha384.digest(TSA);
     assert_eq!(
         ess_hash_of(&ess_v1(sha1.as_bytes())).unwrap(),
-        Some((HashAlgorithm::Sha1, true))
+        Some((Hash::Sha1, true))
     );
     let default = ess_v2(&|id| id.octet_string(sha256.as_bytes()));
-    assert_eq!(
-        ess_hash_of(&default).unwrap(),
-        Some((HashAlgorithm::Sha256, true))
-    );
+    assert_eq!(ess_hash_of(&default).unwrap(), Some((Hash::Sha256, true)));
     let explicit = ess_v2(&|id| {
         id.sequence(|identifier| {
-            identifier.oid(HashAlgorithm::Sha384.oid());
+            identifier.oid(Hash::Sha384.oid());
             identifier.null();
         });
         id.octet_string(sha384.as_bytes());
-        id.sequence(Writer::null);
+        id.sequence(|identity| {
+            identity.sequence(|names| {
+                names.context(4, Form::Constructed, |name| name.sequence(|_| {}));
+            });
+            identity.integer_u64(7);
+        });
     });
-    assert_eq!(
-        ess_hash_of(&explicit).unwrap(),
-        Some((HashAlgorithm::Sha384, true))
-    );
+    assert_eq!(ess_hash_of(&explicit).unwrap(), Some((Hash::Sha384, true)));
     let unsupported = ess_v2(&|id| {
         id.sequence(|identifier| identifier.oid(&DATA));
         id.octet_string(sha384.as_bytes());
@@ -1039,12 +1081,17 @@ fn reads_ess_signing_certificates() {
     assert_eq!(ess_hash_of(&unsupported).unwrap(), None);
     let parameters = ess_v2(&|id| {
         id.sequence(|identifier| {
-            identifier.oid(HashAlgorithm::Sha384.oid());
+            identifier.oid(Hash::Sha384.oid());
             identifier.integer_u64(0);
         });
         id.octet_string(sha384.as_bytes());
     });
     assert_eq!(ess_hash_of(&parameters).unwrap(), None);
+    let foreign_issuer = ess_v2(&|id| {
+        id.octet_string(sha256.as_bytes());
+        id.sequence(Writer::null);
+    });
+    assert_eq!(ess_hash_of(&foreign_issuer).unwrap(), None);
     let too_many = ess_v2(&|id| {
         id.octet_string(sha256.as_bytes());
         id.null();
@@ -1053,15 +1100,12 @@ fn reads_ess_signing_certificates() {
     });
     assert_eq!(ess_hash_of(&too_many).unwrap(), None);
     let wrong = ess_v2(&|id| id.octet_string(sha1.as_bytes()));
-    assert_eq!(
-        ess_hash_of(&wrong).unwrap(),
-        Some((HashAlgorithm::Sha256, false))
-    );
+    assert_eq!(ess_hash_of(&wrong).unwrap(), Some((Hash::Sha256, false)));
 }
 
 #[test]
 fn requires_the_timestamp_signed_attributes() {
-    let v1 = ess_v1(HashAlgorithm::Sha1.digest(TSA).as_bytes());
+    let v1 = ess_v1(Hash::Sha1.digest(TSA).as_bytes());
     let content_type =
         |kind: &[u8]| written(|writer| attribute(writer, &CONTENT_TYPE, &[&oid_value(kind)]));
     let digest =
@@ -1134,22 +1178,11 @@ fn rejects_malformed_signed_data() {
     });
     let parsed = parse_signed_data(&two).unwrap();
     assert_eq!(parsed.signer_infos.len(), 2);
-    assert_eq!(
-        failure(parsed.single_signer()),
-        (
-            ErrorCode::Decode,
-            "CMS SignedData must contain exactly one SignerInfo.",
-            None
-        )
-    );
     let none = synthetic(&Synthetic {
         signers: 0,
         ..Synthetic::default()
     });
-    assert_eq!(
-        failure(parse_signed_data(&none).unwrap().single_signer()).0,
-        ErrorCode::Decode
-    );
+    assert_eq!(parse_signed_data(&none).unwrap().signer_infos, Vec::new());
     assert_eq!(
         failure(parse_signed_data(&[0x30, 0x80, 0x06, 0x00, 0x00, 0x00])),
         (
@@ -1216,7 +1249,7 @@ fn ecdsa_detached_templates_finish_variable_der_signatures_and_reject_mismatches
     let sha384 = [0x22_u8; 48];
     assert_eq!(
         failure(build_detached(
-            &DetachedRequest::new(SIGNER, issuer, serial, HashAlgorithm::Sha384, &sha384, 72)
+            &DetachedRequest::new(SIGNER, issuer, serial, Hash::Sha384, &sha384, 72)
                 .with_signature_algorithm(SignatureAlgorithm::EcdsaSha256),
         ))
         .0,
@@ -1224,19 +1257,19 @@ fn ecdsa_detached_templates_finish_variable_der_signatures_and_reject_mismatches
     );
     assert_eq!(
         failure(build_detached(
-            &DetachedRequest::new(SIGNER, issuer, serial, HashAlgorithm::Sha256, &sha256, 104)
+            &DetachedRequest::new(SIGNER, issuer, serial, Hash::Sha256, &sha256, 104)
                 .with_signature_algorithm(SignatureAlgorithm::EcdsaSha384),
         ))
         .0,
         ErrorCode::UnsupportedAlgorithm
     );
     let built = build_detached(
-        &DetachedRequest::new(SIGNER, issuer, serial, HashAlgorithm::Sha256, &sha256, 72)
+        &DetachedRequest::new(SIGNER, issuer, serial, Hash::Sha256, &sha256, 72)
             .with_signature_algorithm(SignatureAlgorithm::EcdsaSha256),
     )
     .unwrap();
     let parsed_template = parse_signed_data(&built.template).unwrap();
-    let info = parsed_template.single_signer().unwrap();
+    let info = &parsed_template.signer_infos[0];
     assert_eq!(info.signature_algorithm.to_string(), "1.2.840.10045.4.3.2");
     assert_eq!(info.signature_parameters, None);
 
@@ -1248,10 +1281,9 @@ fn ecdsa_detached_templates_finish_variable_der_signatures_and_reject_mismatches
     });
     assert_eq!(short_der.len(), 70);
     let cms = finish(&built.template, &short_der).unwrap();
-    assert!(matches_template(&built.template, &cms).unwrap());
     let parsed = parse_signed_data(&cms).unwrap();
     assert_eq!(
-        parsed.single_signer().unwrap().signature.as_ref(),
+        parsed.signer_infos[0].signature.as_ref(),
         short_der.as_slice()
     );
 
@@ -1284,16 +1316,26 @@ fn attaches_signature_timestamp_token_and_preserves_existing_unsigned_attrs() {
     let base = synthetic(&Synthetic::default());
     let with_ts = attach_signature_timestamp(&base, TOKEN).unwrap();
     let parsed = parse_signed_data(&with_ts).unwrap();
-    let signer = parsed.single_signer().unwrap();
+    let signer = &parsed.signer_infos[0];
     assert_eq!(signer.timestamp_tokens(), vec![TOKEN]);
     assert_eq!(signer.signature.as_ref(), &[7; 4]);
 
     let with_two = attach_signature_timestamp(&with_ts, TOKEN).unwrap();
     let parsed_two = parse_signed_data(&with_two).unwrap();
     assert_eq!(
-        parsed_two.single_signer().unwrap().timestamp_tokens(),
+        parsed_two.signer_infos[0].timestamp_tokens(),
         vec![TOKEN, TOKEN]
     );
+
+    let mut ber_token = vec![0x30, 0x80];
+    ber_token.extend_from_slice(parse(TOKEN, Mode::Der).unwrap().content());
+    ber_token.extend_from_slice(&[0, 0]);
+    let with_ber = attach_signature_timestamp(&with_ts, &ber_token).unwrap();
+    let with_three = attach_signature_timestamp(&with_ber, TOKEN).unwrap();
+    let parsed_three = parse_signed_data(&with_three).unwrap();
+    let mut tokens = parsed_three.signer_infos[0].timestamp_tokens();
+    tokens.sort();
+    assert_eq!(tokens, vec![ber_token.as_slice(), TOKEN, TOKEN]);
 
     assert_eq!(
         failure(attach_signature_timestamp(&base, &[0x30, 0x00])).0,

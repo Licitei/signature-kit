@@ -122,6 +122,107 @@ Delivery order is fixed:
   reported as verified. Each signature also reports its DocMDP/FieldMDP outcome,
   verified time evidence and PAdES level (`B-B`, `B-T`, `B-LT`, `B-LTA`).
 
+## Certificate and evidence rules
+
+`crates/{der,crypto,x509,cms,pkcs12}` decide these; the manifests under each
+crate's `tests/fixtures` list every accepted and rejected case with the OpenSSL
+verdict next to ours. Bullets that cite an RFC follow it. "Our policy" marks a choice
+the RFCs leave to the verifier.
+
+- **DER or BER is chosen by the container.** Certificates, their extensions and
+  signed attributes are DER and any other encoding is rejected. CMS containers,
+  `TSTInfo`, CRLs, OCSP responses and PKCS#12 files are read as BER, and signatures
+  always cover the received bytes.
+  - `INTEGER` with redundant leading octets (X.690 §8.3.2): rejected in DER. In BER
+    the value is read and the padding dropped, because it cannot name another
+    number.
+  - `BIT STRING` with segments of another type (X.690 §8.6.4.1): rejected in both.
+    Constructed strings are rejected in DER (§10.2), also with an implicit tag.
+  - `GeneralizedTime` with trailing fractional zeros (X.690 §11.7.3): rejected in
+    DER, accepted in `TSTInfo` and OCSP responses. Certificates and CRLs allow no
+    fraction at all (RFC 5280 §4.1.2.5.2).
+- **Integers and names compare by value.** A padded serial number still names the
+  same certificate. Distinguished names use a subset of RFC 5280 §7.1: letters fold
+  case for ASCII and Latin-1 (`À` to `Þ`, except `×`), outer spaces are dropped and
+  inner runs of spaces count as one, and the string types compare by their text.
+  `TeletexString` is read as Latin-1, as OpenSSL does.
+  There is no Unicode normalization and no folding outside Latin-1, so `Ã` written as
+  `A` plus a combining tilde, or a Greek or Cyrillic name in another case, matches
+  only as the same text. Text that is not valid in its string type matches byte for
+  byte.
+- **Critical extensions** that path building does not process reject the
+  certificate (RFC 5280 §4.2). `CertificatePolicies` is processed with an
+  any-policy initial set. `NameConstraints` stays unsupported and rejects.
+- **Extended key usage** limits the signer whether or not it is critical (RFC 5280
+  §4.2.1.12). A document signer without the extension is accepted. With it, one of
+  `emailProtection`, `clientAuth`, document signing (RFC 9336, Microsoft, Adobe) or
+  `anyExtendedKeyUsage` must be listed. That list is our policy: the first two are
+  what DOC-ICP-04 defines for ICP-Brasil person certificates, and either is enough
+  alone. A `serverAuth`-only certificate does not build a document signing path.
+- **Path building is a bounded search.** RFC 5280 §6 defines a valid path, not how to
+  find it, so the order and the limits are our policy. Rust matches names, key
+  identifiers and constraints and returns up to 32 candidate paths. TypeScript checks
+  signatures and keeps the first path that verifies, so a decoy intermediate, or an
+  authority that renewed its key under the same name, cannot hide the real one.
+  - Issuers are tried in this order: matching key identifier, none to compare,
+    different key identifier. Within each group a byte-identical name comes first,
+    then an issuer that was valid when the certificate was issued. Key identifiers
+    only help to find an issuer (RFC 5280 §4.2.1.1), so they never exclude one.
+  - The search stops after 32 paths or 4,096 visited certificates, and a path has at
+    most 10 certificates. A valid path beyond those limits is not found.
+  - `complete` is false when the path or visit limit stopped the search. If no path
+    verified, the failure is `searchLimitReached` and the report says `indeterminate`
+    with `chainSearchLimitReached`, or adds the warning
+    `timestampChainSearchLimitReached` when it was the chain of a signature timestamp.
+  - The length limit does not cut the search off. When it is the only obstacle, the
+    failure is `tooLong` and the report says `indeterminate` with
+    `chainGeneralFailure`.
+  - `forgedTrustAnchor` needs evidence: the search was complete, no path verified, and
+    in every path the signature by the trusted key was tested and failed. When a
+    trusted key did sign part of a path, or no trusted authority has the issuer's
+    name, the reason is `chainUntrusted`.
+- **The CMS signer** is named by issuer and serial number, and several embedded
+  certificates can match. The one that `ESSCertID` binds wins. Without it, those with
+  the byte-identical issuer are tried before those that match after folding, and the
+  first that verifies the signature is the signer. After 32 matches that do not
+  verify, the signature is unsupported, not invalid.
+- **Public keys** the engine cannot use make a signature unsupported, never a mismatch.
+  Compressed EC points are read (RFC 5480 §2.2 makes them optional); Node and Chromium
+  import them, and a runtime that does not reports them as unsupported. RSA keys with
+  an even modulus, an even exponent or the exponent 1 break RFC 8017 §3.1 and are
+  unsupported.
+- **Evidence without `nextUpdate`** counts for seven days after `thisUpdate`. The RFCs
+  allow the omission (RFC 6960 §2.4, RFC 5280 §5.1.2.5) and set no limit; seven days
+  is our policy. Evidence issued after the validation time stays usable.
+- **Delegated OCSP responders** must be issued by the same authority and list
+  `id-kp-OCSPSigning` (RFC 6960 §4.2.2.2). A responder without
+  `id-pkix-ocsp-nocheck` is accepted without checking its own revocation; §4.2.2.2.1
+  leaves that to local policy.
+- **Signed attributes must be DER** (RFC 5652 §5.3), including `SET OF` order. The
+  signature covers the received bytes with the `[0]` tag replaced by `SET OF`
+  (§5.4), never a re-encoding. Content and signature must use one digest algorithm
+  (RFC 8933 §3.1). When `ESSCertIDv2.issuerSerial` is present it must name the
+  signer (RFC 5035 §5.4.1.1).
+- **PKCS#12 work has a budget**, which is our policy: at most 1,000,000 iterations per
+  derivation and 6,000,000 hash compressions per file. Each derivation is charged
+  before it runs, so a file can spend part of the budget before a later derivation
+  is refused. The refusal is `crypto.LIMIT_EXCEEDED`, and `pkcs12LimitExceeded` when
+  opening an A1 certificate. The limit can stop the MAC check itself, so the refusal
+  says nothing about the integrity of the file. Current OpenSSL, NSS,
+  GnuTLS and Java exports use at most 600,000 iterations per derivation, three times.
+- **Secrets.** Passwords, derived keys, hash states and decrypted keys are zeroed in
+  the WASM memory after use, and the engine zeroes the entire memory of the private
+  instance that opened the file. `packages/engine/__tests__/wasm/pkcs12-residue.test.ts`
+  scans the built module. Copies held by the JavaScript heap are outside this
+  guarantee.
+- **Timing.** AES, 3DES and RC2 in `crates/crypto` use lookup tables, so their memory
+  access depends on the key. They run on the user's own device, on a PFX or an
+  encrypted PDF that the user opened with its password, and give no remote party a
+  decryption oracle. An attacker who can sample the CPU cache during that window from another
+  process or a cross-origin page in the same process is not covered. Do not reuse
+  them for a service that decrypts attacker-chosen data. Signing keys never use this
+  code: they live in WebCrypto as non-extractable keys.
+
 ## Runtime
 
 - Web Worker is the reference runtime; Node runs the same engine for tests.

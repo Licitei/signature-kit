@@ -1,5 +1,7 @@
 use core::array;
 
+use crate::secret::wipe;
+
 pub fn rc4(data: &mut [u8], key: &[u8]) {
     let mut state: [u8; 256] = array::from_fn(|index| u8::try_from(index).unwrap_or(0));
     let mut right = 0_u8;
@@ -22,6 +24,7 @@ pub fn rc4(data: &mut [u8], key: &[u8]) {
             .wrapping_add(state.get(usize::from(right)).copied().unwrap_or_default());
         *byte ^= state.get(usize::from(index)).copied().unwrap_or_default();
     }
+    wipe(&mut state);
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ import {
   requestOcsp,
   requestTimestampForImprint,
 } from "../src/evidence-fetcher.js";
-import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
+import { PdfSignatures, pdfTimestampSignaturesLayer } from "../src/pdf-signatures.js";
 import {
   DocumentValidation,
   documentValidationLayer,
@@ -39,13 +39,14 @@ import {
 } from "../../../tooling/testing/evidence-servers.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 import type { LocalResponse } from "../../../tooling/testing/local-http.js";
+import { renewedAuthorities } from "../../../tooling/testing/renewed-authorities.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 import { codecsLayer } from "../src/wasm/codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue } from "../src/wasm/config.js";
 
 const run = promisify(execFile);
 
-const runtime = pdfSignaturesLayer.pipe(
+const runtime = pdfTimestampSignaturesLayer().pipe(
   Layer.provideMerge(
     evidenceFetcherHttpLayer.pipe(
       Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
@@ -306,7 +307,10 @@ const pki = Effect.fn(function* (
   };
 });
 
-const signedRevision = (p12: Uint8Array<ArrayBuffer>) =>
+const signedRevision = (
+  p12: Uint8Array<ArrayBuffer>,
+  timestamp?: { readonly tsaUrl: string; readonly trustedRoots: readonly [Uint8Array] },
+) =>
   Effect.gen(function* () {
     const a1 = yield* A1Sessions;
     const documents = yield* Documents;
@@ -322,7 +326,11 @@ const signedRevision = (p12: Uint8Array<ArrayBuffer>) =>
       pfx: Redacted.make(p12),
       password: Redacted.make("changeit"),
     });
-    const prepared = yield* pdf.prepare(source, existingField(session, "Contratante"));
+    const options = existingField(session, "Contratante");
+    const prepared = yield* pdf.prepare(
+      source,
+      timestamp === undefined ? options : { ...options, policy: "AD-RT", timestamp },
+    );
     return (yield* pdf.confirm(prepared.preparationId)).signedRevision;
   });
 
@@ -624,6 +632,105 @@ it.live("validates a B-LTA document offline from its own evidence", () =>
       });
       expect(["valid", "validWithWarnings"]).toContain(report.verdict.status);
       expect(report.verdict.indication).toBe("TOTAL-PASSED");
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
+
+it.live(
+  "does not call a document timestamp broken when its chain search stopped at the limit",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const servers = yield* localEvidenceServers;
+        const ca = yield* validationFixture("ca.der");
+        const base = yield* signedRevision(yield* validationFixture("signer.p12"));
+        const stamped = yield* stampWith(yield* PdfSignatures, servers.tsaUrl, ca)(base);
+        const bytes = yield* (yield* Documents).export(stamped.handle);
+        const { timestamp } = yield* renewedAuthorities;
+        const report = yield* validateDocument(bytes, { mode: "offline" }).pipe(
+          Effect.provide(documentValidationLayer.pipe(Layer.provide(anchored(...timestamp, ca)))),
+        );
+        const [signature, stamp] = report.signatures;
+        expect(signature?.issues.map(({ code }) => code)).toContain("chainSearchLimitReached");
+        expect(signature?.issues.map(({ code }) => code)).not.toContain("forgedTrustAnchor");
+        expect(stamp).toMatchObject({
+          kind: "documentTimestamp",
+          integrity: { status: "unsupported" },
+          verdict: { status: "indeterminate", reason: "chainSearchLimitReached" },
+        });
+      }).pipe(Effect.provide(runtime)),
+    ),
+);
+
+it.live("tells a cut-off timestamp chain search from an unknown timestamp authority", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const servers = yield* localEvidenceServers;
+      const signer = yield* pki();
+      const tsaRoot = yield* validationFixture("ca.der");
+      const { handle } = yield* signedRevision(signer.p12, {
+        tsaUrl: servers.tsaUrl,
+        trustedRoots: [tsaRoot],
+      });
+      const bytes = yield* (yield* Documents).export(handle);
+      const authorities = (yield* renewedAuthorities).timestamp;
+      const read = (...roots: ReadonlyArray<Uint8Array>) =>
+        validateDocument(bytes, { mode: "offline" }).pipe(
+          Effect.provide(
+            documentValidationLayer.pipe(Layer.provide(anchored(signer.ca, ...roots))),
+          ),
+          Effect.map(({ signatures: [signature] }) => ({
+            integrity: signature?.integrity.status,
+            trust: signature?.trust.status,
+            timestamp: signature?.time.signatureTimestamp?.status,
+            issues: signature?.issues.flatMap(({ code }) =>
+              code.startsWith("timestamp") ? [code] : [],
+            ),
+          })),
+        );
+      const signed = { integrity: "intact", trust: "trusted" };
+      expect(yield* read(...authorities, tsaRoot)).toEqual({
+        ...signed,
+        timestamp: "untrusted",
+        issues: ["timestampChainSearchLimitReached"],
+      });
+      expect((yield* read()).issues).not.toContain("timestampChainSearchLimitReached");
+      expect(yield* read(...authorities.slice(1), tsaRoot)).toEqual({
+        ...signed,
+        timestamp: "valid",
+        issues: [],
+      });
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
+
+it.live("fetches the issuer when a trusted certificate with its name did not sign", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const root = yield* pki();
+      const issuer: { der: Uint8Array } = { der: new Uint8Array() };
+      const issuers = yield* localHttpServer(async () => ({
+        status: 200,
+        headers: { "content-type": "application/pkix-cert" },
+        body: issuer.der,
+      }));
+      const intermediate = yield* pki(root, "127.0.0.1", `${issuers.baseUrl}/ca.der`);
+      const namesake = yield* pki(yield* pki());
+      issuer.der = intermediate.ca;
+      const pdf = yield* signed(intermediate.p12);
+      const read = (options: ValidationOptions, ...roots: ReadonlyArray<Uint8Array>) =>
+        validateDocument(pdf, options).pipe(
+          Effect.provide(documentValidationLayer.pipe(Layer.provide(anchored(...roots)))),
+          Effect.map(({ signatures: [signature] }) => signature),
+        );
+      const reasons = (signature: Effect.Success<ReturnType<typeof read>>) =>
+        signature?.issues.map(({ code }) => code);
+      expect(reasons(yield* read({ mode: "offline" }, root.ca))).toContain("chainUntrusted");
+      expect(reasons(yield* read({ mode: "offline" }, root.ca, namesake.ca))).toContain(
+        "forgedTrustAnchor",
+      );
+      expect((yield* read(online, root.ca, namesake.ca))?.trust.status).toBe("trusted");
+      expect(issuers.requests).toHaveLength(1);
     }).pipe(Effect.provide(runtime)),
   ),
 );

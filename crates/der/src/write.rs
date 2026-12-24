@@ -2,6 +2,7 @@ use crate::decode::{Class, Form, Tag, split_elements};
 use crate::error::{Error, Reason};
 use crate::oid::{encode_oid, push_base128, push_decimal};
 use crate::time::{Civil, civil_from_seconds};
+use crate::value::minimal_integer;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Writer {
@@ -89,12 +90,7 @@ impl Writer {
 
     #[inline]
     pub fn integer_bytes(&mut self, bytes: &[u8]) {
-        let mut content = bytes;
-        while let [first, second, ..] = content
-            && ((*first == 0 && *second < 0x80) || (*first == 0xff && *second >= 0x80))
-        {
-            content = content.get(1..).unwrap_or_default();
-        }
+        let content = minimal_integer(bytes);
         if content.is_empty() {
             self.primitive(Tag::INTEGER, &[0]);
         } else {

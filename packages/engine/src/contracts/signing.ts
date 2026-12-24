@@ -99,7 +99,7 @@ export const PdfPreparationPolicy = Schema.Literals([
 ]);
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-export const PROTOCOL_VERSION = 24;
+export const PROTOCOL_VERSION = 25;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -448,6 +448,7 @@ export const LocalErrorCode = Schema.Literals([
   "renderTooLarge",
   "canvasUnavailable",
   "invalidPkcs12",
+  "pkcs12LimitExceeded",
   "wrongPassword",
   "sessionClosed",
   "staleGeneration",
@@ -525,6 +526,8 @@ const localErrorMessagesEnUs = {
   renderTooLarge: "The PDF page exceeds the raster size limit at this scale.",
   canvasUnavailable: "The page pixels could not be painted into the canvas.",
   invalidPkcs12: "The PKCS#12 file could not be read.",
+  pkcs12LimitExceeded:
+    "Opening the PKCS#12 file needs more key derivation work than the library allows. Export it again with fewer iterations.",
   wrongPassword: "The PKCS#12 password is incorrect.",
   sessionClosed: "The A1 session is closed.",
   staleGeneration: "The A1 session changed.",
@@ -590,6 +593,8 @@ export const localErrorMessages = {
     renderTooLarge: "A página do PDF é grande demais para renderizar.",
     canvasUnavailable: "Não foi possível desenhar a página no navegador.",
     invalidPkcs12: "O arquivo não é um certificado PKCS#12 válido (.pfx ou .p12).",
+    pkcs12LimitExceeded:
+      "Abrir o certificado exige mais processamento do que o limite permitido. Exporte o arquivo de novo com menos iterações.",
     wrongPassword: "Senha do certificado incorreta.",
     sessionClosed: "A sessão do certificado foi encerrada. Carregue o certificado de novo.",
     staleGeneration: "O certificado mudou. Carregue o certificado de novo.",

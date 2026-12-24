@@ -1,13 +1,10 @@
-use core::{iter, mem, slice};
+use core::{iter, mem, slice, str};
 
 use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Form, Mode, Tag, Writer};
 
 use super::*;
-use crate::path::{
-    LeafUsage, Link, MAX_CANDIDATES, MAX_LENGTH, PathError, build, build_millis,
-    build_with_usage_millis,
-};
+use crate::path::{LeafUsage, Link, MAX_CANDIDATES, MAX_LENGTH, Path, PathError, Paths, paths};
 
 const COSIGN_ECNPJ: &[u8] = include_bytes!("../tests/fixtures/cosign-ecnpj.der");
 const COSIGN_ECPF: &[u8] = include_bytes!("../tests/fixtures/cosign-ecpf.der");
@@ -86,6 +83,25 @@ enum SelfIssued {
     Yes,
 }
 
+fn build<'data>(
+    leaf: &Certificate<'data>,
+    candidates: &[Certificate<'data>],
+    roots: &[Certificate<'data>],
+    at: i64,
+) -> Result<Path<'data>, PathError> {
+    build_millis(leaf, candidates, roots, at.saturating_mul(1_000))
+}
+
+fn build_millis<'data>(
+    leaf: &Certificate<'data>,
+    candidates: &[Certificate<'data>],
+    roots: &[Certificate<'data>],
+    at_millis: i64,
+) -> Result<Path<'data>, PathError> {
+    paths(leaf, candidates, roots, at_millis, LeafUsage::Any)
+        .map(|mut paths| paths.found.swap_remove(0))
+}
+
 fn concat(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
 }
@@ -113,20 +129,29 @@ fn length(len: usize) -> Vec<u8> {
     }
 }
 
+fn algorithm() -> Vec<u8> {
+    sequence(&[&tlv(0x06, &oids::ECDSA_SHA256)])
+}
+
+fn public_key() -> &'static [u8] {
+    Certificate::parse(TEST_CERTIFICATE).unwrap().spki.raw
+}
+
 fn minimal(validity: &[u8], issuer: &[u8], subject: &[u8], names: Option<&[u8]>) -> Vec<u8> {
     let mut tbs = vec![
+        context(0, &[&tlv(0x02, &[0x02])]),
         tlv(0x02, &[0x01]),
-        sequence(&[]),
+        algorithm(),
         issuer.to_vec(),
         validity.to_vec(),
         subject.to_vec(),
-        sequence(&[]),
+        public_key().to_vec(),
     ];
     if let Some(general_names) = names {
         tbs.push(san_extension(general_names));
     }
     let parts: Vec<&[u8]> = tbs.iter().map(Vec::as_slice).collect();
-    sequence(&[&sequence(&parts), &sequence(&[]), &tlv(0x03, &[0x00])])
+    sequence(&[&sequence(&parts), &algorithm(), &tlv(0x03, &[0x00])])
 }
 
 fn minimal_with_tags(
@@ -147,16 +172,16 @@ fn minimal_with_tags(
         tbs_tag,
         &concat(&[
             &tlv(serial, &[0x01]),
-            &sequence(&[]),
+            &algorithm(),
             &issuer,
             &utc_validity("240101000000Z", "250101000000Z"),
             &utf8_name("Subject"),
-            &tlv(spki, &[]),
+            &concat(&[&[spki], &public_key()[1..]]),
         ]),
     );
     tlv(
         certificate,
-        &concat(&[&tbs, &sequence(&[]), &tlv(0x03, &[0x00])]),
+        &concat(&[&tbs, &algorithm(), &tlv(0x03, &[0x00])]),
     )
 }
 
@@ -164,13 +189,13 @@ fn minimal_with_version(version: &[u8]) -> Vec<u8> {
     let tbs = sequence(&[
         version,
         &tlv(0x02, &[0x01]),
-        &sequence(&[]),
+        &algorithm(),
         &utf8_name("Issuer"),
         &utc_validity("240101000000Z", "250101000000Z"),
         &utf8_name("Subject"),
-        &sequence(&[]),
+        public_key(),
     ]);
-    sequence(&[&tbs, &sequence(&[]), &tlv(0x03, &[0x00])])
+    sequence(&[&tbs, &algorithm(), &tlv(0x03, &[0x00])])
 }
 
 fn rebuild<F>(source: &[u8], edit: F) -> Vec<u8>
@@ -428,7 +453,7 @@ fn info_and_identity_match_the_typescript_outputs() {
         assert_eq!(info.subject_alt_name.as_deref(), case.subject_alt_name);
         assert_eq!(info.validity.not_before, case.not_before);
         assert_eq!(info.validity.not_after, case.not_after);
-        let identity = BrazilianIdentity::parse(case.bytes).unwrap();
+        let identity = info.identity;
         assert_eq!(identity.holder_kind, case.holder);
         assert_eq!(identity.cpf.as_deref(), case.cpf);
         assert_eq!(identity.cnpj.as_deref(), case.cnpj);
@@ -651,18 +676,26 @@ fn info_reproduces_typescript_structure_rules() {
     let truncated = Info::parse(&[0x30, 0x82, 0x01]).unwrap_err();
     assert_eq!(truncated.code, ErrorCode::X509ParseFailed);
     assert_eq!(truncated.asn1, Some(der::ErrorCode::Decode));
-    let mut empty_serial = minimal(&validity, &utf8_name("Issuer"), &subject, None);
-    let serial_at = empty_serial
-        .windows(3)
-        .position(|window| window == [0x02, 0x01, 0x01])
-        .unwrap();
-    drop(empty_serial.splice(serial_at..serial_at.saturating_add(3), [0x02, 0x00]));
-    empty_serial[1] = empty_serial[1].wrapping_sub(1);
-    empty_serial[3] = empty_serial[3].wrapping_sub(1);
+    let empty_serial = rebuild(TEST_CERTIFICATE, |fields| fields[1] = tlv(0x02, &[]));
     assert_eq!(
-        Info::parse(&empty_serial).unwrap_err().reason,
-        "Invalid parsed X.509 certificate."
+        Info::parse(&empty_serial).unwrap_err().asn1,
+        Some(der::ErrorCode::Decode)
     );
+    let blank_issuer = minimal(&validity, &utf8_name(""), &subject, None);
+    assert_eq!(
+        Info::parse(&blank_issuer).unwrap_err().reason,
+        "Missing or invalid issuer."
+    );
+    for incomplete in [
+        rebuild(TEST_CERTIFICATE, |fields| fields[2] = sequence(&[])),
+        rebuild(TEST_CERTIFICATE, |fields| fields[6] = sequence(&[])),
+        rebuild(TEST_CERTIFICATE, |fields| drop(fields.remove(6))),
+    ] {
+        assert_eq!(
+            Info::parse(&incomplete).unwrap_err().code,
+            ErrorCode::X509ParseFailed
+        );
+    }
     let wrong_oid_class = minimal(
         &validity,
         &sequence(&[&set(&[&sequence(&[
@@ -719,17 +752,13 @@ fn info_renders_subject_alternative_names_like_typescript() {
         &tlv(0x87, &[0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]),
         &tlv(0x87, &[1, 2, 3]),
         &tlv(0x82, b""),
-        &tlv(0x83, b"raw"),
-        &tlv(0x0c, b""),
-        &tlv(0x30, &[]),
+        &context(3, &[]),
         &context(5, &[]),
-        &context(4, &[]),
         &context(4, &[&sequence(&[])]),
-        &tlv(0x80, b"x"),
     ]);
     assert_eq!(
         render(&mixed).as_deref(),
-        Some("email=a@b.c, DNS=example.com, URI=https://x, ::, 1:0:1:0:1:0:1:0, raw, ")
+        Some("email=a@b.c, DNS=example.com, URI=https://x, ::, 1:0:1:0:1:0:1:0")
     );
     let icp = sequence(&[
         &context(
@@ -750,21 +779,37 @@ fn info_renders_subject_alternative_names_like_typescript() {
             0,
             &[
                 &tlv(0x06, &[0x60, 0x4c, 0x01, 0x03, 0x08]),
-                &tlv(0x0c, b"OAB"),
+                &context(0, &[&tlv(0x0c, b"OAB")]),
             ],
         ),
         &context(
             0,
             &[&tlv(0x06, &[0x2a, 0x03]), &context(0, &[&sequence(&[])])],
         ),
-        &context(0, &[&tlv(0x06, &[0x2a, 0x03])]),
     ]);
     assert_eq!(
         render(&icp).as_deref(),
         Some("CPF=12345678901, CNPJ=12345678000190, ICP-Brasil-OAB=OAB, 1.2.3=")
     );
     assert_eq!(render(&sequence(&[])).as_deref(), Some(""));
-    assert_eq!(render(&tlv(0x04, b"x")), None);
+    let unwrapped = context(0, &[&tlv(0x06, &[0x2a, 0x03]), &tlv(0x0c, b"x")]);
+    for malformed in [
+        tlv(0x04, b"x"),
+        sequence(&[&tlv(0x83, b"raw")]),
+        sequence(&[&tlv(0x0c, b"")]),
+        sequence(&[&tlv(0x30, &[])]),
+        sequence(&[&context(4, &[])]),
+        sequence(&[&tlv(0x80, b"x")]),
+        sequence(&[&context(0, &[&tlv(0x06, &[0x2a, 0x03])])]),
+        sequence(&[&unwrapped]),
+    ] {
+        assert_eq!(
+            Info::parse(&minimal(&validity, &issuer, &subject, Some(&malformed)))
+                .unwrap_err()
+                .code,
+            ErrorCode::X509ParseFailed
+        );
+    }
     let bad_registered = minimal(
         &validity,
         &issuer,
@@ -778,6 +823,33 @@ fn info_renders_subject_alternative_names_like_typescript() {
 }
 
 #[test]
+fn rejects_conflicting_icp_brasil_identifiers() {
+    let read = |values: &[(&[u8], &[u8])]| {
+        let entries: Vec<Vec<u8>> = values
+            .iter()
+            .map(|(oid, text)| context(0, &[&tlv(0x06, oid), &context(0, &[&tlv(0x0c, text)])]))
+            .collect();
+        let names = tlv(0x30, &entries.concat());
+        let san = sequence(&[&tlv(0x06, &oids::SUBJECT_ALT_NAME), &tlv(0x04, &names)]);
+        Info::parse(&with_extensions(COSIGN_ECPF, &[&san])).map(|info| info.identity.cpf)
+    };
+    let first: (&[u8], &[u8]) = (&oids::ICP_BRASIL_CPF, b"0101199011111111111");
+    let second: (&[u8], &[u8]) = (&oids::ICP_BRASIL_CPF, b"0101199022222222222");
+    let unreadable: (&[u8], &[u8]) = (&oids::ICP_BRASIL_CPF, b"unreadable");
+    assert_eq!(read(&[first]).unwrap().as_deref(), Some("11111111111"));
+    assert_eq!(
+        read(&[first, first]).unwrap().as_deref(),
+        Some("11111111111")
+    );
+    for pair in [[first, second], [second, first], [first, unreadable]] {
+        assert_eq!(
+            read(&pair).unwrap_err().reason,
+            "Conflicting ICP-Brasil identifiers in subjectAltName."
+        );
+    }
+}
+
+#[test]
 fn identity_reproduces_typescript_regexes() {
     let leaf = |text: &[u8], oid: &[u8]| {
         let names = sequence(&[&context(
@@ -785,7 +857,9 @@ fn identity_reproduces_typescript_regexes() {
             &[&tlv(0x06, oid), &context(0, &[&tlv(0x0c, text)])],
         )]);
         let san = sequence(&[&tlv(0x06, &oids::SUBJECT_ALT_NAME), &tlv(0x04, &names)]);
-        BrazilianIdentity::parse(&with_extensions(COSIGN_ECPF, &[&san])).unwrap()
+        Info::parse(&with_extensions(COSIGN_ECPF, &[&san]))
+            .unwrap()
+            .identity
     };
     assert_eq!(
         leaf(b"12345678901", &oids::ICP_BRASIL_CPF).cpf.as_deref(),
@@ -829,15 +903,6 @@ fn identity_reproduces_typescript_regexes() {
         Some("12345678901")
     );
     assert_eq!(leaf(b"x", &[0x2a, 0x03]).holder_kind, HolderKind::Other);
-    assert!(
-        BrazilianIdentity::parse(&[0x30, 0x80, 0x00, 0x00])
-            .err()
-            .is_some()
-    );
-    assert_eq!(
-        BrazilianIdentity::parse(&[0x05, 0x00]).unwrap().holder_kind,
-        HolderKind::Other
-    );
 }
 
 #[test]
@@ -871,7 +936,7 @@ fn parses_extensions_of_an_icp_brasil_leaf() {
     }
     assert_eq!(usage.bits(), 0xe000);
     assert!(extensions.find(&oids::KEY_USAGE).unwrap().critical);
-    assert!(extensions.has_critical());
+    assert!(extensions.all.iter().any(|extension| extension.critical));
     assert_eq!(
         extensions.authority_key_identifier,
         Some(
@@ -899,7 +964,6 @@ fn parses_extensions_of_an_icp_brasil_leaf() {
             .collect::<Vec<_>>(),
         ["2.16.76.1.2.1.0"]
     );
-    assert_eq!(extensions.icp_brasil_policies().count(), 1);
     assert_eq!(
         extensions.crl_distribution_points,
         [
@@ -1229,7 +1293,7 @@ fn parses_general_names_and_extension_values() {
     let section_bytes = sequence(&[&aia]);
     let section = Extensions::parse(der::parse(&section_bytes, Mode::Der).unwrap()).unwrap();
     assert_eq!(section.all.len(), 1);
-    assert!(!section.has_critical());
+    assert!(!section.all.iter().any(|entry| entry.critical));
 }
 
 #[test]
@@ -1272,7 +1336,7 @@ fn classifies_signature_algorithms_and_keys() {
             salt_len: 20
         }
     );
-    let sha256 = sequence(&[&tlv(0x06, &oids::SHA256), &null]);
+    let sha256 = sequence(&[&tlv(0x06, Hash::Sha256.oid()), &null]);
     let pss = sequence(&[
         &tlv(0x06, &oids::RSA_PSS),
         &sequence(&[
@@ -1309,19 +1373,30 @@ fn classifies_signature_algorithms_and_keys() {
             .err()
             .is_some()
     );
-    let ec_key = |curve: &[u8]| {
+    let ec_key = |curve: &[u8], width: usize| {
+        let mut point = vec![0x01; width * 2 + 2];
+        point[..2].copy_from_slice(&[0x00, 0x04]);
         let spki = sequence(&[
             &sequence(&[&tlv(0x06, &oids::EC_PUBLIC_KEY), &tlv(0x06, curve)]),
-            &tlv(0x03, &[0x00, 0x04, 0x01]),
+            &tlv(0x03, &point),
         ]);
         SubjectPublicKeyInfo::parse(der::parse(&spki, Mode::Der).unwrap())
             .unwrap()
             .key
     };
-    assert_eq!(ec_key(&oids::P256), PublicKey::Ec { curve: Curve::P256 });
-    assert_eq!(ec_key(&oids::P384), PublicKey::Ec { curve: Curve::P384 });
-    assert_eq!(ec_key(&oids::P521), PublicKey::Ec { curve: Curve::P521 });
-    assert_eq!(ec_key(&[0x2a, 0x03]), PublicKey::Unsupported);
+    assert_eq!(
+        ec_key(&oids::P256, 32),
+        PublicKey::Ec { curve: Curve::P256 }
+    );
+    assert_eq!(
+        ec_key(&oids::P384, 48),
+        PublicKey::Ec { curve: Curve::P384 }
+    );
+    assert_eq!(
+        ec_key(&oids::P521, 66),
+        PublicKey::Ec { curve: Curve::P521 }
+    );
+    assert_eq!(ec_key(&[0x2a, 0x03], 32), PublicKey::Unsupported);
     let malformed_rsa = sequence(&[
         &sequence(&[&tlv(0x06, &oids::RSA_ENCRYPTION), &null]),
         &tlv(0x03, &[0x00, 0x05, 0x00]),
@@ -1614,10 +1689,10 @@ fn parses_the_revocation_fixtures() {
     assert_eq!(entry.extensions.len(), 1);
     assert!(crl.find(tsa.serial).is_none());
     assert!(!crl.is_delta());
-    assert!(!crl.has_critical_extension());
+    assert!(!crl.extensions.iter().any(|extension| extension.critical));
     assert!(!crl.has_critical_entry_extension());
     assert!(!crl.has_certificate_issuer_entries());
-    assert!(!crl.has_issuing_distribution_point());
+    assert_eq!(crl.issuing_distribution_point().unwrap(), None);
     assert_eq!(crl.extensions.len(), 1);
     fuzzing::revocation(VALIDATION_CRL);
     for (bytes, expected, responder) in [
@@ -1646,7 +1721,9 @@ fn parses_the_revocation_fixtures() {
         );
         assert_eq!(basic.version, 0);
         assert_eq!(basic.produced_at, 1_795_633_468);
-        assert_eq!(basic.responder_id, ResponderId::ByName(ca.subject.raw));
+        assert!(
+            matches!(&basic.responder_id, ResponderId::ByName(name) if name.raw == ca.subject.raw)
+        );
         assert!(basic.responder_matches(responder));
         assert!(!basic.responder_matches(&signer));
         assert!(!basic.has_critical_response_extension());
@@ -1668,14 +1745,14 @@ fn parses_the_revocation_fixtures() {
         assert!(!single.cert_id.matches(&signer, &signer));
         assert_eq!(
             single.cert_id.issuer_name_hash,
-            ca.name_hash(Hash::Sha1).as_bytes()
+            Hash::Sha1.digest(ca.subject.raw).as_bytes()
         );
         assert_eq!(
             single.cert_id.issuer_key_hash,
             ca.key_hash(Hash::Sha1).as_bytes()
         );
         assert_eq!(single.cert_id.serial.bytes(), signer.serial.bytes());
-        assert_eq!(single.cert_id.hash_algorithm.oid, oids::SHA1);
+        assert_eq!(single.cert_id.hash_algorithm.oid, *Hash::Sha1.oid());
         assert_eq!(single.extensions.len(), 0);
         fuzzing::revocation(bytes);
     }
@@ -1759,6 +1836,7 @@ fn builds_synthetic_revocation_structures() {
         &sequence(&[&extension(&oids::CERTIFICATE_ISSUER, true)]),
     ]);
     let tbs = sequence(&[
+        &tlv(0x02, &[0x01]),
         algorithm,
         ca.subject.raw,
         &tlv(0x17, b"260101000000Z"),
@@ -1773,11 +1851,12 @@ fn builds_synthetic_revocation_structures() {
     ]);
     let list = sequence(&[&tbs, algorithm, &tlv(0x03, &[0x00, 0x01])]);
     let parsed = CertificateList::parse(&list).unwrap();
-    assert_eq!(parsed.version, None);
+    assert_eq!(parsed.version, Some(1));
     assert_eq!(parsed.next_update, None);
     assert!(parsed.is_delta());
-    assert!(parsed.has_issuing_distribution_point());
-    assert!(parsed.has_critical_extension());
+    assert_eq!(parsed.extensions.len(), 2);
+    assert!(parsed.extensions[0].critical);
+    assert!(!parsed.extensions[1].critical);
     assert!(parsed.has_critical_entry_extension());
     assert!(parsed.has_certificate_issuer_entries());
     assert_eq!(parsed.revoked.first().unwrap().reason, None);
@@ -1793,7 +1872,7 @@ fn builds_synthetic_revocation_structures() {
     ]);
     assert!(CertificateList::parse(&trailing).err().is_some());
     let cert_id = sequence(&[
-        &sequence(&[&tlv(0x06, &oids::SHA256)]),
+        &sequence(&[&tlv(0x06, Hash::Sha256.oid())]),
         &tlv(0x04, &[1]),
         &tlv(0x04, &[2]),
         &tlv(0x02, &[3]),
@@ -2187,7 +2266,7 @@ fn path_enforces_leaf_document_signing_key_usage() {
     let encipherment_only_bytes = with_extensions(VALIDATION_SIGNER, &[&key_usage_ext(&[5, 0x20])]);
     let encipherment_only = Certificate::parse(&encipherment_only_bytes).unwrap();
     assert_eq!(
-        build_with_usage_millis(
+        paths(
             &encipherment_only,
             &[],
             slice::from_ref(&ca),
@@ -2201,7 +2280,7 @@ fn path_enforces_leaf_document_signing_key_usage() {
         with_extensions(VALIDATION_SIGNER, &[&key_usage_ext(&[6, 0x40])]);
     let content_commitment = Certificate::parse(&content_commitment_bytes).unwrap();
     assert_eq!(
-        build_with_usage_millis(
+        paths(
             &content_commitment,
             &[],
             slice::from_ref(&ca),
@@ -2209,13 +2288,14 @@ fn path_enforces_leaf_document_signing_key_usage() {
             LeafUsage::DocumentSigning,
         )
         .unwrap()
-        .chain,
+        .found[0]
+            .chain,
         [Link::Leaf, Link::Root(0)]
     );
     let no_key_usage_bytes = with_extensions(VALIDATION_SIGNER, &[]);
     let no_key_usage = Certificate::parse(&no_key_usage_bytes).unwrap();
     assert_eq!(
-        build_with_usage_millis(
+        paths(
             &no_key_usage,
             &[],
             slice::from_ref(&ca),
@@ -2223,7 +2303,8 @@ fn path_enforces_leaf_document_signing_key_usage() {
             LeafUsage::DocumentSigning,
         )
         .unwrap()
-        .chain,
+        .found[0]
+            .chain,
         [Link::Leaf, Link::Root(0)]
     );
 }
@@ -2414,4 +2495,107 @@ fn rejects_critical_crl_number_and_p521_coordinate_overflow() {
             .code,
         ErrorCode::X509ParseFailed
     );
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn path_verdict(found: &Result<Paths<'_>, PathError>) -> &'static str {
+    match found {
+        Ok(paths) if paths.complete => "ok",
+        Ok(_) => "okIncomplete",
+        Err(error) => error.code(),
+    }
+}
+
+fn key_verdict(bytes: &[u8]) -> String {
+    let found = SubjectPublicKeyInfo::parse(der::parse(bytes, Mode::Der).unwrap());
+    match found.map(|info| info.key) {
+        Ok(PublicKey::Rsa { modulus_bits }) => format!("rsa:{modulus_bits}"),
+        Ok(PublicKey::Ec { curve }) => {
+            format!("ec:{}", curve.coordinate_len().saturating_mul(8).min(521))
+        }
+        Ok(PublicKey::Unsupported) => "unsupported".to_owned(),
+        Err(error) => error.code.as_str().to_owned(),
+    }
+}
+
+#[test]
+fn pki_manifest_verdicts() {
+    let mut at = 0_i64;
+    let mut stored: Vec<(&str, Vec<u8>)> = Vec::new();
+    let mut mismatches = Vec::new();
+    for line in include_str!("../tests/fixtures/pki/cases.manifest").lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let load = |names: &str| -> Vec<Certificate<'_>> {
+            names
+                .split(',')
+                .map(|name| {
+                    let (_, bytes) = stored.iter().find(|(known, _)| *known == name).unwrap();
+                    Certificate::parse(bytes).unwrap()
+                })
+                .collect()
+        };
+        let found = match fields.as_slice() {
+            ["at", seconds] => {
+                at = seconds.parse().unwrap();
+                continue;
+            }
+            ["certificate", name, bytes] => {
+                stored.push((*name, unhex(bytes)));
+                continue;
+            }
+            ["path", _, usage, leaf, candidates, roots, _, _] => {
+                let leaf_usage = if *usage == "timestamp" {
+                    LeafUsage::TimeStamping
+                } else {
+                    LeafUsage::DocumentSigning
+                };
+                path_verdict(&paths(
+                    &load(leaf)[0],
+                    &load(candidates),
+                    &load(roots),
+                    at.saturating_mul(1_000),
+                    leaf_usage,
+                ))
+                .to_owned()
+            }
+            ["alternatives", _, leaf, candidates, roots, _] => {
+                let names: Vec<&str> = candidates.split(',').collect();
+                paths(
+                    &load(leaf)[0],
+                    &load(candidates),
+                    &load(roots),
+                    at.saturating_mul(1_000),
+                    LeafUsage::DocumentSigning,
+                )
+                .unwrap()
+                .found
+                .iter()
+                .flat_map(|path| &path.chain)
+                .filter_map(|link| match link {
+                    Link::Candidate(index) => Some(names[*index]),
+                    Link::Leaf | Link::Root(_) => None,
+                })
+                .collect::<Vec<&str>>()
+                .join(",")
+            }
+            ["key", _, bytes, _] => key_verdict(&unhex(bytes)),
+            _ => continue,
+        };
+        let expected = match fields[0] {
+            "path" => fields[6],
+            "alternatives" => fields[5],
+            _ => fields[3],
+        };
+        if found != expected {
+            mismatches.push(format!("{} {} -> {found}", fields[0], fields[1]));
+        }
+    }
+    assert!(at > 0);
+    assert_eq!(mismatches, Vec::<String>::new());
 }

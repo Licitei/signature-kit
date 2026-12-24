@@ -2,11 +2,12 @@ use core::{error, fmt};
 
 use crate::algorithm::SignatureAlgorithm;
 use crate::certificate::{Certificate, Version};
-use crate::extensions::KeyUsageBit;
+use crate::extensions::{Extensions, KeyUsageBit};
 use crate::oids;
 
 pub const MAX_CANDIDATES: usize = 256;
 pub const MAX_LENGTH: usize = 10;
+pub const MAX_PATHS: usize = 32;
 
 const SEARCH_BUDGET: u32 = 4_096;
 
@@ -15,6 +16,7 @@ const SEARCH_BUDGET: u32 = 4_096;
 pub enum LeafUsage {
     Any,
     DocumentSigning,
+    TimeStamping,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -33,6 +35,15 @@ pub struct Path<'data> {
     pub checks: Vec<SignatureCheck<'data>>,
 }
 
+/// The structurally valid paths that one bounded search found.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Paths<'data> {
+    /// Whether the search tried every branch, so no other path can exist.
+    pub complete: bool,
+    pub found: Vec<Path<'data>>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum PathError {
@@ -41,6 +52,7 @@ pub enum PathError {
     NotCertificateAuthority,
     OutsideValidity,
     PathLengthExceeded,
+    SearchLimitReached,
     SigningKeyUsageMissing,
     TooLong,
     TooManyCandidates,
@@ -60,10 +72,40 @@ struct Search<'set, 'data> {
     at_millis: i64,
     budget: u32,
     candidates: &'set [Certificate<'data>],
+    complete: bool,
     eligible: Vec<usize>,
+    found: Vec<Path<'data>>,
     leaf: &'set Certificate<'data>,
     leaf_usage: LeafUsage,
     roots: &'set [Certificate<'data>],
+}
+
+impl LeafUsage {
+    fn permits(self, extensions: &Extensions<'_>) -> bool {
+        let accepted: &[&[u8]] = match self {
+            Self::Any => return true,
+            Self::DocumentSigning => &[
+                &oids::ANY_EXTENDED_KEY_USAGE,
+                &oids::KEY_PURPOSE_ADOBE_PDF_SIGNING,
+                &oids::KEY_PURPOSE_CLIENT_AUTH,
+                &oids::KEY_PURPOSE_DOCUMENT_SIGNING,
+                &oids::KEY_PURPOSE_EMAIL_PROTECTION,
+                &oids::KEY_PURPOSE_MICROSOFT_DOCUMENT_SIGNING,
+            ],
+            Self::TimeStamping => &[
+                &oids::ANY_EXTENDED_KEY_USAGE,
+                &oids::KEY_PURPOSE_TIME_STAMPING,
+            ],
+        };
+        extensions
+            .extended_key_usage
+            .as_ref()
+            .is_none_or(|purposes| {
+                purposes
+                    .iter()
+                    .any(|purpose| accepted.contains(&purpose.as_bytes()))
+            })
+    }
 }
 
 impl PathError {
@@ -76,6 +118,7 @@ impl PathError {
             Self::NotCertificateAuthority => "Issuer is not a certificate authority",
             Self::OutsideValidity => "Certificate is outside its validity period",
             Self::PathLengthExceeded => "Issuer path length constraint exceeded",
+            Self::SearchLimitReached => "Path search stopped at its limit",
             Self::SigningKeyUsageMissing => "Signer key usage does not permit document signing",
             Self::TooLong => "Certification path exceeds the supported length",
             Self::TooManyCandidates => "Too many candidate certificates for path building",
@@ -94,6 +137,7 @@ impl PathError {
             Self::NotCertificateAuthority => "notCertificateAuthority",
             Self::OutsideValidity => "outsideValidity",
             Self::PathLengthExceeded => "pathLengthExceeded",
+            Self::SearchLimitReached => "searchLimitReached",
             Self::SigningKeyUsageMissing => "signingKeyUsageMissing",
             Self::TooLong => "tooLong",
             Self::TooManyCandidates => "tooManyCandidates",
@@ -111,6 +155,7 @@ impl PathError {
             | Self::PathLengthExceeded
             | Self::SigningKeyUsageMissing
             | Self::UnsupportedExtension => 2,
+            Self::SearchLimitReached => 3,
         }
     }
 }
@@ -126,14 +171,14 @@ impl error::Error for PathError {}
 
 impl<'set, 'data> Search<'set, 'data> {
     fn admit(&mut self) -> Result<(), PathError> {
-        let mut names = vec![self.leaf.issuer.raw];
+        let mut names = vec![&self.leaf.issuer];
         let mut admitted = vec![false; self.candidates.len()];
         let mut taken: Vec<&[u8]> = Vec::new();
         let mut next = 0_usize;
-        while let Some(name) = names.get(next).copied() {
+        while let Some(&name) = names.get(next) {
             next = next.saturating_add(1);
             for (candidate, slot) in self.candidates.iter().zip(admitted.iter_mut()) {
-                if candidate.subject.raw != name
+                if !candidate.subject.matches(name)
                     || taken.contains(&candidate.raw)
                     || self.aliases_root(candidate)
                 {
@@ -144,8 +189,8 @@ impl<'set, 'data> Search<'set, 'data> {
                 }
                 taken.push(candidate.raw);
                 *slot = true;
-                if !names.contains(&candidate.issuer.raw) {
-                    names.push(candidate.issuer.raw);
+                if !names.iter().any(|known| known.matches(&candidate.issuer)) {
+                    names.push(&candidate.issuer);
                 }
             }
         }
@@ -160,7 +205,7 @@ impl<'set, 'data> Search<'set, 'data> {
     fn aliases_root(&self, certificate: &Certificate<'data>) -> bool {
         self.roots.iter().any(|root| {
             root.raw == certificate.raw
-                || (root.subject.raw == certificate.subject.raw
+                || (root.subject.matches(&certificate.subject)
                     && root.spki.raw == certificate.spki.raw)
         })
     }
@@ -232,13 +277,12 @@ impl<'set, 'data> Search<'set, 'data> {
     fn issuers(&self, certificate: &Certificate<'data>, chain: &[Link]) -> Vec<Link> {
         let roots = (0..self.roots.len()).map(Link::Root);
         let candidates = self.eligible.iter().copied().map(Link::Candidate);
-        let mut preferred = Vec::new();
-        let mut others = Vec::new();
+        let mut ranked = Vec::new();
         for link in roots.chain(candidates) {
             let Some(issuer) = self.certificate(link) else {
                 continue;
             };
-            if issuer.subject.raw != certificate.issuer.raw
+            if !issuer.subject.matches(&certificate.issuer)
                 || chain.iter().any(|seen| {
                     *seen == link
                         || self
@@ -248,21 +292,53 @@ impl<'set, 'data> Search<'set, 'data> {
             {
                 continue;
             }
-            match (
+            let identified = match (
                 certificate.extensions.authority_key_identifier,
                 issuer.extensions.subject_key_identifier,
             ) {
-                (Some(authority), Some(subject)) if authority == subject => preferred.push(link),
-                (Some(_), Some(_)) => {}
-                _ => others.push(link),
-            }
+                (Some(authority), Some(subject)) if authority != subject => 8,
+                (Some(_), Some(_)) => 0,
+                _ => 4,
+            };
+            let renamed = u8::from(issuer.subject.raw != certificate.issuer.raw);
+            let reissued = u8::from(!issuer.validity.contains(certificate.validity.not_before));
+            ranked.push((identified | (renamed << 1_u8) | reissued, link));
         }
-        preferred.extend(others);
-        preferred
+        (0..12)
+            .flat_map(|rank| ranked.iter().filter(move |(found, _)| *found == rank))
+            .map(|(_, link)| *link)
+            .collect()
     }
 
-    fn walk(&mut self, chain: &mut Vec<Link>) -> Result<usize, PathError> {
-        self.budget = self.budget.checked_sub(1).ok_or(PathError::TooLong)?;
+    fn path(&self, chain: &[Link], anchor: usize) -> Result<Path<'data>, PathError> {
+        let mut checks = Vec::new();
+        for (child_link, issuer_link) in chain.iter().zip(chain.iter().skip(1)) {
+            let (Some(child), Some(issuer)) = (
+                self.certificate(*child_link),
+                self.certificate(*issuer_link),
+            ) else {
+                return Err(PathError::IssuerNotFound);
+            };
+            checks.push(SignatureCheck {
+                algorithm: child.signature_algorithm,
+                issuer_spki: issuer.spki.raw,
+                signature: child.signature,
+                tbs: child.tbs,
+            });
+        }
+        Ok(Path {
+            anchor,
+            chain: chain.to_vec(),
+            checks,
+        })
+    }
+
+    fn walk(&mut self, chain: &mut Vec<Link>) -> Result<(), PathError> {
+        let Some(budget) = self.budget.checked_sub(1) else {
+            self.complete = false;
+            return Err(PathError::SearchLimitReached);
+        };
+        self.budget = budget;
         let link = *chain.last().ok_or(PathError::IssuerNotFound)?;
         let certificate = self.certificate(link).ok_or(PathError::IssuerNotFound)?;
         if !certificate.validity.contains_millis(self.at_millis) {
@@ -280,100 +356,97 @@ impl<'set, 'data> Search<'set, 'data> {
             {
                 return Err(PathError::SigningKeyUsageMissing);
             }
+            if !self.leaf_usage.permits(&certificate.extensions) {
+                return Err(PathError::SigningKeyUsageMissing);
+            }
         } else {
+            if certificate
+                .extensions
+                .find(&oids::EXTENDED_KEY_USAGE)
+                .is_some_and(|extension| extension.critical)
+                && !self.leaf_usage.permits(&certificate.extensions)
+            {
+                return Err(PathError::UnsupportedExtension);
+            }
             self.check_issuer(chain, certificate, link)?;
         }
         if let Some(anchor) = self.anchor(link, certificate) {
-            return Ok(anchor);
+            let path = self.path(chain, anchor)?;
+            self.found.push(path);
+            return Ok(());
         }
         if chain.len() >= MAX_LENGTH {
+            self.complete = false;
             return Err(PathError::TooLong);
         }
         let mut failure = PathError::IssuerNotFound;
+        let known = self.found.len();
         for issuer in self.issuers(certificate, chain) {
-            chain.push(issuer);
-            match self.walk(chain) {
-                Ok(anchor) => return Ok(anchor),
-                Err(error) => {
-                    if error.rank() > failure.rank() {
-                        failure = error;
-                    }
-                    chain.truncate(chain.len().saturating_sub(1));
-                }
+            if self.found.len() >= MAX_PATHS {
+                self.complete = false;
+                break;
             }
+            chain.push(issuer);
+            if let Err(error) = self.walk(chain)
+                && error.rank() > failure.rank()
+            {
+                failure = error;
+            }
+            chain.truncate(chain.len().saturating_sub(1));
         }
-        Err(failure)
+        if self.found.len() > known {
+            Ok(())
+        } else {
+            Err(failure)
+        }
     }
 }
 
+/// Returns up to [`MAX_PATHS`] structurally valid paths.
+///
+/// Issuers with a matching key identifier come first and issuers with a different one last. Within each
+/// group, a byte-identical name comes first, then validity at the time the certificate was issued.
+///
+/// Signatures are left to the caller, so a certificate that only copies an issuer's name must not
+/// hide the real one: the caller tries each path until every signature check of one holds. When
+/// none holds and [`Paths::complete`] is false, a valid path may still exist.
+///
 /// # Errors
 ///
-/// Returns the most specific [`PathError`] met while searching when no chain from `leaf` through
-/// `candidates` reaches one of `roots` under the structural RFC 5280 rules at `at` (Unix seconds).
-#[inline]
-pub fn build<'data>(
-    leaf: &Certificate<'data>,
-    candidates: &[Certificate<'data>],
-    roots: &[Certificate<'data>],
-    at: i64,
-) -> Result<Path<'data>, PathError> {
-    build_millis(leaf, candidates, roots, at.saturating_mul(1_000))
-}
-
-/// # Errors
-///
-/// Same as [`build`], with `at_millis` in Unix milliseconds.
-#[inline]
-pub fn build_millis<'data>(
-    leaf: &Certificate<'data>,
-    candidates: &[Certificate<'data>],
-    roots: &[Certificate<'data>],
-    at_millis: i64,
-) -> Result<Path<'data>, PathError> {
-    build_with_usage_millis(leaf, candidates, roots, at_millis, LeafUsage::Any)
-}
-
-/// # Errors
-///
-/// Same as [`build_millis`], additionally enforcing `leaf_usage` constraints on `leaf`.
-pub fn build_with_usage_millis<'data>(
+/// Returns [`PathError::SearchLimitReached`] when the visit budget ran out before any path was
+/// found, and otherwise the most specific [`PathError`] met while searching when no chain from `leaf` through
+/// `candidates` reaches one of `roots` under the structural RFC 5280 rules at `at_millis` (Unix
+/// milliseconds), or when `leaf` is not fit for `leaf_usage`.
+pub fn paths<'data>(
     leaf: &Certificate<'data>,
     candidates: &[Certificate<'data>],
     roots: &[Certificate<'data>],
     at_millis: i64,
     leaf_usage: LeafUsage,
-) -> Result<Path<'data>, PathError> {
+) -> Result<Paths<'data>, PathError> {
     let mut search = Search {
         at_millis,
         budget: SEARCH_BUDGET,
         candidates,
+        complete: true,
         eligible: Vec::new(),
+        found: Vec::new(),
         leaf,
         leaf_usage,
         roots,
     };
     search.admit()?;
     let mut chain = vec![Link::Leaf];
-    let anchor = search.walk(&mut chain)?;
-    let mut checks = Vec::new();
-    for pair in chain.windows(2) {
-        let (Some(child), Some(issuer)) = (
-            pair.first().and_then(|link| search.certificate(*link)),
-            pair.get(1).and_then(|link| search.certificate(*link)),
-        ) else {
-            return Err(PathError::IssuerNotFound);
-        };
-        checks.push(SignatureCheck {
-            algorithm: child.signature_algorithm,
-            issuer_spki: issuer.spki.raw,
-            signature: child.signature,
-            tbs: child.tbs,
-        });
-    }
-    Ok(Path {
-        anchor,
-        chain,
-        checks,
+    search.walk(&mut chain).map_err(|error| {
+        if search.budget == 0 {
+            PathError::SearchLimitReached
+        } else {
+            error
+        }
+    })?;
+    Ok(Paths {
+        complete: search.complete,
+        found: search.found,
     })
 }
 
@@ -382,7 +455,7 @@ mod proofs {
     use super::*;
     use crate::algorithm::{AlgorithmIdentifier, PublicKey, SubjectPublicKeyInfo};
     use crate::certificate::Validity;
-    use crate::extensions::{BasicConstraints, Extensions};
+    use crate::extensions::BasicConstraints;
     use crate::name::Name;
     use signature_kit_der::{Mode, Oid, integer, parse};
 
@@ -397,9 +470,10 @@ mod proofs {
             parameters: None,
             raw: &[],
         };
-        let name = |raw| Name {
+        let name = |raw: &'static [u8]| Name {
             raw,
             attributes: Vec::new(),
+            canonical: raw.to_vec(),
         };
         let certificate = |same| Certificate {
             extensions: Extensions {
@@ -433,7 +507,9 @@ mod proofs {
             at_millis: 0,
             budget: SEARCH_BUDGET,
             candidates: &[certificate(first), certificate(second)],
+            complete: true,
             eligible: Vec::new(),
+            found: Vec::new(),
             leaf: &issuer,
             leaf_usage: LeafUsage::Any,
             roots: &[],

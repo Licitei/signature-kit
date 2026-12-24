@@ -1,7 +1,7 @@
 use crate::decode::{Form, Mode, Reader, Tag, Tlv, parse, parse_prefix};
 use crate::error::Error;
 use crate::oid::oid;
-use crate::time::{generalized_time, time, utc_time};
+use crate::time::{generalized_time, utc_time};
 use crate::value::{bit_string, boolean, integer, null, octets, string};
 use crate::write::Writer;
 
@@ -56,9 +56,6 @@ fn walk(tlv: Tlv<'_>, sink: &mut Writer) {
     }
     if null(tlv).is_ok() {
         sink.null();
-    }
-    if let Ok(seconds) = time(tlv) {
-        sink.utc_time(seconds).unwrap_or_default();
     }
     if let Ok(seconds) = utc_time(tlv) {
         sink.utc_time(seconds).unwrap_or_default();

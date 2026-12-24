@@ -1,14 +1,17 @@
 use alloc::borrow::Cow;
 
-use signature_kit_der::{Class, Form, Oid, Reader, Tag, Tlv, generalized_time, null, utc_time};
+use signature_kit_crypto::hash::Hash;
+use signature_kit_der::{Class, Form, Oid, Reason, Tag, Tlv, generalized_time, null, utc_time};
 
-use crate::algorithm::HashAlgorithm;
 use crate::error::{Error, ErrorCode};
 use crate::oids::{
     CONTENT_TYPE, MESSAGE_DIGEST, REVOCATION_ARCHIVAL, SIGNATURE_POLICY, SIGNING_CERTIFICATE,
     SIGNING_CERTIFICATE_V2, SIGNING_TIME, TIMESTAMP_TOKEN, TST_INFO,
 };
-use crate::signed_data::{SignerInfo, children, der_octets, der_oid, next_child, sequence};
+use crate::signed_data::{
+    DerResult, IssuerSerial, SignerInfo, children, der_integer, der_octets, der_oid,
+    digest_algorithm, expect, next_child, optional, sequence,
+};
 
 const ATTRIBUTE_VALUE: &str = "Invalid CMS signed attribute value.";
 
@@ -22,15 +25,16 @@ pub struct Attribute<'data> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct EssCertificateHash<'data> {
-    pub algorithm: HashAlgorithm,
+    pub algorithm: Hash,
     pub hash: Cow<'data, [u8]>,
+    pub issuer_serial: Option<IssuerSerial<'data>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct SignaturePolicy<'data> {
     pub hash: Option<Cow<'data, [u8]>>,
-    pub hash_algorithm: Option<HashAlgorithm>,
+    pub hash_algorithm: Option<Hash>,
     pub oid: Oid<'data>,
 }
 
@@ -60,17 +64,14 @@ pub struct SignedAttributes<'data> {
 impl<'data> Attribute<'data> {
     /// # Errors
     ///
-    /// Returns a decode error when an OBJECT IDENTIFIER or hash value inside a policy attribute is
-    /// invalid.
+    /// Returns a decode error unless the attribute holds one well-formed `SignaturePolicyIdentifier`
+    /// (RFC 5126 section 5.8.1).
     pub fn signature_policy(&self) -> Result<Option<SignaturePolicy<'data>>, Error> {
-        for value in &self.values {
-            if let Some(found) = parse_signature_policy(*value)
-                .map_err(|source| Error::asn1(ErrorCode::Decode, ATTRIBUTE_VALUE, source))?
-            {
-                return Ok(Some(found));
-            }
-        }
-        Ok(None)
+        let [value] = self.values.as_slice() else {
+            return Err(Error::new(ErrorCode::Decode, ATTRIBUTE_VALUE));
+        };
+        parse_signature_policy(*value)
+            .map_err(|source| Error::asn1(ErrorCode::Decode, ATTRIBUTE_VALUE, source))
     }
 
     /// # Errors
@@ -131,16 +132,17 @@ impl<'data> SignerInfo<'data> {
 
     /// # Errors
     ///
-    /// Returns a decode error when the signed signature policy attribute contains an invalid OID.
+    /// Returns a decode error when the signed signature policy attribute repeats or is malformed.
     pub fn signature_policy(&self) -> Result<Option<SignaturePolicy<'data>>, Error> {
-        let Some(attribute) = self
+        let mut found = self
             .signed()
             .iter()
-            .find(|attribute| attribute.oid == SIGNATURE_POLICY)
-        else {
-            return Ok(None);
-        };
-        attribute.signature_policy()
+            .filter(|attribute| attribute.oid == SIGNATURE_POLICY);
+        match (found.next(), found.next()) {
+            (None, _) => Ok(None),
+            (Some(attribute), None) => attribute.signature_policy(),
+            _ => Err(Error::new(ErrorCode::Decode, ATTRIBUTE_VALUE)),
+        }
     }
 
     fn signed(&self) -> &[Attribute<'data>] {
@@ -214,7 +216,7 @@ impl<'data> SignerInfo<'data> {
                 Ok(attribute
                     .values
                     .first()
-                    .and_then(|value| ess_certificate_hash(attribute.oid, *value)))
+                    .and_then(|value| ess_certificate_hash(attribute.oid, *value).ok()))
             }
             _ => Err(Error::new(
                 ErrorCode::Timestamp,
@@ -255,7 +257,7 @@ pub fn single_value<'data>(attributes: &[Attribute<'data>], kind: &[u8]) -> Opti
 }
 
 fn archival_entries<'data>(value: Tlv<'data>, revocation: &mut Revocation<'data>) {
-    let Some(mut fields) = sequence_children(value) else {
+    let Ok(mut fields) = sequence(value) else {
         return;
     };
     while let Ok(Some(field)) = next_child(&mut fields) {
@@ -265,7 +267,7 @@ fn archival_entries<'data>(value: Tlv<'data>, revocation: &mut Revocation<'data>
         let Some(mut entries) = children(field)
             .ok()
             .and_then(|mut inner| next_child(&mut inner).ok().flatten())
-            .and_then(sequence_children)
+            .and_then(|list| sequence(list).ok())
         else {
             continue;
         };
@@ -279,10 +281,7 @@ fn archival_entries<'data>(value: Tlv<'data>, revocation: &mut Revocation<'data>
     }
 }
 
-fn collect_oids<'data>(
-    value: Tlv<'data>,
-    found: &mut Vec<Oid<'data>>,
-) -> Result<(), signature_kit_der::Error> {
+fn collect_oids<'data>(value: Tlv<'data>, found: &mut Vec<Oid<'data>>) -> DerResult<()> {
     if value.form() == Form::Constructed {
         let mut elems = children(value)?;
         while let Some(child) = next_child(&mut elems)? {
@@ -297,128 +296,64 @@ fn collect_oids<'data>(
 fn ess_certificate_hash<'data>(
     kind: Oid<'data>,
     value: Tlv<'data>,
-) -> Option<EssCertificateHash<'data>> {
-    let certificates = next_child(&mut sequence_children(value)?).ok()??;
-    let entry = next_child(&mut sequence_children(certificates)?).ok()??;
-    let mut fields = sequence_children(entry)?;
-    let first = next_child(&mut fields).ok()??;
-    if kind == SIGNING_CERTIFICATE {
-        let second = next_child(&mut fields).ok()?;
-        if second.is_some_and(|issuer_serial| !Tag::SEQUENCE.matches(issuer_serial))
-            || !fields.is_empty()
-        {
-            return None;
-        }
-        return Some(EssCertificateHash {
-            algorithm: HashAlgorithm::Sha1,
-            hash: universal_octets(first)?,
-        });
-    }
-    let second = next_child(&mut fields).ok()?;
-    let third = next_child(&mut fields).ok()?;
-    if !fields.is_empty() {
-        return None;
-    }
-    if let Some(hash) = universal_octets(first) {
-        if third.is_some()
-            || second.is_some_and(|issuer_serial| !Tag::SEQUENCE.matches(issuer_serial))
-        {
-            return None;
-        }
-        return Some(EssCertificateHash {
-            algorithm: HashAlgorithm::Sha256,
-            hash,
-        });
-    }
-    if third.is_some_and(|issuer_serial| !Tag::SEQUENCE.matches(issuer_serial)) {
-        return None;
-    }
-    let mut identifier = sequence_children(first)?;
-    let algorithm = next_child(&mut identifier).ok()??;
-    let parameters = next_child(&mut identifier).ok()?;
-    if !identifier.is_empty() || parameters.is_some_and(|parameter| null(parameter).is_err()) {
-        return None;
-    }
-    if !Tag::OID.matches(algorithm) {
-        return None;
-    }
-    Some(EssCertificateHash {
-        algorithm: HashAlgorithm::from_oid(der_oid(algorithm).ok()?)?,
-        hash: universal_octets(second?)?,
+) -> DerResult<EssCertificateHash<'data>> {
+    let mut fields = sequence(value)?;
+    let mut certificates = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let _policies = optional(&mut fields, Tag::SEQUENCE)?;
+    fields.finish()?;
+    let mut entry = sequence(expect(&mut certificates, Tag::SEQUENCE)?)?;
+    let algorithm = if kind == SIGNING_CERTIFICATE {
+        Hash::Sha1
+    } else if let Some(identifier) = optional(&mut entry, Tag::SEQUENCE)? {
+        Hash::from_oid(digest_algorithm(identifier)?.as_bytes()).ok_or(Reason::UnexpectedTag)?
+    } else {
+        Hash::Sha256
+    };
+    let hash = der_octets(expect(&mut entry, Tag::OCTET_STRING)?)?;
+    let issuer_serial = optional(&mut entry, Tag::SEQUENCE)?
+        .map(ess_issuer_serial)
+        .transpose()?;
+    entry.finish()?;
+    Ok(EssCertificateHash {
+        algorithm,
+        hash,
+        issuer_serial,
     })
 }
 
-fn parse_signature_policy(
-    value: Tlv<'_>,
-) -> Result<Option<SignaturePolicy<'_>>, signature_kit_der::Error> {
-    if !Tag::SEQUENCE.matches(value) {
-        return first_oid(value).map(|found| {
-            found.map(|oid_value| SignaturePolicy {
-                hash: None,
-                hash_algorithm: None,
-                oid: oid_value,
-            })
-        });
+fn ess_issuer_serial(tlv: Tlv<'_>) -> DerResult<IssuerSerial<'_>> {
+    let mut fields = children(tlv)?;
+    let mut names = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let mut directory = children(expect(&mut names, Tag::context(4, Form::Constructed))?)?;
+    names.finish()?;
+    let issuer = expect(&mut directory, Tag::SEQUENCE)?.raw();
+    directory.finish()?;
+    let serial = der_integer(expect(&mut fields, Tag::INTEGER)?)?;
+    fields.finish()?;
+    Ok(IssuerSerial { issuer, serial })
+}
+
+fn parse_signature_policy(value: Tlv<'_>) -> DerResult<Option<SignaturePolicy<'_>>> {
+    if Tag::NULL.matches(value) {
+        return null(value).map(|()| None);
     }
-    let mut fields = children(value)?;
-    let Some(first) = next_child(&mut fields)? else {
-        return Ok(None);
+    let mut fields = sequence(value)?;
+    let policy = der_oid(expect(&mut fields, Tag::OID)?)?;
+    let (hash_algorithm, hash) = match optional(&mut fields, Tag::SEQUENCE)? {
+        Some(node) => {
+            let mut entry = children(node)?;
+            let algorithm = digest_algorithm(expect(&mut entry, Tag::SEQUENCE)?)?;
+            let digest = der_octets(expect(&mut entry, Tag::OCTET_STRING)?)?;
+            entry.finish()?;
+            (Hash::from_oid(algorithm.as_bytes()), Some(digest))
+        }
+        None => (None, None),
     };
-    if !Tag::OID.matches(first) {
-        return first_oid(first).map(|found| {
-            found.map(|oid_value| SignaturePolicy {
-                hash: None,
-                hash_algorithm: None,
-                oid: oid_value,
-            })
-        });
-    }
-    let policy_oid = der_oid(first)?;
-    let (hash_algorithm, hash) = if let Some(hash_node) = next_child(&mut fields)?
-        && let Some(mut hash_fields) = sequence_children(hash_node)
-        && let (Ok(Some(alg_node)), Ok(Some(digest_node))) =
-            (next_child(&mut hash_fields), next_child(&mut hash_fields))
-        && hash_fields.is_empty()
-        && let Some(mut alg_fields) = sequence_children(alg_node)
-        && let (Ok(Some(alg_oid)), Ok(parameters)) =
-            (next_child(&mut alg_fields), next_child(&mut alg_fields))
-        && alg_fields.is_empty()
-        && parameters.is_none_or(|parameter| null(parameter).is_ok())
-        && Tag::OID.matches(alg_oid)
-        && let Some(digest_bytes) = universal_octets(digest_node)
-    {
-        (
-            der_oid(alg_oid).ok().and_then(HashAlgorithm::from_oid),
-            Some(digest_bytes),
-        )
-    } else {
-        (None, None)
-    };
+    let _qualifiers = optional(&mut fields, Tag::SEQUENCE)?;
+    fields.finish()?;
     Ok(Some(SignaturePolicy {
         hash,
         hash_algorithm,
-        oid: policy_oid,
+        oid: policy,
     }))
-}
-
-fn first_oid(value: Tlv<'_>) -> Result<Option<Oid<'_>>, signature_kit_der::Error> {
-    if value.form() == Form::Constructed {
-        return next_child(&mut children(value)?)?.map_or(Ok(None), first_oid);
-    }
-    if value.class() == Class::Universal && value.number() == 6 {
-        return der_oid(value).map(Some);
-    }
-    Ok(None)
-}
-
-fn sequence_children(value: Tlv<'_>) -> Option<Reader<'_>> {
-    sequence(value).ok()
-}
-
-fn universal_octets(value: Tlv<'_>) -> Option<Cow<'_, [u8]>> {
-    if Tag::OCTET_STRING.matches(value) {
-        der_octets(value).ok()
-    } else {
-        None
-    }
 }

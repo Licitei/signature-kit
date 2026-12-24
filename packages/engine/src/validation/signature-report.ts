@@ -60,7 +60,6 @@ export type TrustIndex = {
   readonly store: TrustStore["Service"];
   readonly roots: ReadonlyArray<Uint8Array>;
   readonly anchorDigests: ReadonlyMap<string, TrustAnchor>;
-  readonly anchorSubjects: ReadonlySet<string>;
 };
 
 export const maskCpf = (cpf: string) => `***.${cpf.slice(3, 6)}.${cpf.slice(6, 9)}-**`;
@@ -243,8 +242,11 @@ export const pathFailureCode = (
     return proven ? "certificateExpired" : "certificateOutOfBoundsNoProof";
   }
   if (failure === "signingKeyUsageMissing") return "certificateNotForSigning";
+  if (failure === "searchLimitReached") return "chainSearchLimitReached";
   if (failure === "tooLong" || failure === "tooManyCandidates") return "chainGeneralFailure";
-  if (failure === undefined || failure === "issuerNotFound") return "chainUntrusted";
+  if (failure === "anchorSignatureInvalid") return "forgedTrustAnchor";
+  if (failure === undefined || failure === "issuerNotFound" || failure === "pathSignatureInvalid")
+    return "chainUntrusted";
   return "chainConstraintsFailure";
 };
 
@@ -267,7 +269,6 @@ export type SignatureContext = {
   readonly revisions: ReadonlyArray<number>;
   readonly validatedAt: Date;
   readonly anchorDigests: ReadonlyMap<string, TrustAnchor>;
-  readonly anchorSubjects: ReadonlySet<string>;
   readonly verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp>;
   readonly fetched: FetchedEvidence | undefined;
   readonly certificates: Certificates;
@@ -295,9 +296,9 @@ export const signatureReport = Effect.fn(function* (
     verification.timestampEvidence.kind === "verified"
       ? "valid"
       : verification.timestampEvidence.kind === "unverified"
-        ? verification.timestampEvidence.reason === "tsaTrustMissing"
-          ? "untrusted"
-          : "invalid"
+        ? verification.timestampEvidence.reason === "invalidToken"
+          ? "invalid"
+          : "untrusted"
         : undefined;
   const proven =
     verification.evaluationTime.source === "signatureTimestamp" ||
@@ -365,7 +366,9 @@ export const signatureReport = Effect.fn(function* (
         : stamp.kind === "unverified"
           ? stamp.reason === "tsaTrustMissing"
             ? "chainUntrusted"
-            : "signatureMismatch"
+            : stamp.reason === "chainSearchLimitReached"
+              ? "chainSearchLimitReached"
+              : "signatureMismatch"
           : "signatureDataMalformed",
     );
   } else if (verification.integrity === "unsupported") issues.push("unsupportedSignatureFormat");
@@ -426,22 +429,7 @@ export const signatureReport = Effect.fn(function* (
   if (isSignature && intact) {
     if (signerDetails === undefined) issues.push("signerCertificateMissing");
     else if (!trusted) {
-      const top = shownChain.at(-1);
-      const forged =
-        shownChain.some(
-          (details) =>
-            context.anchorSubjects.has(details.info.subject.raw) &&
-            !context.anchorDigests.has(details.sha256),
-        ) ||
-        (top !== undefined &&
-          top.info.subject.raw !== top.info.issuer.raw &&
-          context.anchorSubjects.has(top.info.issuer.raw) &&
-          (evidence?.pathFailure === undefined || evidence.pathFailure === "issuerNotFound"));
-      issues.push(
-        forged
-          ? "forgedTrustAnchor"
-          : pathFailureCode(evidence?.pathFailure, shownChain, bestSignatureTime, proven),
-      );
+      issues.push(pathFailureCode(evidence?.pathFailure, shownChain, bestSignatureTime, proven));
     }
   }
 
@@ -543,7 +531,13 @@ export const signatureReport = Effect.fn(function* (
   if (isSignature && intact) {
     if (timestampStatus === undefined) issues.push("noTimestamp");
     else if (timestampStatus === "invalid") issues.push("timestampInvalid");
-    else if (timestampStatus === "untrusted") issues.push("timestampUntrusted");
+    else if (timestampStatus === "untrusted")
+      issues.push(
+        verification.timestampEvidence.kind === "unverified" &&
+          verification.timestampEvidence.reason === "chainSearchLimitReached"
+          ? "timestampChainSearchLimitReached"
+          : "timestampUntrusted",
+      );
     const claimed = verification.claimedSigningTime;
     if (claimed !== undefined && verification.timestampEvidence.kind === "verified") {
       const genTime = verification.timestampEvidence.genTime.getTime();

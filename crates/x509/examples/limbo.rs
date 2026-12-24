@@ -13,7 +13,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use core::str;
 use signature_kit_x509::oids;
-use signature_kit_x509::path::{LeafUsage, Link, Path, PathError, build_with_usage_millis};
+use signature_kit_x509::path::{LeafUsage, Link, Path, PathError, paths};
 use signature_kit_x509::{
     Certificate, CertificateList, KeyUsageBit, PublicKey, SignatureAlgorithm,
 };
@@ -459,8 +459,12 @@ fn eval_case(tc: &Json) -> Result<usize, String> {
         }
     }
 
-    let path = build_with_usage_millis(&leaf, &intermediates, &roots, at_millis, LeafUsage::Any)
-        .map_err(|err: PathError| format!("path:{}", err.code()))?;
+    let path = paths(&leaf, &intermediates, &roots, at_millis, LeafUsage::Any)
+        .map_err(|err: PathError| format!("path:{}", err.code()))?
+        .found
+        .into_iter()
+        .next()
+        .ok_or("path:issuerNotFound")?;
 
     for check in &path.checks {
         if matches!(check.algorithm, SignatureAlgorithm::Unsupported) {

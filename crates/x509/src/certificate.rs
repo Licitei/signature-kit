@@ -60,7 +60,7 @@ impl<'data> Certificate<'data> {
     #[inline]
     #[must_use]
     pub fn is_self_issued(&self) -> bool {
-        self.issuer.raw == self.subject.raw
+        self.issuer.matches(&self.subject)
     }
 
     #[inline]
@@ -85,12 +85,6 @@ impl<'data> Certificate<'data> {
     #[must_use]
     pub fn key_hash(&self, hash: Hash) -> Digest {
         hash.digest(self.spki.key_bits)
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn name_hash(&self, hash: Hash) -> Digest {
-        hash.digest(self.subject.raw)
     }
 
     /// # Errors

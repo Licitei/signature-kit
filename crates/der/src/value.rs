@@ -117,16 +117,15 @@ pub fn boolean(tlv: Tlv<'_>) -> Result<bool, Error> {
 /// Returns a structure error for another tag and a decode error for invalid content.
 #[inline]
 pub fn integer(tlv: Tlv<'_>) -> Result<Integer<'_>, Error> {
-    let bytes = primitive_content(tlv, 2)?;
-    match bytes {
-        [] => Err(Error::new(Reason::EmptyInteger)),
-        [0 | 0xff, next, ..]
-            if tlv.mode() == Mode::Der && (bytes.first() == Some(&0)) == (*next < 0x80) =>
-        {
-            Err(Error::new(Reason::NonMinimalInteger))
-        }
-        _ => Ok(Integer { bytes }),
+    let encoded = primitive_content(tlv, 2)?;
+    if encoded.is_empty() {
+        return Err(Error::new(Reason::EmptyInteger));
     }
+    let bytes = minimal_integer(encoded);
+    if tlv.mode() == Mode::Der && bytes.len() != encoded.len() {
+        return Err(Error::new(Reason::NonMinimalInteger));
+    }
+    Ok(Integer { bytes })
 }
 
 /// # Errors
@@ -197,6 +196,16 @@ pub fn utf32be_text(bytes: &[u8]) -> String {
     text
 }
 
+pub(crate) fn minimal_integer(bytes: &[u8]) -> &[u8] {
+    let mut content = bytes;
+    while let [first, second, ..] = content
+        && ((*first == 0 && *second < 0x80) || (*first == 0xff && *second >= 0x80))
+    {
+        content = content.get(1..).unwrap_or_default();
+    }
+    content
+}
+
 pub(crate) fn primitive_content(tlv: Tlv<'_>, number: u32) -> Result<&[u8], Error> {
     if tlv.class() == Class::Universal && tlv.number() != number {
         return Err(Error::new(Reason::UnexpectedTag));
@@ -220,6 +229,8 @@ pub(crate) fn string_content(tlv: Tlv<'_>, number: u32) -> Result<Cow<'_, [u8]>,
 fn check_string_tag(tlv: Tlv<'_>, number: u32) -> Result<(), Error> {
     if tlv.class() == Class::Universal && tlv.number() != number {
         Err(Error::new(Reason::UnexpectedTag))
+    } else if tlv.mode() == Mode::Der && tlv.form() == Form::Constructed {
+        Err(Error::new(Reason::ConstructedStringInDer))
     } else {
         Ok(())
     }
@@ -236,7 +247,8 @@ fn collect_leaves<'data>(
     }
     let mut children = Reader::children(tlv)?;
     while let Some(child) = children.next()? {
-        if child.class() != Class::Universal || (child.number() != 4 && child.number() != number) {
+        let segment = child.number() == number || (number != 3 && child.number() == 4);
+        if child.class() != Class::Universal || !segment {
             return Err(Error::new(Reason::UnexpectedTag));
         }
         collect_leaves(child, number, leaves)?;

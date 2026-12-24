@@ -5,8 +5,13 @@ import { A1Hash } from "../a1-certificate.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import { evaluateRevocation } from "../validation/revocation.js";
-import { Codecs, verifySignatureCheck } from "../wasm/codecs.js";
-import type { CodecsService, SignatureCheck, SignerReport } from "../wasm/codecs.js";
+import { Codecs, verifyPath, verifySignatureCheck } from "../wasm/codecs.js";
+import type {
+  CodecsService,
+  SignatureCheck,
+  SignedDataReport,
+  SignerReport,
+} from "../wasm/codecs.js";
 import {
   VerifyDetachedSignedDataEvidenceInputSchema,
   CmsError,
@@ -16,6 +21,7 @@ import {
 } from "./config.js";
 import * as Traced from "../tracing.js";
 import type { RevocationReport } from "../validation/config.js";
+import type { PdfCoreError } from "../wasm/config.js";
 import type {
   CmsRevocationStatus,
   CmsVerifyResult,
@@ -72,20 +78,41 @@ const verifyCheck = (
   data?: Uint8Array,
 ) => verifySignatureCheck(signature, check, data).pipe(Effect.mapError(unverifiable));
 
+const MAX_MATCHING_CERTIFICATES = 32;
+
 export type SignatureOutcome = "valid" | "digestMismatch" | "signatureMismatch";
 const rejected: SignatureOutcome = "signatureMismatch";
 
-const signatureOutcome = Effect.fnUntraced(function* (
-  { digest, signature }: CmsVerifyServices,
+const signedContent = (
   signer: SignerReport,
   content: Uint8Array,
   detached: DetachedContent | undefined,
-): Effect.fn.Return<SignatureOutcome, CmsError> {
-  const check = signer.check;
-  if (check === undefined) return "signatureMismatch";
+) => (signer.signedAttributes === undefined ? (detached?.bytes() ?? content) : undefined);
+
+const readableKey = (codecs: CodecsService, certificate: Uint8Array) =>
+  codecs.certificate(certificate).pipe(
+    Effect.map(({ profile }) => profile.publicKey.kind !== "unsupported"),
+    Effect.catchTag("CertificateError", () => Effect.succeed(true)),
+  );
+
+const signatureOutcome = Effect.fnUntraced(function* (
+  { codecs, digest, signature }: CmsVerifyServices,
+  signer: SignerReport,
+  content: Uint8Array,
+  detached: DetachedContent | undefined,
+): Effect.fn.Return<SignatureOutcome, CmsError | PdfCoreError> {
+  const { certificate, check } = signer;
+  if (check === undefined || certificate === undefined) return "signatureMismatch";
   if (signer.ess === "unbound") return "signatureMismatch";
+  if (check.scheme === "unsupported" && !(yield* readableKey(codecs, certificate))) {
+    return yield* new CmsError({
+      code: CmsErrorCodeValue.unsupportedAlgorithm,
+      reason: "The CMS signer public key is not supported.",
+      operation: CmsOperationValue.verify,
+    });
+  }
   if (signer.signedAttributes === undefined) {
-    return (yield* verifyCheck(signature, check, detached?.bytes() ?? content))
+    return (yield* verifyCheck(signature, check, signedContent(signer, content, detached)))
       ? "valid"
       : "signatureMismatch";
   }
@@ -102,6 +129,29 @@ const signatureOutcome = Effect.fnUntraced(function* (
   const actual = yield* contentDigest(digest, hash, content, detached);
   if (!Bytes.Equivalence(actual, expected)) return "digestMismatch";
   return (yield* verifyCheck(signature, check)) ? "valid" : "signatureMismatch";
+});
+
+const matchingSigner = Effect.fnUntraced(function* <E, E2>(
+  listed: SignerReport,
+  read: (index: number) => Effect.Effect<SignedDataReport, E>,
+  verify: (check: SignatureCheck) => Effect.Effect<boolean, E2>,
+) {
+  const count = Math.min(listed.matchingCertificates, MAX_MATCHING_CERTIFICATES);
+  if (count < 2) return listed;
+  for (const index of Array.from({ length: count }, (_, position) => position)) {
+    const candidate = index === 0 ? listed : (yield* read(index)).signer;
+    if (candidate?.check === undefined) continue;
+    const verified = yield* verify(candidate.check).pipe(Effect.orElseSucceed(() => false));
+    if (verified) return candidate;
+  }
+  if (count < listed.matchingCertificates) {
+    return yield* new CmsError({
+      code: CmsErrorCodeValue.unsupportedAlgorithm,
+      reason: `More than ${MAX_MATCHING_CERTIFICATES} certificates match the CMS signer.`,
+      operation: CmsOperationValue.verify,
+    });
+  }
+  return listed;
 });
 
 const LinkStatus = Schema.Literals(["good", "revoked", "failed", "none"]);
@@ -153,11 +203,9 @@ export const verifySignedData = Effect.fn(function* (
   const { codecs, signature } = services;
   const roots = valid.trustedRoots ?? [];
   const at = valid.at ?? new Date(yield* Clock.currentTimeMillis);
-  const report = yield* codecs.signedData(
-    { cms: valid.cms, certificates: valid.certificates, roots, at },
-    CmsOperationValue.verify,
-  );
-  const signer = report.signer;
+  const request = { cms: valid.cms, certificates: valid.certificates, roots, at };
+  const report = yield* codecs.signedData(request, CmsOperationValue.verify);
+  const listed = report.signer;
   if (report.signerCount !== 1) {
     return yield* new CmsError({
       code: CmsErrorCodeValue.unsupportedSignerCount,
@@ -165,7 +213,7 @@ export const verifySignedData = Effect.fn(function* (
       signerCount: report.signerCount,
     });
   }
-  if (signer === undefined) {
+  if (listed === undefined) {
     return yield* new CmsError({
       code: CmsErrorCodeValue.decodeError,
       reason: "CMS SignedData has no readable SignerInfo.",
@@ -185,7 +233,7 @@ export const verifySignedData = Effect.fn(function* (
         valid: false,
         chainValid: false,
         revocationStatus: "not_checked",
-        signerSerialNumber: signer.serialNumber,
+        signerSerialNumber: listed.serialNumber,
       } satisfies CmsVerifyResult,
       revocation: { ocsp: [], crls: [] },
       certificatePath: [],
@@ -194,10 +242,15 @@ export const verifySignedData = Effect.fn(function* (
       signatureValue: undefined,
       outcome: rejected,
       pathFailure: undefined,
-      signerReport: signer,
+      signerReport: listed,
       cmsCertificates: report.certificates,
     };
   }
+  const signer = yield* matchingSigner(
+    listed,
+    (candidate) => codecs.signedData({ ...request, signer: candidate }, CmsOperationValue.verify),
+    (check) => verifyCheck(signature, check, signedContent(listed, valid.content, detached)),
+  );
   const checkChain = roots.length > 0;
   yield* Effect.annotateCurrentSpan({
     "signature_kit.cms.bytes": valid.cms.byteLength,
@@ -206,15 +259,13 @@ export const verifySignedData = Effect.fn(function* (
     "signature_kit.cms.trusted_root_count": roots.length,
     "signature_kit.cms.chain_checked": checkChain,
   });
-  const path = signer.path;
-  const chainValid =
-    signer.ess !== "unbound" &&
-    path.kind === "valid" &&
-    signer.certificate !== undefined &&
-    (yield* Effect.forEach(path.checks, (check) => verifyCheck(signature, check))).every(Boolean);
+  const { path, failure: pathFailure } =
+    signer.ess === "unbound" || signer.certificate === undefined
+      ? { path: undefined, failure: undefined }
+      : yield* verifyPath(signature, signer.path).pipe(Effect.mapError(unverifiable));
   const revocation = { ocsp: [...report.revocation.ocsp], crls: [...report.revocation.crls] };
   const linkStatuses =
-    checkRevocation && chainValid && path.kind === "valid"
+    checkRevocation && path !== undefined
       ? yield* Effect.forEach(path.chain.slice(0, -1), (certificate, index) =>
           Effect.gen(function* () {
             const issuer = path.chain[index + 1];
@@ -240,7 +291,7 @@ export const verifySignedData = Effect.fn(function* (
   const outcome = yield* signatureOutcome(services, signer, valid.content, detached);
   const result: CmsVerifyResult = {
     valid: outcome === "valid",
-    chainValid: chainValid && revocationStatus !== "revoked",
+    chainValid: path !== undefined && revocationStatus !== "revoked",
     revocationStatus,
     signerSerialNumber: signer.serialNumber,
   };
@@ -252,12 +303,12 @@ export const verifySignedData = Effect.fn(function* (
   return {
     result,
     revocation,
-    certificatePath: chainValid && path.kind === "valid" ? path.chain : [],
+    certificatePath: path?.chain ?? [],
     claimedSigningTime: signer.signingTime,
     timestampTokens: signer.timestampTokens,
     signatureValue: signer.signature,
     outcome,
-    pathFailure: path.kind === "failed" ? path.reason : undefined,
+    pathFailure,
     signerReport: signer,
     cmsCertificates: report.certificates,
   };

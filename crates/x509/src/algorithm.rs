@@ -1,5 +1,5 @@
 use signature_kit_crypto::hash::Hash;
-use signature_kit_der::{self as der, Form, Mode, Oid, Reader, Tag, Tlv};
+use signature_kit_der::{self as der, Form, Integer, Mode, Oid, Reader, Tag, Tlv};
 
 use crate::error::Error;
 use crate::oids;
@@ -60,7 +60,10 @@ impl<'data> AlgorithmIdentifier<'data> {
     #[inline]
     #[must_use]
     pub fn hash(&self) -> Option<Hash> {
-        digest(self.oid)
+        Hash::from_oid(self.oid.as_bytes()).filter(|_| {
+            self.parameters
+                .is_none_or(|parameters| der::null(parameters).is_ok())
+        })
     }
 
     /// # Errors
@@ -71,10 +74,7 @@ impl<'data> AlgorithmIdentifier<'data> {
         if !Tag::SEQUENCE.matches(tlv) {
             return Err(Error::x509("AlgorithmIdentifier is not a SEQUENCE"));
         }
-        let mut fields = Reader::children(tlv)?;
-        let oid = der::oid(fields.expect(Tag::OID)?)?;
-        let parameters = fields.next()?;
-        fields.finish()?;
+        let (oid, parameters) = der::oid_and_value(tlv)?;
         Ok(Self {
             oid,
             parameters,
@@ -215,26 +215,6 @@ pub(crate) fn aligned_bits(tlv: Tlv<'_>) -> Result<&[u8], Error> {
     Ok(tlv.content().get(1..).unwrap_or_default())
 }
 
-fn digest(oid: Oid<'_>) -> Option<Hash> {
-    [
-        (oids::SHA1.as_slice(), Hash::Sha1),
-        (&oids::SHA256, Hash::Sha256),
-        (&oids::SHA384, Hash::Sha384),
-        (&oids::SHA512, Hash::Sha512),
-    ]
-    .iter()
-    .find(|(encoded, _)| oid == **encoded)
-    .map(|(_, hash)| *hash)
-}
-
-fn digest_identifier(tlv: Tlv<'_>) -> Result<Option<Hash>, Error> {
-    let identifier = AlgorithmIdentifier::parse(tlv)?;
-    let parameters_valid = identifier
-        .parameters
-        .is_none_or(|parameters| der::null(parameters).is_ok());
-    Ok(digest(identifier.oid).filter(|_| parameters_valid))
-}
-
 fn explicit(tlv: Tlv<'_>) -> Result<Tlv<'_>, Error> {
     let mut inner = Reader::children(tlv)?;
     let value = inner
@@ -257,14 +237,14 @@ fn pss(parameters: Option<Tlv<'_>>) -> Result<SignatureAlgorithm, Error> {
     }
     let mut fields = Reader::children(sequence)?;
     let hash = match fields.optional(Tag::context(0, Form::Constructed))? {
-        Some(wrapper) => digest_identifier(explicit(wrapper)?)?,
+        Some(wrapper) => AlgorithmIdentifier::parse(explicit(wrapper)?)?.hash(),
         None => Some(Hash::Sha1),
     };
     let mgf_hash = match fields.optional(Tag::context(1, Form::Constructed))? {
         Some(wrapper) => {
             let mgf = AlgorithmIdentifier::parse(explicit(wrapper)?)?;
             match mgf.parameters {
-                Some(inner) if mgf.oid == oids::MGF1 => digest_identifier(inner)?,
+                Some(inner) if mgf.oid == oids::MGF1 => AlgorithmIdentifier::parse(inner)?.hash(),
                 Some(_) | None => None,
             }
         }
@@ -306,12 +286,15 @@ fn public_key(algorithm: &AlgorithmIdentifier<'_>, key_bits: &[u8]) -> Result<Pu
         if modulus.is_negative() || exponent.is_negative() {
             return Err(Error::x509("RSAPublicKey has a negative component"));
         }
-        let start = modulus
-            .bytes()
-            .iter()
-            .position(|byte| *byte != 0)
-            .unwrap_or_else(|| modulus.bytes().len());
-        let magnitude = modulus.bytes().get(start..).unwrap_or_default();
+        let odd = |value: Integer<'_>| value.bytes().last().is_some_and(|byte| byte & 1 == 1);
+        if !odd(modulus) || !odd(exponent) || exponent.bytes() == [1] {
+            return Ok(PublicKey::Unsupported);
+        }
+        let magnitude = if let [0, unsigned @ ..] = modulus.bytes() {
+            unsigned
+        } else {
+            modulus.bytes()
+        };
         let leading = magnitude.first().map_or(0, |byte| byte.leading_zeros());
         let bytes = u32::try_from(magnitude.len())
             .map_err(|_overflow| Error::x509("RSA modulus is too large"))?;
@@ -334,9 +317,22 @@ fn public_key(algorithm: &AlgorithmIdentifier<'_>, key_bits: &[u8]) -> Result<Pu
             }
             Some(_) | None => None,
         };
-        return Ok(curve.map_or(PublicKey::Unsupported, |found| PublicKey::Ec {
-            curve: found,
-        }));
+        return Ok(curve
+            .filter(|found| {
+                let coordinates = match key_bits.first() {
+                    Some(0x02 | 0x03) => 1,
+                    Some(0x04 | 0x06 | 0x07) => 2,
+                    Some(_) | None => return false,
+                };
+                key_bits.len()
+                    == found
+                        .coordinate_len()
+                        .saturating_mul(coordinates)
+                        .saturating_add(1)
+            })
+            .map_or(PublicKey::Unsupported, |found| PublicKey::Ec {
+                curve: found,
+            }));
     }
     Ok(PublicKey::Unsupported)
 }

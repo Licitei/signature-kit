@@ -79,6 +79,12 @@ pub enum KeyUsageBit {
     KeyEncipherment,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Support {
+    Complete,
+    Partial,
+}
+
 impl<'data> Extension<'data> {
     /// # Errors
     ///
@@ -114,20 +120,6 @@ impl<'data> Extensions<'data> {
     #[must_use]
     pub fn find(&self, oid: &[u8]) -> Option<&Extension<'data>> {
         self.all.iter().find(|extension| extension.oid == *oid)
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn has_critical(&self) -> bool {
-        self.all.iter().any(|extension| extension.critical)
-    }
-
-    #[inline]
-    pub fn icp_brasil_policies(&self) -> impl Iterator<Item = Oid<'data>> + '_ {
-        self.certificate_policies
-            .iter()
-            .copied()
-            .filter(|policy| policy.as_bytes().starts_with(&oids::ICP_BRASIL_POLICY))
     }
 
     /// # Errors
@@ -177,11 +169,13 @@ impl<'data> Extensions<'data> {
                 parsed.authority_info_access = authority_info_access(value)?;
                 true
             } else if oid == oids::CRL_DISTRIBUTION_POINTS {
-                parsed.crl_distribution_points = distribution_points(value)?;
-                true
+                let (uris, support) = distribution_points(value)?;
+                parsed.crl_distribution_points = uris;
+                support == Support::Complete
             } else if oid == oids::CERTIFICATE_POLICIES {
-                parsed.certificate_policies = policies(value)?;
-                true
+                let (found, support) = policies(value)?;
+                parsed.certificate_policies = found;
+                support == Support::Complete
             } else if oid == oids::POLICY_CONSTRAINTS {
                 if !extension.critical {
                     return Err(Error::x509("PolicyConstraints must be critical"));
@@ -303,18 +297,9 @@ pub(crate) fn octet_content(tlv: Tlv<'_>) -> Result<&[u8], Error> {
 fn authority_info_access(value: &[u8]) -> Result<AuthorityInfoAccess<'_>, Error> {
     let mut access = AuthorityInfoAccess::default();
     for description in sequence_items(value)? {
-        if !Tag::SEQUENCE.matches(description) {
-            return Err(Error::x509("AccessDescription is not a SEQUENCE"));
-        }
-        let mut fields = Reader::children(description)?;
-        let method = der::oid(fields.expect(Tag::OID)?)?;
-        let location = GeneralName::parse(
-            fields
-                .next()?
-                .ok_or(Error::x509("AccessDescription has no location"))?,
-        )?;
-        fields.finish()?;
-        if let GeneralName::Uri(uri) = location {
+        let (method, location) = der::oid_and_value(description)?;
+        let name = location.ok_or(Error::x509("AccessDescription has no location"))?;
+        if let GeneralName::Uri(uri) = GeneralName::parse(name)? {
             if method == oids::OCSP {
                 access.ocsp.push(uri);
             } else if method == oids::CA_ISSUERS {
@@ -361,8 +346,9 @@ fn basic_constraints(value: &[u8]) -> Result<BasicConstraints, Error> {
     Ok(BasicConstraints { ca, path_len })
 }
 
-fn distribution_points(value: &[u8]) -> Result<Vec<&[u8]>, Error> {
+fn distribution_points(value: &[u8]) -> Result<(Vec<&[u8]>, Support), Error> {
     let mut uris = Vec::new();
+    let mut support = Support::Complete;
     for point in sequence_items(value)? {
         if !Tag::SEQUENCE.matches(point) {
             return Err(Error::x509("DistributionPoint is not a SEQUENCE"));
@@ -379,17 +365,24 @@ fn distribution_points(value: &[u8]) -> Result<Vec<&[u8]>, Error> {
                 while let Some(general) = names.next()? {
                     if let GeneralName::Uri(uri) = GeneralName::parse(general)? {
                         uris.push(uri);
+                    } else {
+                        support = Support::Partial;
                     }
                 }
-            } else if !Tag::context(1, Form::Constructed).matches(chosen) {
+            } else if Tag::context(1, Form::Constructed).matches(chosen) {
+                support = Support::Partial;
+            } else {
                 return Err(Error::x509("Unsupported DistributionPointName alternative"));
             }
         }
-        let _: Option<Tlv<'_>> = fields.optional(Tag::context(1, Form::Primitive))?;
-        let _: Option<Tlv<'_>> = fields.optional(Tag::context(2, Form::Constructed))?;
+        let reasons = fields.optional(Tag::context(1, Form::Primitive))?;
+        let issuer = fields.optional(Tag::context(2, Form::Constructed))?;
+        if reasons.or(issuer).is_some() {
+            support = Support::Partial;
+        }
         fields.finish()?;
     }
-    Ok(uris)
+    Ok((uris, support))
 }
 
 fn general_names(value: &[u8]) -> Result<Vec<GeneralName<'_>>, Error> {
@@ -406,29 +399,36 @@ fn oid_list(value: &[u8]) -> Result<Vec<Oid<'_>>, Error> {
         .collect()
 }
 
-fn policies(value: &[u8]) -> Result<Vec<Oid<'_>>, Error> {
+fn policies(value: &[u8]) -> Result<(Vec<Oid<'_>>, Support), Error> {
     let mut found = Vec::new();
+    let mut support = Support::Complete;
     for information in sequence_items(value)? {
-        if !Tag::SEQUENCE.matches(information) {
-            return Err(Error::x509("PolicyInformation is not a SEQUENCE"));
+        let (policy, qualifiers) = der::oid_and_value(information)?;
+        found.push(policy);
+        if let Some(list) = qualifiers {
+            for entry in items(list)? {
+                let (kind, _) = der::oid_and_value(entry)?;
+                if kind != oids::POLICY_QUALIFIER_CPS && kind != oids::POLICY_QUALIFIER_NOTICE {
+                    support = Support::Partial;
+                }
+            }
         }
-        let mut fields = Reader::children(information)?;
-        found.push(der::oid(fields.expect(Tag::OID)?)?);
-        let _: Option<Tlv<'_>> = fields.optional(Tag::SEQUENCE)?;
-        fields.finish()?;
     }
-    Ok(found)
+    Ok((found, support))
 }
 
 fn sequence_items(value: &[u8]) -> Result<Vec<Tlv<'_>>, Error> {
-    let tlv = der::parse(value, Mode::Der)?;
+    items(der::parse(value, Mode::Der)?)
+}
+
+fn items(tlv: Tlv<'_>) -> Result<Vec<Tlv<'_>>, Error> {
     if !Tag::SEQUENCE.matches(tlv) {
         return Err(Error::x509("Extension value is not a SEQUENCE"));
     }
-    let mut items = Vec::new();
+    let mut found = Vec::new();
     let mut reader = Reader::children(tlv)?;
     while let Some(item) = reader.next()? {
-        items.push(item);
+        found.push(item);
     }
-    Ok(items)
+    Ok(found)
 }

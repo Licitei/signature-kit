@@ -8,10 +8,10 @@ pub(crate) const WRONG_PASSWORD: &str = "Wrong PKCS#12 password.";
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum ErrorCode {
-    CipherError,
     CorruptedFile,
     DecodeError,
     InvalidFormat,
+    LimitExceeded,
     NoCertificate,
     NoPrivateKey,
     UnsupportedAlgorithm,
@@ -23,29 +23,14 @@ impl ErrorCode {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::CipherError => "crypto.CIPHER_ERROR",
             Self::CorruptedFile => "crypto.CORRUPTED_FILE",
             Self::DecodeError => "crypto.DECODE_ERROR",
             Self::InvalidFormat => "crypto.INVALID_FORMAT",
+            Self::LimitExceeded => "crypto.LIMIT_EXCEEDED",
             Self::NoCertificate => "crypto.NO_CERTIFICATE",
             Self::NoPrivateKey => "crypto.NO_PRIVATE_KEY",
             Self::UnsupportedAlgorithm => "crypto.UNSUPPORTED_ALGORITHM",
             Self::WrongPassword => "crypto.WRONG_PASSWORD",
-        }
-    }
-
-    #[inline]
-    #[must_use]
-    pub const fn ordinal(self) -> u32 {
-        match self {
-            Self::DecodeError => 0,
-            Self::InvalidFormat => 1,
-            Self::UnsupportedAlgorithm => 2,
-            Self::WrongPassword => 3,
-            Self::NoCertificate => 4,
-            Self::NoPrivateKey => 5,
-            Self::CorruptedFile => 6,
-            Self::CipherError => 7,
         }
     }
 }
@@ -68,16 +53,6 @@ impl Operation {
             Self::Mac => "pkcs12.mac",
         }
     }
-
-    #[inline]
-    #[must_use]
-    pub const fn ordinal(self) -> u32 {
-        match self {
-            Self::Decode => 0,
-            Self::Mac => 1,
-            Self::Decrypt => 2,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -98,11 +73,15 @@ impl Error {
         Self::new(ErrorCode::CorruptedFile, Operation::Decode, reason)
     }
 
-    pub(crate) fn from_crypto(error: CryptoError) -> Self {
-        if error.code() == CryptoErrorCode::CipherError {
-            Self::new(ErrorCode::WrongPassword, Operation::Decrypt, WRONG_PASSWORD)
-        } else {
-            Self::corrupted(error.reason())
+    pub(crate) const fn from_crypto(error: CryptoError) -> Self {
+        match error.code() {
+            CryptoErrorCode::CipherError => {
+                Self::new(ErrorCode::WrongPassword, Operation::Decrypt, WRONG_PASSWORD)
+            }
+            CryptoErrorCode::LimitExceeded => {
+                Self::new(ErrorCode::LimitExceeded, Operation::Decode, error.reason())
+            }
+            CryptoErrorCode::CorruptedFile | _ => Self::corrupted(error.reason()),
         }
     }
 

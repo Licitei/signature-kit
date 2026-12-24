@@ -1,4 +1,4 @@
-use crate::block::padded;
+use crate::block::Blocks;
 
 const MD5_CONSTANTS: [u32; 64] = [
     0xd76a_a478,
@@ -73,38 +73,42 @@ const MD5_SHIFTS: [u32; 64] = [
     21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
 ];
 
+fn compress(hash: &mut [u32; 4], block: &[u8; 64]) {
+    let mut words = [0_u32; 16];
+    for (word, chunk) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_le_bytes(*chunk);
+    }
+    let [mut a, mut b, mut c, mut d] = *hash;
+    for (index, (&constant, &shift)) in MD5_CONSTANTS.iter().zip(&MD5_SHIFTS).enumerate() {
+        let (value, position) = match index {
+            0..=15 => ((b & c) | (!b & d), index),
+            16..=31 => ((d & b) | (!d & c), index.wrapping_mul(5).wrapping_add(1)),
+            32..=47 => (b ^ c ^ d, index.wrapping_mul(3).wrapping_add(5)),
+            _ => (c ^ (b | !d), index.wrapping_mul(7)),
+        };
+        let next = a
+            .wrapping_add(value)
+            .wrapping_add(constant)
+            .wrapping_add(words.get(position & 15).copied().unwrap_or_default())
+            .rotate_left(shift)
+            .wrapping_add(b);
+        [a, b, c, d] = [d, next, b, c];
+    }
+    for (slot, word) in hash.iter_mut().zip([a, b, c, d]) {
+        *slot = slot.wrapping_add(word);
+    }
+}
+
 #[must_use]
 pub fn md5(data: &[u8]) -> [u8; 16] {
     let bits = u64::try_from(data.len()).unwrap_or(0).wrapping_mul(8);
     let mut hash = [0x6745_2301_u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
-    for block in padded(data, 64, &bits.to_le_bytes()).as_chunks::<64>().0 {
-        let mut words = [0_u32; 16];
-        for (word, chunk) in words.iter_mut().zip(block.as_chunks::<4>().0) {
-            *word = u32::from_le_bytes(*chunk);
-        }
-        let [mut a, mut b, mut c, mut d] = hash;
-        for (index, (&constant, &shift)) in MD5_CONSTANTS.iter().zip(&MD5_SHIFTS).enumerate() {
-            let (value, position) = match index {
-                0..=15 => ((b & c) | (!b & d), index),
-                16..=31 => ((d & b) | (!d & c), index.wrapping_mul(5).wrapping_add(1)),
-                32..=47 => (b ^ c ^ d, index.wrapping_mul(3).wrapping_add(5)),
-                _ => (c ^ (b | !d), index.wrapping_mul(7)),
-            };
-            let next = a
-                .wrapping_add(value)
-                .wrapping_add(constant)
-                .wrapping_add(words.get(position & 15).copied().unwrap_or_default())
-                .rotate_left(shift)
-                .wrapping_add(b);
-            [a, b, c, d] = [d, next, b, c];
-        }
-        for (slot, word) in hash.iter_mut().zip([a, b, c, d]) {
-            *slot = slot.wrapping_add(word);
-        }
-    }
+    let mut blocks = Blocks::<64>::new();
+    blocks.update(data, |block| compress(&mut hash, block));
+    blocks.finish(&bits.to_le_bytes(), |block| compress(&mut hash, block));
     let mut out = [0_u8; 16];
     for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(hash) {
-        bytes.copy_from_slice(&word.to_le_bytes());
+        *bytes = word.to_le_bytes();
     }
     out
 }

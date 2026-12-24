@@ -58,10 +58,11 @@ pub enum Reason {
     TruncatedValue,
     UnexpectedEndOfContent,
     UnexpectedTag,
+    UnsortedSet,
 }
 
 impl Reason {
-    #[inline]
+    #[inline(never)]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -91,7 +92,7 @@ impl Reason {
             Self::NonMinimalLength => "Non-minimal length encoding",
             Self::NonMinimalOid => "Non-minimal VLQ encoding in OID",
             Self::NonMinimalTag => "Non-minimal high-tag encoding",
-            Self::OidArcOverflow => "OID arc exceeds 64 bits",
+            Self::OidArcOverflow => "OID arc exceeds 128 bits",
             Self::TagTooLarge => "Tag number exceeds supported range",
             Self::TimeOutOfRange => "Time outside the encodable range",
             Self::TrailingBytes => "Extra trailing bytes",
@@ -102,6 +103,7 @@ impl Reason {
             Self::TruncatedValue => "Truncated value",
             Self::UnexpectedEndOfContent => "Unexpected end-of-content",
             Self::UnexpectedTag => "Unexpected ASN.1 tag",
+            Self::UnsortedSet => "SET OF elements are not in DER order",
         }
     }
 
@@ -143,7 +145,8 @@ impl Reason {
             | Self::TruncatedLength
             | Self::TruncatedTag
             | Self::TruncatedValue
-            | Self::UnexpectedEndOfContent => ErrorCode::Decode,
+            | Self::UnexpectedEndOfContent
+            | Self::UnsortedSet => ErrorCode::Decode,
         }
     }
 }
