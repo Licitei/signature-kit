@@ -493,6 +493,24 @@ worker also exposes `mergePdfs`, `redactPdf`, `sanitizePdf`, `decryptPdf` and
 `optimizePdfToTarget`. Each writes a new revision. Pass a Redacted password to
 `decryptPdf` and release output handles after use.
 
+`redactPdf` writes no revision when it fails. The error is `pdfTransformFailed`, and
+`pdfCode` tells why:
+
+- The engine could not inspect the content: `pdfCore.UNSUPPORTED_FEATURE`,
+  `pdfCore.LIMIT_EXCEEDED` or `pdfCore.INVALID_PDF`. Trying again gives the same result.
+  Treat the document as not redacted and keep the original private.
+- The document needs a decision first: `pdfCore.SIGNED_PDF` (pass
+  `invalidateSignatures: true`) or `pdfCore.ENCRYPTED_PDF` (use `decryptPdf`).
+- The request is wrong: `pdfCore.INVALID_OPTIONS` for a bad rectangle or
+  color, `pdfCore.PAGE_OUT_OF_RANGE` for a page the document does not have.
+
+A target covers one place. Content that is drawn again elsewhere stays there when it is
+visible. Four cases can look hidden but count as visible: a use covered by a later opaque
+object, text in its background color, content hidden by the blend mode of a later object,
+and image samples that are transparent under the image's own mask. Give each of those uses
+its own target. The engine README lists
+[what redaction removes and what it leaves](../engine/README.md#redacting-pdfs).
+
 ```ts
 import SigningWorker from "@signature-kit/browser/signing-worker?worker";
 import { localClientLayer } from "@signature-kit/browser/client";

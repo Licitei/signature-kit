@@ -92,11 +92,11 @@ enum Retention {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
-    pub(crate) dict: Dict,
-    pub(crate) info: PageInfo,
-    pub(crate) obj_ref: Option<ObjRef>,
-    pub(crate) resources: Rc<Object>,
-    pub(crate) resources_ref: Option<ObjRef>,
+    pub dict: Dict,
+    pub info: PageInfo,
+    pub obj_ref: Option<ObjRef>,
+    pub resources: Rc<Object>,
+    pub resources_ref: Option<ObjRef>,
 }
 
 impl Page {
@@ -482,7 +482,7 @@ impl<'data> Document<'data> {
             .map_or(&self.cache, |sparse| sparse.cache)
     }
 
-    pub(crate) fn catalog(&self) -> Outcome<Option<Rc<Object>>> {
+    pub fn catalog(&self) -> Outcome<Option<Rc<Object>>> {
         let root = self.sparse.as_ref().map_or_else(
             || self.trailer.borrow().get(b"Root").cloned(),
             |sparse| sparse.trailer.get(b"Root").cloned(),
@@ -496,7 +496,7 @@ impl<'data> Document<'data> {
         Ok(object.as_dict().is_some().then_some(object))
     }
 
-    pub(crate) fn content(&self, page: &Page) -> Outcome<Vec<u8>> {
+    pub fn content(&self, page: &Page) -> Outcome<Vec<u8>> {
         self.page_content(page, Self::follow)
     }
 
@@ -528,11 +528,11 @@ impl<'data> Document<'data> {
         )
     }
 
-    pub(crate) fn follow(&self, object: &Object) -> Outcome<Rc<Object>> {
+    pub fn follow(&self, object: &Object) -> Outcome<Rc<Object>> {
         self.follow_with(object, Retention::Retain)
     }
 
-    pub(crate) fn follow_transient(&self, object: &Object) -> Outcome<Rc<Object>> {
+    pub fn follow_transient(&self, object: &Object) -> Outcome<Rc<Object>> {
         self.follow_with(object, Retention::Transient)
     }
 
@@ -610,7 +610,7 @@ impl<'data> Document<'data> {
         *self.encryption.borrow_mut() = None;
     }
 
-    pub(crate) fn is_encrypted(&self) -> bool {
+    pub fn is_encrypted(&self) -> bool {
         self.encryption.borrow().is_some()
     }
 
@@ -671,7 +671,7 @@ impl<'data> Document<'data> {
         Ok(links)
     }
 
-    pub(crate) fn load(&self, reference: ObjRef) -> Outcome<Rc<Object>> {
+    pub fn load(&self, reference: ObjRef) -> Outcome<Rc<Object>> {
         self.load_with(reference, Retention::Retain)
     }
 
@@ -731,7 +731,7 @@ impl<'data> Document<'data> {
         .parse_object()
     }
 
-    pub(crate) fn load_transient(&self, reference: ObjRef) -> Outcome<Rc<Object>> {
+    pub fn load_transient(&self, reference: ObjRef) -> Outcome<Rc<Object>> {
         self.load_with(reference, Retention::Transient)
     }
 
@@ -803,7 +803,7 @@ impl<'data> Document<'data> {
         object_bound(self.bytes.len(), &self.limits)
     }
 
-    pub(crate) fn object_count(&self) -> usize {
+    pub fn object_count(&self) -> usize {
         self.table.borrow().len()
     }
 
@@ -1434,7 +1434,7 @@ impl<'data> Document<'data> {
         self.adopt_catalog(&scan.catalogs, &compressed)
     }
 
-    pub(crate) fn rect(&self, object: &Object) -> Outcome<Option<[f64; 4]>> {
+    pub fn rect(&self, object: &Object) -> Outcome<Option<[f64; 4]>> {
         let Some(resolved) = lenient(self.follow(object))? else {
             return Ok(None);
         };
@@ -1454,6 +1454,11 @@ impl<'data> Document<'data> {
         }
         let [x0, y0, x1, y1] = values;
         Ok(Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]))
+    }
+
+    #[cfg(feature = "tools")]
+    pub fn replace(&self, number: u32, object: Object) {
+        self.cache().put_object(number, Rc::new(object));
     }
 
     fn requested_pages(
@@ -1548,6 +1553,11 @@ impl<'data> Document<'data> {
             *first = self.resolve_deep(first, 0)?;
         }
         Ok(Object::Array(filters))
+    }
+
+    #[cfg(feature = "tools")]
+    pub fn restart_budget(&self) {
+        self.decoded_stream_bytes.set(0);
     }
 
     pub(crate) fn root_valid(&self) -> bool {
@@ -1791,7 +1801,7 @@ impl<'data> Document<'data> {
         Ok(())
     }
 
-    pub(crate) fn trailer(&self) -> Dict {
+    pub fn trailer(&self) -> Dict {
         self.trailer.borrow().clone()
     }
 
@@ -2020,7 +2030,13 @@ impl<'data> Document<'data> {
     }
 }
 
-pub(crate) struct Transient<'doc, 'data>(pub(crate) &'doc Document<'data>);
+pub struct Transient<'doc, 'data>(pub &'doc Document<'data>);
+
+impl fmt::Debug for Transient<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Transient").finish_non_exhaustive()
+    }
+}
 
 impl Resolver for Transient<'_, '_> {
     fn resolve(&self, object: &Object) -> Outcome<Rc<Object>> {
@@ -2202,7 +2218,8 @@ fn uri_from_action(value: &Object) -> Option<String> {
     value.as_name().map(decode_pdf_name)
 }
 
-pub(crate) fn decode_text_string(bytes: &[u8]) -> String {
+#[must_use]
+pub fn decode_text_string(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
         let units = rest.chunks(2).map(|pair| match pair {
             [high, low] => (u16::from(*high) << 8_i32) | u16::from(*low),

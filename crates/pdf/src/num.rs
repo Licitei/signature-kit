@@ -162,7 +162,8 @@ pub(crate) fn fold_string(text: &str) -> String {
     clippy::cast_precision_loss,
     reason = "counts and offsets stay far below 2^52, where f64 is exact"
 )]
-pub(crate) const fn usize_to_f64(value: usize) -> f64 {
+#[must_use]
+pub const fn usize_to_f64(value: usize) -> f64 {
     value as f64
 }
 
@@ -191,7 +192,8 @@ pub(crate) const fn i64_to_f64(value: i64) -> f64 {
     clippy::cast_sign_loss,
     reason = "float to integer casts saturate and map NaN to zero, which is the wanted behaviour for untrusted numbers"
 )]
-pub(crate) const fn f64_to_usize(value: f64) -> usize {
+#[must_use]
+pub const fn f64_to_usize(value: f64) -> usize {
     value as usize
 }
 
@@ -200,7 +202,8 @@ pub(crate) const fn f64_to_usize(value: f64) -> usize {
     clippy::cast_possible_truncation,
     reason = "float to integer casts saturate and map NaN to zero, which is the wanted behaviour for untrusted numbers"
 )]
-pub(crate) const fn f64_to_i64(value: f64) -> i64 {
+#[must_use]
+pub const fn f64_to_i64(value: f64) -> i64 {
     value as i64
 }
 

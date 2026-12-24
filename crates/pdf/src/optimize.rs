@@ -13,12 +13,12 @@ use crate::inspection::Limits;
 use crate::num::{f64_to_i64, sort_total};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::optimize_jpeg::{JpegImage, jpeg_image};
-#[cfg(feature = "tools")]
-use crate::redact::{write_inline_image, write_operator, write_real};
 use crate::resample::AreaRows;
 use crate::revision::contains_signature;
 use crate::syntax::{ContentLexer, Operand};
 use crate::write::{Body, Changes, Packing, rewrite};
+#[cfg(feature = "tools")]
+use crate::write::{write_inline_image, write_operator, write_real};
 
 const MAX_FORM_DEPTH: usize = 24;
 const MAX_OPERANDS: usize = 256;

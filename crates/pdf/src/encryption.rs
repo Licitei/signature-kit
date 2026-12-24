@@ -1016,10 +1016,14 @@ mod tests {
 
     #[cfg(feature = "tools")]
     #[test]
+    #[expect(
+        clippy::default_trait_access,
+        reason = "the redaction crate links its own build of this crate, so its Limits cannot be named here"
+    )]
     fn aes_signed_documents_preserve_empty_and_block_sized_strings() {
         use crate::optimize::{OptimizeOptions, optimize};
-        use crate::redact::{RedactionRequest, redact};
         use crate::test_pdf::build;
+        use signature_kit_redact::redact::{RedactionRequest, redact};
         let plain = build(&[
             (1,"<< /Type /Catalog /Pages 2 0 R /Empty () /Block (0123456789abcdef) /AcroForm << /Fields [4 0 R] >> >>".to_owned()),
             (2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
@@ -1049,11 +1053,11 @@ mod tests {
                     .code,
                 FailureCode::EncryptedPdf
             );
+            let redacted =
+                redact(&pdf, &RedactionRequest::default(), &Default::default()).unwrap_err();
             assert_eq!(
-                redact(&pdf, &RedactionRequest::default(), &limits)
-                    .unwrap_err()
-                    .code,
-                FailureCode::EncryptedPdf
+                format!("{:?}", redacted.code),
+                format!("{:?}", FailureCode::EncryptedPdf)
             );
         }
     }

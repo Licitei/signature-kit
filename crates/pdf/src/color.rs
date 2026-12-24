@@ -7,8 +7,16 @@ const MAX_DEPTH: usize = 4;
 const MAX_COMPONENTS: usize = 32;
 const MAX_INDEXED: usize = 255;
 
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "PDF defines a fixed closed set and the redaction crate matches it exhaustively"
+)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ColorSpace {
+pub enum ColorSpace {
     Cmyk,
     Gray,
     Indexed(Box<Indexed>),
@@ -19,20 +27,20 @@ pub(crate) enum ColorSpace {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Indexed {
+pub struct Indexed {
     base: ColorSpace,
     hival: usize,
     lookup: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Lab {
+pub struct Lab {
     range: [f64; 4],
     white: [f64; 3],
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Tinted {
+pub struct Tinted {
     alternate: ColorSpace,
     components: usize,
     function: Option<Function>,
@@ -40,7 +48,8 @@ pub(crate) struct Tinted {
 }
 
 impl ColorSpace {
-    pub(crate) fn components(&self) -> usize {
+    #[must_use]
+    pub fn components(&self) -> usize {
         match self {
             Self::Gray | Self::Indexed(_) => 1,
             Self::Rgb | Self::Lab(_) => 3,
@@ -81,11 +90,7 @@ impl ColorSpace {
         matches!(self, Self::Tinted(tinted) if tinted.invisible)
     }
 
-    pub(crate) fn parse(
-        resolver: &dyn Resolver,
-        object: &Object,
-        named: Option<&Dict>,
-    ) -> Option<Self> {
+    pub fn parse(resolver: &dyn Resolver, object: &Object, named: Option<&Dict>) -> Option<Self> {
         parse_space(resolver, object, named, 0)
     }
 

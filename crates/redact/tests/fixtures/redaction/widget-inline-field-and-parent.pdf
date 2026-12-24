@@ -1,0 +1,41 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R << /FT /Tx /T (inline) /V (InlineFieldSecret) /P 4 0 R /Rect [70 695 280 725] >> << /T (group) /TU (InlineFieldSecret) /Kids [<< /FT /Tx /V (InlineKidSecret) /P 4 0 R /Rect [70 695 280 725] >>] >>] >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1  >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >>  >> /Annots [6 0 R]  >>
+endobj
+5 0 obj
+<<  /Length 50 >>
+stream
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [70 695 280 725] /P 4 0 R /Parent 7 0 R >>
+endobj
+7 0 obj
+<< /FT /Tx /T (parent) /V (ParentValueSecret) /DV (ParentDefaultSecret) /TU (ParentTooltipSecret) /Kids [6 0 R] >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000287 00000 n 
+0000000345 00000 n 
+0000000442 00000 n 
+0000000586 00000 n 
+0000000687 00000 n 
+0000000784 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+914
+%%EOF

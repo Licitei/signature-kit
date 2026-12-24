@@ -2,35 +2,60 @@ use crate::ccitt::{self, CcittParams};
 use crate::color::{ColorSpace, cmyk_to_rgb};
 use crate::num::{bounded, f64_to_usize, unit_to_u8, usize_to_f64};
 use crate::object::{Dict, Object, Resolver, numbers};
+use core::fmt;
 
+const INLINE_FILTERS: [Abbreviation; 7] = [
+    (b"A85", b"ASCII85Decode"),
+    (b"AHx", b"ASCIIHexDecode"),
+    (b"CCF", b"CCITTFaxDecode"),
+    (b"DCT", b"DCTDecode"),
+    (b"Fl", b"FlateDecode"),
+    (b"LZW", b"LZWDecode"),
+    (b"RL", b"RunLengthDecode"),
+];
+const INLINE_SPACES: [Abbreviation; 3] = [
+    (b"CMYK", b"DeviceCMYK"),
+    (b"G", b"DeviceGray"),
+    (b"RGB", b"DeviceRGB"),
+];
 const MAX_PIXELS: usize = 1 << 26;
 const MAX_OUTPUT_PIXELS: usize = 1 << 24;
 const MAX_FACTOR: usize = 1 << 12;
 const COLOR_CACHE_SLOTS: usize = 1 << 12;
 const NO_KEY: u64 = u64::MAX;
 
+type Abbreviation = (&'static [u8], &'static [u8]);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Raster {
+pub struct Raster {
     pub height: u32,
     pub pixels: Vec<u8>,
     pub width: u32,
 }
 
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "decoded images are either raw samples or a JPEG stream"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Pixels {
+pub enum Pixels {
     Jpeg(Raster),
     Raster(Raster),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Decoded {
+pub struct Decoded {
     pub image: Pixels,
     pub mask: Option<Pixels>,
     pub matte: Option<[u8; 3]>,
 }
 
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
 #[derive(Clone, Copy)]
-pub(crate) struct ImageContext<'ctx> {
+pub struct ImageContext<'ctx> {
     pub device: (f64, f64),
     pub fill: [u8; 4],
     pub max_bytes: usize,
@@ -38,7 +63,18 @@ pub(crate) struct ImageContext<'ctx> {
     pub space: Option<&'ctx ColorSpace>,
 }
 
-pub(crate) struct ImageInput<'input> {
+impl fmt::Debug for ImageContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImageContext").finish_non_exhaustive()
+    }
+}
+
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+#[derive(Debug)]
+pub struct ImageInput<'input> {
     pub data: &'input [u8],
     pub dict: &'input Dict,
     pub filter: Option<&'input [u8]>,
@@ -219,10 +255,50 @@ fn flag(resolver: &dyn Resolver, dict: &Dict, key: &[u8]) -> bool {
         .is_some_and(|value| matches!(*value, Object::Bool(true)))
 }
 
-pub(crate) fn image_filter(
-    resolver: &dyn Resolver,
-    dict: &Dict,
-) -> (Option<Vec<u8>>, Option<Dict>) {
+#[must_use]
+pub fn expand_inline(dict: &Dict) -> Dict {
+    let mut out = Dict::default();
+    for (key, value) in &dict.entries {
+        let (full, names): (&[u8], &[Abbreviation]) = match key.as_slice() {
+            b"BPC" => (b"BitsPerComponent", &[]),
+            b"CS" | b"ColorSpace" => (b"ColorSpace", &INLINE_SPACES),
+            b"D" => (b"Decode", &[]),
+            b"DP" => (b"DecodeParms", &[]),
+            b"F" | b"Filter" => (b"Filter", &INLINE_FILTERS),
+            b"H" => (b"Height", &[]),
+            b"I" => (b"Interpolate", &[]),
+            b"IM" => (b"ImageMask", &[]),
+            b"W" => (b"Width", &[]),
+            other => (other, &[]),
+        };
+        let mut spelled = spelled_out(value, names);
+        if full == b"ColorSpace"
+            && let Object::Array(items) = &mut spelled
+            && let Some(family) = items.first_mut()
+            && family.as_name() == Some(b"I")
+        {
+            *family = Object::Name(b"Indexed".to_vec());
+        }
+        out.insert(full, spelled);
+    }
+    out
+}
+
+fn spelled_out(value: &Object, names: &[Abbreviation]) -> Object {
+    if let Some(items) = value.as_array() {
+        return Object::Array(items.iter().map(|item| spelled_out(item, names)).collect());
+    }
+    value
+        .as_name()
+        .and_then(|name| names.iter().find(|(short, _)| *short == name))
+        .map_or_else(|| value.clone(), |(_, full)| Object::Name(full.to_vec()))
+}
+
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+pub fn image_filter(resolver: &dyn Resolver, dict: &Dict) -> (Option<Vec<u8>>, Option<Dict>) {
     let filter = dict
         .get(b"Filter")
         .and_then(|value| resolver.resolve(value).ok());
@@ -858,7 +934,12 @@ fn alpha_source(ctx: &ImageContext<'_>, dict: &Dict, space: &ColorSpace) -> Alph
     }
 }
 
-pub(crate) fn decode_image(ctx: &ImageContext<'_>, input: &ImageInput<'_>) -> Option<Decoded> {
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+#[must_use]
+pub fn decode_image(ctx: &ImageContext<'_>, input: &ImageInput<'_>) -> Option<Decoded> {
     let resolver = ctx.resolver;
     let dict = input.dict;
     let (width, height) = dimensions(resolver, dict)?;

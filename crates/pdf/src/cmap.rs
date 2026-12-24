@@ -503,7 +503,7 @@ pub(crate) enum WritingMode {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CMap {
+pub struct CMap {
     cid_ranges: Vec<CidRange>,
     codespace: Vec<Codespace>,
     kind: Kind,
@@ -512,7 +512,8 @@ pub(crate) struct CMap {
     vertical: bool,
 }
 
-pub(crate) struct ParsedCMap {
+#[derive(Debug)]
+pub struct ParsedCMap {
     pub cmap: CMap,
     pub parent: Option<Vec<u8>>,
 }
@@ -570,7 +571,8 @@ impl CMap {
         self.vertical
     }
 
-    pub(crate) fn parse(data: &[u8], limits: &Limits) -> ParsedCMap {
+    #[must_use]
+    pub fn parse(data: &[u8], limits: &Limits) -> ParsedCMap {
         let parsed = parse_cmap_data(data, limits);
         ParsedCMap {
             cmap: Self {
@@ -585,7 +587,8 @@ impl CMap {
         }
     }
 
-    pub(crate) fn predefined(name: &[u8]) -> Option<Self> {
+    #[must_use]
+    pub fn predefined(name: &[u8]) -> Option<Self> {
         let mode = match name {
             b"Identity-H" => return Some(Self::identity(WritingMode::Horizontal)),
             b"Identity-V" => return Some(Self::identity(WritingMode::Vertical)),

@@ -2,6 +2,7 @@ use crate::cmap::text_usable;
 use crate::num::{f64_to_i64, widen};
 use alloc::rc::Rc;
 use core::cell::{Cell, OnceCell, RefCell};
+use core::fmt;
 use core::iter;
 use core::ops::Range;
 use std::collections::HashMap;
@@ -41,7 +42,7 @@ static BUILTIN_TEXT_TABLES: [OnceLock<Vec<Option<Vec<u32>>>>; BuiltinEncoding::C
     [const { OnceLock::new() }; BuiltinEncoding::COUNT];
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Glyph {
+pub struct Glyph {
     pub advance: f64,
     pub code: u32,
     pub is_word_space: bool,
@@ -49,14 +50,20 @@ pub(crate) struct Glyph {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct VerticalMetrics {
+pub struct VerticalMetrics {
     pub advance: f64,
     pub origin_x: f64,
     pub origin_y: f64,
 }
 
-pub(crate) struct Font {
+pub struct Font {
     inner: FontKind,
+}
+
+impl fmt::Debug for Font {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Font").finish_non_exhaustive()
+    }
 }
 
 enum FontKind {
@@ -130,9 +137,20 @@ struct EncodingState {
 
 struct WidthState {
     first_char: i64,
-    missing: f64,
-    standard14: Option<Standard14Font>,
+    missing: Option<f64>,
+    standard: Vec<Option<f64>>,
     widths: Vec<f64>,
+}
+
+impl WidthState {
+    fn known(&self, code: u32) -> Option<f64> {
+        let declared = u32::try_from(self.first_char)
+            .ok()
+            .and_then(|first| code.checked_sub(first))
+            .and_then(|offset| self.widths.get(widen(offset)));
+        let standard = self.standard.get(widen(code)).copied().flatten();
+        declared.copied().or(standard).or(self.missing)
+    }
 }
 
 struct CidWidths {
@@ -148,6 +166,35 @@ struct VerticalCidMetrics {
 }
 
 impl Font {
+    #[cfg(feature = "tools")]
+    #[must_use]
+    pub fn advance_is_known(&self, code: u32) -> bool {
+        match &self.inner {
+            FontKind::Simple(simple) => simple.widths.known(code).is_some(),
+            FontKind::Composite(_) => true,
+        }
+    }
+
+    #[cfg(feature = "tools")]
+    #[must_use]
+    pub fn code_lengths(&self, bytes: &[u8]) -> Option<Vec<usize>> {
+        let FontKind::Composite(composite) = &self.inner else {
+            return Some(vec![1; bytes.len()]);
+        };
+        let mut lengths = Vec::new();
+        let mut offset = 0_usize;
+        while let Some((code, consumed)) = composite.cmap.read(bytes, offset) {
+            if composite.cmap.cid(code, consumed).is_none()
+                && !composite.horizontal.entries.is_empty()
+            {
+                return None;
+            }
+            offset = offset.saturating_add(consumed);
+            lengths.push(consumed);
+        }
+        Some(lengths)
+    }
+
     pub(crate) fn decode(&self, bytes: &[u8], glyphs: &mut Vec<Glyph>, text: &mut String) {
         match &self.inner {
             FontKind::Simple(simple) => simple.decode(bytes, glyphs, text),
@@ -155,7 +202,7 @@ impl Font {
         }
     }
 
-    pub(crate) fn decode_codes(&self, bytes: &[u8], glyphs: &mut Vec<Glyph>) {
+    pub fn decode_codes(&self, bytes: &[u8], glyphs: &mut Vec<Glyph>) {
         match &self.inner {
             FontKind::Simple(simple) => simple.decode_codes(bytes, glyphs),
             FontKind::Composite(composite) => composite.decode_codes(bytes, glyphs),
@@ -174,7 +221,35 @@ impl Font {
         self.unmapped_glyphs().saturating_sub(before)
     }
 
-    pub(crate) fn is_vertical(&self) -> bool {
+    #[cfg(feature = "tools")]
+    #[must_use]
+    pub fn glyph_choices(&self, code: u32) -> Vec<Option<u16>> {
+        let mut choices = vec![self.render_gid(code)];
+        if let FontKind::Simple(simple) = &self.inner
+            && let Some(program) = &simple.program
+        {
+            let name = simple.encoding_name(code).unwrap_or_default();
+            choices.push(program.code_to_gid(code, CharacterSet::Symbolic));
+            choices.push(program.code_to_gid(code, CharacterSet::StandardLatin));
+            choices.push(program.gid_for_name(name));
+            choices.extend(
+                agl_components(name)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|value| program.code_to_gid(value, CharacterSet::StandardLatin)),
+            );
+        }
+        choices
+    }
+
+    #[cfg(feature = "tools")]
+    #[must_use]
+    pub fn has_cids(&self) -> bool {
+        matches!(&self.inner, FontKind::Composite(composite) if !composite.cmap.is_unicode_keyed())
+    }
+
+    #[must_use]
+    pub fn is_vertical(&self) -> bool {
         match &self.inner {
             FontKind::Simple(_) => false,
             FontKind::Composite(composite) => composite.cmap.is_vertical(),
@@ -205,15 +280,11 @@ impl Font {
         }
     }
 
-    pub(crate) fn load(resolver: &dyn Resolver, font: &Dict, limits: &Limits) -> Outcome<Self> {
+    pub fn load(resolver: &dyn Resolver, font: &Dict, limits: &Limits) -> Outcome<Self> {
         Self::load_with(resolver, font, limits, ProgramLoad::WhenNeeded)
     }
 
-    pub(crate) fn load_for_render(
-        resolver: &dyn Resolver,
-        font: &Dict,
-        limits: &Limits,
-    ) -> Outcome<Self> {
+    pub fn load_for_render(resolver: &dyn Resolver, font: &Dict, limits: &Limits) -> Outcome<Self> {
         Self::load_with(resolver, font, limits, ProgramLoad::Always)
     }
 
@@ -232,7 +303,8 @@ impl Font {
         Ok(Self { inner })
     }
 
-    pub(crate) fn program(&self) -> Option<&FontProgram> {
+    #[must_use]
+    pub fn program(&self) -> Option<&FontProgram> {
         match &self.inner {
             FontKind::Simple(simple) => simple.program.as_ref(),
             FontKind::Composite(composite) => composite.program.as_ref(),
@@ -247,7 +319,8 @@ impl Font {
         program.map(FontProgram::style)
     }
 
-    pub(crate) fn render_gid(&self, code: u32) -> Option<u16> {
+    #[must_use]
+    pub fn render_gid(&self, code: u32) -> Option<u16> {
         match &self.inner {
             FontKind::Simple(simple) => simple.render_gid(code),
             FontKind::Composite(composite) => {
@@ -257,11 +330,22 @@ impl Font {
         }
     }
 
-    pub(crate) fn render_name(&self, code: u32) -> Option<&[u8]> {
+    #[must_use]
+    pub fn render_name(&self, code: u32) -> Option<&[u8]> {
         match &self.inner {
             FontKind::Simple(simple) => simple.encoding_name(code),
             FontKind::Composite(_) => None,
         }
+    }
+
+    #[cfg(feature = "tools")]
+    #[must_use]
+    pub fn unicode(&self, code: u32) -> Option<Vec<u32>> {
+        let map = match &self.inner {
+            FontKind::Composite(composite) => &composite.to_unicode,
+            FontKind::Simple(simple) => &simple.to_unicode,
+        };
+        map.lookup(code).map(|found| found.as_slice().to_vec())
     }
 
     #[cfg(feature = "tools")]
@@ -272,7 +356,8 @@ impl Font {
         }
     }
 
-    pub(crate) fn vertical_metrics(&self, code: u32) -> VerticalMetrics {
+    #[must_use]
+    pub fn vertical_metrics(&self, code: u32) -> VerticalMetrics {
         match &self.inner {
             FontKind::Simple(_) => VerticalMetrics {
                 advance: DEFAULT_VERTICAL_ADVANCE / 1000.0,
@@ -334,12 +419,7 @@ impl SimpleFont {
     }
 
     fn encoding_name(&self, code: u32) -> Option<&[u8]> {
-        if let Some(name) = self.encoding.difference(code) {
-            return Some(name);
-        }
-        let byte = u8::try_from(code).ok()?;
-        let base = encoding_glyph_name(self.encoding.builtin, byte);
-        (!base.is_empty()).then_some(base.as_bytes())
+        self.encoding.name(code)
     }
 
     fn gid_text(&self, program: &FontProgram, gid: u16) -> Option<Vec<u32>> {
@@ -498,24 +578,7 @@ impl SimpleFont {
     }
 
     fn width_for_code(&self, code: u32) -> f64 {
-        let width = self.widths.standard14.map_or_else(
-            || {
-                u32::try_from(self.widths.first_char)
-                    .ok()
-                    .and_then(|first| code.checked_sub(first))
-                    .and_then(|offset| self.widths.widths.get(widen(offset)))
-                    .copied()
-                    .unwrap_or(self.widths.missing)
-            },
-            |standard| {
-                let index = usize::try_from(code.min(255)).unwrap_or_default();
-                standard
-                    .widths()
-                    .get(index)
-                    .copied()
-                    .map_or(self.widths.missing, f64::from)
-            },
-        );
+        let width = self.widths.known(code).unwrap_or(1_000.0_f64);
         self.font_scale
             .map_or_else(|| width / 1_000.0_f64, |scale| width * scale)
     }
@@ -529,6 +592,26 @@ impl EncodingState {
             .rev()
             .find(|(slot, _)| *slot == code_u8)
             .map(|(_, name)| name.as_slice())
+    }
+
+    fn name(&self, code: u32) -> Option<&[u8]> {
+        if let Some(name) = self.difference(code) {
+            return Some(name);
+        }
+        let byte = u8::try_from(code).ok()?;
+        let base = encoding_glyph_name(self.builtin, byte);
+        (!base.is_empty()).then_some(base.as_bytes())
+    }
+
+    fn standard_widths(&self, face: Standard14Font) -> Vec<Option<f64>> {
+        (0..=255)
+            .map(|code| {
+                self.name(code).map_or_else(
+                    || (self.builtin != BuiltinEncoding::Custom).then_some(0.0_f64),
+                    |name| face.advance(name).map(f64::from),
+                )
+            })
+            .collect()
     }
 }
 
@@ -894,6 +977,7 @@ fn load_simple(
     let widths = load_widths(
         resolver,
         font,
+        &encoding,
         descriptor.as_ref(),
         if subtype == Some(b"Type3") {
             SimpleSubtype::Type3
@@ -1232,6 +1316,7 @@ fn deref_number(resolver: &dyn Resolver, value: Option<&Object>) -> Option<f64> 
 fn load_widths(
     resolver: &dyn Resolver,
     font: &Dict,
+    encoding: &EncodingState,
     descriptor: Option<&Dict>,
     subtype: SimpleSubtype,
 ) -> WidthState {
@@ -1244,20 +1329,20 @@ fn load_widths(
         .iter()
         .map(|item| item.as_number().unwrap_or(0.0_f64))
         .collect();
-    let missing = descriptor
-        .and_then(|dict| deref_number(resolver, dict.get(b"MissingWidth")))
-        .unwrap_or(0.0_f64);
+    let missing = if matches!(subtype, SimpleSubtype::Type3) {
+        Some(0.0_f64)
+    } else {
+        descriptor
+            .and_then(|dict| deref_number(resolver, dict.get(b"MissingWidth")))
+            .filter(|width| *width > 0.0_f64)
+    };
     WidthState {
         first_char,
+        missing,
+        standard: standard14_from_base_font(font.get(b"BaseFont"))
+            .map(|face| encoding.standard_widths(face))
+            .unwrap_or_default(),
         widths,
-        missing: if matches!(subtype, SimpleSubtype::Type3) {
-            0.0
-        } else if missing > 0.0 {
-            missing
-        } else {
-            1000.0
-        },
-        standard14: standard14_from_base_font(font.get(b"BaseFont")),
     }
 }
 
@@ -1424,27 +1509,46 @@ fn standard_symbol_font(name: Option<&Object>) -> Option<BuiltinEncoding> {
     }
 }
 
-fn standard14_from_base_font(name: Option<&Object>) -> Option<Standard14Font> {
-    let Object::Name(bytes) = name? else {
-        return None;
-    };
-    match strip_subset_prefix(bytes) {
-        b"Helvetica-Bold" | b"Arial,Bold" | b"Arial-Bold" => Some(Standard14Font::HelveticaBold),
-        b"Helvetica-Oblique" => Some(Standard14Font::HelveticaOblique),
-        b"Helvetica-BoldOblique" => Some(Standard14Font::HelveticaBoldOblique),
-        b"Times-Roman" | b"TimesNewRoman" => Some(Standard14Font::TimesRoman),
-        b"Times-Bold" => Some(Standard14Font::TimesBold),
-        b"Times-Italic" => Some(Standard14Font::TimesItalic),
-        b"Times-BoldItalic" => Some(Standard14Font::TimesBoldItalic),
-        b"Courier" | b"CourierNew" => Some(Standard14Font::Courier),
-        b"Courier-Bold" => Some(Standard14Font::CourierBold),
-        b"Courier-Oblique" => Some(Standard14Font::CourierOblique),
-        b"Courier-BoldOblique" => Some(Standard14Font::CourierBoldOblique),
-        b"Symbol" => Some(Standard14Font::Symbol),
-        b"ZapfDingbats" => Some(Standard14Font::ZapfDingbats),
-        b"Helvetica" | b"Arial" => Some(Standard14Font::Helvetica),
-        _ => None,
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+#[must_use]
+pub fn standard14_from_base_font(name: Option<&Object>) -> Option<Standard14Font> {
+    let bytes = strip_subset_prefix(name_bytes(name)?);
+    if matches!(bytes, b"Symbol") {
+        return Some(Standard14Font::Symbol);
     }
+    if matches!(bytes, b"ZapfDingbats") {
+        return Some(Standard14Font::ZapfDingbats);
+    }
+    let (family, rest) = [
+        (&b"Helvetica"[..], &b"Helvetica"[..]),
+        (b"Arial", b"Helvetica"),
+        (b"Times", b"Times"),
+        (b"Courier", b"Courier"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, family)| Some((family, bytes.strip_prefix(prefix)?)))?;
+    let tail = [&b"New"[..], b"Roman", b"PS"]
+        .into_iter()
+        .fold(rest, |text, part| text.strip_prefix(part).unwrap_or(text));
+    let named = tail.strip_suffix(b"MT").unwrap_or(tail);
+    let style = named
+        .strip_prefix(b"-")
+        .or_else(|| named.strip_prefix(b","))
+        .unwrap_or(named);
+    let suffix: &[u8] = match (family, style) {
+        (b"Times", b"" | b"Roman") => b"-Roman",
+        (_, b"") => b"",
+        (_, b"Bold") => b"-Bold",
+        (b"Times", b"Italic" | b"Oblique") => b"-Italic",
+        (b"Times", b"BoldItalic" | b"BoldOblique") => b"-BoldItalic",
+        (_, b"Italic" | b"Oblique") => b"-Oblique",
+        (_, b"BoldItalic" | b"BoldOblique") => b"-BoldOblique",
+        _ => return None,
+    };
+    Standard14Font::named(&[family, suffix].concat())
 }
 
 fn strip_subset_prefix(name: &[u8]) -> &[u8] {
@@ -1518,6 +1622,7 @@ mod tests {
 
     use super::*;
     use crate::cff::tests::{Layout, build as build_cff};
+    use crate::failure::FailureCode;
     use crate::object::{ObjRef, Stream};
     use crate::test_pdf::assert_exact;
     use core::hint::black_box;
@@ -2451,6 +2556,73 @@ mod tests {
     }
 
     #[test]
+    fn standard14_widths_follow_the_encoded_glyph_name() {
+        let differences = Object::Array(vec![Object::Integer(105), name("W"), name("g7")]);
+        let mut entries = vec![
+            ("Subtype", name("Type1")),
+            ("BaseFont", name("Helvetica")),
+            (
+                "Encoding",
+                Object::Dict(dict(vec![
+                    ("BaseEncoding", name("WinAnsiEncoding")),
+                    ("Differences", differences),
+                ])),
+            ),
+        ];
+        let font = load(&TestResolver::default(), &dict(entries.clone()));
+        let advances: Vec<f64> = decode(&font, b"iA")
+            .1
+            .iter()
+            .map(|glyph| glyph.advance)
+            .collect();
+        assert_exact(&advances, &[0.944_f64, 0.667_f64]);
+        assert_eq!(
+            [105, 106, 65].map(|code| font.advance_is_known(code)),
+            [true, false, true]
+        );
+        entries.push(("FirstChar", Object::Integer(105)));
+        entries.push(("Widths", numbers(&[300.0_f64, 310.0_f64])));
+        let declared = load(&TestResolver::default(), &dict(entries));
+        let widths: Vec<f64> = decode(&declared, b"ijA")
+            .1
+            .iter()
+            .map(|glyph| glyph.advance)
+            .collect();
+        assert_exact(&widths, &[0.3_f64, 0.31_f64, 0.667_f64]);
+        assert!(declared.advance_is_known(106));
+    }
+
+    #[test]
+    fn standard14_names_cover_the_usual_aliases() {
+        for (alias, expected) in [
+            ("ArialMT", Some(Standard14Font::Helvetica)),
+            (
+                "Arial-BoldItalicMT",
+                Some(Standard14Font::HelveticaBoldOblique),
+            ),
+            ("Arial,Italic", Some(Standard14Font::HelveticaOblique)),
+            ("TimesNewRomanPSMT", Some(Standard14Font::TimesRoman)),
+            ("TimesNewRomanPS-BoldMT", Some(Standard14Font::TimesBold)),
+            ("TimesNewRoman,Italic", Some(Standard14Font::TimesItalic)),
+            ("Times-Roman", Some(Standard14Font::TimesRoman)),
+            ("CourierNewPSMT", Some(Standard14Font::Courier)),
+            (
+                "Courier-BoldOblique",
+                Some(Standard14Font::CourierBoldOblique),
+            ),
+            ("ArialNarrow", None),
+            ("Arial-Black", None),
+            ("HelveticaNeue", None),
+        ] {
+            assert_eq!(
+                standard14_from_base_font(Some(&name(alias))),
+                expected,
+                "{alias}"
+            );
+        }
+    }
+
+    #[test]
     fn subset_prefix_standard14() {
         let base = Object::Name(b"ABCDEF+Helvetica".to_vec());
         assert_eq!(
@@ -2598,7 +2770,10 @@ mod tests {
             &dict(vec![("Subtype", name("Type0"))]),
             &Limits::default(),
         );
-        assert!(result.is_err());
+        assert_eq!(
+            result.err().map(|failure| failure.code),
+            Some(FailureCode::InvalidPdf)
+        );
     }
 
     #[test]

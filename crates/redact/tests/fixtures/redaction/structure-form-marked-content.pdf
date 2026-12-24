@@ -1,0 +1,51 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1  >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /Fm1 6 0 R >> >>  >>
+endobj
+5 0 obj
+<<  /Length 58 >>
+stream
+/Fm1 Do
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> /StructParents 1 /Length 78 >>
+stream
+/Span << /MCID 7 >> BDC BT /F1 12 Tf 1 0 0 1 72 700 Tm (PageSecret) Tj ET
+EMC
+
+endstream
+endobj
+7 0 obj
+<< /Type /StructTreeRoot /K 8 0 R >>
+endobj
+8 0 obj
+<< /Type /StructElem /S /Span /P 7 0 R /K << /Type /MCR /Stm 6 0 R /MCID 7 >> /ActualText (StreamStructSecret) >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000080 00000 n 
+0000000138 00000 n 
+0000000235 00000 n 
+0000000388 00000 n 
+0000000497 00000 n 
+0000000731 00000 n 
+0000000783 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+912
+%%EOF

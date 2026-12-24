@@ -25,6 +25,7 @@ Delivery order is fixed:
 | Owner                                                | Responsibility                                                                                                                        |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `crates/pdf`                                         | PDF structure, rendering, revision analysis, AcroForm fields, appearance streams, incremental writes and ByteRange digests.           |
+| `crates/redact`                                      | Fail-closed PDF redaction on top of `crates/pdf`.                                                                                     |
 | `crates/wasm`                                        | C ABI around the enabled Rust engines. Each call performs a complete operation.                                                       |
 | `crates/{der,crypto,x509,cms,pkcs12}`              | DER/BER, PKCS#12 ciphers and KDFs, X.509/CRL/OCSP parsing and path building, detached CMS and RFC 3161, assembled into the on-demand `codecs.wasm`. |
 | `packages/engine/src/{crypto,cms,certificates}`      | Effect services over `codecs.wasm`: PKCS#12 import, certificate profiles, the CAdES signer, CMS/timestamp verification and revocation evaluation. Public-key signature checks run through `effect/crypto`. |
@@ -48,9 +49,9 @@ Delivery order is fixed:
   The Cargo workspace builds both from the `crates/wasm` cdylib using the `tools`
   and `signing` features. `tools` is the default.
   `crates/pdf` is an rlib whose `tools` feature compiles book extraction,
-  text layout, tables, markdown, triage, diff, overlay, redaction and OCR layers; the signing
+  text layout, tables, markdown, triage, diff, overlay and OCR layers; the signing
   engine builds it without that feature. Only the tools engine links
-  `crates/zip`: the signing-only worker creates ZIP archives with `parsers.wasm`,
+  `crates/redact`, compiled for size because it is not a hot path, and `crates/zip`: the signing-only worker creates ZIP archives with `parsers.wasm`,
   loaded on the first export. Book extraction, render, JPEG recompression,
   transforms, and splitting are tools operations.
   Composition ships two engines: `compose.wasm` for plain documents and badges,

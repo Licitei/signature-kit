@@ -7,6 +7,10 @@ use crate::num::{f64_to_f32, f64_to_i64, read_u16, read_u32, sort_total};
 use core::array;
 use signature_kit_font::cff::{Index, dict_values, parse_dict, read_fd_select};
 use std::sync::OnceLock;
+
+#[cfg(feature = "tools")]
+use signature_kit_font::retain::CffNames;
+
 include!(concat!(env!("OUT_DIR"), "/cff_tables.rs"));
 
 const MAX_GLYPHS: usize = 0xFFFF;
@@ -140,6 +144,15 @@ impl CffFont {
 
     pub(crate) const fn is_cid_keyed(&self) -> bool {
         self.cid_keyed
+    }
+
+    #[cfg(feature = "tools")]
+    pub(crate) fn names(&self) -> CffNames<'_> {
+        let encoding = match &self.encoding {
+            BuiltinEncoding::Table(table) if !self.cid_keyed => Some(table.as_slice()),
+            BuiltinEncoding::Expert | BuiltinEncoding::Standard | BuiltinEncoding::Table(_) => None,
+        };
+        CffNames::new(&self.charset, encoding)
     }
 
     pub(crate) fn outline(

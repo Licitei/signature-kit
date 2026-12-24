@@ -116,6 +116,7 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
 ## Layers
 
 - `crates/pdf` owns PDF parsing, rendering, editing, optimization and fixtures.
+  `crates/redact` owns PDF redaction, built for size in the tools engine.
   `crates/compose` owns paginated PDF composition, `crates/font` shared OpenType
   parsing and embedding, and `crates/flate` shared zlib/deflate/inflate.
   `crates/der` owns DER/BER encoding, `crates/crypto` hashes, MACs, KDFs and
@@ -126,7 +127,7 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
   enabled engines (`tools`, `signing`, `compose`, `art`, `parsers`, `codecs`)
   into `signature-kit.wasm`, `signature-kit-signing.wasm`, `compose.wasm`,
   `compose-art.wasm`, `parsers.wasm`, and `codecs.wasm`. Only `tools` and
-  `parsers` link `crates/zip`.
+  `parsers` link `crates/zip`, and only `tools` links `crates/redact`.
 - `packages/engine` owns the RPC contract, document revisions, A1 sessions,
   batches, product events, the `Codecs` service over `codecs.wasm`, and WASM bindings.
   Public-key signature checks stay in TypeScript through `effect/crypto`. Private

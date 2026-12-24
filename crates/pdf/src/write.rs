@@ -10,7 +10,7 @@ use crate::inspection::Limits;
 use crate::num::{f64_to_i64, sort_total, widen};
 use crate::object::{Dict, ObjRef, Object, Stream};
 use crate::revision::contains_signature;
-use crate::syntax::{is_delimiter, is_whitespace};
+use crate::syntax::{Operand, is_delimiter, is_whitespace};
 use crate::transform::{Options, destination_array};
 
 const HEADER: &[u8] = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n";
@@ -32,14 +32,14 @@ pub(crate) enum StreamEncoding {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Body {
+pub struct Body {
     pub data: Option<Vec<u8>>,
     pub generation: u16,
     pub object: Object,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Changes(Vec<(u32, Rc<Body>)>);
+pub struct Changes(Vec<(u32, Rc<Body>)>);
 
 #[derive(Debug, Default)]
 pub struct Composition {
@@ -164,7 +164,8 @@ impl ResourceEntries {
 }
 
 impl Changes {
-    pub(crate) fn get(&self, number: u32) -> Option<&Body> {
+    #[must_use]
+    pub fn get(&self, number: u32) -> Option<&Body> {
         self.position(number)
             .ok()
             .and_then(|found| self.0.get(found))
@@ -185,7 +186,7 @@ impl Changes {
             .map(|(_, body)| Rc::clone(body))
     }
 
-    pub(crate) fn insert(&mut self, number: u32, body: Body) {
+    pub fn insert(&mut self, number: u32, body: Body) {
         match self.position(number) {
             Ok(found) => {
                 if let Some(slot) = self.0.get_mut(found) {
@@ -198,6 +199,12 @@ impl Changes {
 
     fn last_number(&self) -> Option<u32> {
         self.0.last().map(|(number, _)| *number)
+    }
+
+    #[cfg(feature = "tools")]
+    #[must_use]
+    pub fn numbers(&self) -> Vec<u32> {
+        self.0.iter().map(|(number, _)| *number).collect()
     }
 
     fn position(&self, number: u32) -> Result<usize, usize> {
@@ -997,11 +1004,7 @@ pub(crate) fn incremental_update(
     Ok((written.out, tracked_offset))
 }
 
-pub(crate) fn rewrite(
-    document: &Document<'_>,
-    changed: &Changes,
-    layout: Packing,
-) -> Outcome<Vec<u8>> {
+pub fn rewrite(document: &Document<'_>, changed: &Changes, layout: Packing) -> Outcome<Vec<u8>> {
     let trailer = document.trailer();
     let root = trailer
         .get(b"Root")
@@ -1354,7 +1357,7 @@ fn write_outline_root(
     Some(root)
 }
 
-pub(crate) fn serialize(out: &mut Vec<u8>, object: &Object, map: &Remap<'_>) {
+pub fn serialize(out: &mut Vec<u8>, object: &Object, map: &Remap<'_>) {
     match object {
         Object::Null => token(out, b"null"),
         Object::Bool(value) => token(out, if *value { b"true" } else { b"false" }),
@@ -1405,7 +1408,7 @@ fn byte_width(value: u64) -> usize {
     widen_index(bits.saturating_add(7) >> 3_i32).max(1)
 }
 
-pub(crate) fn collect_refs(object: &Object, found: &mut Vec<ObjRef>) {
+pub fn collect_refs(object: &Object, found: &mut Vec<ObjRef>) {
     match object {
         Object::Ref(reference) => found.push(*reference),
         Object::Array(items) => {
@@ -1651,7 +1654,7 @@ fn push_be(out: &mut Vec<u8>, value: u64, width: usize) {
     );
 }
 
-pub(crate) fn push_name(out: &mut Vec<u8>, name: &[u8]) {
+pub fn push_name(out: &mut Vec<u8>, name: &[u8]) {
     out.push(b'/');
     for &byte in name {
         if (0x21..=0x7e).contains(&byte) && byte != b'#' && !is_delimiter(byte) {
@@ -1663,7 +1666,8 @@ pub(crate) fn push_name(out: &mut Vec<u8>, name: &[u8]) {
     }
 }
 
-pub(crate) fn hex_pair(byte: u8) -> [u8; 2] {
+#[must_use]
+pub fn hex_pair(byte: u8) -> [u8; 2] {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     [byte >> 4_i32, byte & 0x0f]
         .map(|index| DIGITS.get(usize::from(index)).copied().unwrap_or(b'0'))
@@ -1729,7 +1733,7 @@ fn push_signed(out: &mut Vec<u8>, value: i64) {
     push_unsigned(out, value.unsigned_abs());
 }
 
-pub(crate) fn push_unsigned(out: &mut Vec<u8>, value: u64) {
+pub fn push_unsigned(out: &mut Vec<u8>, value: u64) {
     push_padded(out, value, 0);
 }
 
@@ -1835,4 +1839,90 @@ const fn xref_form(layout: Packing) -> XrefForm {
 
 fn widen_index(value: u32) -> usize {
     widen(value)
+}
+
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+pub fn write_inline_image(out: &mut Vec<u8>, dict: &Dict, data: &[u8]) {
+    out.extend_from_slice(b"BI\n");
+    for (key, value) in &dict.entries {
+        push_name(out, key);
+        out.push(b' ');
+        serialize(out, value, &Object::Ref);
+        out.push(b'\n');
+    }
+    out.extend_from_slice(b"ID\n");
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\nEI\n");
+}
+
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+pub fn write_literal_string(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.push(b'(');
+    for &byte in bytes {
+        match byte {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'(' => out.extend_from_slice(b"\\("),
+            b')' => out.extend_from_slice(b"\\)"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            other => out.push(other),
+        }
+    }
+    out.push(b')');
+}
+
+fn write_operand(out: &mut Vec<u8>, operand: &Operand<'_>) {
+    match operand {
+        Operand::Null => out.extend_from_slice(b"null"),
+        Operand::Bool(value) => out.extend_from_slice(if *value { b"true" } else { b"false" }),
+        Operand::Integer(value) => push_signed(out, *value),
+        Operand::Real(value) => write_real(out, *value),
+        Operand::Name(name) => push_name(out, name),
+        Operand::Literal(bytes) => write_literal_string(out, bytes),
+        Operand::Hex(raw) => {
+            out.push(b'<');
+            out.extend_from_slice(raw);
+            out.push(b'>');
+        }
+        Operand::Array(items) => {
+            out.push(b'[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(b' ');
+                }
+                write_operand(out, item);
+            }
+            out.push(b']');
+        }
+        Operand::Object(object) => serialize(out, object, &Object::Ref),
+    }
+}
+
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+pub fn write_operator(out: &mut Vec<u8>, operands: &[Operand<'_>], name: &[u8]) {
+    for operand in operands {
+        write_operand(out, operand);
+        out.push(b' ');
+    }
+    out.extend_from_slice(name);
+    out.push(b'\n');
+}
+
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the name states what the item describes at its call sites in other crates"
+)]
+pub fn write_real(out: &mut Vec<u8>, value: f64) {
+    let mut formatted = Vec::with_capacity(24);
+    serialize(&mut formatted, &Object::Real(value), &Object::Ref);
+    out.extend_from_slice(&formatted);
 }

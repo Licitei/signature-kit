@@ -45,8 +45,8 @@ variant_inputs() {
   find crates/trace/src -type f
   case "$1" in
     signature-kit.wasm)
-      printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/zip/Cargo.toml
-      find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/zip/src -type f
+      printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/redact/Cargo.toml crates/zip/Cargo.toml
+      find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/redact/src crates/zip/src -type f
       ;;
     signature-kit-signing.wasm)
       printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/compose/Cargo.toml

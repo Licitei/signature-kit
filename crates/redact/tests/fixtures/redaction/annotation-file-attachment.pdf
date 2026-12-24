@@ -1,0 +1,59 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AF [7 0 R] /Names << /EmbeddedFiles << /Names [(AttachmentNameSecret.txt) 7 0 R (PublicFile.txt) 9 0 R] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1  >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >>  >> /Annots [6 0 R]  >>
+endobj
+5 0 obj
+<<  /Length 50 >>
+stream
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /FileAttachment /Rect [70 695 280 725] /FS 7 0 R /Contents (AttachmentNoteSecret) >>
+endobj
+7 0 obj
+<< /Type /Filespec /F (AttachmentNameSecret.txt) /EF << /F 8 0 R >> >>
+endobj
+8 0 obj
+<< /Type /EmbeddedFile /Length 20 >>
+stream
+AttachmentBodySecret
+endstream
+endobj
+9 0 obj
+<< /Type /Filespec /F (PublicFile.txt) /EF << /F 10 0 R >> >>
+endobj
+10 0 obj
+<< /Type /EmbeddedFile /Length 14 >>
+stream
+PublicFileBody
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000009 00000 n 
+0000000169 00000 n 
+0000000227 00000 n 
+0000000324 00000 n 
+0000000468 00000 n 
+0000000569 00000 n 
+0000000694 00000 n 
+0000000780 00000 n 
+0000000870 00000 n 
+0000000947 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+1032
+%%EOF

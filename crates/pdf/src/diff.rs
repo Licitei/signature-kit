@@ -9,7 +9,7 @@ use crate::display::{
     OP_FILL_GRADIENT, OP_GLYPH, OP_GLYPH_DEFINE, OP_IMAGE, OP_LINE_CAP, OP_LINE_JOIN,
     OP_LINE_WIDTH, OP_MITER, OP_PATH, OP_RESTORE, OP_SAVE, OP_SHADE, OP_STROKE, OP_STROKE_COLOR,
     OP_STROKE_GRADIENT, OP_TEXT, OP_TEXT_CLIP, OP_TRANSFORM, PathData, VERB_CLOSE, VERB_CUBIC,
-    VERB_LINE, VERB_MOVE, VERB_QUAD, multiply,
+    VERB_LINE, VERB_MOVE, VERB_QUAD, inverted, multiply,
 };
 use crate::document::{Document, Page, borrow_pages};
 use crate::failure::{Failure, Outcome};
@@ -640,7 +640,7 @@ impl<'blobs> Rasterizer<'blobs> {
     fn paint_fill(&mut self, rule: u8) {
         let grad_pair = self.state.fill_gradient.as_ref().and_then(|grad| {
             let pattern_device = multiply(&grad.matrix, &self.viewport.transform);
-            invert_matrix(&pattern_device).map(|inv| (grad, inv))
+            inverted(&pattern_device, 0.0_f64).map(|inv| (grad, inv))
         });
         fill_polylines(
             &mut self.canvas,
@@ -706,7 +706,7 @@ impl<'blobs> Rasterizer<'blobs> {
         let Some(grad) = reader.gradient(GradientLayout::Shading) else {
             return false;
         };
-        if let Some(inv) = invert_matrix(device) {
+        if let Some(inv) = inverted(device, 0.0_f64) {
             for py in self.state.clip[1]..self.state.clip[3] {
                 let cy = usize_to_f64(py) + 0.5_f64;
                 for px in self.state.clip[0]..self.state.clip[2] {
@@ -723,7 +723,7 @@ impl<'blobs> Rasterizer<'blobs> {
         let width_px = (self.state.line_width * device_scale(device)).max(1.0_f64);
         let grad_pair = self.state.stroke_gradient.as_ref().and_then(|grad| {
             let pattern_device = multiply(&grad.matrix, &self.viewport.transform);
-            invert_matrix(&pattern_device).map(|inv| (grad, inv))
+            inverted(&pattern_device, 0.0_f64).map(|inv| (grad, inv))
         });
         stroke_polylines(
             &mut self.canvas,
@@ -1315,7 +1315,7 @@ fn compute_viewport(view: [f64; 4], rotate: i32, requested_scale: f64) -> Viewpo
         270_i32 => [0.0, -scale, -scale, 0.0, y1 * scale, x1 * scale],
         _ => [scale, 0.0, 0.0, -scale, -x0 * scale, y1 * scale],
     };
-    let inverse = invert_matrix(&transform).unwrap_or(IDENTITY);
+    let inverse = inverted(&transform, 0.0_f64).unwrap_or(IDENTITY);
     Viewport {
         height,
         inverse,
@@ -1323,22 +1323,6 @@ fn compute_viewport(view: [f64; 4], rotate: i32, requested_scale: f64) -> Viewpo
         view,
         width,
     }
-}
-
-fn invert_matrix(matrix: &Matrix) -> Option<Matrix> {
-    let [a, b, c, d, e, f] = *matrix;
-    let det = a * d - b * c;
-    if det == 0.0_f64 || !det.is_finite() {
-        return None;
-    }
-    Some([
-        d / det,
-        -b / det,
-        -c / det,
-        a / det,
-        (c * f - d * e) / det,
-        (b * e - a * f) / det,
-    ])
 }
 
 fn apply_matrix(matrix: &Matrix, x: f64, y: f64) -> (f64, f64) {
@@ -1811,7 +1795,7 @@ fn draw_image_op(
         )
     };
     let img_matrix = multiply(&IMAGE_FLIP, device);
-    let Some(inv) = invert_matrix(&img_matrix) else {
+    let Some(inv) = inverted(&img_matrix, 0.0_f64) else {
         return;
     };
     let corners = [

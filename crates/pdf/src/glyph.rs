@@ -3,6 +3,9 @@ use crate::font_tables::{BuiltinEncoding, encoding_glyph_name};
 use crate::num::{f64_to_f32, f64_to_usize, parse_decimal, read_u16, widen};
 use core::str;
 
+#[cfg(feature = "tools")]
+use alloc::collections::BTreeSet;
+
 const MAX_COMPONENT_DEPTH: usize = 8;
 const MAX_POINTS: usize = 1 << 16;
 const MAX_COMPONENTS: usize = 64;
@@ -230,6 +233,13 @@ impl Outline<'_> {
     }
 }
 
+#[cfg(feature = "tools")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Accents {
+    Keep,
+    Skip,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Type1Glyphs {
     charstrings: Vec<(Vec<u8>, Vec<u8>)>,
@@ -258,6 +268,27 @@ impl Type1Glyphs {
 
     pub(crate) const fn matrix(&self) -> Option<Matrix> {
         self.matrix
+    }
+
+    #[cfg(feature = "tools")]
+    pub(crate) fn name(&self, gid: u16) -> Option<&[u8]> {
+        self.charstrings
+            .get(usize::from(gid))
+            .map(|(name, _)| name.as_slice())
+    }
+
+    #[cfg(feature = "tools")]
+    pub(crate) fn names(&self, gids: &BTreeSet<u16>, accents: Accents) -> BTreeSet<Vec<u8>> {
+        let mut names = BTreeSet::from([b".notdef".to_vec()]);
+        for name in gids.iter().filter_map(|gid| self.name(*gid)) {
+            if accents == Accents::Keep
+                && let Some((base, accent)) = name.split_at_checked(1)
+            {
+                names.extend([base.to_vec(), accent.to_vec()]);
+            }
+            let _: bool = names.insert(name.to_vec());
+        }
+        names
     }
 
     pub(crate) fn outline(&self, gid: u16, path: &mut PathData, work: &mut usize) -> Option<()> {
@@ -678,10 +709,96 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-pub(crate) fn parse_type1(raw: &[u8]) -> Option<Type1Glyphs> {
+#[cfg(feature = "tools")]
+fn encrypt(data: &[u8], key: u16) -> Vec<u8> {
+    let mut state = key;
+    data.iter()
+        .map(|plain| {
+            let cipher = plain ^ u8::try_from(state >> 8_u32).unwrap_or(0);
+            state = u16::from(cipher)
+                .wrapping_add(state)
+                .wrapping_mul(52845)
+                .wrapping_add(22719);
+            cipher
+        })
+        .collect()
+}
+
+#[cfg(feature = "tools")]
+fn retain_type1_encoding(clear: &[u8], names: &BTreeSet<Vec<u8>>) -> Vec<u8> {
+    let Some(mut position) = find(clear, b"/Encoding") else {
+        return clear.to_vec();
+    };
+    let mut output = Vec::with_capacity(clear.len());
+    let mut copied = 0_usize;
+    let mut entry: Option<(usize, bool)> = None;
+    while let Some((start, end)) = type1_token(clear, &mut position) {
+        let token = clear.get(start..end).unwrap_or_default();
+        match token {
+            b"def" => break,
+            b"dup" => entry = Some((start, false)),
+            b"put" => {
+                if let Some((from, true)) = entry.take() {
+                    output.extend_from_slice(clear.get(copied..from).unwrap_or_default());
+                    copied = end;
+                }
+            }
+            _ => {
+                if let (Some((_, gone)), Some(name)) = (&mut entry, token.strip_prefix(b"/")) {
+                    *gone = !names.contains(name);
+                }
+            }
+        }
+    }
+    output.extend_from_slice(clear.get(copied..).unwrap_or_default());
+    output
+}
+
+#[cfg(feature = "tools")]
+pub(crate) fn retain_type1(raw: &[u8], names: &BTreeSet<Vec<u8>>) -> Option<Vec<u8>> {
     let bytes = strip_pfb(raw);
-    let marker = find(&bytes, b"eexec")?;
-    let clear = bytes.get(..marker)?;
+    let (clear, private) = type1_sections(&bytes)?;
+    let opening = find(&private, b"/CharStrings")?;
+    let mut position = opening.checked_add(12)?;
+    let mut hidden = vec![0_u8; 4];
+    let mut copied = 0_usize;
+    loop {
+        let (start, end) = type1_token(&private, &mut position)?;
+        let token = private.get(start..end)?;
+        if token == b"end" {
+            break;
+        }
+        let Some(name) = token.strip_prefix(b"/") else {
+            continue;
+        };
+        let length = type1_int(&private, &mut position)?;
+        drop(type1_binary(&private, &mut position, length, 0)?);
+        let _: Option<(usize, usize)> = type1_token(&private, &mut position);
+        if !names.contains(name) {
+            hidden.extend_from_slice(private.get(copied..start)?);
+            copied = position;
+        }
+    }
+    let rest = private.get(copied..)?;
+    let closing = position.checked_sub(copied)?;
+    let finish = find(rest.get(closing..)?, b"closefile")?
+        .checked_add(closing)?
+        .checked_add(9)?;
+    hidden.extend_from_slice(rest.get(..finish)?);
+    hidden.push(b'\n');
+    let mut output = retain_type1_encoding(clear, names);
+    output.extend_from_slice(b"eexec\n");
+    output.extend_from_slice(&encrypt(&hidden, EEXEC_KEY));
+    for _ in 0..8_u32 {
+        output.push(b'\n');
+        output.extend_from_slice(&[b'0'; 64]);
+    }
+    output.extend_from_slice(b"\ncleartomark\n");
+    Some(output)
+}
+
+fn type1_sections(bytes: &[u8]) -> Option<(&[u8], Vec<u8>)> {
+    let marker = find(bytes, b"eexec")?;
     let mut start = marker.checked_add(5)?;
     while bytes.get(start).is_some_and(u8::is_ascii_whitespace) {
         start = start.saturating_add(1);
@@ -709,7 +826,12 @@ pub(crate) fn parse_type1(raw: &[u8]) -> Option<Type1Glyphs> {
     } else {
         encrypted.to_vec()
     };
-    let private = decrypt(&cipher, EEXEC_KEY, 4);
+    Some((bytes.get(..marker)?, decrypt(&cipher, EEXEC_KEY, 4)))
+}
+
+pub(crate) fn parse_type1(raw: &[u8]) -> Option<Type1Glyphs> {
+    let bytes = strip_pfb(raw);
+    let (clear, private) = type1_sections(&bytes)?;
     let len_iv = find(&private, b"/lenIV")
         .and_then(|at| {
             let mut position = at.saturating_add(6);

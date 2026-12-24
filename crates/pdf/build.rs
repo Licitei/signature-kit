@@ -172,10 +172,6 @@ fn glyph_list(text: &str) -> BuildResult<BTreeMap<&str, Vec<u32>>> {
     Ok(agl)
 }
 
-#[expect(
-    clippy::use_debug,
-    reason = "generated Rust uses Debug quoting for embeddable string literals"
-)]
 fn font_tables(
     glyphlist: &str,
     encodings: &Sections<'_>,
@@ -183,48 +179,39 @@ fn font_tables(
 ) -> BuildResult<String> {
     let agl = glyph_list(glyphlist)?;
     let mut tables = Vec::new();
-    let mut known: BTreeSet<&str> = agl.keys().copied().collect();
+    let mut known: BTreeSet<&str> = standard14
+        .iter()
+        .flat_map(|(_, lines)| lines)
+        .filter_map(|line| line.split(' ').next())
+        .collect();
     for (name, lines) in encodings {
         let table = coded_names(lines)?;
         known.extend(table.iter().flatten().copied());
         tables.push((*name, table));
     }
-    let names: Vec<&str> = known.into_iter().collect();
-    let index: BTreeMap<&str, usize> = names
+    let index: BTreeMap<&str, usize> = known
         .iter()
         .enumerate()
         .map(|(position, name)| (*name, position))
         .collect();
 
     let mut out = String::new();
-    writeln!(
-        out,
-        "pub(crate) static GLYPH_NAME_TEXT: &str = {:?};",
-        names.concat()
-    )?;
-    let mut end = 0_usize;
-    let mut ends = Vec::with_capacity(names.len());
-    for name in &names {
-        end = end.saturating_add(name.len());
-        ends.push(u16::try_from(end)?);
+    let mut text = String::new();
+    let mut ends = Vec::with_capacity(known.len());
+    let mut codes = Vec::with_capacity(known.len());
+    for name in &known {
+        text.push_str(name);
+        ends.push(u16::try_from(text.len())?);
+        codes.push(match agl.get(name).map(Vec::as_slice) {
+            Some(&[code]) => u16::try_from(code)?,
+            None => 0,
+            Some(_) => return Err(format!("`{name}` has several code points").into()),
+        });
     }
+    writeln!(out, "pub(crate) static GLYPH_NAME_TEXT: &str = \"{text}\";")?;
     emit(&mut out, "GLYPH_NAME_ENDS", "u16", &ends)?;
-
-    let mut starts = Vec::with_capacity(names.len().saturating_add(1));
-    let mut codepoints: Vec<u32> = Vec::new();
-    for name in &names {
-        starts.push(u16::try_from(codepoints.len())?);
-        if let Some(found) = agl.get(name) {
-            codepoints.extend_from_slice(found);
-        }
-    }
-    starts.push(u16::try_from(codepoints.len())?);
-    emit(&mut out, "AGL_STARTS", "u16", &starts)?;
-    let codepoints_u16 = codepoints
-        .iter()
-        .map(|code| u16::try_from(*code))
-        .collect::<Result<Vec<_>, _>>()?;
-    emit(&mut out, "AGL_CODEPOINTS", "u16", &codepoints_u16)?;
+    emit(&mut out, "GLYPH_NAME_CODES", "u16", &codes)?;
+    rare_names(&mut out, &agl, &known)?;
 
     let mut win_ansi: &[Option<&str>] = &[];
     for (name, table) in &tables {
@@ -249,35 +236,145 @@ fn font_tables(
         return Err("missing section [WinAnsi]".into());
     }
 
-    let mut width_tables: Vec<(String, Vec<u16>)> = Vec::new();
+    standard14_tables(&mut out, standard14, &index, win_ansi)?;
+    Ok(out)
+}
+
+fn rare_names(
+    out: &mut String,
+    agl: &BTreeMap<&str, Vec<u32>>,
+    known: &BTreeSet<&str>,
+) -> BuildResult<()> {
+    let (names, codes): (Vec<&str>, Vec<&Vec<u32>>) = agl
+        .iter()
+        .filter(|(name, _)| !known.contains(*name))
+        .unzip();
+    let text = names.join("\n");
+    let counts = codes
+        .iter()
+        .map(|own| u8::try_from(own.len()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let points = codes
+        .iter()
+        .flat_map(|own| own.iter())
+        .map(|code| u16::try_from(*code).map(u16::to_be_bytes))
+        .collect::<Result<Vec<_>, _>>()?;
+    let packed: Vec<u8> = text
+        .bytes()
+        .chain(counts)
+        .chain(points.iter().map(|code| code[0]))
+        .chain(points.iter().map(|code| code[1]))
+        .collect();
+    writeln!(
+        out,
+        "pub(crate) const RARE_NAME_COUNT: usize = {};\npub(crate) const RARE_NAME_LEN: usize = {};\npub(crate) const RARE_NAME_TEXT_LEN: usize = {};",
+        names.len(),
+        packed.len(),
+        text.len()
+    )?;
+    emit(out, "RARE_NAME_ZLIB", "u8", &zlib_compress_bytes(&packed)?)?;
+    Ok(())
+}
+
+fn interned(known: &mut Vec<Vec<u16>>, row: Vec<u16>) -> usize {
+    known
+        .iter()
+        .position(|existing| *existing == row)
+        .unwrap_or_else(|| {
+            known.push(row);
+            known.len().saturating_sub(1)
+        })
+}
+
+fn standard14_tables(
+    out: &mut String,
+    standard14: &Sections<'_>,
+    index: &BTreeMap<&str, usize>,
+    win_ansi: &[Option<&str>],
+) -> BuildResult<()> {
+    let mut coded: Vec<Vec<u16>> = Vec::new();
+    let mut glyphs: Vec<Vec<u16>> = Vec::new();
+    let mut advances: Vec<Vec<u16>> = Vec::new();
+    let mut fonts = String::new();
+    let mut ink: [Vec<u8>; 4] = Default::default();
     for (font, lines) in standard14 {
-        let mut widths: BTreeMap<&str, u16> = BTreeMap::new();
+        let mut metrics: BTreeMap<&str, [i16; 5]> = BTreeMap::new();
         for line in lines {
-            let (glyph, width) = line
-                .split_once(' ')
-                .ok_or_else(|| format!("malformed width line `{line}`"))?;
-            if widths.insert(glyph, width.parse()?).is_some() {
-                return Err(format!("duplicate width for `{glyph}` in [{font}]").into());
+            let mut fields = line.split(' ');
+            let glyph = fields.next().unwrap_or_default();
+            let numbers = fields.map(str::parse).collect::<Result<Vec<i16>, _>>()?;
+            let row = <[i16; 5]>::try_from(numbers)
+                .map_err(|_numbers| format!("malformed metrics line `{line}`"))?;
+            if metrics.insert(glyph, row).is_some() {
+                return Err(format!("duplicate metrics for `{glyph}` in [{font}]").into());
+            }
+        }
+        let start = ink[0].len();
+        let mut names = Vec::with_capacity(metrics.len());
+        let mut widths = Vec::with_capacity(metrics.len());
+        for (glyph, &[width, left, bottom, right, top]) in &metrics {
+            let position = index
+                .get(glyph)
+                .ok_or_else(|| format!("unknown glyph `{glyph}` in [{font}]"))?;
+            names.push(u16::try_from(*position)?);
+            widths.push(u16::try_from(width)?);
+            let reaches = [
+                left.saturating_neg(),
+                right.saturating_sub(width),
+                bottom.saturating_neg(),
+                top,
+            ];
+            for (side, reach) in ink.iter_mut().zip(reaches) {
+                side.push(u8::try_from(reach.max(0).unsigned_abs().div_ceil(4))?);
             }
         }
         let row: Vec<u16> = win_ansi
             .iter()
             .map(|slot| {
-                slot.and_then(|glyph| widths.get(glyph))
-                    .copied()
-                    .unwrap_or(0)
+                slot.and_then(|glyph| metrics.get(glyph))
+                    .map_or(0, |metric| metric[0].unsigned_abs())
             })
             .collect();
-        let symbol = format!("STANDARD14_{}", screaming(font));
-        if width_tables.iter().any(|(_, existing)| *existing == row) {
-            continue;
+        if !coded.contains(&row) {
+            emit(out, &format!("STANDARD14_{}", screaming(font)), "u16", &row)?;
+            coded.push(row);
         }
-        width_tables.push((symbol, row));
+        write!(
+            fonts,
+            "({}, {}, {start}),",
+            interned(&mut glyphs, names),
+            interned(&mut advances, widths)
+        )?;
     }
-    for (name, row) in &width_tables {
-        emit(&mut out, name, "u16", row)?;
+    for (name, rows) in [("GLYPHS", &glyphs), ("ADVANCES", &advances)] {
+        let lists = rows
+            .iter()
+            .map(|row| Ok(format!("&{}", array(row)?)))
+            .collect::<Result<Vec<_>, fmt::Error>>()?;
+        writeln!(
+            out,
+            "pub(crate) static STANDARD14_{name}: [&[u16]; {}] = [{}];",
+            lists.len(),
+            lists.join(",")
+        )?;
     }
-    Ok(out)
+    writeln!(
+        out,
+        "pub(crate) static STANDARD14_FONTS: [(usize, usize, usize); {}] = [{fonts}];",
+        standard14.len()
+    )?;
+    writeln!(
+        out,
+        "#[cfg(feature = \"tools\")]\npub(crate) const STANDARD14_INK_ROWS: usize = {};\n#[cfg(feature = \"tools\")]",
+        ink[0].len()
+    )?;
+    emit(
+        out,
+        "STANDARD14_INK_ZLIB",
+        "u8",
+        &zlib_compress_bytes(&ink.concat())?,
+    )?;
+    Ok(())
 }
 
 fn cff_tables(cff: &Sections<'_>) -> BuildResult<String> {

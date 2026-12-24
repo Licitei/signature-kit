@@ -9,13 +9,15 @@ use crate::failure::{Failure, Outcome};
 use crate::filters;
 use crate::font::{Font, Glyph};
 use crate::fontprog::FontProgram;
-use crate::image::{Decoded, ImageContext, ImageInput, Pixels, decode_image, image_filter};
+use crate::image::{
+    Decoded, ImageContext, ImageInput, Pixels, decode_image, expand_inline, image_filter,
+};
 use crate::inspection::Limits;
 use crate::num::{bounded, f64_to_i64, f64_to_usize, unit_to_u8};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream, object_numbers};
 use crate::shading::{GradientPaint, Shading, parse_shading};
 use crate::syntax::{ContentLexer, Operand};
-use crate::text::tail_numbers;
+use crate::text::{tail_numbers, transformed_bounds};
 use alloc::rc::Rc;
 use core::cell::RefCell;
 use core::fmt;
@@ -158,7 +160,7 @@ impl RenderSession {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct OptionalContent {
+pub struct OptionalContent {
     off: HashSet<ObjRef>,
     present: bool,
 }
@@ -353,7 +355,8 @@ impl OptionalContent {
         }
     }
 
-    pub(crate) fn load(document: &Document<'_>) -> Self {
+    #[must_use]
+    pub fn load(document: &Document<'_>) -> Self {
         let mut content = Self::default();
         let Ok(Some(catalog)) = document.catalog() else {
             return content;
@@ -392,9 +395,8 @@ impl OptionalContent {
                 .unwrap_or_default()
         };
         let base_off = config_dict
-            .and_then(|inner| inner.get(b"BaseState"))
-            .and_then(Object::as_name)
-            == Some(b"OFF");
+            .and_then(|inner| document.follow(inner.get(b"BaseState")?).ok())
+            .is_some_and(|state| state.as_name() == Some(b"OFF"));
         if base_off {
             content.off = refs(Some(dict), b"OCGs").into_iter().collect();
             for reference in refs(config_dict, b"ON") {
@@ -406,6 +408,50 @@ impl OptionalContent {
         content
     }
 
+    #[must_use]
+    pub fn standing(&self, document: &Document<'_>, entry: &Object) -> Option<bool> {
+        if !self.present {
+            return Some(true);
+        }
+        let resolved = document.follow(entry).ok()?;
+        let dict = resolved.as_dict()?;
+        let name = |key: &[u8]| {
+            let value = document.follow(dict.get(key)?).ok()?;
+            value.as_name().map(<[u8]>::to_vec)
+        };
+        match name(b"Type")?.as_slice() {
+            b"OCG" => return Some(self.state(entry)),
+            b"OCMD" if dict.get(b"VE").is_none() => {}
+            _ => return None,
+        }
+        let Some(members) = dict.get(b"OCGs") else {
+            return Some(true);
+        };
+        let group = document.follow(members).ok()?;
+        let states: Vec<bool> = if let Object::Array(items) = &*group {
+            items.iter().map(|item| self.state(item)).collect()
+        } else {
+            group
+                .as_dict()
+                .map(|_| self.state(members))
+                .into_iter()
+                .collect()
+        };
+        let policy = match dict.get(b"P") {
+            Some(_) => name(b"P")?,
+            None => b"AnyOn".to_vec(),
+        };
+        Some(
+            states.is_empty()
+                || match policy.as_slice() {
+                    b"AllOn" => states.iter().all(|on| *on),
+                    b"AnyOff" => states.iter().any(|on| !*on),
+                    b"AllOff" => states.iter().all(|on| !*on),
+                    _ => states.iter().any(|on| *on),
+                },
+        )
+    }
+
     fn state(&self, entry: &Object) -> bool {
         entry
             .as_reference()
@@ -413,38 +459,19 @@ impl OptionalContent {
     }
 
     fn visible(&self, document: &Document<'_>, entry: &Object, depth: usize) -> bool {
-        if !self.present || depth > MAX_VISIBILITY_DEPTH {
+        if depth > MAX_VISIBILITY_DEPTH {
             return true;
         }
-        let Ok(resolved) = document.follow(entry) else {
-            return true;
-        };
-        let Some(dict) = resolved.as_dict() else {
-            return true;
-        };
-        if dict.get(b"Type").and_then(Object::as_name) != Some(b"OCMD") {
-            return self.state(entry);
-        }
-        if let Some(expression) = dict.get(b"VE") {
-            return self.expression(document, expression, depth.saturating_add(1));
-        }
-        let Some(members) = dict.get(b"OCGs") else {
-            return true;
-        };
-        let states: Vec<bool> = match document.follow(members).ok().as_deref() {
-            Some(Object::Array(items)) => items.iter().map(|item| self.state(item)).collect(),
-            Some(_) => vec![self.state(members)],
-            None => Vec::new(),
-        };
-        if states.is_empty() {
-            return true;
-        }
-        match dict.get(b"P").and_then(Object::as_name) {
-            Some(b"AllOn") => states.iter().all(|on| *on),
-            Some(b"AnyOff") => states.iter().any(|on| !*on),
-            Some(b"AllOff") => states.iter().all(|on| !*on),
-            _ => states.iter().any(|on| *on),
-        }
+        self.standing(document, entry).unwrap_or_else(|| {
+            document
+                .follow(entry)
+                .ok()
+                .and_then(|resolved| {
+                    let expression = resolved.as_dict()?.get(b"VE")?;
+                    Some(self.expression(document, expression, depth.saturating_add(1)))
+                })
+                .unwrap_or_else(|| self.state(entry))
+        })
     }
 }
 
@@ -600,49 +627,9 @@ impl Renderer<'_, '_> {
                 continue;
             };
             let form_matrix = matrix_of(stream.dict.get(b"Matrix")).unwrap_or(IDENTITY);
-            let corners = [
-                (source[0], source[1]),
-                (source[2], source[1]),
-                (source[0], source[3]),
-                (source[2], source[3]),
-            ]
-            .map(|(x, y)| {
-                (
-                    x * form_matrix[0] + y * form_matrix[2] + form_matrix[4],
-                    x * form_matrix[1] + y * form_matrix[3] + form_matrix[5],
-                )
-            });
-            let min_x = corners
-                .iter()
-                .map(|corner| corner.0)
-                .fold(f64::INFINITY, f64::min);
-            let max_x = corners
-                .iter()
-                .map(|corner| corner.0)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let min_y = corners
-                .iter()
-                .map(|corner| corner.1)
-                .fold(f64::INFINITY, f64::min);
-            let max_y = corners
-                .iter()
-                .map(|corner| corner.1)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let width = max_x - min_x;
-            let height = max_y - min_y;
-            if width.abs() < f64::EPSILON || height.abs() < f64::EPSILON {
+            let Some(placement) = appearance_placement(target, source, &form_matrix) else {
                 continue;
-            }
-            let sx = (target[2] - target[0]) / width;
-            let sy = (target[3] - target[1]) / height;
-            let placement = [
-                sx,
-                0.0_f64,
-                0.0_f64,
-                sy,
-                target[0] - min_x * sx,
-                target[1] - min_y * sy,
-            ];
+            };
             let mut state = GState::initial();
             state.ctm = placement;
             self.form(stream, None, &state, frame, 1)?;
@@ -1073,8 +1060,8 @@ impl Renderer<'_, '_> {
         ColorSpace::parse(self.document, entry, named_dict).map(Rc::new)
     }
 
-    fn inline_image(&mut self, dict: Dict, data: &[u8], frame: &Frame, state: &GState) {
-        let normalized = normalized_inline(dict);
+    fn inline_image(&mut self, dict: &Dict, data: &[u8], frame: &Frame, state: &GState) {
+        let normalized = expand_inline(dict);
         let decoded;
         let bytes = if normalized.get(b"Filter").is_none() {
             data
@@ -1748,7 +1735,7 @@ impl Renderer<'_, '_> {
                     if let Some((dict, image_data)) = lexer.take_inline_image()
                         && matches!(visible, Visibility::Visible)
                     {
-                        self.inline_image(dict, image_data, frame, state);
+                        self.inline_image(&dict, image_data, frame, state);
                     }
                 }
                 _ => {
@@ -2129,6 +2116,30 @@ impl Renderer<'_, '_> {
     }
 }
 
+#[must_use]
+pub fn appearance_placement(
+    rect: [f64; 4],
+    bbox: [f64; 4],
+    form_matrix: &Matrix,
+) -> Option<Matrix> {
+    let [left, bottom, right, top] =
+        transformed_bounds(form_matrix, bbox[0], bbox[1], bbox[2], bbox[3]);
+    let (width, height) = (right - left, top - bottom);
+    if width.abs() < f64::EPSILON || height.abs() < f64::EPSILON {
+        return None;
+    }
+    let sx = (rect[2] - rect[0]) / width;
+    let sy = (rect[3] - rect[1]) / height;
+    Some([
+        sx,
+        0.0_f64,
+        0.0_f64,
+        sy,
+        rect[0] - left * sx,
+        rect[1] - bottom * sy,
+    ])
+}
+
 fn translate(tx: f64, ty: f64, matrix: &Matrix) -> Matrix {
     multiply(&[1.0, 0.0, 0.0, 1.0, tx, ty], matrix)
 }
@@ -2175,52 +2186,6 @@ fn fallback_flags(dict: &Dict) -> u8 {
         flags &= !FALLBACK_SERIF;
     }
     flags
-}
-
-fn normalized_inline(dict: Dict) -> Dict {
-    let mut out = Dict::default();
-    for (key, value) in dict.entries {
-        let full: &[u8] = match key.as_slice() {
-            b"BPC" => b"BitsPerComponent",
-            b"CS" => b"ColorSpace",
-            b"D" => b"Decode",
-            b"DP" => b"DecodeParms",
-            b"F" => b"Filter",
-            b"H" => b"Height",
-            b"IM" => b"ImageMask",
-            b"I" => b"Interpolate",
-            b"W" => b"Width",
-            other => other,
-        };
-        let fixed = if let Object::Name(name) = value {
-            Object::Name(expand_filter(name))
-        } else if let Object::Array(items) = value {
-            Object::Array(
-                items
-                    .into_iter()
-                    .map(|item| {
-                        if let Object::Name(name) = item {
-                            Object::Name(expand_filter(name))
-                        } else {
-                            item
-                        }
-                    })
-                    .collect(),
-            )
-        } else {
-            value
-        };
-        out.insert(full, fixed);
-    }
-    out
-}
-
-fn expand_filter(name: Vec<u8>) -> Vec<u8> {
-    match name.as_slice() {
-        b"DCT" => b"DCTDecode".to_vec(),
-        b"CCF" => b"CCITTFaxDecode".to_vec(),
-        _ => name,
-    }
 }
 
 const fn blend_mode(name: &[u8]) -> u8 {

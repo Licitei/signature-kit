@@ -2068,7 +2068,7 @@ impl Terminal {
     }
 }
 
-pub(crate) fn contains_signature(pdf: &[u8]) -> Outcome<bool> {
+pub fn contains_signature(pdf: &[u8]) -> Outcome<bool> {
     let report = analyze(pdf, Analysis::Dictionaries);
     if let Some(reason) = report.failure {
         return Err(index_reason(reason));
@@ -3810,11 +3810,15 @@ mod tests {
 
     #[cfg(feature = "tools")]
     #[test]
+    #[expect(
+        clippy::default_trait_access,
+        reason = "the redaction crate links its own build of this crate, so its Limits cannot be named here"
+    )]
     fn signed_rewrites_reject_damaged_or_hybrid_revisions() {
         use crate::failure::FailureCode;
         use crate::inspection::Limits;
         use crate::optimize::{OptimizeOptions, optimize};
-        use crate::redact::{PageRedaction, RedactionRequest, redact};
+        use signature_kit_redact::redact::{PageRedaction, RedactionRequest, redact};
         let limits = Limits::default();
         let request = RedactionRequest {
             targets: vec![PageRedaction {
@@ -3825,8 +3829,11 @@ mod tests {
         };
         let reject = |bytes: &[u8]| {
             let optimized = optimize(bytes, OptimizeOptions::default(), &limits).unwrap_err();
-            let redacted = redact(bytes, &request, &limits).unwrap_err();
-            assert_eq!(redacted.code, optimized.code);
+            let redacted = redact(bytes, &request, &Default::default()).unwrap_err();
+            assert_eq!(
+                format!("{:?}", redacted.code),
+                format!("{:?}", optimized.code)
+            );
             assert!(matches!(
                 optimized.code,
                 FailureCode::SignedPdf | FailureCode::InvalidPdf

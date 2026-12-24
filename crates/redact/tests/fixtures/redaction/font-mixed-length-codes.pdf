@@ -1,0 +1,49 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R  >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1  >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R  /Resources << /Font << /F1 3 0 R /F2 6 0 R >> >> >>
+endobj
+5 0 obj
+<<  /Length 129 >>
+stream
+BT /F2 12 Tf 1 0 0 1 20 700 Tm (KeepIt\201\101\201\101MixedLengthSecret) Tj ET
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /Mixed /Encoding 7 0 R /DescendantFonts [8 0 R] >>
+endobj
+7 0 obj
+<< /Type /CMap /CMapName /Mixed /Length 139 >>
+stream
+begincmap 2 begincodespacerange <00> <7F> <8140> <9FFC> endcodespacerange 2 begincidrange <00> <7F> 0 <8140> <8150> 200 endcidrange endcmap
+endstream
+endobj
+8 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Mixed /DW 500 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000059 00000 n 
+0000000117 00000 n 
+0000000214 00000 n 
+0000000351 00000 n 
+0000000532 00000 n 
+0000000639 00000 n 
+0000000858 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+1013
+%%EOF

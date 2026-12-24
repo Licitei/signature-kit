@@ -1,6 +1,7 @@
 use crate::num::i64_to_f64;
 use crate::num::u64_to_f64;
 use alloc::borrow::Cow;
+use core::fmt;
 use core::ops::Range;
 
 use crate::failure::{Failure, Outcome};
@@ -573,8 +574,12 @@ impl<'data> Parser<'data> {
     }
 }
 
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "PDF defines a fixed closed set and the redaction crate matches it exhaustively"
+)]
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Operand<'data> {
+pub enum Operand<'data> {
     Array(Vec<Self>),
     Bool(bool),
     Hex(&'data [u8]),
@@ -587,7 +592,8 @@ pub(crate) enum Operand<'data> {
 }
 
 impl Operand<'_> {
-    pub(crate) const fn as_dict(&self) -> Option<&Dict> {
+    #[must_use]
+    pub const fn as_dict(&self) -> Option<&Dict> {
         if let Self::Object(object) = self {
             object.as_dict()
         } else {
@@ -595,7 +601,8 @@ impl Operand<'_> {
         }
     }
 
-    pub(crate) fn as_name(&self) -> Option<&[u8]> {
+    #[must_use]
+    pub fn as_name(&self) -> Option<&[u8]> {
         if let Self::Name(name) = self {
             Some(name)
         } else {
@@ -603,7 +610,8 @@ impl Operand<'_> {
         }
     }
 
-    pub(crate) const fn as_number(&self) -> Option<f64> {
+    #[must_use]
+    pub const fn as_number(&self) -> Option<f64> {
         match self {
             Self::Integer(value) => Some(i64_to_f64(*value)),
             Self::Real(value) => Some(*value),
@@ -617,7 +625,7 @@ impl Operand<'_> {
         }
     }
 
-    pub(crate) fn string<'seg>(&'seg self, scratch: &'seg mut Vec<u8>) -> Option<&'seg [u8]> {
+    pub fn string<'seg>(&'seg self, scratch: &'seg mut Vec<u8>) -> Option<&'seg [u8]> {
         match self {
             Self::Literal(bytes) => Some(bytes),
             Self::Hex(raw) => {
@@ -642,10 +650,16 @@ pub(crate) struct InlineImage {
     pub dict: Dict,
 }
 
-pub(crate) struct ContentLexer<'data> {
+pub struct ContentLexer<'data> {
     inline: Option<InlineImage>,
     parser: Parser<'data>,
     spare: Vec<Vec<Operand<'data>>>,
+}
+
+impl fmt::Debug for ContentLexer<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContentLexer").finish_non_exhaustive()
+    }
 }
 
 impl<'data> ContentLexer<'data> {
@@ -669,7 +683,8 @@ impl<'data> ContentLexer<'data> {
         }
     }
 
-    pub(crate) const fn new(data: &'data [u8]) -> Self {
+    #[must_use]
+    pub const fn new(data: &'data [u8]) -> Self {
         Self {
             inline: None,
             parser: Parser::new(data, 0, CONTENT_NESTING, Grammar::Content),
@@ -677,7 +692,7 @@ impl<'data> ContentLexer<'data> {
         }
     }
 
-    pub(crate) fn operator(
+    pub fn operator(
         &mut self,
         operands: &mut Vec<Operand<'data>>,
         limit: usize,
@@ -735,6 +750,11 @@ impl<'data> ContentLexer<'data> {
                 }
             }
         }
+    }
+
+    #[must_use]
+    pub const fn position(&self) -> usize {
+        self.parser.pos
     }
 
     fn push_array(&mut self, out: &mut Vec<Operand<'data>>, depth: usize) -> Parsed<()> {
@@ -856,7 +876,7 @@ impl<'data> ContentLexer<'data> {
         }
     }
 
-    pub(crate) fn take_inline_image(&mut self) -> Option<(Dict, &'data [u8])> {
+    pub fn take_inline_image(&mut self) -> Option<(Dict, &'data [u8])> {
         let image = self.inline.take()?;
         let data = self.parser.data.get(image.data).unwrap_or_default();
         Some((image.dict, data))
