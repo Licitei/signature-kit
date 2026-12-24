@@ -179,17 +179,17 @@ describe("shared runtime contract over a Node worker thread", () => {
       ),
   );
 
-  it("rejects a protocol 23 peer now that the load-timeout codes are on the wire", () =>
+  it("rejects a protocol 24 peer now that the search and key derivation limit codes are on the wire", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        expect(PROTOCOL_VERSION).toBe(24);
+        expect(PROTOCOL_VERSION).toBe(25);
         const client = yield* RpcClient.make(LocalServerRpcs);
-        expect(yield* Effect.flip(local(client.Hello({ version: 23 })))).toMatchObject({
+        expect(yield* Effect.flip(local(client.Hello({ version: 24 })))).toMatchObject({
           _tag: "LocalError",
           code: "protocolMismatch",
         });
-        expect(yield* local(client.Hello({ version: 24, init: {} }))).toMatchObject({
-          version: 24,
+        expect(yield* local(client.Hello({ version: 25, init: {} }))).toMatchObject({
+          version: 25,
         });
       }).pipe(Effect.scoped, Effect.provide(nodeWorker(undefined))),
     ));
