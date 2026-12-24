@@ -219,12 +219,15 @@ about 1%.
 
 | Engine        | Setting                                                                |        Raw bytes | Raw    | Gzip  | Brotli | Time |
 | ------------- | ---------------------------------------------------------------------- | ---------------: | -----: | ----: | -----: | ---: |
-| `tools`       | opt-level `3`, LLVM inline threshold 100                               | 1,987,923 → 1,784,450 | −10.2% | −7.8% |  −6.0% | 1.01 |
+| `tools`       | opt-level `3`, LLVM inline threshold 100                               | 1,987,923 → 1,784,450 | −10.2% | −7.8% |  −6.0% | 1.00 |
 | `signing`     | opt-level `2`, LLVM inline threshold 100                               |   1,055,872 → 928,626 | −12.1% | −8.6% |  −6.2% | 0.99 |
-| `compose`     | opt-level `3`, LLVM inline threshold 100                               |     346,034 → 308,988 | −10.7% | −7.5% |  −5.1% | 0.99 |
+| `compose`     | opt-level `3`, LLVM inline threshold 100                               |     346,034 → 308,988 | −10.7% | −7.5% |  −5.1% | 0.93 |
 | `compose-art` | opt-level `s`, with `flate` and `pdf-core` at `2`                      |     786,019 → 808,935 |  +2.9% | +2.5% |  +1.7% | 0.89 |
 | `parsers`     | opt-level `z`, with `rtf` at `2` and `docx`, `xlsx` and `xml` at `s`   |     175,296 → 189,071 |  +7.9% | +6.4% |  +4.8% | 0.92 |
 | `codecs`      | fat LTO, opt-level `z`, with `crypto` at `2` and `x509` at `s`         |     233,512 → 222,180 |  −4.9% | −1.9% |  −2.1% | 0.92 |
+
+For `compose`, plain documents take the same time and letterheads take 10% less.
+Peak memory did not change in any engine.
 
 Every recorded output was byte-identical between the two builds. LLVM's default
 inline threshold is 225. A lower one stops large functions from being copied into
