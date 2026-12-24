@@ -229,6 +229,10 @@ about 1%.
 For `compose`, plain documents take the same time and letterheads take 10% less.
 Peak memory did not change in any engine.
 
+JavaScriptCore (Bun 1.4.3) agrees on `tools` (0.99), `signing` (0.99), `parsers`
+(0.91) and `codecs` (0.88), but gains less on `compose` (0.99) and `compose-art`
+(0.97), so expect less there in Safari.
+
 Every recorded output was byte-identical between the two builds. LLVM's default
 inline threshold is 225. A lower one stops large functions from being copied into
 several callers; at 75 the tools and compose engines were about 5% slower.
