@@ -9,7 +9,7 @@ use signature_kit_pdf_core::failure::{Failure, FailureCode, Outcome};
 use signature_kit_pdf_core::font::Font;
 use signature_kit_pdf_core::inspection::Limits;
 use signature_kit_pdf_core::object::{Dict, ObjRef, Object, Resolver as _};
-use signature_kit_pdf_core::write::collect_refs;
+use signature_kit_pdf_core::write::{collect_refs, hex_pair};
 
 const FONT_FILES: [&[u8]; 3] = [b"FontFile", b"FontFile2", b"FontFile3"];
 const LINES_PER_BLOCK: usize = 100;
@@ -501,9 +501,8 @@ pub(crate) fn font_parts(document: &Document<'_>, dict: &Dict) -> Outcome<HashSe
 fn hex(bytes: &[u8]) -> String {
     bytes
         .iter()
-        .flat_map(|byte| [byte >> 4_u32, byte & 15])
-        .filter_map(|digit| char::from_digit(u32::from(digit), 16))
-        .map(|digit| digit.to_ascii_uppercase())
+        .flat_map(|byte| hex_pair(*byte))
+        .map(char::from)
         .collect()
 }
 

@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
@@ -35,6 +36,7 @@ type RedactionCase = {
   readonly expected: keyof typeof ERROR_CODES;
   readonly secrets: ReadonlyArray<string>;
   readonly keeps: ReadonlyArray<string>;
+  readonly outside: string;
 };
 
 const cases: ReadonlyArray<RedactionCase> = readFileSync(join(FIXTURES, "cases.tsv"), "utf8")
@@ -42,7 +44,7 @@ const cases: ReadonlyArray<RedactionCase> = readFileSync(join(FIXTURES, "cases.t
   .split("\n")
   .slice(1)
   .map((line): RedactionCase => {
-    const [name = "", finding = "", rects = "", expected, secrets = "", keeps = ""] =
+    const [name = "", finding = "", rects = "", expected, secrets = "", keeps = "", outside = ""] =
       line.split("\t");
     if (!isExpectation(expected)) {
       throw new Error(`unknown expectation in cases.tsv: ${line}`);
@@ -58,6 +60,7 @@ const cases: ReadonlyArray<RedactionCase> = readFileSync(join(FIXTURES, "cases.t
       expected,
       secrets: split(secrets),
       keeps: split(keeps),
+      outside,
     };
   });
 
@@ -74,6 +77,57 @@ const everyStream = (pdf: Uint8Array): string => {
   });
   return [latin, ...decoded].join("\n");
 };
+
+type Raster = { readonly width: number; readonly height: number; readonly pixels: Uint8Array };
+type Box = readonly [number, number, number, number];
+
+const MARGIN = 3;
+const NOISE = 8;
+
+const pagesIn = (output: Uint8Array): ReadonlyArray<Raster> => {
+  const header = /^P5\n(\d+) (\d+)\n255\n/u.exec(
+    Buffer.from(output.subarray(0, 32)).toString("latin1"),
+  );
+  if (header === null) return [];
+  const [width, height] = [Number(header[1]), Number(header[2])];
+  const end = header[0].length + width * height;
+  return [
+    { width, height, pixels: output.subarray(header[0].length, end) },
+    ...pagesIn(output.subarray(end)),
+  ];
+};
+
+const painted = (pdf: Uint8Array): ReadonlyArray<Raster> => {
+  const result = spawnSync("pdftoppm", ["-r", "72", "-gray", "-"], {
+    input: pdf,
+    maxBuffer: 1 << 28,
+    timeout: 60_000,
+  });
+  expect(
+    result.status,
+    `poppler-utils (pdftoppm) must be installed: ${result.stderr.toString()}`,
+  ).toBe(0);
+  return pagesIn(result.stdout);
+};
+
+const boxesOn = (testCase: RedactionCase, page: number): ReadonlyArray<Box> =>
+  testCase.targets.filter(({ pageIndex }) => pageIndex === page).flatMap(({ rects }) => rects);
+
+const changesOutside = (
+  before: Raster,
+  after: Raster | undefined,
+  boxes: ReadonlyArray<Box>,
+): number =>
+  before.pixels.reduce((count, value, index) => {
+    if (Math.abs(value - (after?.pixels[index] ?? Number.POSITIVE_INFINITY)) <= NOISE) return count;
+    const x = index % before.width;
+    const y = before.height - Math.floor(index / before.width);
+    const isNearTarget = boxes.some(
+      ([x0, y0, x1, y1]) =>
+        x + 1 >= x0 - MARGIN && x <= x1 + MARGIN && y >= y0 - MARGIN && y - 1 <= y1 + MARGIN,
+    );
+    return isNearTarget ? count : count + 1;
+  }, 0);
 
 layer(testLayer)("redaction corpus over the WASM ABI", (it) => {
   it.effect.each(cases)("$finding $name", (testCase) =>
@@ -92,5 +146,21 @@ layer(testLayer)("redaction corpus over the WASM ABI", (it) => {
       expect(testCase.secrets.filter((secret) => searchable.includes(secret))).toEqual([]);
       expect(testCase.keeps.filter((kept) => !searchable.includes(kept))).toEqual([]);
     }),
+  );
+
+  it.effect.each(cases.filter(({ outside }) => outside === "same"))(
+    "Poppler paints the same around the target in $name",
+    (testCase) =>
+      Effect.gen(function* () {
+        const core = yield* PdfCore;
+        const pdf = new Uint8Array(readFileSync(join(FIXTURES, testCase.name)));
+        const report = yield* core.redact(pdf, { targets: testCase.targets });
+        const before = painted(pdf);
+        const after = painted(report.bytes);
+        expect(after).toHaveLength(before.length);
+        expect(
+          before.map((page, index) => changesOutside(page, after[index], boxesOn(testCase, index))),
+        ).toEqual(before.map(() => 0));
+      }),
   );
 });

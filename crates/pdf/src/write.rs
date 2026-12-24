@@ -1666,7 +1666,8 @@ pub fn push_name(out: &mut Vec<u8>, name: &[u8]) {
     }
 }
 
-pub(crate) fn hex_pair(byte: u8) -> [u8; 2] {
+#[must_use]
+pub fn hex_pair(byte: u8) -> [u8; 2] {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     [byte >> 4_i32, byte & 0x0f]
         .map(|index| DIGITS.get(usize::from(index)).copied().unwrap_or(b'0'))

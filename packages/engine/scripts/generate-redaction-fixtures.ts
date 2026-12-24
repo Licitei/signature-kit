@@ -408,6 +408,10 @@ const STRETCHED = flate(
   "PRIVATE",
 );
 
+const GRAY_RAMP = Array.from({ length: 128 }, (_, index) =>
+  (index * 2).toString(16).padStart(2, "0"),
+).join("");
+
 const nestedArrays = (depth: number, last: string): ReadonlyArray<PdfObject> =>
   Array.from({ length: depth }, (_, index) => [
     20 + index,
@@ -417,6 +421,20 @@ const nestedArrays = (depth: number, last: string): ReadonlyArray<PdfObject> =>
 const THIN_IMAGE =
   "/Type /XObject /Subtype /Image /Width 16 /Height 2000 /BitsPerComponent 8 /ColorSpace /DeviceGray";
 const THIN_ROWS = `ThinImageSecret!${"PublicPixelsRow1".repeat(1999)}`;
+
+const sampled = (name: string, edge: number, removed: string, kept: string): Case => ({
+  ...content(
+    name,
+    "review-11",
+    "q 140 0 0 20 100 200 cm /Im1 Do Q\n",
+    [removed],
+    [[6, STRETCHED]],
+    { resources: "/XObject << /Im1 6 0 R >>" },
+    "ok",
+    ["PublicText", kept],
+  ),
+  rects: [[90, 190, edge, 240]],
+});
 
 const CASES: ReadonlyArray<Case> = [
   content(
@@ -495,6 +513,26 @@ const CASES: ReadonlyArray<Case> = [
     {},
     "ok",
     ["PublicText", "InlinePublicPixel"],
+  ),
+  content(
+    "inline-image-with-short-names",
+    "review-11",
+    `q 480 0 0 40 60 690 cm BI /W 40 /H 10 /BPC 8 /CS [/I /G 127 <${GRAY_RAMP}>] /I true ID ${rows("ShortNameSecret", "ShortNamePublic")}\nEI Q\n`,
+    ["ShortNameSecret"],
+    [],
+    {},
+    "ok",
+    ["PublicText", "ShortNamePublic", "/Interpolate", "/Indexed"],
+  ),
+  content(
+    "inline-stencil",
+    "review-11",
+    `q 0.2 g 480 0 0 40 60 690 cm BI /W 320 /H 10 /IM true ID ${rows("StencilSecret", "StencilPublic")}\nEI Q\n`,
+    ["StencilSecret"],
+    [],
+    {},
+    "ok",
+    ["PublicText", "StencilPublic"],
   ),
   content(
     "page-thumbnail",
@@ -1965,6 +2003,8 @@ const CASES: ReadonlyArray<Case> = [
     ),
     rects: [[95, 500, 95.01, 500.01]],
   },
+  sampled("image-target-grazing-the-next-sample", 120.000001, "RIVATE", "IVATE"),
+  sampled("image-target-touching-the-next-sample", 120, "PRIVATE", "RIVATE"),
   content(
     "image-with-missing-samples",
     "review-10",
@@ -1974,6 +2014,24 @@ const CASES: ReadonlyArray<Case> = [
     { resources: "/XObject << /Im1 8 0 R >>" },
   ),
 ];
+
+const REMOVES_MORE = new Set([
+  "annotation-duplicate-key",
+  "annotation-replies-and-popup",
+  "font-widths-from-differences",
+  "image-row-taller-than-the-page",
+  "image-target-grazing-the-next-sample",
+  "image-target-thinner-than-a-sample",
+  "image-with-missing-samples",
+  "italic-ink-before-the-origin",
+  "italic-ink-past-the-advance",
+  "markup-drawn-outside-its-rectangle",
+  "reused-under-a-hidden-membership",
+  "shared-content-outside-the-crop-box",
+  "shared-form-outside-the-crop-box",
+  "shared-type3-glyph-clipped-away",
+  "vector-outlines",
+]);
 
 const manifest = CASES.map(
   ({ name, finding, rects, secondPageRects = [], expect, secrets, keeps }) =>
@@ -1987,6 +2045,7 @@ const manifest = CASES.map(
       expect,
       secrets.join("|"),
       keeps.join("|"),
+      expect !== "ok" ? "" : REMOVES_MORE.has(name) ? "changed" : "same",
     ].join("\t"),
 );
 
@@ -1996,5 +2055,5 @@ for (const { name, pdf } of CASES) {
 }
 writeFileSync(
   join(OUTPUT, "cases.tsv"),
-  `${["file", "finding", "rects", "expect", "secrets", "keeps"].join("\t")}\n${manifest.join("\n")}\n`,
+  `${["file", "finding", "rects", "expect", "secrets", "keeps", "outside"].join("\t")}\n${manifest.join("\n")}\n`,
 );

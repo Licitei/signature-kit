@@ -108,7 +108,7 @@ mod tests {
     }
 
     fn case_problems(fields: &[&str]) -> Vec<String> {
-        let &[name, finding, rect_field, expect, secrets, keeps] = fields else {
+        let &[name, finding, rect_field, expect, secrets, keeps, _] = fields else {
             return vec![format!("malformed case: {fields:?}")];
         };
         let label = format!("{finding} {name}");

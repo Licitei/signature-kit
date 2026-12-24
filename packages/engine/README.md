@@ -887,7 +887,7 @@ The call fails instead of returning a partly redacted file when it cannot inspec
 
 ### What counts as under a target
 
-- Overlap needs shared area. Content or annotations that only touch an edge of the rectangle are outside. A glyph is under a target when its advance box, from descent to ascent, or its ink overlaps the rectangle. Ink comes from the outline of an embedded font, or from the published bounds of the standard 14 fonts and their usual aliases. Any other font that is not embedded has no outline, so only the advance box counts: a slanted or decorated glyph that a viewer substitutes can reach past it. Stroked text and lines include half the line width.
+- Overlap needs shared area. Content or annotations that only touch an edge of the rectangle are outside. An image loses every sample that shares any area with the rectangle, however small. A glyph is under a target when its advance box, from descent to ascent, or its ink overlaps the rectangle. Ink comes from the outline of an embedded font, or from the published bounds of the standard 14 fonts and their usual aliases. Any other font that is not embedded has no outline, so only the advance box counts: a slanted or decorated glyph that a viewer substitutes can reach past it. Stroked text and lines include half the line width.
 - An outline loses the points and the runs inside the target. A line that only crosses the target keeps both ends, so it is unchanged.
 - Flat colors and axial or radial gradients under a target stay under the painted box.
 
@@ -899,7 +899,9 @@ Forms, images, masks, glyph procedures and page contents can be drawn again on a
 - **Hidden: that use loses it too.** It lies outside the crop box or the clip, uses text mode 3, zero opacity or the `None` colorant, or sits on a switched-off layer or in a hidden annotation. The other use gets a copy without the region.
 - **Neither can be shown: the call fails** with `pdfCore.UNSUPPORTED_FEATURE`. This is every use that is on neither list, such as ink that is only partly inside a clip, a clip made of several outlines or of text, a dashed outline, a blend mode, a soft mask, opacity under 5%, a tiling pattern, a glyph that is blank in the font of that use, a layer that cannot be resolved, and page streams that two pages split differently.
 
-An image is decided sample by sample, so an ordinary rectangular clip across it never causes a failure. Default optional content settings decide what is on. Every appearance state of a form widget counts as visible when the widget is, because clicking or hovering can show it. For a read-only widget only the selected normal state counts, and the others lose the content. Alternate text is removed instead of failing.
+A common case is a page placed twice in one document, the second time cropped through the redacted word. Part of that word is hidden there but still in the file, so the call fails. Give the other use its own target, over the same word on that page, and both copies lose it.
+
+An image is decided sample by sample, so an ordinary rectangular clip across it never causes a failure. The hidden samples turn black or to the first color of a palette, so a viewer that scales the image down can show a thin gray line along the edge of that clip. Default optional content settings decide what is on. Every appearance state of a form widget counts as visible when the widget is, because clicking or hovering can show it. For a read-only widget only the selected normal state counts, and the others lose the content. Alternate text is removed instead of failing.
 
 ### Fonts
 

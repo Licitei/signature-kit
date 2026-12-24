@@ -341,6 +341,29 @@ fn matrix_bytes(matrix: &Matrix) -> [u8; 24] {
 }
 
 #[must_use]
+pub fn inverted(matrix: &Matrix, smallest: f64) -> Option<Matrix> {
+    let [a, b, c, d, e, f] = *matrix;
+    let det = a * d - b * c;
+    if !det.is_finite() || det.abs() <= smallest {
+        return None;
+    }
+    Some([
+        d / det,
+        -b / det,
+        -c / det,
+        a / det,
+        (c * f - d * e) / det,
+        (b * e - a * f) / det,
+    ])
+}
+
+#[must_use]
+pub fn moved(matrix: &Matrix, tx: f64, ty: f64) -> Matrix {
+    let [a, b, c, d, e, f] = *matrix;
+    [a, b, c, d, e + tx * a + ty * c, f + tx * b + ty * d]
+}
+
+#[must_use]
 pub fn multiply(first: &Matrix, second: &Matrix) -> Matrix {
     let [a1, b1, c1, d1, e1, f1] = *first;
     let [a2, b2, c2, d2, e2, f2] = *second;

@@ -1,5 +1,5 @@
 use crate::diagnostics::{GlyphSource, PageScan};
-use crate::display::{Matrix, PaintOp, Visibility, multiply};
+use crate::display::{Matrix, PaintOp, Visibility, moved, multiply};
 use crate::edit::form_import::badge_form;
 use crate::num::{f64_to_i64, fixed, widen};
 use alloc::rc::Rc;
@@ -275,8 +275,7 @@ impl TextMatrices {
     }
 
     fn translate(&mut self, tx: f64, ty: f64) {
-        let [a, b, c, d, e, f] = self.tm;
-        self.tm = [a, b, c, d, e + tx * a + ty * c, f + tx * b + ty * d];
+        self.tm = moved(&self.tm, tx, ty);
     }
 }
 
@@ -614,24 +613,6 @@ impl Interpreter<'_, '_, '_> {
         self.pending.ink_end = end;
     }
 
-    fn descendant(&self, font: &Dict) -> Option<Rc<Object>> {
-        let array = self
-            .document
-            .follow_transient(font.get(b"DescendantFonts")?)
-            .ok()?;
-        let first = array.as_array()?.first()?;
-        self.document.follow_transient(first).ok()
-    }
-
-    fn descriptor_metrics(&self, descriptor: &Object) -> Option<(f64, f64)> {
-        let resolved = self.document.follow_transient(descriptor).ok()?;
-        let dict = resolved.as_dict()?;
-        let ascent = dict.get(b"Ascent").and_then(Object::as_number)? / 1_000.0_f64;
-        let descent = dict.get(b"Descent").and_then(Object::as_number)?.abs() / 1_000.0_f64;
-        ((0.2..=2.0).contains(&ascent) && (0.0..=1.0).contains(&descent))
-            .then_some((ascent, descent))
-    }
-
     fn descriptor_style(&self, font: &Dict) -> FontStyle {
         let Some(descriptor) = font
             .get(b"FontDescriptor")
@@ -850,7 +831,7 @@ impl Interpreter<'_, '_, '_> {
     }
 
     fn font_style(&self, font: &Dict, loaded: &Font) -> FontStyle {
-        let descendant = self.descendant(font);
+        let descendant = descendant(self.document, font);
         let nested = descendant.as_deref().and_then(Object::as_dict);
         let names = [Some(font), nested]
             .into_iter()
@@ -912,7 +893,7 @@ impl Interpreter<'_, '_, '_> {
         let resolved = self.document.follow_transient(object).ok()?;
         let dict = resolved.as_dict()?;
         let font = Font::load(&Transient(self.document), dict, self.limits).ok()?;
-        let (ascent, descent) = self.vertical_metrics(dict);
+        let (ascent, descent) = vertical_metrics(self.document, dict);
         let FontStyle { bold, italic } = self.font_style(dict, &font);
         let space_gap = space_gap(&font);
         Some(Rc::new(FontEntry {
@@ -1649,39 +1630,41 @@ impl Interpreter<'_, '_, '_> {
             (origin.0 - self.pending.ink_end.0) * ux + (origin.1 - self.pending.ink_end.1) * uy;
         along >= -BACK_GAP * size && along <= SPACE_GAP * size
     }
+}
 
-    fn vertical_metrics(&self, font: &Dict) -> (f64, f64) {
-        let direct = font
-            .get(b"FontDescriptor")
-            .and_then(|descriptor| self.descriptor_metrics(descriptor));
-        if let Some(metrics) = direct {
-            return metrics;
-        }
-        let descendant = font
-            .get(b"DescendantFonts")
-            .and_then(|object| self.document.follow_transient(object).ok())
-            .and_then(|resolved| {
-                let first = resolved.as_array().and_then(|items| items.first())?;
-                self.document.follow_transient(first).ok()
-            });
-        let nested = descendant
-            .as_deref()
-            .and_then(Object::as_dict)
-            .and_then(|dict| dict.get(b"FontDescriptor"))
-            .and_then(|descriptor| self.descriptor_metrics(descriptor));
-        if let Some(metrics) = nested {
-            return metrics;
-        }
-        let bold = font
-            .get(b"BaseFont")
-            .and_then(Object::as_name)
-            .is_some_and(|name| name.windows(4).any(|window| window == b"Bold"));
-        if bold {
-            (BOLD_ASCENT, BOLD_DESCENT)
-        } else {
-            (DEFAULT_ASCENT, DEFAULT_DESCENT)
-        }
-    }
+fn descendant(document: &Document<'_>, font: &Dict) -> Option<Rc<Object>> {
+    let array = document
+        .follow_transient(font.get(b"DescendantFonts")?)
+        .ok()?;
+    let first = array.as_array()?.first()?;
+    document.follow_transient(first).ok()
+}
+
+fn descriptor_metrics(document: &Document<'_>, font: &Dict) -> Option<(f64, f64)> {
+    let resolved = document
+        .follow_transient(font.get(b"FontDescriptor")?)
+        .ok()?;
+    let dict = resolved.as_dict()?;
+    let ascent = dict.get(b"Ascent").and_then(Object::as_number)? / 1_000.0_f64;
+    let descent = dict.get(b"Descent").and_then(Object::as_number)?.abs() / 1_000.0_f64;
+    ((0.2..=2.0).contains(&ascent) && (0.0..=1.0).contains(&descent)).then_some((ascent, descent))
+}
+
+#[must_use]
+pub fn vertical_metrics(document: &Document<'_>, font: &Dict) -> (f64, f64) {
+    descriptor_metrics(document, font)
+        .or_else(|| descriptor_metrics(document, descendant(document, font)?.as_dict()?))
+        .unwrap_or_else(|| {
+            let is_bold = font
+                .get(b"BaseFont")
+                .and_then(Object::as_name)
+                .is_some_and(|name| name.windows(4).any(|window| window == b"Bold"));
+            if is_bold {
+                (BOLD_ASCENT, BOLD_DESCENT)
+            } else {
+                (DEFAULT_ASCENT, DEFAULT_DESCENT)
+            }
+        })
 }
 
 fn graphics(scan: &mut PageScan, code: u32, curves: &mut u32) -> bool {

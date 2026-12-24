@@ -12,14 +12,14 @@ use crate::view::{SLIVER, Sight, Window, area, contains, corners, cut};
 use signature_kit_pdf_core::cmap::CMap;
 use signature_kit_pdf_core::color::ColorSpace;
 use signature_kit_pdf_core::deflate::zlib_compress;
-use signature_kit_pdf_core::display::{Matrix, PathData, multiply};
+use signature_kit_pdf_core::display::{Matrix, PathData, inverted, moved, multiply};
 use signature_kit_pdf_core::document::{Document, Page, Transient};
 use signature_kit_pdf_core::failure::{Failure, FailureCode, Outcome};
 use signature_kit_pdf_core::filters::decode_stream;
 use signature_kit_pdf_core::font::{Font, Glyph, standard14_from_base_font};
 use signature_kit_pdf_core::font_tables::{Standard14Font, encode_win_ansi_char};
 use signature_kit_pdf_core::image::{
-    ImageContext, ImageInput, Pixels as DecodedPixels, decode_image, image_filter,
+    ImageContext, ImageInput, Pixels as DecodedPixels, decode_image, expand_inline, image_filter,
 };
 use signature_kit_pdf_core::inspection::{Limits, visual_frame};
 use signature_kit_pdf_core::num::{f64_to_i64, f64_to_usize, usize_to_f64, widen};
@@ -29,7 +29,9 @@ use signature_kit_pdf_core::photo_encode::encode_jpeg;
 use signature_kit_pdf_core::render::{OptionalContent, appearance_placement};
 use signature_kit_pdf_core::revision::contains_signature;
 use signature_kit_pdf_core::syntax::{ContentLexer, Operand};
-use signature_kit_pdf_core::text::{op, rows, spans, tail_numbers, transformed_bounds};
+use signature_kit_pdf_core::text::{
+    op, rows, spans, tail_numbers, transformed_bounds, vertical_metrics,
+};
 use signature_kit_pdf_core::write::{
     Body, Changes, Packing, collect_refs, push_name, rewrite, serialize, write_inline_image,
     write_literal_string, write_operator, write_real,
@@ -49,8 +51,6 @@ const ANNOTATION_CONTENT_KEYS: [&[u8]; 11] = [
     b"3DD",
     b"PA",
 ];
-const BOLD_ASCENT: f64 = 0.962;
-const BOLD_DESCENT: f64 = 0.227;
 const CATEGORIES: [&[u8]; 7] = [
     b"ColorSpace",
     b"ExtGState",
@@ -61,8 +61,6 @@ const CATEGORIES: [&[u8]; 7] = [
     b"XObject",
 ];
 const COLOR_SPACE: u8 = 0;
-const DEFAULT_ASCENT: f64 = 0.945;
-const DEFAULT_DESCENT: f64 = 0.224;
 const DRAWN_KEYS: [(&[u8], usize); 5] = [
     (b"CL", 1024),
     (b"InkList", 1024),
@@ -190,7 +188,7 @@ const PAGE_KEYS: [&[u8]; 18] = [
     b"UserUnit",
 ];
 const PATTERN: u8 = 3;
-const PIXEL_CONTACT: f64 = 1e-7;
+const PIXEL_CONTACT: f64 = -1e-11;
 const PIXEL_EDGE: f64 = 1e-3;
 const PROPERTIES: u8 = 4;
 const PROPERTY_KEYS: [&[u8]; 4] = [b"Lang", b"MCID", b"Subtype", b"Type"];
@@ -616,7 +614,7 @@ impl Allocator {
 type Sources = Vec<(usize, u32)>;
 
 struct Cut {
-    areas: Vec<Vec<Point>>,
+    areas: Vec<Area>,
     rest: Vec<Step>,
 }
 
@@ -635,7 +633,7 @@ struct Mark {
 #[derive(Default)]
 struct Record {
     copies: Vec<u32>,
-    covers: Vec<Vec<Point>>,
+    covers: Vec<Area>,
     is_left: bool,
     is_settled: bool,
     ops: Vec<Mark>,
@@ -987,8 +985,8 @@ struct Plane {
 
 #[derive(Default)]
 struct Wipe {
-    marked: Vec<Vec<Point>>,
-    own: Vec<Vec<Point>>,
+    marked: Vec<Area>,
+    own: Vec<Area>,
     view: [Vec<Point>; 2],
 }
 
@@ -996,7 +994,75 @@ impl Wipe {
     fn is_shown(&self) -> bool {
         self.marked
             .iter()
-            .all(|shape| contains(&self.view[1], shape, FLUSH))
+            .all(|marked| contains(&self.view[1], &marked.shape, FLUSH))
+    }
+}
+
+type Side = Option<[f64; 2]>;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Area {
+    shape: Vec<Point>,
+    sides: [[Side; 2]; 2],
+}
+
+impl From<Vec<Point>> for Area {
+    fn from(shape: Vec<Point>) -> Self {
+        Self {
+            shape,
+            sides: [[None; 2]; 2],
+        }
+    }
+}
+
+impl Area {
+    fn covered(ctm: &Matrix, target: [f64; 4]) -> Option<Self> {
+        let [a, b, c, d, e, f] = *ctm;
+        let [x0, y0, x1, y1] = target;
+        let shape = cut(&on_unit(ctm, &corners(target)), &corners(UNIT));
+        let sides = if b.abs().max(c.abs()) <= 0.0_f64 {
+            [exact_sides([x0, x1], e, a), exact_sides([y0, y1], f, d)]
+        } else if a.abs().max(d.abs()) <= 0.0_f64 {
+            [exact_sides([y0, y1], f, b), exact_sides([x0, x1], e, c)]
+        } else {
+            [[None; 2]; 2]
+        };
+        (area(&shape) > 0.0_f64).then_some(Self { shape, sides })
+    }
+}
+
+struct Layer<'area> {
+    area: &'area Area,
+    change: [u8; 2],
+    columns: Range<usize>,
+    rows: Range<usize>,
+    size: [f64; 2],
+    slack: [f64; 2],
+}
+
+impl<'area> Layer<'area> {
+    fn new(area: &'area Area, size: [f64; 2], slack: [f64; 2], change: [u8; 2]) -> Self {
+        let [x0, y0, x1, y1] = hull(&area.shape);
+        let [across, along] = area.sides;
+        Self {
+            area,
+            change,
+            columns: samples([x0, x1], across, size[0], slack[0]),
+            rows: samples([y0, y1], along, size[1], slack[1]),
+            size,
+            slack,
+        }
+    }
+
+    fn span(&self, level: usize) -> Range<usize> {
+        let ([columns, rows], [across, along]) = (self.size, self.slack);
+        let low = usize_to_f64(level);
+        let band = [low + along, low + 1.0_f64 - along].map(|side| side / rows);
+        let [x0, _, x1, _] = hull(&cut(
+            &self.area.shape,
+            &corners([-1.0_f64, band[0], 2.0_f64, band[1]]),
+        ));
+        samples([x0, x1], self.area.sides[0], columns, across)
     }
 }
 
@@ -1159,7 +1225,7 @@ impl<'data> PageContext<'_, 'data> {
                 )?;
             } else if object.as_dict().is_some_and(is_image) {
                 self.ledger.note(number, &Drawn::Removed);
-                gather(&mut self.ledger.record(number).covers, corners(UNIT));
+                gather(&mut self.ledger.record(number).covers, corners(UNIT).into());
             }
         }
         Ok(())
@@ -2185,29 +2251,17 @@ impl Rewriter<'_, '_> {
         }
     }
 
-    fn covered_areas(&self, state: &GState, inverse: Option<&Matrix>) -> Outcome<Vec<Vec<Point>>> {
-        let unit = corners(UNIT);
+    fn covered_areas(&self, state: &GState, inverse: Option<&Matrix>) -> Outcome<Vec<Area>> {
         let bounds = transformed_bounds(&state.ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64);
-        let size = area(&mapped(&state.ctm, &unit));
         Ok(match inverse {
             _ if !self.hits(bounds)? => Vec::new(),
-            Some(matrix) => self
+            Some(_) => self
                 .targets
                 .iter()
-                .map(|target| cut(&mapped(matrix, &corners(*target)), &unit))
-                .filter(|shape| area(shape) * size > MIN_SCALE)
+                .filter_map(|target| Area::covered(&state.ctm, *target))
                 .collect(),
-            None => vec![unit],
+            None => vec![corners(UNIT).into()],
         })
-    }
-
-    fn descriptor_metrics(&self, descriptor: &Object) -> Option<(f64, f64)> {
-        let resolved = self.document.follow_transient(descriptor).ok()?;
-        let dict = resolved.as_dict()?;
-        let ascent = dict.get(b"Ascent").and_then(Object::as_number)? / 1_000.0_f64;
-        let descent = dict.get(b"Descent").and_then(Object::as_number)?.abs() / 1_000.0_f64;
-        ((0.2..=2.0).contains(&ascent) && (0.0..=1.0).contains(&descent))
-            .then_some((ascent, descent))
     }
 
     #[expect(
@@ -2408,7 +2462,7 @@ impl Rewriter<'_, '_> {
         let mut kept: Option<Vec<Step>> = None;
         if let Some(cut) = known {
             let (mut least, mut most) = (Sight::Visible, Sight::Hidden);
-            for shape in &cut.areas {
+            for Area { shape, .. } in &cut.areas {
                 let region = mapped(&state.ctm, shape);
                 let bounds = hull(&region);
                 let is_own = self
@@ -2434,7 +2488,7 @@ impl Rewriter<'_, '_> {
                 .unwrap_or_else(|| earlier.to_vec());
             let mut areas = known.map_or_else(Vec::new, |cut| cut.areas.clone());
             let bounds = path_bounds(&state.ctm, part);
-            let inverse = invert_matrix(&state.ctm);
+            let inverse = inverted(&state.ctm, MIN_SCALE);
             for target in self.targets.iter() {
                 let [x0, y0, x1, y1] = intersection(bounds, *target);
                 if x0 <= x1 && y0 <= y1 {
@@ -2442,7 +2496,7 @@ impl Rewriter<'_, '_> {
                         || corners(path_bounds(&IDENTITY, part)),
                         |matrix| mapped(&matrix, &corners([x0, y0, x1, y1])),
                     );
-                    gather(&mut areas, found);
+                    gather(&mut areas, found.into());
                 }
             }
             self.mark(index, Gone::Path(Cut { areas, rest }));
@@ -2831,7 +2885,7 @@ impl Rewriter<'_, '_> {
         scope: &mut Scope,
         state: &GState,
     ) -> Outcome<(Trace, Drawn)> {
-        let inverse = invert_matrix(&state.ctm);
+        let inverse = inverted(&state.ctm, MIN_SCALE);
         let mut wipe = Wipe {
             own: self.covered_areas(state, inverse.as_ref())?,
             ..Wipe::default()
@@ -2908,7 +2962,7 @@ impl Rewriter<'_, '_> {
         out: &mut Vec<u8>,
     ) -> Outcome<Trace> {
         let wipe = Wipe {
-            own: self.covered_areas(state, invert_matrix(&state.ctm).as_ref())?,
+            own: self.covered_areas(state, inverted(&state.ctm, MIN_SCALE).as_ref())?,
             ..Wipe::default()
         };
         let is_hit = !wipe.own.is_empty();
@@ -2923,7 +2977,10 @@ impl Rewriter<'_, '_> {
         if is_hit {
             self.mark(0, Gone::Content);
         }
-        let mut normalized = normalize_inline_image_dict(dict);
+        let mut normalized = expand_inline(dict);
+        for (key, name) in [(&b"Type"[..], &b"XObject"[..]), (b"Subtype", b"Image")] {
+            normalized.insert(key, Object::Name(name.to_vec()));
+        }
         self.settle_stencil(&normalized, is_hit.into(), scope, state)?;
         let space = normalized
             .get(b"ColorSpace")
@@ -3507,7 +3564,7 @@ impl Rewriter<'_, '_> {
         } else {
             None
         };
-        let (ascent, descent) = self.vertical_metrics(dict);
+        let (ascent, descent) = vertical_metrics(self.document, dict);
         let entry = FontEntry {
             ascent,
             descent,
@@ -3533,7 +3590,7 @@ impl Rewriter<'_, '_> {
         raw: Outcome<Vec<u8>>,
         wipe: &Wipe,
     ) -> Outcome<Drawn> {
-        if wipe.own.iter().any(|shape| area(shape) >= FULL_COVERAGE) {
+        if wipe.own.iter().any(|own| area(&own.shape) >= FULL_COVERAGE) {
             return Ok(Drawn::Removed);
         }
         let mut color = dict.clone();
@@ -3615,7 +3672,8 @@ impl Rewriter<'_, '_> {
             is_wiped: false,
             key: b"SMask",
         };
-        let wiped = if image_filter(&Transient(self.document), dict).0.is_none() {
+        let (filter, parms) = image_filter(&Transient(self.document), dict);
+        let wiped = if filter.is_none() {
             let depth = if is_stencil(self.document, dict)? {
                 plane.key = b"Mask";
                 Some(1)
@@ -3643,9 +3701,13 @@ impl Rewriter<'_, '_> {
             plane.body = flate_body(kept, &data);
             wiped
         } else {
-            let Some(mut decoded) =
-                decode_image_for_redaction(self.document, dict, &data, self.limits)
-            else {
+            let Some(mut decoded) = decode_image_for_redaction(
+                self.document,
+                dict,
+                &data,
+                self.limits,
+                (filter.as_deref(), parms.as_ref()),
+            ) else {
                 return Ok(None);
             };
             if decoded.channels == 4 {
@@ -4191,39 +4253,6 @@ impl Rewriter<'_, '_> {
         Ok(())
     }
 
-    fn vertical_metrics(&self, font: &Dict) -> (f64, f64) {
-        if let Some(metrics) = font
-            .get(b"FontDescriptor")
-            .and_then(|descriptor| self.descriptor_metrics(descriptor))
-        {
-            return metrics;
-        }
-        let descendant = font
-            .get(b"DescendantFonts")
-            .and_then(|object| self.document.follow_transient(object).ok())
-            .and_then(|resolved| {
-                let first = resolved.as_array().and_then(|items| items.first())?;
-                self.document.follow_transient(first).ok()
-            });
-        if let Some(metrics) = descendant
-            .as_deref()
-            .and_then(Object::as_dict)
-            .and_then(|dict| dict.get(b"FontDescriptor"))
-            .and_then(|descriptor| self.descriptor_metrics(descriptor))
-        {
-            return metrics;
-        }
-        let bold = font
-            .get(b"BaseFont")
-            .and_then(Object::as_name)
-            .is_some_and(|name| name.windows(4).any(|window| window == b"Bold"));
-        if bold {
-            (BOLD_ASCENT, BOLD_DESCENT)
-        } else {
-            (DEFAULT_ASCENT, DEFAULT_DESCENT)
-        }
-    }
-
     fn visit(
         &mut self,
         reference: ObjRef,
@@ -4271,37 +4300,45 @@ impl Rewriter<'_, '_> {
         bits: usize,
         wipe: &Wipe,
     ) -> Outcome<usize> {
-        let (columns, rows) = (f64::from(width), f64::from(height));
-        let grid = [columns, 0.0_f64, 0.0_f64, -rows, 0.0_f64, rows];
-        let [outer, inner] = &wipe.view;
-        let mut shapes: Vec<(Vec<Point>, u8, u8, f64)> = Vec::new();
+        let size = [f64::from(width), f64::from(height)];
+        let [outer, inner] = wipe.view.clone().map(Area::from);
+        let covers = size.map(|count| count * PIXEL_CONTACT);
+        let edges = [PIXEL_EDGE; 2];
+        let mut layers: Vec<Layer<'_>> = Vec::new();
         for shape in &wipe.own {
-            shapes.push((mapped(&grid, shape), 0, 1, PIXEL_CONTACT));
+            layers.push(Layer::new(shape, size, covers, [0, 1]));
         }
         for shape in &wipe.marked {
-            shapes.push((mapped(&grid, shape), 0, 3, PIXEL_CONTACT));
+            layers.push(Layer::new(shape, size, covers, [0, 3]));
         }
         if !wipe.marked.is_empty() {
-            shapes.push((mapped(&grid, outer), 3, 2, PIXEL_EDGE));
-            shapes.push((mapped(&grid, inner), 2, 0, PIXEL_EDGE));
+            layers.push(Layer::new(&outer, size, edges, [3, 2]));
+            layers.push(Layer::new(&inner, size, edges, [2, 0]));
         }
-        let lines = u64::try_from(shapes.len()).unwrap_or(u64::MAX);
-        let work = u64::from(height).saturating_mul(lines.saturating_add(u64::from(width)));
-        self.ledger.work = self.ledger.work.saturating_add(work);
+        let span = widen(width);
+        let work = layers
+            .iter()
+            .fold(widen(height).saturating_mul(span), |work, layer| {
+                work.saturating_add(layer.rows.len().saturating_mul(layer.columns.len()))
+            });
+        self.ledger.work = self
+            .ledger
+            .work
+            .saturating_add(u64::try_from(work).unwrap_or(u64::MAX));
         if self.ledger.work > MAX_IMAGE_WORK {
             return Err(Failure::limit("images take too much work to redact"));
         }
-        let span = widen(width);
         let stride = span.saturating_mul(bits).div_ceil(8).saturating_mul(8);
         let mut cells = vec![0_u8; span];
         let mut wiped = 0_usize;
         for row in 0..height {
             cells.fill(0);
-            for (shape, from, value, slack) in &shapes {
-                let (start, end) = pixel_span(shape, row, columns, *slack);
-                for cell in cells.get_mut(start..end).unwrap_or_default() {
-                    if *cell == *from {
-                        *cell = *value;
+            let level = widen(height.saturating_sub(row)).saturating_sub(1);
+            for layer in layers.iter().filter(|layer| layer.rows.contains(&level)) {
+                let [from, value] = layer.change;
+                for cell in cells.get_mut(layer.span(level)).unwrap_or_default() {
+                    if *cell == from {
+                        *cell = value;
                     }
                 }
             }
@@ -4743,14 +4780,14 @@ fn flate_body(mut dict: Dict, bytes: &[u8]) -> Body {
     stream_body(dict, zlib_compress(bytes))
 }
 
-fn gather(shapes: &mut Vec<Vec<Point>>, shape: Vec<Point>) {
+fn gather(shapes: &mut Vec<Area>, shape: Area) {
     if shapes.contains(&shape) {
         return;
     }
     shapes.push(shape);
     if shapes.len() > MAX_AREAS {
-        let points: Vec<Point> = shapes.concat();
-        *shapes = vec![corners(hull(&points))];
+        let points: Vec<Point> = shapes.drain(..).flat_map(|area| area.shape).collect();
+        shapes.push(corners(hull(&points)).into());
     }
 }
 
@@ -4906,20 +4943,32 @@ const fn intersection(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     ]
 }
 
-fn invert_matrix(matrix: &Matrix) -> Option<Matrix> {
-    let [a, b, c, d, e, f] = *matrix;
-    let det = a * d - b * c;
-    if !det.is_finite() || det.abs() <= MIN_SCALE {
-        return None;
+fn exact_product(factors: [f64; 2]) -> (u128, u64) {
+    let [(first, low), (second, high)] = factors.map(|factor| {
+        let bits = factor.abs().to_bits();
+        let fraction = bits & 0x000f_ffff_ffff_ffff;
+        (u128::from(fraction | 0x0010_0000_0000_0000), bits >> 52_u32)
+    });
+    let product = first.wrapping_mul(second);
+    let shift = product.trailing_zeros();
+    (
+        product >> shift,
+        low.wrapping_add(high).wrapping_add(u64::from(shift)),
+    )
+}
+
+fn exact_sides(target: [f64; 2], origin: f64, scale: f64) -> [Side; 2] {
+    let [low, high] = target.map(|edge| {
+        let reach = edge - origin;
+        let back = reach - edge;
+        let lost = (edge - (reach - back)) - (origin + back);
+        (lost.abs() <= 0.0_f64).then_some([reach, scale])
+    });
+    if scale < 0.0_f64 {
+        [high, low]
+    } else {
+        [low, high]
     }
-    Some([
-        d / det,
-        -b / det,
-        -c / det,
-        a / det,
-        (c * f - d * e) / det,
-        (b * e - a * f) / det,
-    ])
 }
 
 fn is_document_node(dict: &Dict) -> bool {
@@ -5059,11 +5108,6 @@ fn measure_ink(entry: &FontEntry, code: u32) -> Ink {
     }
 }
 
-fn moved(matrix: &Matrix, tx: f64, ty: f64) -> Matrix {
-    let [a, b, c, d, e, f] = *matrix;
-    [a, b, c, d, e + tx * a + ty * c, f + tx * b + ty * d]
-}
-
 fn name_entry(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Outcome<Vec<u8>> {
     Ok(match dict.get(key) {
         Some(value) => document
@@ -5106,32 +5150,6 @@ fn page_parts(document: &Document<'_>, dict: &Dict) -> Outcome<Vec<Object>> {
     Ok(resolved
         .as_array()
         .map_or_else(|| vec![entry.clone()], <[Object]>::to_vec))
-}
-
-fn pixel_span(shape: &[Point], row: u32, columns: f64, slack: f64) -> (usize, usize) {
-    let top = f64::from(row);
-    let band = cut(
-        shape,
-        &corners([
-            -1.0_f64,
-            top + slack,
-            columns + 1.0_f64,
-            top + 1.0_f64 - slack,
-        ]),
-    );
-    let low = band
-        .iter()
-        .fold(f64::INFINITY, |low, point| low.min(point[0]));
-    let high = band
-        .iter()
-        .fold(f64::NEG_INFINITY, |high, point| high.max(point[0]));
-    if high - low <= slack {
-        return (0, 0);
-    }
-    (
-        f64_to_usize((low + slack).floor()),
-        f64_to_usize((high - slack).ceil().min(columns)),
-    )
 }
 
 fn push_action(
@@ -5323,6 +5341,48 @@ fn uninspectable(message: &'static str) -> Failure {
     Failure::new(FailureCode::UnsupportedFeature, message)
 }
 
+fn on_unit(ctm: &Matrix, shape: &[Point]) -> Vec<Point> {
+    let [a, b, c, d, e, f] = *ctm;
+    let is_turned = (a * d).abs() < (b * c).abs();
+    let [xx, xy, yx, yy] = if is_turned {
+        [b, a, d, c]
+    } else {
+        [a, b, c, d]
+    };
+    shape
+        .iter()
+        .map(|&[x, y]| {
+            let (across, along) = if is_turned {
+                (y - f, x - e)
+            } else {
+                (x - e, y - f)
+            };
+            [
+                (across - yx / yy * along) / (xx - yx / yy * xy),
+                (along - xy / xx * across) / (yy - xy / xx * yx),
+            ]
+        })
+        .collect()
+}
+
+fn samples([low, high]: [f64; 2], sides: [Side; 2], count: f64, slack: f64) -> Range<usize> {
+    if (high - low) * count <= slack {
+        return 0..0;
+    }
+    let edge = |at: f64, side: Side, shift: f64, round: fn(f64) -> f64| {
+        let nearest = (at * count).round();
+        if side.is_some_and(|[reach, scale]| {
+            exact_product([reach, count]) == exact_product([scale, nearest])
+        }) {
+            nearest
+        } else {
+            round(at * count + shift)
+        }
+    };
+    f64_to_usize(edge(low, sides[0], slack, f64::floor))
+        ..f64_to_usize(edge(high, sides[1], -slack, f64::ceil).min(count))
+}
+
 fn used_key(tag: u8, name: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(name.len().saturating_add(1));
     key.push(tag);
@@ -5353,6 +5413,7 @@ fn decode_image_for_redaction(
     dict: &Dict,
     raw: &[u8],
     limits: &Limits,
+    (filter, parms): (Option<&[u8]>, Option<&Dict>),
 ) -> Option<DecodedImage> {
     let width = integer_entry(document, dict, b"Width")?;
     let height = integer_entry(document, dict, b"Height")?;
@@ -5365,8 +5426,7 @@ fn decode_image_for_redaction(
         .get(b"ImageMask")
         .and_then(|value| document.follow_transient(value).ok())
         .is_some_and(|value| matches!(*value, Object::Bool(true)));
-    let (filter, parms) = image_filter(&Transient(document), dict);
-    if filter.as_deref() == Some(b"DCTDecode") {
+    if filter == Some(b"DCTDecode") {
         if is_image_mask || dict.get(b"Decode").is_some() || dict.get(b"Mask").is_some() {
             return None;
         }
@@ -5390,36 +5450,6 @@ fn decode_image_for_redaction(
             width,
         });
     }
-    if filter.is_none()
-        && !is_image_mask
-        && dict.get(b"Decode").is_none()
-        && dict.get(b"Mask").is_none()
-        && dict.get(b"Matte").is_none()
-        && integer_entry(document, dict, b"BitsPerComponent").unwrap_or(8) == 8
-    {
-        let space = dict
-            .get(b"ColorSpace")
-            .and_then(|value| document.follow_transient(value).ok());
-        let direct_channels = match space.as_deref().and_then(Object::as_name) {
-            Some(b"DeviceGray" | b"G") => Some(1_usize),
-            Some(b"DeviceRGB" | b"RGB") => Some(3_usize),
-            _ => None,
-        };
-        if let Some(channels) = direct_channels {
-            let expected = width_usize
-                .checked_mul(height_usize)?
-                .checked_mul(channels)?;
-            if raw.len() == expected {
-                return Some(DecodedImage {
-                    channels,
-                    encode_as_jpeg: false,
-                    height,
-                    samples: raw.to_vec(),
-                    width,
-                });
-            }
-        }
-    }
     let resolver = Transient(document);
     let ctx = ImageContext {
         device: (f64::from(width), f64::from(height)),
@@ -5431,8 +5461,8 @@ fn decode_image_for_redaction(
     let input = ImageInput {
         data: raw,
         dict,
-        filter: filter.as_deref(),
-        parms: parms.as_ref(),
+        filter,
+        parms,
     };
     let decoded = decode_image(&ctx, &input)?;
     let DecodedPixels::Raster(raster) = decoded.image else {
@@ -5448,44 +5478,6 @@ fn decode_image_for_redaction(
         samples: raster.pixels,
         width: raster.width,
     })
-}
-
-fn normalize_inline_image_dict(inline: &Dict) -> Dict {
-    let mut out = Dict::default();
-    for (key, value) in &inline.entries {
-        let expanded_key: &[u8] = match key.as_slice() {
-            b"BPC" => b"BitsPerComponent",
-            b"CS" => b"ColorSpace",
-            b"D" => b"Decode",
-            b"DP" => b"DecodeParms",
-            b"F" => b"Filter",
-            b"H" => b"Height",
-            b"IM" => b"ImageMask",
-            b"W" => b"Width",
-            other => other,
-        };
-        let expanded_val = match (expanded_key, value) {
-            (b"ColorSpace", Object::Name(name)) => Object::Name(match name.as_slice() {
-                b"G" => b"DeviceGray".to_vec(),
-                b"RGB" => b"DeviceRGB".to_vec(),
-                b"CMYK" => b"DeviceCMYK".to_vec(),
-                _ => name.clone(),
-            }),
-            (b"Filter", Object::Name(name)) => Object::Name(match name.as_slice() {
-                b"AHx" => b"ASCIIHexDecode".to_vec(),
-                b"A85" => b"ASCII85Decode".to_vec(),
-                b"LZW" => b"LZWDecode".to_vec(),
-                b"Fl" => b"FlateDecode".to_vec(),
-                b"RL" => b"RunLengthDecode".to_vec(),
-                b"CCF" => b"CCITTFaxDecode".to_vec(),
-                b"DCT" => b"DCTDecode".to_vec(),
-                _ => name.clone(),
-            }),
-            _ => value.clone(),
-        };
-        out.insert(expanded_key, expanded_val);
-    }
-    out
 }
 
 fn validate_color(color: [f64; 3]) -> Outcome<()> {
@@ -6600,5 +6592,47 @@ mod tests {
             .follow_transient(resources.get(b"XObject").unwrap())
             .unwrap();
         assert_eq!(images.as_dict().unwrap().entries.len(), 1);
+    }
+    #[test]
+    fn image_samples_follow_the_exact_overlap() {
+        let unit = 1024.0_f64;
+        for case in 0_u32..6_000 {
+            let pick = |step: u32, limit: u32| {
+                f64::from((case * step + 7).rem_euclid(7_919).rem_euclid(limit))
+            };
+            let count = pick(31, 60) + 1.0_f64;
+            let side = count * (pick(17, 60) + 1.0_f64) / 8.0_f64;
+            let start = pick(101, 500);
+            let low = start + (pick(211, 300) - 40.0_f64) * side / unit * 4.0_f64;
+            let line = start + side * pick(53, 61).rem_euclid(count) / count;
+            let high = match case.rem_euclid(3) {
+                0 if line > low => line,
+                1 if line > low => line.next_up(),
+                _ => low + (pick(307, 900) + 1.0_f64) / unit,
+            };
+            let expected: Vec<usize> = (0..f64_to_usize(count))
+                .filter(|&index| {
+                    let left = start + side * usize_to_f64(index) / count;
+                    left < high && low < left + side / count
+                })
+                .collect();
+            for (ctm, target) in [
+                (
+                    [side, 0.0_f64, 0.0_f64, 9.0_f64, start, 5.0_f64],
+                    [low, 5.0_f64, high, 14.0_f64],
+                ),
+                (
+                    [0.0_f64, side, -9.0_f64, 0.0_f64, 14.0_f64, start],
+                    [5.0_f64, low, 14.0_f64, high],
+                ),
+            ] {
+                let found: Vec<usize> = Area::covered(&ctm, target).map_or_else(Vec::new, |area| {
+                    let grid = [count, 1.0_f64];
+                    let slack = grid.map(|lines| lines * PIXEL_CONTACT);
+                    Layer::new(&area, grid, slack, [0, 1]).span(0).collect()
+                });
+                assert_eq!(found, expected, "case {case}: {ctm:?} {target:?}");
+            }
+        }
     }
 }
