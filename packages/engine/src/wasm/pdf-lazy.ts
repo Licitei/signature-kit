@@ -52,6 +52,9 @@ export const makeOpenLazy = (
     wasmRelease,
     allocate,
     writeInput,
+    copySpan,
+    holds,
+    corrupt,
     copyPages,
     resultBlock,
     decodeResult,
@@ -203,11 +206,20 @@ export const makeOpenLazy = (
             const largest = ranges.reduce((most, { length }) => Math.max(most, length), 0);
             const { pointer } = yield* allocate(operation, largest);
             for (const { offset, length, bytes } of fetched) {
-              yield* writeInput(operation, () => {
-                if (inputLength(bytes) !== length) return false;
-                new Uint8Array(core.memory.buffer, pointer, length).set(inputView(bytes));
-                return true;
-              });
+              yield* writeInput(
+                operation,
+                () => {
+                  if (inputLength(bytes) !== length) return false;
+                  new Uint8Array(core.memory.buffer, pointer, length).set(inputView(bytes));
+                  return true;
+                },
+                () =>
+                  new PdfCoreError({
+                    code: PdfCoreErrorCodeValue.rangeReadFailed,
+                    operation,
+                    reason: "The byte range changed before it could be loaded.",
+                  }),
+              ).pipe(copySpan(operation, length));
               const fed = yield* openCall(operation, () =>
                 lazyFeed(handle, offset, pointer, length),
               );
@@ -321,19 +333,18 @@ export const makeOpenLazy = (
                   }
                   const decoded = yield* Effect.scoped(
                     Effect.gen(function* () {
+                      const whole = fallback
+                        ? yield* openCall(operation, () => lazyFullBytes(handle) >>> 0)
+                        : undefined;
+                      if (whole !== undefined && !holds(whole, size)) {
+                        return yield* corrupt(operation);
+                      }
                       const result = yield* resultBlock(
                         operation,
-                        () => {
-                          if (!fallback) {
-                            return (
-                              runLazy?.(handle) ?? lazyRun(handle, profile, readFlags, scale ?? 1)
-                            );
-                          }
-                          const pointer = lazyFullBytes(handle) >>> 0;
-                          return pointer === 0
-                            ? invalidResult(operation)
-                            : entry(pointer, size, readFlags, pages.pointer, pages.count);
-                        },
+                        () =>
+                          whole === undefined
+                            ? (runLazy?.(handle) ?? lazyRun(handle, profile, readFlags, scale ?? 1))
+                            : entry(whole, size, readFlags, pages.pointer, pages.count),
                         closed,
                       );
                       const recovery = fallback

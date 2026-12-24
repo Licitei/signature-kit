@@ -114,13 +114,22 @@ export const makePdfWasmRuntime = (
         reason: "The input size changed during serialization.",
       });
 
-    const writeInput = (operation: PdfCoreOperation, write: () => boolean) =>
-      Effect.try({ try: write, catch: () => inputChanged(operation) }).pipe(
-        Effect.filterOrFail(
-          (complete) => complete,
-          () => inputChanged(operation),
-        ),
+    const writeInput = (
+      operation: PdfCoreOperation,
+      write: () => boolean,
+      changed = () => inputChanged(operation),
+    ) =>
+      Effect.try({ try: write, catch: changed }).pipe(
+        Effect.filterOrFail((complete) => complete, changed),
       );
+
+    const copySpan = (operation: PdfCoreOperation, length: number) =>
+      Traced.withSpan("pdfCore.wasm.copyIn", {
+        attributes: {
+          "signature_kit.wasm.input_bytes": length,
+          "signature_kit.pdf_core.operation": operation,
+        },
+      });
 
     const copyPages = Effect.fnUntraced(function* (
       operation: PdfCoreOperation,
@@ -181,21 +190,12 @@ export const makePdfWasmRuntime = (
             return true;
           }),
         ),
-        Traced.withSpan(
-          "pdfCore.wasm.copyIn",
-          {
-            attributes: {
-              "signature_kit.wasm.input_bytes": inputLength(bytes),
-              "signature_kit.pdf_core.operation": operation,
-            },
-          },
-          { captureStackTrace: false },
-        ),
+        copySpan(operation, inputLength(bytes)),
       );
 
     const resultBlock = (
       operation: PdfCoreOperation,
-      call: () => number | PdfCoreError,
+      call: () => number,
       guard?: () => PdfCoreError | undefined,
     ): Effect.Effect<ResultBlock, PdfCoreError, Scope.Scope> =>
       Effect.acquireRelease(
@@ -285,6 +285,7 @@ export const makePdfWasmRuntime = (
       corrupt,
       allocate,
       writeInput,
+      copySpan,
       copyPages,
       readBlock,
       copyIn,

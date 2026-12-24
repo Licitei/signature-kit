@@ -172,7 +172,7 @@ export const decodeInspection: ResultDecoder<PdfCoreInspection> = (reader) => {
     },
   );
 
-  reader.require((textEnd < reader.length ? graphicsEnd : textEnd) === reader.length);
+  reader.require((graphicsCount > 0 ? graphicsEnd : textEnd) === reader.length);
 
   return Schema.decodeUnknownEffect(PdfCoreInspectionSchema)({
     pages,
@@ -254,7 +254,7 @@ export const decodeSignatures: ResultDecoder<PdfCoreSignatureReport> = (reader) 
   reader.require(failureCode <= PdfCoreSignatureFailureSchema.literals.length && flags < 16);
   const recordsAt = base + SIGNATURES_HEADER_BYTES;
   const count = reader.count(reader.u32(base + 16), SIGNATURE_RECORD_BYTES, recordsAt);
-  const recordsEnd = recordsAt + count * SIGNATURE_RECORD_BYTES;
+  const names = new Cursor(recordsAt + count * SIGNATURE_RECORD_BYTES);
   const dictionaries = Array.from({ length: count }, (_, index) => {
     const at = recordsAt + index * SIGNATURE_RECORD_BYTES;
     const recordFlags = reader.u32(at + 12);
@@ -262,10 +262,12 @@ export const decodeSignatures: ResultDecoder<PdfCoreSignatureReport> = (reader) 
     const byteRange = span(reader, at + 16, (recordFlags & 2) !== 0);
     const contents = span(reader, at + 28, (recordFlags & 4) !== 0);
     const subFilterOffset = reader.u32(at + 72);
+    const subFilterLength = reader.u32(at + 76);
     const subFilter =
-      subFilterOffset === 0 || !reader.require(base + subFilterOffset >= recordsEnd)
+      subFilterOffset === 0 || !reader.require(base + subFilterOffset === names.position)
         ? undefined
-        : reader.text(base + subFilterOffset, reader.u32(at + 76));
+        : reader.text(names.position, subFilterLength);
+    names.advance(subFilterLength);
     return {
       kind: (recordFlags & 1) !== 0 ? "documentTimestamp" : "signature",
       objectNumber: reader.u32(at),
@@ -287,6 +289,7 @@ export const decodeSignatures: ResultDecoder<PdfCoreSignatureReport> = (reader) 
       ...(subFilter === undefined ? {} : { subFilter }),
     };
   });
+  reader.require(align8(names.position) === reader.length);
   const failure =
     failureCode === 0 ? undefined : PdfCoreSignatureFailureSchema.literals[failureCode - 1];
   return Schema.decodeUnknownEffect(PdfCoreSignatureReportSchema)({

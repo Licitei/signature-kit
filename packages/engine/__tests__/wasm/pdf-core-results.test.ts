@@ -98,6 +98,7 @@ type ModuleOptions = {
   readonly signingBuffer?: number;
   readonly signingClose?: string;
   readonly lazyFallback?: boolean;
+  readonly lazyFullBytes?: number;
 };
 
 const LAZY_PLAN_POINTER = 3072;
@@ -116,6 +117,7 @@ const resultModule = ({
   signingBuffer = INPUT_POINTER,
   signingClose,
   lazyFallback = false,
+  lazyFullBytes = INPUT_POINTER,
 }: ModuleOptions) => {
   const live = lazyFallback ? "(call $live)" : "";
   const entries = resultExports.flatMap((name) => {
@@ -163,7 +165,7 @@ const resultModule = ({
         (global.set $closed (i32.const 0)) (i32.const 1))
       (func (export "pdf_core_lazy_close") (param i32) (global.set $closed (i32.const 1)))
       (func (export "pdf_core_lazy_full_bytes") (param i32) (result i32)
-        ${live} (i32.const ${lazyFallback ? INPUT_POINTER : 0}))
+        ${live} (i32.const ${lazyFullBytes}))
       (func (export "pdf_core_lazy_feed") (param i32 i32 i32 i32) (result i32) ${live} (i32.const 1))
       (func (export "pdf_core_lazy_plan") (param i32 i32 i32 i32 i32) (result i32)
         ${live} (i32.const ${lazyFallback ? LAZY_PLAN_POINTER : 0}))
@@ -235,7 +237,15 @@ describe("align8", () => {
 describe("PDF core result blocks", () => {
   it.effect("decodes a well-formed text block", () =>
     Effect.gen(function* () {
-      const payload = new Bytes().u32(TEXT_MAGIC).u32(1).u32(1).u32(2).u32(0).u32(2).text("hi");
+      const payload = new Bytes()
+        .u32(TEXT_MAGIC)
+        .u32(1)
+        .u32(1)
+        .u32(2)
+        .u32(0)
+        .u32(2)
+        .text("hi")
+        .zeros(6);
       const { core } = yield* coreWith({
         results: { pdf_core_text: withPayload(0, payload) },
       });
@@ -542,7 +552,7 @@ describe("PDF core result blocks", () => {
       });
       const empty = { text: true, links: false };
       expect((yield* whole.core.inspect(pdf, empty)).pages).toEqual([]);
-      for (const extra of [4, 12, 16]) {
+      for (const extra of [4, 8, 12, 16]) {
         const { core } = yield* coreWith({
           results: { pdf_core_inspect: withPayload(0, inspectHeader(0, 0, 0).zeros(extra)) },
         });
@@ -563,6 +573,68 @@ describe("PDF core result blocks", () => {
       const unclaimed = new Bytes().u32(TABLES_MAGIC).u32(2).u32(0).u32(1).zeros(64);
       const orphan = yield* coreWith({ results: { pdf_core_tables: withPayload(0, unclaimed) } });
       yield* expectInvalidResult(orphan.core.tables(pdf));
+    }),
+  );
+
+  it.effect("reads table cell text only in the order it was written", () =>
+    Effect.gen(function* () {
+      const cell = (column: number, textAt: number) => (payload: Bytes) =>
+        payload.u32(0).u32(column).u32(1).u32(1).zeros(32).u32(textAt).u32(4).u32(0).u32(0);
+      const table = (secondAt: number) => {
+        const payload = new Bytes().u32(TABLES_MAGIC).u32(2).u32(1).u32(2);
+        payload.u32(0).u32(1).u32(2).u32(2).zeros(32).u32(0).u32(0);
+        return cell(1, secondAt)(cell(0, 0)(payload)).text("AAAABBBB");
+      };
+      const whole = yield* coreWith({ results: { pdf_core_tables: withPayload(0, table(4)) } });
+      expect((yield* whole.core.tables(pdf))[0]?.cells.map((item) => item.text)).toEqual([
+        "AAAA",
+        "BBBB",
+      ]);
+      const repeated = yield* coreWith({ results: { pdf_core_tables: withPayload(0, table(0)) } });
+      yield* expectInvalidResult(repeated.core.tables(pdf));
+    }),
+  );
+
+  it.effect("rejects text results with bytes after the last page", () =>
+    Effect.gen(function* () {
+      const header = () => new Bytes().u32(TEXT_MAGIC).u32(1).u32(0).u32(0).u32(0).u32(0);
+      const whole = yield* coreWith({ results: { pdf_core_text: withPayload(0, header()) } });
+      expect(yield* whole.core.text(pdf)).toEqual([]);
+      const trailing = yield* coreWith({
+        results: { pdf_core_text: withPayload(0, header().zeros(8)) },
+      });
+      yield* expectInvalidResult(trailing.core.text(pdf));
+    }),
+  );
+
+  it.effect("rejects signature reports that overlap names or leave bytes unread", () =>
+    Effect.gen(function* () {
+      const report = (count: number) =>
+        new Bytes().u32(SIGNATURES_MAGIC).u32(2).u32(0).u32(0).u32(count).u32(0);
+      const named = (secondAt: number) =>
+        report(2)
+          .u32(7)
+          .zeros(68)
+          .u32(184)
+          .u32(3)
+          .u32(8)
+          .zeros(68)
+          .u32(secondAt)
+          .u32(3)
+          .text("onetwo")
+          .zeros(2);
+      const read = (payload: Bytes) =>
+        coreWith({ results: { pdf_core_signatures: withPayload(0, payload) } }).pipe(
+          Effect.map(({ core }) => core.signatures(pdf, "dictionaries")),
+        );
+      expect((yield* yield* read(report(0))).dictionaries).toEqual([]);
+      expect((yield* yield* read(named(187))).dictionaries.map((item) => item.subFilter)).toEqual([
+        "one",
+        "two",
+      ]);
+      for (const payload of [report(0).zeros(8), named(184), named(187).zeros(8)]) {
+        yield* expectInvalidResult(yield* read(payload));
+      }
     }),
   );
 
@@ -664,6 +736,22 @@ describe("PDF core guest pointers", () => {
       yield* expectInvalidResult(core.sha2("sha256", undefined, new Uint8Array(64)));
       expect(loads()).toBe(4);
     }),
+  );
+
+  it.effect.each([0, outside, 65_535])(
+    "replaces an instance whose whole-file pointer is %i",
+    (lazyFullBytes) =>
+      Effect.gen(function* () {
+        const { core, loads } = yield* coreWith({ lazyFallback: true, lazyFullBytes });
+        yield* expectInvalidResult(
+          Effect.scoped(
+            Effect.flatMap(core.openLazy(pdfCoreBytesSource(pdf)), (document) =>
+              document.inspect({ text: false, links: false }),
+            ),
+          ),
+        );
+        expect(loads()).toBe(2);
+      }),
   );
 
   it.effect("keeps the instance when the guest reports exhausted memory", () =>

@@ -528,7 +528,7 @@ export const decodeText: ResultDecoder<PdfCoreText> = (reader) => {
   reader.require(
     reader.u32(offsetsAt) === 0 &&
       reader.u32(offsetsAt + pageCount * 4) === textBytes &&
-      reader.fits(blobAt, textBytes),
+      align8(blobAt + textBytes) === reader.length,
   );
   const pages = Array.from({ length: reader.valid ? pageCount : 0 }, (_, index) => {
     const start = reader.u32(offsetsAt + index * 4);
@@ -578,7 +578,7 @@ export const decodeTables: ResultDecoder<PdfCoreTables> = (reader) => {
   const tableCount = reader.u32(base + 8);
   const cellCount = reader.u32(base + 12);
   const blobAt = recordsAt + tableCount * TABLE_RECORD_BYTES + cellCount * CELL_RECORD_BYTES;
-  const blobLength = reader.require(blobAt <= reader.length) ? reader.length - blobAt : 0;
+  reader.require(blobAt <= reader.length);
   const cursor = new Cursor(recordsAt);
   const spanned = new Cursor(0);
   const text = new Cursor(blobAt);
@@ -596,7 +596,8 @@ export const decodeTables: ResultDecoder<PdfCoreTables> = (reader) => {
         : undefined;
     const cells = Array.from({ length: cellsInTable }, (_, cell) => {
       const cellAt = cellsAt + cell * CELL_RECORD_BYTES;
-      const textAt = reader.u32(cellAt + 48);
+      const textAt = text.position;
+      reader.require(blobAt + reader.u32(cellAt + 48) === textAt);
       const cellPage = reader.u32(cellAt + 56);
       reader.require(pages === undefined || (cellPage >= pageIndex && cellPage <= lastPageIndex));
       const textLength = reader.u32(cellAt + 52);
@@ -608,9 +609,7 @@ export const decodeTables: ResultDecoder<PdfCoreTables> = (reader) => {
         rowSpan: reader.u32(cellAt + 8),
         colSpan: reader.u32(cellAt + 12),
         bbox: reader.box(cellAt + 16),
-        text: reader.fitsWithin(textAt, textLength, blobLength)
-          ? reader.text(blobAt + textAt, textLength)
-          : "",
+        text: reader.text(textAt, textLength),
       };
     });
     cursor.moveTo(cellsAt + cellsInTable * CELL_RECORD_BYTES);

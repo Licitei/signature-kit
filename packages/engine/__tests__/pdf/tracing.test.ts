@@ -123,8 +123,13 @@ describe("PdfCore tracing", () => {
         Effect.scoped(
           Effect.gen(function* () {
             const core = yield* makePdfCore(module);
-            const document = yield* core.openLazy(pdfCoreBytesSource(pdf));
-            return yield* document.text({ pageIndexes: [0], format: "markdown" });
+            const document = yield* core.openLazy(pdfCoreBytesSource(pdf), {
+              probeBytes: 1024,
+              gapBytes: 0,
+              maxRoundBytes: 2048,
+            });
+            yield* document.text({ pageIndexes: [0], format: "markdown" });
+            return yield* document.stats;
           }),
         ),
       );
@@ -143,6 +148,15 @@ describe("PdfCore tracing", () => {
       expect(children).toContain("pdfCore.lazy.plan");
       expect(children).toContain("pdfCore.lazy.supply");
       expect(children).toContain("pdfCore.wasm.decode");
+      const copied = spans
+        .filter((span) => span.name === "pdfCore.lazy.supply")
+        .flatMap((span) => childSpans(spans, span))
+        .filter((span) => span.name === "pdfCore.wasm.copyIn")
+        .map((span) => Number(span.attributes["signature_kit.wasm.input_bytes"]));
+      expect(copied.length).toBeGreaterThan(1);
+      expect(copied.reduce((sum, bytes) => sum + bytes, 0)).toBe(
+        Exit.isSuccess(exit) ? exit.value.bytesRead : undefined,
+      );
     }),
   );
 

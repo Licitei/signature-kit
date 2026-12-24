@@ -638,6 +638,36 @@ layer(testLayer)("PdfCore byte-range documents", (it) => {
     ),
   );
 
+  it.effect("reports a range that shrinks before it is loaded as a failed read", () =>
+    Effect.gen(function* () {
+      const bytes = new Uint8Array(readFileSync(new URL("habilitacao-150.pdf", fixtures)));
+      const core = yield* PdfCore;
+      const first = yield* Ref.make<ArrayBuffer | undefined>(undefined);
+      const error = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const document = yield* core.openLazy(
+            {
+              size: bytes.byteLength,
+              read: (offset, length) =>
+                Effect.gen(function* () {
+                  const buffer = new ArrayBuffer(length, { maxByteLength: length });
+                  const range = new Uint8Array(buffer);
+                  range.set(bytes.subarray(offset, offset + length));
+                  const earlier = yield* Ref.getAndSet(first, buffer);
+                  earlier?.resize(0);
+                  return range;
+                }),
+            },
+            { probeBytes: 1024, gapBytes: 0, maxRoundBytes: 2048 },
+          );
+          return yield* Effect.flip(document.text({ pageIndexes: [0] }));
+        }),
+      );
+      expect(error.code).toBe(PdfCoreErrorCodeValue.rangeReadFailed);
+      expect(error.reason).toBe("The byte range changed before it could be loaded.");
+    }),
+  );
+
   it("opens, caches, and disposes a scoped Node document", async () => {
     await using runtime = ManagedRuntime.make(nodePdfCoreLayer);
     const core = await runtime.runPromise(Effect.service(PdfCore));
