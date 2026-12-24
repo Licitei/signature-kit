@@ -1,0 +1,78 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /Contents [8 0 R 5 0 R 9 0 R] >>
+endobj
+5 0 obj
+<<  /Length 56 >>
+stream
+BT /F1 12 Tf 1 0 0 1 72 700 Tm (SharedPartSecret) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /Contents [10 0 R 5 0 R 11 0 R] /Resources << /Font << /F1 12 0 R >> >> >>
+endobj
+8 0 obj
+<<  /Length 3 >>
+stream
+1 w
+endstream
+endobj
+9 0 obj
+<<  /Length 50 >>
+stream
+BT /F1 12 Tf 1 0 0 1 72 300 Tm (PublicText) Tj ET
+
+endstream
+endobj
+10 0 obj
+<<  /Length 3 >>
+stream
+1 w
+endstream
+endobj
+11 0 obj
+<<  /Length 0 >>
+stream
+
+endstream
+endobj
+12 0 obj
+<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /g83 13 0 R /g104 13 0 R /g97 13 0 R /g114 13 0 R /g101 13 0 R /g100 13 0 R /g80 13 0 R /g116 13 0 R /g99 13 0 R >> /Encoding << /Type /Encoding /Differences [83 /g83 104 /g104 97 /g97 114 /g114 101 /g101 100 /g100 80 /g80 116 /g116 99 /g99] >> /FirstChar 0 /LastChar 255 /Widths [600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 ] /Resources << >> >>
+endobj
+13 0 obj
+<<  /Length 21 >>
+stream
+600 0 0 0 600 700 d1 
+endstream
+endobj
+xref
+0 14
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000184 00000 n 
+0000000281 00000 n 
+0000000358 00000 n 
+0000000465 00000 n 
+0000000000 65535 f 
+0000000584 00000 n 
+0000000637 00000 n 
+0000000738 00000 n 
+0000000792 00000 n 
+0000000843 00000 n 
+0000002291 00000 n 
+trailer
+<< /Size 14 /Root 1 0 R >>
+startxref
+2364
+%%EOF

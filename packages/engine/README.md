@@ -871,7 +871,7 @@ The result is `{ bytes, stats }`. Stats include input/output bytes, object and s
 
 `core.redact(pdf, request)` and `PdfEngine.redact` (worker RPC `PdfRedact`, client `redactPdf`) remove the content under each target rectangle, paint `fillColor` over it and rewrite the file. The output holds one revision: earlier incremental updates and unreachable objects are not copied.
 
-> **A target covers one place.** Content that is drawn again somewhere else stays there when it is visible. Two of those cases look hidden to a reader but count as visible: a use covered by an opaque object painted later, and text in the same color as its background. Give each of those uses its own target.
+> **A target covers one place.** Content that is drawn again somewhere else stays there when it is visible. Four of those cases can look hidden to a reader but count as visible: a use covered by an opaque object painted later, text in the same color as its background, content hidden by the blend mode of a later object, and image samples that are transparent under the image's own mask. Give each of those uses its own target.
 
 On a targeted page, these are removed when they overlap a target: page text, vector outlines, image samples with their soft masks, explicit masks and alternates, inline images, Form XObjects, soft-mask groups, Type 3 glyph procedures, hidden optional content, annotations with their actions, attachments, replies and popups. `/ActualText`, `/Alt` and `/E` go when anything they describe overlaps a target, even if the shape itself did not change. Rebuilt pages and forms list only the resources their content still uses.
 
@@ -895,11 +895,11 @@ The call fails instead of returning a partly redacted file when it cannot inspec
 
 Forms, images, masks, glyph procedures and page contents can be drawn again on another page, in a kept annotation or elsewhere on the same page. A target covers one place only, so every other use is read in its own graphics state, and the removed region has one of three outcomes there:
 
-- **Visible: that use keeps it.** All of the region's ink lies inside the crop box and the active clip (for a letter, to within 2.5% of the font size), it is painted with a visible text mode, ink and opacity, and its optional content is on. Add a target there to remove it.
-- **Hidden: that use loses it too.** It lies outside the crop box or the clip, uses text mode 3 or 7, zero opacity or the `None` colorant, or sits on a switched-off layer or in a hidden annotation. The other use gets a copy without the region.
-- **Neither can be shown: the call fails** with `pdfCore.UNSUPPORTED_FEATURE`. Examples are ink that is only partly inside a clip, a clip made of several outlines, a soft mask, opacity under 5%, a tiling pattern, and page streams that two pages split differently.
+- **Visible: that use keeps it.** Only a short list counts. All of the region's ink lies inside the crop box and the active clip (for a letter, to within 2.5% of the font size). Text is filled, or outlined with a solid line, in a font that is not Type 3, with a glyph whose outline or standard metrics are known, at a readable size. The paint is a flat color or image with the normal blend mode, at least 5% opacity and no soft mask. Optional content is absent, or resolved and on. Add a target there to remove it.
+- **Hidden: that use loses it too.** It lies outside the crop box or the clip, uses text mode 3, zero opacity or the `None` colorant, or sits on a switched-off layer or in a hidden annotation. The other use gets a copy without the region.
+- **Neither can be shown: the call fails** with `pdfCore.UNSUPPORTED_FEATURE`. This is every use that is on neither list, such as ink that is only partly inside a clip, a clip made of several outlines or of text, a dashed outline, a blend mode, a soft mask, opacity under 5%, a tiling pattern, a glyph that is blank in the font of that use, a layer that cannot be resolved, and page streams that two pages split differently.
 
-An image is decided sample by sample, so an ordinary rectangular clip across it never causes a failure. Samples that the image's own mask makes transparent count as visible when the image is, and so does content that only a blend mode hides. Default optional content settings decide what is on. Every appearance state of a form widget counts as visible when the widget is, because clicking or hovering shows it. Alternate text is removed instead of failing.
+An image is decided sample by sample, so an ordinary rectangular clip across it never causes a failure. Default optional content settings decide what is on. Every appearance state of a form widget counts as visible when the widget is, because clicking or hovering can show it. For a read-only widget only the selected normal state counts, and the others lose the content. Alternate text is removed instead of failing.
 
 ### Fonts
 

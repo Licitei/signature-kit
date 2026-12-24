@@ -505,8 +505,10 @@ worker also exposes `mergePdfs`, `redactPdf`, `sanitizePdf`, `decryptPdf` and
   color, `pdfCore.PAGE_OUT_OF_RANGE` for a page the document does not have.
 
 A target covers one place. Content that is drawn again elsewhere stays there when it is
-visible, and a use covered by a later opaque object or painted in its background color
-counts as visible: give it its own target. The engine README lists
+visible. Four cases can look hidden but count as visible: a use covered by a later opaque
+object, text in its background color, content hidden by the blend mode of a later object,
+and image samples that are transparent under the image's own mask. Give each of those uses
+its own target. The engine README lists
 [what redaction removes and what it leaves](../engine/README.md#redacting-pdfs).
 
 ```ts

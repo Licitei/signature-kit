@@ -406,46 +406,70 @@ impl OptionalContent {
         content
     }
 
+    #[must_use]
+    pub fn standing(&self, document: &Document<'_>, entry: &Object) -> Option<bool> {
+        if !self.present {
+            return Some(true);
+        }
+        let resolved = document.follow(entry).ok()?;
+        let dict = resolved.as_dict()?;
+        let name = |key: &[u8]| {
+            let value = document.follow(dict.get(key)?).ok()?;
+            value.as_name().map(<[u8]>::to_vec)
+        };
+        match name(b"Type")?.as_slice() {
+            b"OCG" => return Some(self.state(entry)),
+            b"OCMD" if dict.get(b"VE").is_none() => {}
+            _ => return None,
+        }
+        let Some(members) = dict.get(b"OCGs") else {
+            return Some(true);
+        };
+        let group = document.follow(members).ok()?;
+        let states: Vec<bool> = if let Object::Array(items) = &*group {
+            items.iter().map(|item| self.state(item)).collect()
+        } else {
+            group
+                .as_dict()
+                .map(|_| self.state(members))
+                .into_iter()
+                .collect()
+        };
+        let policy = match dict.get(b"P") {
+            Some(_) => name(b"P")?,
+            None => b"AnyOn".to_vec(),
+        };
+        Some(
+            states.is_empty()
+                || match policy.as_slice() {
+                    b"AllOn" => states.iter().all(|on| *on),
+                    b"AnyOff" => states.iter().any(|on| !*on),
+                    b"AllOff" => states.iter().all(|on| !*on),
+                    _ => states.iter().any(|on| *on),
+                },
+        )
+    }
+
     fn state(&self, entry: &Object) -> bool {
         entry
             .as_reference()
             .is_none_or(|reference| !self.off.contains(&reference))
     }
 
-    #[must_use]
-    pub fn visible(&self, document: &Document<'_>, entry: &Object, depth: usize) -> bool {
-        if !self.present || depth > MAX_VISIBILITY_DEPTH {
+    fn visible(&self, document: &Document<'_>, entry: &Object, depth: usize) -> bool {
+        if depth > MAX_VISIBILITY_DEPTH {
             return true;
         }
-        let Ok(resolved) = document.follow(entry) else {
-            return true;
-        };
-        let Some(dict) = resolved.as_dict() else {
-            return true;
-        };
-        if dict.get(b"Type").and_then(Object::as_name) != Some(b"OCMD") {
-            return self.state(entry);
-        }
-        if let Some(expression) = dict.get(b"VE") {
-            return self.expression(document, expression, depth.saturating_add(1));
-        }
-        let Some(members) = dict.get(b"OCGs") else {
-            return true;
-        };
-        let states: Vec<bool> = match document.follow(members).ok().as_deref() {
-            Some(Object::Array(items)) => items.iter().map(|item| self.state(item)).collect(),
-            Some(_) => vec![self.state(members)],
-            None => Vec::new(),
-        };
-        if states.is_empty() {
-            return true;
-        }
-        match dict.get(b"P").and_then(Object::as_name) {
-            Some(b"AllOn") => states.iter().all(|on| *on),
-            Some(b"AnyOff") => states.iter().any(|on| !*on),
-            Some(b"AllOff") => states.iter().all(|on| !*on),
-            _ => states.iter().any(|on| *on),
-        }
+        self.standing(document, entry).unwrap_or_else(|| {
+            document
+                .follow(entry)
+                .ok()
+                .and_then(|resolved| {
+                    let expression = resolved.as_dict()?.get(b"VE")?;
+                    Some(self.expression(document, expression, depth.saturating_add(1)))
+                })
+                .unwrap_or_else(|| self.state(entry))
+        })
     }
 }
 

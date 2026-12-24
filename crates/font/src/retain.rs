@@ -125,10 +125,12 @@ pub fn retain(
     let mut kept = glyphs.clone();
     let _: bool = kept.insert(0);
     let count = read_u16(table(b"maxp")?, 4)?;
-    let mut output: BTreeMap<[u8; 4], Vec<u8>> = VERBATIM_TABLES
-        .iter()
-        .filter_map(|tag| Some((**tag, table(tag)?.to_vec())))
-        .collect();
+    let mut output: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
+    for tag in VERBATIM_TABLES {
+        if let Some(data) = table(tag) {
+            drop(output.insert(*tag, data.to_vec()));
+        }
+    }
     let version = if let Some(cff) = table(b"CFF ") {
         drop(output.insert(*b"CFF ", retain_cff(cff, &kept, names?)?));
         0x4F54_544F_u32
@@ -218,17 +220,19 @@ fn retain_cff(bytes: &[u8], kept: &BTreeSet<u16>, names: &CffNames<'_>) -> Optio
             if is_kept(position) { name } else { 0 }
         })
         .collect();
-    let mut used: BTreeSet<usize> = STRING_OPERATORS
-        .iter()
-        .flat_map(|operator| dict_values(&top, *operator).unwrap_or_default())
-        .filter_map(|value| operand(*value))
-        .collect();
+    let mut used: BTreeSet<u16> = BTreeSet::new();
+    for operator in STRING_OPERATORS {
+        for value in dict_values(&top, operator).unwrap_or_default() {
+            used.extend(operand(*value).and_then(|name| u16::try_from(name).ok()));
+        }
+    }
     if dict_values(&top, ROS).is_none() {
-        used.extend(charset.iter().copied().map(usize::from));
+        used.extend(&charset);
     }
     let texts = (0..strings.count())
         .map(|position| {
-            if used.contains(&position.checked_add(STANDARD_STRINGS)?) {
+            let name = position.checked_add(STANDARD_STRINGS)?;
+            if u16::try_from(name).is_ok_and(|own| used.contains(&own)) {
                 strings.get(bytes, position)
             } else {
                 Some(&[][..])

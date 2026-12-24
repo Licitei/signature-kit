@@ -1,8 +1,8 @@
-use core::cmp::Ordering;
 #[cfg(feature = "tools")]
+use core::array;
+use core::cmp::Ordering;
 use std::sync::OnceLock;
 
-#[cfg(feature = "tools")]
 use crate::inflate::inflate;
 
 include!(concat!(env!("OUT_DIR"), "/font_tables.rs"));
@@ -102,16 +102,18 @@ impl Standard14Font {
         static INK: OnceLock<Vec<u8>> = OnceLock::new();
         let (_, _, start) = self.tables()?;
         let width = f64::from(self.advance(name)?);
-        let at = self.glyph(name)?.checked_mul(4)?.checked_add(start)?;
-        let ink = INK
-            .get_or_init(|| inflate(&STANDARD14_INK_ZLIB, STANDARD14_INK_LEN).unwrap_or_default());
-        let &[left, right, bottom, top] = ink.get(at..)?.first_chunk::<4>()?;
+        let at = self.glyph(name)?.checked_add(start)?;
+        let ink = INK.get_or_init(|| {
+            inflate(&STANDARD14_INK_ZLIB, STANDARD14_INK_ROWS.saturating_mul(4)).unwrap_or_default()
+        });
+        let mut sides = ink.iter().skip(at).step_by(STANDARD14_INK_ROWS);
+        let [left, right, bottom, top] = array::from_fn(|_| sides.next().copied());
         let reach = |quarter: u8| f64::from(quarter) * 4.0_f64 / 1_000.0_f64;
         Some([
-            -reach(left),
-            -reach(bottom),
-            width / 1_000.0_f64 + reach(right),
-            reach(top),
+            -reach(left?),
+            -reach(bottom?),
+            width / 1_000.0_f64 + reach(right?),
+            reach(top?),
         ])
     }
 
@@ -170,6 +172,43 @@ impl Standard14Font {
             Self::ZapfDingbats => &STANDARD14_ZAPF_DINGBATS,
         }
     }
+}
+
+type RareName = (&'static str, &'static [u16]);
+
+fn rare_names() -> &'static [RareName] {
+    static CODEPOINTS: OnceLock<Vec<u16>> = OnceLock::new();
+    static NAMES: OnceLock<Vec<RareName>> = OnceLock::new();
+    static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let table =
+            TABLE.get_or_init(|| inflate(&RARE_NAME_ZLIB, RARE_NAME_LEN).unwrap_or_default());
+        let (text, rest) = table
+            .split_at_checked(RARE_NAME_TEXT_LEN)
+            .unwrap_or_default();
+        let (counts, codes) = rest.split_at_checked(RARE_NAME_COUNT).unwrap_or_default();
+        let mut points = CODEPOINTS
+            .get_or_init(|| {
+                let (high, low) = codes.split_at(codes.len().div_euclid(2));
+                high.iter()
+                    .zip(low)
+                    .map(|(first, second)| u16::from_be_bytes([*first, *second]))
+                    .collect()
+            })
+            .as_slice();
+        str::from_utf8(text)
+            .unwrap_or_default()
+            .lines()
+            .zip(counts)
+            .map(|(name, count)| {
+                let (own, next) = points
+                    .split_at_checked(usize::from(*count))
+                    .unwrap_or_default();
+                points = next;
+                (name, own)
+            })
+            .collect()
+    })
 }
 
 fn name_at(index: usize) -> Option<&'static str> {
@@ -231,12 +270,19 @@ pub(crate) fn encode_win_ansi(text: &str) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn lookup_agl(name: &[u8]) -> Option<&'static [u16]> {
-    let index = name_index(str::from_utf8(name).ok()?)?;
-    let start = usize::from(*AGL_STARTS.get(index)?);
-    let end = usize::from(*AGL_STARTS.get(index.checked_add(1)?)?);
-    AGL_CODEPOINTS
-        .get(start..end)
-        .filter(|codepoints| !codepoints.is_empty())
+    let text = str::from_utf8(name).ok()?;
+    if let Some(index) = name_index(text) {
+        return GLYPH_NAME_CODES
+            .get(index..)?
+            .get(..1)
+            .filter(|code| *code != [0]);
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let names = rare_names();
+    let index = names.binary_search_by(|(known, _)| known.cmp(&text)).ok()?;
+    names.get(index).map(|(_, codepoints)| *codepoints)
 }
 
 #[cfg(test)]
@@ -248,6 +294,26 @@ mod tests {
         let names: Vec<_> = (0..GLYPH_NAME_ENDS.len()).filter_map(name_at).collect();
         assert_eq!(names.len(), GLYPH_NAME_ENDS.len());
         assert!(names.windows(2).all(|pair| matches!(pair, [a, b] if a < b)));
+        let rare = rare_names();
+        assert_eq!(rare.len(), RARE_NAME_COUNT);
+        assert!(rare.is_sorted_by(|(first, _), (second, _)| first < second));
+    }
+
+    #[test]
+    fn agl_lookup_matches_the_glyph_list() {
+        let list = include_str!("../data/glyphlist.txt");
+        let entries = list.lines().filter_map(|line| line.split_once(';'));
+        for (name, hex) in entries.filter(|(name, _)| !name.starts_with('#')) {
+            let codes: Vec<u16> = hex
+                .split_whitespace()
+                .map(|code| u16::from_str_radix(code, 16).unwrap())
+                .collect();
+            assert_eq!(
+                lookup_agl(name.as_bytes()),
+                Some(codes.as_slice()),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -255,6 +321,13 @@ mod tests {
         assert_eq!(lookup_agl(b"A"), Some(&[0x41_u16][..]));
         assert_eq!(lookup_agl(b"Euro"), Some(&[0x20AC_u16][..]));
         assert_eq!(lookup_agl(b"fi"), Some(&[0xFB01_u16][..]));
+        assert_eq!(lookup_agl(b"Abreveacute"), Some(&[0x1EAE_u16][..]));
+        assert_eq!(
+            lookup_agl(b"dalethatafpatah"),
+            Some(&[0x05D3_u16, 0x05B2][..])
+        );
+        assert_eq!(lookup_agl(b"zukatakana"), Some(&[0x30BA_u16][..]));
+        assert_eq!(lookup_agl(b"a1"), None);
         assert_eq!(lookup_agl(b"nonexistentglyph"), None);
         assert_eq!(lookup_agl(&[0xFF, 0xFE]), None);
     }

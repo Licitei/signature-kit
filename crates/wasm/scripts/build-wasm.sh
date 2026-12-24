@@ -27,7 +27,6 @@ while [[ $# -gt 0 ]]; do
       OPT_LEVEL=3
       PROFILE=(
         --config 'profile.release.package.signature-kit-redact.opt-level="z"'
-        --config 'profile.release.package.signature-kit-font.opt-level="z"'
         --config 'profile.release.package.signature-kit-wasm.opt-level="s"'
       )
       ;;

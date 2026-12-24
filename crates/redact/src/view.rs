@@ -6,7 +6,7 @@ const MAX_CORNERS: usize = 512;
 const MIN_TURN: f64 = 1e-9;
 const REACH: f64 = 1e7;
 const SLACK: f64 = 0.01;
-const SLIVER: f64 = 0.06;
+pub(crate) const SLIVER: f64 = 0.06;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Sight {
@@ -78,10 +78,10 @@ impl Window {
     }
 
     pub(crate) fn sight(&self, region: &[Point], reach: f64) -> Sight {
-        if contains(&self.inner, region, SLACK) {
+        let [x0, y0, x1, y1] = hull(region);
+        if (x1 - x0).max(y1 - y0) >= SLIVER && contains(&self.inner, region, SLACK) {
             return Sight::Visible;
         }
-        let [x0, y0, x1, y1] = hull(region);
         let grown = [x0 - reach, y0 - reach, x1 + reach, y1 + reach];
         let [left, bottom, right, top] = hull(&cut(&corners(grown), &self.outer));
         if right - left > SLIVER && top - bottom > SLIVER {

@@ -196,9 +196,16 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
     } else expect(afterParsers.get(variant)).toBe(key);
   }
 
+  await seedFile(root, "crates/redact/src/lib.rs", "v2:redact");
+  const afterRedact = await variantKeys(root);
+  for (const [variant, key] of afterParsers) {
+    if (variant === "signature-kit.wasm") expect(afterRedact.get(variant)).not.toBe(key);
+    else expect(afterRedact.get(variant)).toBe(key);
+  }
+
   await seedFile(root, "crates/trace/src/lib.rs", "v2:trace");
   const afterTrace = await variantKeys(root);
-  for (const [variant, key] of afterParsers) {
+  for (const [variant, key] of afterRedact) {
     expect(afterTrace.get(variant)).not.toBe(key);
   }
 });

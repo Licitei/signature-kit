@@ -268,7 +268,7 @@ const nestedKids = (
   });
 
 const REUSE_RESOURCES =
-  "/XObject << /Fm 8 0 R /Off 10 0 R /Grouped 11 0 R >> /Properties << /Hidden 9 0 R >> /ColorSpace << /Inkless [/Separation /None /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1] /C1 [0] >>] >> /ExtGState << /Clear << /ca 0 /CA 0 >> /Faint << /ca 0.01 /CA 0.01 >> /Masked << /SMask << /S /Luminosity /G 12 0 R >> >> /Shaped << /SMask << /S /Luminosity /G 11 0 R >> >> >> /Pattern << /Tile 14 0 R >>";
+  "/XObject << /Fm 8 0 R /Off 10 0 R /Grouped 11 0 R >> /Properties << /Hidden 9 0 R /Member << /Type 15 0 R /OCGs [9 0 R] >> >> /ColorSpace << /Inkless [/Separation /None /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1] /C1 [0] >>] >> /ExtGState << /Clear << /ca 0 /CA 0 >> /Faint << /ca 0.01 /CA 0.01 >> /Dashed << /D [[1 1000] 2] >> /Multiplied << /BM /Multiply >> /Masked << /SMask << /S /Luminosity /G 12 0 R >> >> /Shaped << /SMask << /S /Luminosity /G 11 0 R >> >> >> /Pattern << /Tile 14 0 R >>";
 
 const reused = (
   name: string,
@@ -301,6 +301,7 @@ const reused = (
           "/Fm Do",
         ),
       ],
+      [15, "/OCMD"],
     ],
     {
       catalog: "/OCProperties << /OCGs [9 0 R] /D << /OFF [9 0 R] >> >>",
@@ -318,6 +319,8 @@ const sharedPart = (
     readonly firstEnd?: string;
     readonly secondStart?: string;
     readonly secondEnd?: string;
+    readonly secondFont?: string;
+    readonly extra?: ReadonlyArray<PdfObject>;
   },
   options: Partial<Case> = {},
   part = secret("SharedPartSecret"),
@@ -338,13 +341,72 @@ const sharedPart = (
     [3, FONT],
     [4, "<< /Type /Page /Parent 2 0 R /Contents [8 0 R 5 0 R 9 0 R] >>"],
     [5, stream("", part)],
-    [6, "<< /Type /Page /Parent 2 0 R /Contents [10 0 R 5 0 R 11 0 R] >>"],
+    [
+      6,
+      `<< /Type /Page /Parent 2 0 R /Contents [10 0 R 5 0 R 11 0 R] ${
+        parts.secondFont === undefined ? "" : `/Resources << /Font << /F1 ${parts.secondFont} >> >>`
+      } >>`,
+    ],
     [8, stream("", parts.firstStart ?? "1 w")],
     [9, stream("", `${parts.firstEnd ?? ""}${CONTROL}`)],
     [10, stream("", parts.secondStart ?? "1 w")],
     [11, stream("", parts.secondEnd ?? "")],
+    ...(parts.extra ?? []),
   ]),
 });
+
+const SHARED_CODES = Array.from("SharedPtc", (value) => value.charCodeAt(0));
+const encoded = (glyph: (code: number) => string): string =>
+  `/Encoding << /Type /Encoding /Differences [${SHARED_CODES.map(
+    (code) => `${code} /${glyph(code)}`,
+  ).join(" ")}] >>`;
+const secondType3 = (body: string): ReadonlyArray<PdfObject> => [
+  [
+    12,
+    `<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << ${SHARED_CODES.map(
+      (code) => `/g${code} 13 0 R`,
+    ).join(
+      " ",
+    )} >> ${encoded((code) => `g${code}`)} /FirstChar 0 /LastChar 255 /Widths [${repeated("600 ", 1024)}] /Resources << >> >>`,
+  ],
+  [13, stream("", `600 0 0 0 600 700 d1 ${body}`)],
+];
+
+const checkbox = (
+  name: string,
+  entries: string,
+  extra: ReadonlyArray<PdfObject>,
+  keeps: boolean,
+): Case =>
+  twoPages(
+    name,
+    "review-10",
+    ["/Fm Do\n", ""],
+    [keeps ? "PageSecret" : "AppearanceSecret"],
+    [
+      [8, stream(`${FORM} ${FORM_FONT}`, secret("AppearanceSecret"))],
+      [
+        9,
+        `<< /Type /Annot /Subtype /Widget /T (box) /Rect [0 0 600 800] /AS /Off /AP << /N << /Off 10 0 R /Yes 8 0 R >> >> ${entries} >>`,
+      ],
+      [10, stream(FORM, "")],
+      [11, "(PageSecret)"],
+      ...extra,
+    ],
+    {
+      catalog: `/AcroForm << /Fields [${extra.length === 0 ? "9 0 R" : "12 0 R"}] >>`,
+      page: "/PieceInfo << /A 11 0 R >>",
+      resources: "/XObject << /Fm 8 0 R >>",
+      second: "/Annots [9 0 R]",
+    },
+    "ok",
+    keeps ? ["PublicText", "AppearanceSecret"] : ["PublicText"],
+  );
+
+const STRETCHED = flate(
+  "/Type /XObject /Subtype /Image /Width 7 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+  "PRIVATE",
+);
 
 const nestedArrays = (depth: number, last: string): ReadonlyArray<PdfObject> =>
   Array.from({ length: depth }, (_, index) => [
@@ -1827,6 +1889,89 @@ const CASES: ReadonlyArray<Case> = [
     nestedArrays(300, "<< /FT /Tx /T (deep) >>"),
     { catalog: "/AcroForm << /Fields 20 0 R >>" },
     "limitExceeded",
+  ),
+  reused("reused-in-a-dashed-outline", "BT 1 Tr ET [1 1000] 2 d /Fm Do\n", "unsupportedFeature"),
+  reused(
+    "reused-in-an-outline-dashed-by-a-state",
+    "BT 1 Tr ET /Dashed gs /Fm Do\n",
+    "unsupportedFeature",
+  ),
+  reused("reused-in-a-solid-outline", "BT 1 Tr ET 1 w /Fm Do\n", "visible"),
+  reused("reused-filled-with-a-dash-set", "[1 1000] 2 d /Fm Do\n", "visible"),
+  reused("reused-with-a-blend-mode", "/Multiplied gs /Fm Do\n", "unsupportedFeature"),
+  reused(
+    "reused-on-nearly-parallel-axes",
+    "1 1 1 1.000001 -500 -500 cm /Fm Do\n",
+    "unsupportedFeature",
+  ),
+  reused("reused-under-a-hidden-membership", "/OC /Member BDC /Fm Do EMC\n"),
+  reused("reused-under-a-missing-layer", "/OC /Missing BDC /Fm Do EMC\n", "unsupportedFeature"),
+  sharedPart(
+    "shared-part-as-a-text-clip",
+    { secondStart: "BT 7 Tr ET", secondEnd: "0 0 600 800 re f" },
+    { finding: "review-10", expect: "unsupportedFeature" },
+  ),
+  sharedPart(
+    "shared-part-in-a-blank-type3-font",
+    { secondFont: "12 0 R", extra: secondType3("") },
+    { finding: "review-10", expect: "unsupportedFeature" },
+  ),
+  sharedPart(
+    "shared-part-in-a-font-of-spaces",
+    {
+      secondFont: `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica ${encoded(() => "space")} >>`,
+    },
+    { finding: "review-10", expect: "unsupportedFeature" },
+  ),
+  sharedPart(
+    "shared-part-in-another-visible-font",
+    { secondFont: ITALIC },
+    {
+      finding: "review-10",
+      secrets: ["PublicText"],
+      rects: [[60, 290, 300, 330]],
+      keeps: ["SharedPartSecret"],
+    },
+  ),
+  checkbox("read-only-checkbox-switched-off", "/FT /Btn /Ff 1 /V /Off", [], false),
+  checkbox(
+    "read-only-checkbox-by-its-parent",
+    "/Parent 12 0 R",
+    [[12, "<< /FT /Btn /Ff 1 /V /Off /Kids [9 0 R] >>"]],
+    false,
+  ),
+  checkbox("live-checkbox-switched-off", "/FT /Btn /V /Off", [], true),
+  {
+    ...content(
+      "image-row-taller-than-the-page",
+      "review-10",
+      "q 140 0 0 2000 90 399 cm /Im1 Do Q\n",
+      ["PRIVATE"],
+      [[6, STRETCHED]],
+      { resources: "/XObject << /Im1 6 0 R >>" },
+    ),
+    rects: [[90, 380, 280, 400]],
+  },
+  {
+    ...content(
+      "image-target-thinner-than-a-sample",
+      "review-10",
+      "q 140 0 0 2000 90 399 cm /Im1 Do Q\n",
+      ["PRIVATE"],
+      [[6, STRETCHED]],
+      { resources: "/XObject << /Im1 6 0 R >>" },
+      "ok",
+      ["PublicText", "RIVATE"],
+    ),
+    rects: [[95, 500, 95.01, 500.01]],
+  },
+  content(
+    "image-with-missing-samples",
+    "review-10",
+    HALF_IMAGE,
+    ["ShortSecret"],
+    [[8, stream(`${IMAGE} /ColorSpace /DeviceGray`, repeated("ShortSecret", 200))]],
+    { resources: "/XObject << /Im1 8 0 R >>" },
   ),
 ];
 

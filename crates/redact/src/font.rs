@@ -1,4 +1,4 @@
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeSet;
 use std::collections::HashSet;
 
 use signature_kit_font::retain::Selection;
@@ -81,7 +81,7 @@ pub(crate) struct FontUse {
     pub dict: Dict,
     pub gone: BTreeSet<Code>,
     pub number: Option<u32>,
-    pub parts: BTreeSet<u32>,
+    pub parts: HashSet<u32>,
     pub shown: BTreeSet<Code>,
 }
 
@@ -90,7 +90,7 @@ impl FontUse {
         !self.gone.is_subset(&self.shown)
     }
 
-    pub(crate) fn shares(&self, parts: &BTreeSet<u32>) -> bool {
+    pub(crate) fn shares(&self, parts: &HashSet<u32>) -> bool {
         self.number.is_some_and(|own| parts.contains(&own)) || !self.parts.is_disjoint(parts)
     }
 }
@@ -98,7 +98,7 @@ impl FontUse {
 #[derive(Debug, Default)]
 pub(crate) struct Settled {
     pub dicts: Vec<(usize, Dict)>,
-    pub spent: BTreeSet<u32>,
+    pub spent: HashSet<u32>,
 }
 
 #[derive(Default)]
@@ -112,7 +112,7 @@ struct Shared {
 struct Trimmer<'call, 'data> {
     document: &'call Document<'data>,
     limits: &'call Limits,
-    programs: BTreeMap<u32, ObjRef>,
+    programs: Vec<(u32, ObjRef)>,
     store: &'call mut dyn FnMut(Dict, &[u8]) -> Outcome<ObjRef>,
 }
 
@@ -125,12 +125,17 @@ impl Trimmer<'_, '_> {
             drop_key(&mut descriptor, key);
         }
         for key in FONT_FILES {
-            if let Some(program) = descriptor
-                .get(key)
-                .and_then(Object::as_reference)
-                .and_then(|file| self.programs.get(&file.number))
+            if let Some(program) =
+                descriptor
+                    .get(key)
+                    .and_then(Object::as_reference)
+                    .and_then(|file| {
+                        self.programs
+                            .iter()
+                            .find(|(number, _)| *number == file.number)
+                    })
             {
-                descriptor.insert(key, Object::Ref(*program));
+                descriptor.insert(key, Object::Ref(program.1));
             }
         }
         dict.insert(b"FontDescriptor", Object::Dict(descriptor));
@@ -251,15 +256,13 @@ impl Trimmer<'_, '_> {
         if is_simple(&font.dict) {
             self.widths(&mut dict, &font.shown)?;
             if let Some(source) = self.dict_entry(&dict, b"CharProcs")? {
-                let names: HashSet<&[u8]> = font
+                let names: HashSet<Vec<u8>> = font
                     .shown
                     .iter()
-                    .filter_map(|code| loaded.render_name(code.bits))
+                    .filter_map(|code| loaded.render_name(code.bits).map(<[u8]>::to_vec))
                     .collect();
                 let mut procedures = source;
-                procedures
-                    .entries
-                    .retain(|(name, _)| names.contains(name.as_slice()));
+                procedures.entries.retain(|(name, _)| names.contains(name));
                 dict.insert(b"CharProcs", Object::Dict(procedures));
             }
             self.descriptor(&mut dict)?;
@@ -269,32 +272,29 @@ impl Trimmer<'_, '_> {
             return Ok(dict);
         };
         if loaded.has_cids() {
-            let cids: BTreeMap<u32, Code> =
-                font.shown.iter().map(|code| (code.glyph, *code)).collect();
-            if descendant.get(b"W").is_some() {
-                let mut widths = Vec::new();
-                for (cid, code) in &cids {
-                    let mut glyphs = Vec::new();
-                    loaded.decode_codes(&code.bytes(), &mut glyphs);
-                    if let Some(glyph) = glyphs.first() {
-                        widths.push(Object::Integer(i64::from(*cid)));
-                        widths.push(Object::Array(vec![thousandths(glyph.advance)]));
-                    }
+            let mut seen: HashSet<u32> = HashSet::new();
+            let mut widths = Vec::new();
+            let mut metrics = Vec::new();
+            for code in font.shown.iter().filter(|code| seen.insert(code.glyph)) {
+                let cid = Object::Integer(i64::from(code.glyph));
+                let mut glyphs = Vec::new();
+                loaded.decode_codes(&code.bytes(), &mut glyphs);
+                if let Some(glyph) = glyphs.first() {
+                    widths.push(cid.clone());
+                    widths.push(Object::Array(vec![thousandths(glyph.advance)]));
                 }
-                descendant.insert(b"W", Object::Array(widths));
+                let found = loaded.vertical_metrics(code.glyph);
+                metrics.push(cid);
+                metrics.push(Object::Array(vec![
+                    thousandths(-found.advance),
+                    thousandths(found.origin_x),
+                    thousandths(found.origin_y),
+                ]));
             }
-            if descendant.get(b"W2").is_some() {
-                let mut metrics = Vec::new();
-                for cid in cids.keys() {
-                    let found = loaded.vertical_metrics(*cid);
-                    metrics.push(Object::Integer(i64::from(*cid)));
-                    metrics.push(Object::Array(vec![
-                        thousandths(-found.advance),
-                        thousandths(found.origin_x),
-                        thousandths(found.origin_y),
-                    ]));
+            for (key, values) in [(b"W".as_slice(), widths), (b"W2", metrics)] {
+                if descendant.get(key).is_some() {
+                    descendant.insert(key, Object::Array(values));
                 }
-                descendant.insert(b"W2", Object::Array(metrics));
             }
             self.glyph_map(&mut descendant, &font.shown)?;
         }
@@ -307,12 +307,21 @@ impl Trimmer<'_, '_> {
     }
 
     fn trim_programs(&mut self, fonts: &[(&FontUse, FontRole)]) -> Outcome<()> {
-        let mut files: BTreeMap<u32, Shared> = BTreeMap::new();
+        let mut files: Vec<(u32, Shared)> = Vec::new();
         for (font, role) in fonts {
             let Some(file) = font_file(self.document, &font.dict)? else {
                 continue;
             };
-            let entry = files.entry(file).or_default();
+            let slot = files
+                .iter()
+                .position(|(number, _)| *number == file)
+                .unwrap_or_else(|| {
+                    files.push((file, Shared::default()));
+                    files.len().saturating_sub(1)
+                });
+            let Some((_, entry)) = files.get_mut(slot) else {
+                continue;
+            };
             let loaded = self.load(&font.dict)?;
             let is_simple = is_simple(&font.dict);
             entry.is_kept |= *role == FontRole::Form || !(is_simple || loaded.has_cids());
@@ -350,7 +359,7 @@ impl Trimmer<'_, '_> {
                 stream.insert(key, Object::Integer(i64::try_from(length).unwrap_or(0)));
             }
             let stored = (self.store)(stream, data)?;
-            let _: Option<ObjRef> = self.programs.insert(file, stored);
+            self.programs.push((file, stored));
         }
         Ok(())
     }
@@ -365,22 +374,29 @@ impl Trimmer<'_, '_> {
             None => None,
         }
         .unwrap_or(0);
-        let mut kept: BTreeMap<i64, Object> = BTreeMap::new();
+        let mut first = 0;
+        let mut last = 0;
+        let mut widths = Vec::new();
         for code in shown.iter().map(|code| i64::from(code.bits)) {
             let found = code
                 .checked_sub(start)
                 .and_then(|offset| usize::try_from(offset).ok())
                 .and_then(|offset| declared.as_array()?.get(offset));
-            if let Some(width) = found {
-                let value = self.document.follow_transient(width)?;
-                drop(kept.insert(code, (*value).clone()));
+            if let Some(width) = found
+                && (widths.is_empty() || code > last)
+            {
+                if widths.is_empty() {
+                    first = code;
+                } else {
+                    widths.extend((last..code).skip(1).map(|_| Object::Integer(0)));
+                }
+                last = code;
+                widths.push((*self.document.follow_transient(width)?).clone());
             }
         }
-        let first = kept.keys().next().copied().unwrap_or(0);
-        let last = kept.keys().next_back().copied().unwrap_or(first);
-        let widths = (first..=last)
-            .map(|code| kept.remove(&code).unwrap_or(Object::Integer(0)))
-            .collect();
+        if widths.is_empty() {
+            widths.push(Object::Integer(0));
+        }
         dict.insert(b"FirstChar", Object::Integer(first));
         dict.insert(b"LastChar", Object::Integer(last));
         dict.insert(b"Widths", Object::Array(widths));
@@ -391,21 +407,16 @@ impl Trimmer<'_, '_> {
 fn character_map(prologue: &str, kind: &str, entries: &[(Code, String)]) -> String {
     let mut text = String::from("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n");
     text.push_str(prologue);
-    let prefixes: BTreeSet<(usize, Vec<u8>)> = entries
-        .iter()
-        .map(|(code, _)| {
-            let mut prefix = code.bytes();
-            let _: Option<u8> = prefix.pop();
-            (code.length, prefix)
-        })
-        .collect();
-    let spaces: Vec<String> = prefixes
-        .iter()
-        .map(|(_, prefix)| {
-            let own = hex(prefix);
-            format!("<{own}00> <{own}FF>\n")
-        })
-        .collect();
+    let mut seen: HashSet<Vec<u8>> = HashSet::new();
+    let mut spaces: Vec<String> = Vec::new();
+    for (code, _) in entries {
+        let mut prefix = code.bytes();
+        let _: Option<u8> = prefix.pop();
+        let own = hex(&prefix);
+        if seen.insert(prefix) {
+            spaces.push(format!("<{own}00> <{own}FF>\n"));
+        }
+    }
     let lines: Vec<String> = entries
         .iter()
         .map(|(code, value)| format!("<{}> {value}\n", code.hex()))
@@ -453,8 +464,8 @@ pub(crate) fn font_file(document: &Document<'_>, dict: &Dict) -> Outcome<Option<
     }))
 }
 
-pub(crate) fn font_parts(document: &Document<'_>, dict: &Dict) -> Outcome<BTreeSet<u32>> {
-    let mut parts = BTreeSet::new();
+pub(crate) fn font_parts(document: &Document<'_>, dict: &Dict) -> Outcome<HashSet<u32>> {
+    let mut parts = HashSet::new();
     let mut queue: Vec<Object> = vec![Object::Dict(dict.clone())];
     while let Some(object) = queue.pop() {
         let mut found = Vec::new();
@@ -545,7 +556,7 @@ pub(crate) fn settle(
     role: &dyn Fn(&FontUse) -> FontRole,
     store: &mut dyn FnMut(Dict, &[u8]) -> Outcome<ObjRef>,
 ) -> Outcome<Settled> {
-    let mut spent: BTreeSet<u32> = BTreeSet::new();
+    let mut spent: HashSet<u32> = HashSet::new();
     for font in fonts.iter().filter(|font| font.is_sensitive()) {
         spent.extend(font.number);
         spent.extend(&font.parts);
@@ -559,7 +570,7 @@ pub(crate) fn settle(
     let mut trimmer = Trimmer {
         document,
         limits,
-        programs: BTreeMap::new(),
+        programs: Vec::new(),
         store,
     };
     let drawn: Vec<(&FontUse, FontRole)> = touched
@@ -569,7 +580,7 @@ pub(crate) fn settle(
         .collect();
     trimmer.trim_programs(&drawn)?;
     let mut settled = Settled::default();
-    let mut kept: BTreeSet<u32> = fonts.iter().filter_map(|font| font.number).collect();
+    let mut kept: HashSet<u32> = fonts.iter().filter_map(|font| font.number).collect();
     for (slot, font, own) in touched {
         let dict = if own == FontRole::Form {
             let mut dict = font.dict.clone();
