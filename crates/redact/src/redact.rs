@@ -51,6 +51,7 @@ const ANNOTATION_CONTENT_KEYS: [&[u8]; 11] = [
     b"3DD",
     b"PA",
 ];
+const CONTACT: f64 = 1e-9;
 const CATEGORIES: [&[u8]; 7] = [
     b"ColorSpace",
     b"ExtGState",
@@ -108,6 +109,7 @@ const FORM_KEYS: [&[u8]; 9] = [
 ];
 const FULL_COVERAGE: f64 = 0.98;
 const GLYPH_ROUNDING: f64 = 0.025;
+const HALF_SAMPLE: f64 = 0.5;
 const HAIR: f64 = 0.05;
 const HIDDEN_FLAGS: i64 = 0b10_0010;
 const READ_ONLY: i64 = 1;
@@ -188,7 +190,6 @@ const PAGE_KEYS: [&[u8]; 18] = [
     b"UserUnit",
 ];
 const PATTERN: u8 = 3;
-const PIXEL_CONTACT: f64 = -1e-11;
 const PIXEL_EDGE: f64 = 1e-3;
 const PROPERTIES: u8 = 4;
 const PROPERTY_KEYS: [&[u8]; 4] = [b"Lang", b"MCID", b"Subtype", b"Type"];
@@ -998,71 +999,76 @@ impl Wipe {
     }
 }
 
-type Side = Option<[f64; 2]>;
-
 #[derive(Clone, Debug, PartialEq)]
 struct Area {
     shape: Vec<Point>,
-    sides: [[Side; 2]; 2],
+    slack: [f64; 2],
 }
 
 impl From<Vec<Point>> for Area {
     fn from(shape: Vec<Point>) -> Self {
         Self {
             shape,
-            sides: [[None; 2]; 2],
+            slack: [0.0_f64; 2],
         }
     }
 }
 
 impl Area {
     fn covered(ctm: &Matrix, target: [f64; 4]) -> Option<Self> {
-        let [a, b, c, d, e, f] = *ctm;
-        let [x0, y0, x1, y1] = target;
+        let [a, b, c, d, ..] = *ctm;
         let shape = cut(&on_unit(ctm, &corners(target)), &corners(UNIT));
-        let sides = if b.abs().max(c.abs()) <= 0.0_f64 {
-            [exact_sides([x0, x1], e, a), exact_sides([y0, y1], f, d)]
-        } else if a.abs().max(d.abs()) <= 0.0_f64 {
-            [exact_sides([y0, y1], f, b), exact_sides([x0, x1], e, c)]
-        } else {
-            [[None; 2]; 2]
-        };
-        (area(&shape) > 0.0_f64).then_some(Self { shape, sides })
+        let slack = [side_length([a, b], [c, d]), side_length([c, d], [a, b])]
+            .map(|length| CONTACT / length);
+        let [x0, y0, x1, y1] = hull(&shape);
+        let is_touched = x1 - x0 > slack[0].min(HALF_SAMPLE) && y1 - y0 > slack[1].min(HALF_SAMPLE);
+        is_touched.then_some(Self { shape, slack })
     }
 }
 
 struct Layer<'area> {
-    area: &'area Area,
     change: [u8; 2],
     columns: Range<usize>,
+    is_upright: bool,
     rows: Range<usize>,
+    shape: &'area [Point],
     size: [f64; 2],
     slack: [f64; 2],
 }
 
 impl<'area> Layer<'area> {
-    fn new(area: &'area Area, size: [f64; 2], slack: [f64; 2], change: [u8; 2]) -> Self {
-        let [x0, y0, x1, y1] = hull(&area.shape);
-        let [across, along] = area.sides;
+    fn new(area: &'area Area, size: [f64; 2], change: [u8; 2]) -> Self {
+        let shape = area.shape.as_slice();
+        let [x0, y0, x1, y1] = hull(shape);
+        let slack = [size[0] * area.slack[0], size[1] * area.slack[1]]
+            .map(|samples| samples.min(HALF_SAMPLE));
+        let is_corner =
+            |&[x, y]: &Point| (x - x0) * (x1 - x) <= 0.0_f64 && (y - y0) * (y1 - y) <= 0.0_f64;
         Self {
-            area,
             change,
-            columns: samples([x0, x1], across, size[0], slack[0]),
-            rows: samples([y0, y1], along, size[1], slack[1]),
+            columns: samples([x0, x1], size[0], slack[0]),
+            is_upright: shape.iter().all(is_corner)
+                && self::area(shape) > 0.75_f64 * (x1 - x0) * (y1 - y0),
+            rows: samples([y0, y1], size[1], slack[1]),
+            shape,
             size,
             slack,
         }
     }
 
     fn span(&self, level: usize) -> Range<usize> {
+        if self.is_upright {
+            return self.columns.clone();
+        }
         let ([columns, rows], [across, along]) = (self.size, self.slack);
+        let inset = if self.change[0] == 0 { 0.0_f64 } else { along };
         let low = usize_to_f64(level);
-        let band = [low + along, low + 1.0_f64 - along].map(|side| side / rows);
+        let band = [low + inset, low + 1.0_f64 - inset].map(|side| side / rows);
         let [x0, _, x1, _] = hull(&cut(
-            &self.area.shape,
+            self.shape,
             &corners([-1.0_f64, band[0], 2.0_f64, band[1]]),
         ));
-        samples([x0, x1], self.area.sides[0], columns, across)
+        samples([x0, x1], columns, across)
     }
 }
 
@@ -2180,6 +2186,35 @@ struct Rewriter<'doc, 'data> {
 }
 
 impl Rewriter<'_, '_> {
+    fn charge(&mut self, layers: &[Layer<'_>], [width, height]: [u32; 2]) -> Outcome<()> {
+        let length = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let covered = layers
+            .iter()
+            .filter(|layer| layer.change[0] == 0)
+            .fold(0_u64, |rows, layer| {
+                rows.saturating_add(length(layer.rows.len()))
+            });
+        let walked = covered.min(height.into()).saturating_mul(width.into());
+        let bands = length(layers.len()).saturating_mul(length(layers.len()));
+        self.ledger.work = layers
+            .iter()
+            .map(|layer| {
+                length(layer.rows.len())
+                    .saturating_mul(length(layer.columns.len()).saturating_add(1))
+            })
+            .fold(
+                self.ledger
+                    .work
+                    .saturating_add(walked)
+                    .saturating_add(bands),
+                u64::saturating_add,
+            );
+        if self.ledger.work > MAX_IMAGE_WORK {
+            return Err(Failure::limit("images take too much work to redact"));
+        }
+        Ok(())
+    }
+
     fn check_line(
         &self,
         entry: &FontEntry,
@@ -4301,66 +4336,86 @@ impl Rewriter<'_, '_> {
         wipe: &Wipe,
     ) -> Outcome<usize> {
         let size = [f64::from(width), f64::from(height)];
-        let [outer, inner] = wipe.view.clone().map(Area::from);
-        let covers = size.map(|count| count * PIXEL_CONTACT);
-        let edges = [PIXEL_EDGE; 2];
+        let [outer, inner] = wipe.view.clone().map(|shape| Area {
+            shape,
+            slack: size.map(|count| PIXEL_EDGE / count),
+        });
         let mut layers: Vec<Layer<'_>> = Vec::new();
-        for shape in &wipe.own {
-            layers.push(Layer::new(shape, size, covers, [0, 1]));
+        for area in &wipe.own {
+            layers.push(Layer::new(area, size, [0, 1]));
         }
-        for shape in &wipe.marked {
-            layers.push(Layer::new(shape, size, covers, [0, 3]));
+        for area in &wipe.marked {
+            layers.push(Layer::new(area, size, [0, 3]));
         }
         if !wipe.marked.is_empty() {
-            layers.push(Layer::new(&outer, size, edges, [3, 2]));
-            layers.push(Layer::new(&inner, size, edges, [2, 0]));
+            layers.push(Layer::new(&outer, size, [3, 2]));
+            layers.push(Layer::new(&inner, size, [2, 0]));
         }
-        let span = widen(width);
-        let work = layers
+        self.charge(&layers, [width, height])?;
+        let mut edges: Vec<usize> = layers
             .iter()
-            .fold(widen(height).saturating_mul(span), |work, layer| {
-                work.saturating_add(layer.rows.len().saturating_mul(layer.columns.len()))
-            });
-        self.ledger.work = self
-            .ledger
-            .work
-            .saturating_add(u64::try_from(work).unwrap_or(u64::MAX));
-        if self.ledger.work > MAX_IMAGE_WORK {
-            return Err(Failure::limit("images take too much work to redact"));
-        }
+            .flat_map(|layer| [layer.rows.start, layer.rows.end])
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let span = widen(width);
         let stride = span.saturating_mul(bits).div_ceil(8).saturating_mul(8);
         let mut cells = vec![0_u8; span];
         let mut wiped = 0_usize;
-        for row in 0..height {
-            cells.fill(0);
-            let level = widen(height.saturating_sub(row)).saturating_sub(1);
-            for layer in layers.iter().filter(|layer| layer.rows.contains(&level)) {
-                let [from, value] = layer.change;
-                for cell in cells.get_mut(layer.span(level)).unwrap_or_default() {
-                    if *cell == from {
-                        *cell = value;
-                    }
-                }
+        for (&low, &high) in edges.iter().zip(edges.iter().skip(1)) {
+            let active: Vec<&Layer<'_>> = layers
+                .iter()
+                .filter(|layer| layer.rows.contains(&low))
+                .collect();
+            if active.iter().all(|layer| layer.change[0] != 0) {
+                continue;
             }
-            let base = widen(row).saturating_mul(stride);
-            let mut column = 0_usize;
-            for run in cells.chunk_by(|first, second| (*first == 0) == (*second == 0)) {
-                if run.contains(&2) {
-                    let _: bool = Self::conceals(Sight::Unclear)?;
+            let is_steady = active.iter().all(|layer| layer.is_upright);
+            let mut runs = Vec::new();
+            for level in low..high {
+                if level == low || !is_steady {
+                    runs = Self::wiped_runs(&active, level, &mut cells)?;
                 }
-                if run.first().is_some_and(|cell| *cell != 0) {
-                    let start = base.saturating_add(column.saturating_mul(bits));
-                    clear_bits(
-                        data,
-                        start,
-                        start.saturating_add(run.len().saturating_mul(bits)),
-                    );
+                let row = widen(height).saturating_sub(level).saturating_sub(1);
+                let base = row.saturating_mul(stride);
+                for run in &runs {
+                    let [start, end] = [run.start, run.end]
+                        .map(|column| base.saturating_add(column.saturating_mul(bits)));
+                    clear_bits(data, start, end);
                     wiped = wiped.saturating_add(run.len());
                 }
-                column = column.saturating_add(run.len());
             }
         }
         Ok(wiped)
+    }
+
+    fn wiped_runs(
+        active: &[&Layer<'_>],
+        level: usize,
+        cells: &mut [u8],
+    ) -> Outcome<Vec<Range<usize>>> {
+        cells.fill(0);
+        for layer in active {
+            let [from, value] = layer.change;
+            for cell in cells.get_mut(layer.span(level)).unwrap_or_default() {
+                if *cell == from {
+                    *cell = value;
+                }
+            }
+        }
+        let mut runs = Vec::new();
+        let mut column = 0_usize;
+        for run in cells.chunk_by(|first, second| (*first == 0) == (*second == 0)) {
+            if run.contains(&2) {
+                let _: bool = Self::conceals(Sight::Unclear)?;
+            }
+            let end = column.saturating_add(run.len());
+            if run.first().is_some_and(|cell| *cell != 0) {
+                runs.push(column..end);
+            }
+            column = end;
+        }
+        Ok(runs)
     }
 
     fn write_properties(
@@ -4786,8 +4841,16 @@ fn gather(shapes: &mut Vec<Area>, shape: Area) {
     }
     shapes.push(shape);
     if shapes.len() > MAX_AREAS {
+        let slack = shapes
+            .iter()
+            .fold([f64::INFINITY; 2], |[across, along], area| {
+                [across.min(area.slack[0]), along.min(area.slack[1])]
+            });
         let points: Vec<Point> = shapes.drain(..).flat_map(|area| area.shape).collect();
-        shapes.push(corners(hull(&points)).into());
+        shapes.push(Area {
+            shape: corners(hull(&points)),
+            slack,
+        });
     }
 }
 
@@ -4823,6 +4886,7 @@ fn glyph_ink(entry: &FontEntry, code: u32) -> Outcome<Ink> {
 
 fn group_targets(targets: &[PageRedaction], page_count: usize) -> Outcome<Vec<Vec<[f64; 4]>>> {
     let mut grouped = vec![Vec::new(); page_count];
+    let mut seen: HashSet<Vec<u8>> = HashSet::new();
     for target in targets {
         let slot = grouped
             .get_mut(widen(target.page_index))
@@ -4839,7 +4903,11 @@ fn group_targets(targets: &[PageRedaction], page_count: usize) -> Outcome<Vec<Ve
                     "redaction rectangle must have positive area",
                 ));
             }
-            slot.push(normalized);
+            let mut key = target.page_index.to_be_bytes().to_vec();
+            key.extend(normalized.iter().flat_map(|side| side.to_be_bytes()));
+            if seen.insert(key) {
+                slot.push(normalized);
+            }
         }
     }
     Ok(grouped)
@@ -4941,34 +5009,6 @@ const fn intersection(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
         a[2].min(b[2]),
         a[3].min(b[3]),
     ]
-}
-
-fn exact_product(factors: [f64; 2]) -> (u128, u64) {
-    let [(first, low), (second, high)] = factors.map(|factor| {
-        let bits = factor.abs().to_bits();
-        let fraction = bits & 0x000f_ffff_ffff_ffff;
-        (u128::from(fraction | 0x0010_0000_0000_0000), bits >> 52_u32)
-    });
-    let product = first.wrapping_mul(second);
-    let shift = product.trailing_zeros();
-    (
-        product >> shift,
-        low.wrapping_add(high).wrapping_add(u64::from(shift)),
-    )
-}
-
-fn exact_sides(target: [f64; 2], origin: f64, scale: f64) -> [Side; 2] {
-    let [low, high] = target.map(|edge| {
-        let reach = edge - origin;
-        let back = reach - edge;
-        let lost = (edge - (reach - back)) - (origin + back);
-        (lost.abs() <= 0.0_f64).then_some([reach, scale])
-    });
-    if scale < 0.0_f64 {
-        [high, low]
-    } else {
-        [low, high]
-    }
 }
 
 fn is_document_node(dict: &Dict) -> bool {
@@ -5365,22 +5405,22 @@ fn on_unit(ctm: &Matrix, shape: &[Point]) -> Vec<Point> {
         .collect()
 }
 
-fn samples([low, high]: [f64; 2], sides: [Side; 2], count: f64, slack: f64) -> Range<usize> {
+fn samples([low, high]: [f64; 2], count: f64, slack: f64) -> Range<usize> {
     if (high - low) * count <= slack {
         return 0..0;
     }
-    let edge = |at: f64, side: Side, shift: f64, round: fn(f64) -> f64| {
-        let nearest = (at * count).round();
-        if side.is_some_and(|[reach, scale]| {
-            exact_product([reach, count]) == exact_product([scale, nearest])
-        }) {
-            nearest
-        } else {
-            round(at * count + shift)
-        }
-    };
-    f64_to_usize(edge(low, sides[0], slack, f64::floor))
-        ..f64_to_usize(edge(high, sides[1], -slack, f64::ceil).min(count))
+    f64_to_usize((low * count + slack).floor())
+        ..f64_to_usize((high * count - slack).ceil().min(count))
+}
+
+fn side_length([x, y]: Point, [other_x, other_y]: Point) -> f64 {
+    if other_x.abs() <= 0.0_f64 {
+        x.abs()
+    } else if other_y.abs() <= 0.0_f64 {
+        y.abs()
+    } else {
+        (x * x + y * y).sqrt()
+    }
 }
 
 fn used_key(tag: u8, name: &[u8]) -> Vec<u8> {
@@ -6593,27 +6633,29 @@ mod tests {
             .unwrap();
         assert_eq!(images.as_dict().unwrap().entries.len(), 1);
     }
+
     #[test]
-    fn image_samples_follow_the_exact_overlap() {
-        let unit = 1024.0_f64;
+    fn image_samples_follow_the_overlap_in_points() {
         for case in 0_u32..6_000 {
             let pick = |step: u32, limit: u32| {
                 f64::from((case * step + 7).rem_euclid(7_919).rem_euclid(limit))
             };
             let count = pick(31, 60) + 1.0_f64;
-            let side = count * (pick(17, 60) + 1.0_f64) / 8.0_f64;
-            let start = pick(101, 500);
-            let low = start + (pick(211, 300) - 40.0_f64) * side / unit * 4.0_f64;
+            let side = pick(17, 2_000) / 10.0_f64 + 1.0_f64;
+            let start = pick(101, 5_000) / 10.0_f64;
+            let low = start + (pick(211, 300) - 40.0_f64) * side / 256.0_f64;
             let line = start + side * pick(53, 61).rem_euclid(count) / count;
-            let high = match case.rem_euclid(3) {
+            let high = match case.rem_euclid(4) {
                 0 if line > low => line,
-                1 if line > low => line.next_up(),
-                _ => low + (pick(307, 900) + 1.0_f64) / unit,
+                1 if line > low => line + 0.5e-9_f64,
+                2 if line > low => line + 2e-9_f64,
+                _ => low + (pick(307, 900) + 1.0_f64) / 1_024.0_f64,
             };
             let expected: Vec<usize> = (0..f64_to_usize(count))
                 .filter(|&index| {
                     let left = start + side * usize_to_f64(index) / count;
-                    left < high && low < left + side / count
+                    let right = start + side * (usize_to_f64(index) + 1.0_f64) / count;
+                    high.min(right) - low.max(left) > CONTACT
                 })
                 .collect();
             for (ctm, target) in [
@@ -6625,14 +6667,28 @@ mod tests {
                     [0.0_f64, side, -9.0_f64, 0.0_f64, 14.0_f64, start],
                     [5.0_f64, low, 14.0_f64, high],
                 ),
+                (
+                    [side, 3.0_f64, 0.0_f64, 9.0_f64, start, 5.0_f64],
+                    [low, 0.0_f64, high, 20.0_f64],
+                ),
             ] {
                 let found: Vec<usize> = Area::covered(&ctm, target).map_or_else(Vec::new, |area| {
-                    let grid = [count, 1.0_f64];
-                    let slack = grid.map(|lines| lines * PIXEL_CONTACT);
-                    Layer::new(&area, grid, slack, [0, 1]).span(0).collect()
+                    Layer::new(&area, [count, 1.0_f64], [0, 1])
+                        .span(0)
+                        .collect()
                 });
                 assert_eq!(found, expected, "case {case}: {ctm:?} {target:?}");
             }
         }
+    }
+
+    #[test]
+    fn equal_targets_are_read_once() {
+        let rect = [99.0_f64, 209.0_f64, 160.0_f64, 209.01_f64];
+        let target = PageRedaction {
+            page_index: 0,
+            rects: vec![rect; 512],
+        };
+        assert_eq!(group_targets(&[target], 1).unwrap(), vec![vec![rect]]);
     }
 }

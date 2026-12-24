@@ -436,6 +436,55 @@ const sampled = (name: string, edge: number, removed: string, kept: string): Cas
   rects: [[90, 190, edge, 240]],
 });
 
+const named = (name: string, removed: string, rect: Case["rects"][number]): Case => ({
+  ...content(
+    name,
+    "review-12",
+    `q 480 0 0 40 60 690 cm BI /W 40 /H 10 /BPC 8 /CS /I ID ${rows("NamedSpaceSecret", "NamedSpacePublic")}\nEI Q\n${text("1 0 0 1 402 100 Tm", "BesideSecret")}`,
+    [removed],
+    [],
+    { resources: "/ColorSpace << /I /DeviceGray >>" },
+    "ok",
+    ["PublicText", "NamedSpacePublic"],
+  ),
+  rects: [rect],
+});
+
+const EIGHT_MILLION = 1 << 23;
+
+const marked = (marks: ReadonlyArray<readonly [number, string]>): string => {
+  const data = Buffer.alloc(EIGHT_MILLION, 0x80);
+  for (const [offset, mark] of marks) data.write(mark, offset, "latin1");
+  return data.toString("latin1");
+};
+
+const large = (
+  name: string,
+  size: readonly [number, number],
+  rect: Case["rects"][number],
+  marks: { readonly removed: readonly [number, string]; readonly kept: readonly [number, string] },
+): Case => ({
+  ...content(
+    name,
+    "review-12",
+    "q 140 0 0 20 100 200 cm /Im1 Do Q\n",
+    [marks.removed[1]],
+    [
+      [
+        6,
+        flate(
+          `/Type /XObject /Subtype /Image /Width ${size[0]} /Height ${size[1]} /BitsPerComponent 8 /ColorSpace /DeviceGray`,
+          marked([marks.removed, marks.kept]),
+        ),
+      ],
+    ],
+    { resources: "/XObject << /Im1 6 0 R >>" },
+    "ok",
+    ["PublicText", marks.kept[1]],
+  ),
+  rects: [rect],
+});
+
 const CASES: ReadonlyArray<Case> = [
   content(
     "image-smask-flate",
@@ -2005,6 +2054,58 @@ const CASES: ReadonlyArray<Case> = [
   },
   sampled("image-target-grazing-the-next-sample", 120.000001, "RIVATE", "IVATE"),
   sampled("image-target-touching-the-next-sample", 120, "PRIVATE", "RIVATE"),
+  {
+    ...content(
+      "image-target-ending-at-a-decimal-edge",
+      "review-12",
+      "q 80 0 0 80 20.3 100 cm /Im1 Do Q\n",
+      ["S#c"],
+      [
+        [
+          6,
+          flate(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB",
+            "S#cP#bS#cP#b",
+          ),
+        ],
+      ],
+      { resources: "/XObject << /Im1 6 0 R >>" },
+      "ok",
+      ["PublicText", "P#b"],
+    ),
+    rects: [[15.3, 95, 60.3, 185]],
+  },
+  {
+    ...content(
+      "image-sheared-target-touching-a-row",
+      "review-12",
+      "q 160 0 4 80 100 100 cm /Im1 Do Q\n",
+      ["SECR"],
+      [
+        [
+          6,
+          flate(
+            "/Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+            "ROW1ROW2KEPTSECR",
+          ),
+        ],
+      ],
+      { resources: "/XObject << /Im1 6 0 R >>" },
+      "ok",
+      ["PublicText", "KEPT"],
+    ),
+    rects: [[75, 115, 141, 120]],
+  },
+  named("inline-image-beside-a-target-with-a-space-named-i", "BesideSecret", [395, 90, 520, 120]),
+  named("inline-image-with-a-space-named-i", "NamedSpaceSecret", TARGET),
+  large("tall-image", [1, EIGHT_MILLION], [99, 209, 160, 209.01], {
+    removed: [4_611_000, "TallSecret"],
+    kept: [0, "TallPublic"],
+  }),
+  large("wide-image", [65_536, 128], [95, 195, 205, 225], {
+    removed: [10, "WideSecret"],
+    kept: [60_000, "WidePublic"],
+  }),
   content(
     "image-with-missing-samples",
     "review-10",
@@ -2020,6 +2121,7 @@ const REMOVES_MORE = new Set([
   "annotation-replies-and-popup",
   "font-widths-from-differences",
   "image-row-taller-than-the-page",
+  "image-sheared-target-touching-a-row",
   "image-target-grazing-the-next-sample",
   "image-target-thinner-than-a-sample",
   "image-with-missing-samples",

@@ -13,10 +13,9 @@ const INLINE_FILTERS: [Abbreviation; 7] = [
     (b"LZW", b"LZWDecode"),
     (b"RL", b"RunLengthDecode"),
 ];
-const INLINE_SPACES: [Abbreviation; 4] = [
+const INLINE_SPACES: [Abbreviation; 3] = [
     (b"CMYK", b"DeviceCMYK"),
     (b"G", b"DeviceGray"),
-    (b"I", b"Indexed"),
     (b"RGB", b"DeviceRGB"),
 ];
 const MAX_PIXELS: usize = 1 << 26;
@@ -272,7 +271,15 @@ pub fn expand_inline(dict: &Dict) -> Dict {
             b"W" => (b"Width", &[]),
             other => (other, &[]),
         };
-        out.insert(full, spelled_out(value, names));
+        let mut spelled = spelled_out(value, names);
+        if full == b"ColorSpace"
+            && let Object::Array(items) = &mut spelled
+            && let Some(family) = items.first_mut()
+            && family.as_name() == Some(b"I")
+        {
+            *family = Object::Name(b"Indexed".to_vec());
+        }
+        out.insert(full, spelled);
     }
     out
 }

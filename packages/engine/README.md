@@ -887,7 +887,7 @@ The call fails instead of returning a partly redacted file when it cannot inspec
 
 ### What counts as under a target
 
-- Overlap needs shared area. Content or annotations that only touch an edge of the rectangle are outside. An image loses every sample that shares any area with the rectangle, however small. A glyph is under a target when its advance box, from descent to ascent, or its ink overlaps the rectangle. Ink comes from the outline of an embedded font, or from the published bounds of the standard 14 fonts and their usual aliases. Any other font that is not embedded has no outline, so only the advance box counts: a slanted or decorated glyph that a viewer substitutes can reach past it. Stroked text and lines include half the line width.
+- Overlap needs shared area. Content or annotations that only touch an edge of the rectangle are outside. An image loses every sample that the rectangle overlaps by more than 1e-9 points; less than that counts as touching, because decimal coordinates are not exact in binary. A glyph is under a target when its advance box, from descent to ascent, or its ink overlaps the rectangle. Ink comes from the outline of an embedded font, or from the published bounds of the standard 14 fonts and their usual aliases. Any other font that is not embedded has no outline, so only the advance box counts: a slanted or decorated glyph that a viewer substitutes can reach past it. Stroked text and lines include half the line width.
 - An outline loses the points and the runs inside the target. A line that only crosses the target keeps both ends, so it is unchanged.
 - Flat colors and axial or radial gradients under a target stay under the painted box.
 

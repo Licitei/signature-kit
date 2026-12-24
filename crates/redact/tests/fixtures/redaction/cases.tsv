@@ -139,4 +139,10 @@ image-row-taller-than-the-page.pdf	review-10	90 380 280 400	ok	PRIVATE	PublicTex
 image-target-thinner-than-a-sample.pdf	review-10	95 500 95.01 500.01	ok	PRIVATE	PublicText|RIVATE	changed
 image-target-grazing-the-next-sample.pdf	review-11	90 190 120.000001 240	ok	RIVATE	PublicText|IVATE	changed
 image-target-touching-the-next-sample.pdf	review-11	90 190 120 240	ok	PRIVATE	PublicText|RIVATE	same
+image-target-ending-at-a-decimal-edge.pdf	review-12	15.3 95 60.3 185	ok	S#c	PublicText|P#b	same
+image-sheared-target-touching-a-row.pdf	review-12	75 115 141 120	ok	SECR	PublicText|KEPT	changed
+inline-image-beside-a-target-with-a-space-named-i.pdf	review-12	395 90 520 120	ok	BesideSecret	PublicText|NamedSpacePublic	same
+inline-image-with-a-space-named-i.pdf	review-12	60 690 300 730	ok	NamedSpaceSecret	PublicText|NamedSpacePublic	same
+tall-image.pdf	review-12	99 209 160 209.01	ok	TallSecret	PublicText|TallPublic	same
+wide-image.pdf	review-12	95 195 205 225	ok	WideSecret	PublicText|WidePublic	same
 image-with-missing-samples.pdf	review-10	60 690 300 730	ok	ShortSecret	PublicText	changed

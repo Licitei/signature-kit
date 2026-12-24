@@ -163,4 +163,29 @@ layer(testLayer)("redaction corpus over the WASM ABI", (it) => {
         ).toEqual(before.map(() => 0));
       }),
   );
+
+  it.effect.each([
+    { name: "tall-image.pdf", count: 512, step: 0, expected: "ok" },
+    { name: "tall-image.pdf", count: 512, step: 1e-6, expected: "ok" },
+    { name: "wide-image.pdf", count: 700, step: 1e-6, expected: "limitExceeded" },
+  ] as const)("$count targets $step pt apart on $name: $expected", (load) =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const testCase = cases.find(({ name }) => name === load.name);
+      const [rect] = testCase?.targets[0]?.rects ?? [];
+      if (rect === undefined) return expect.fail(`${load.name} has no target`);
+      const [x0, y0, x1, y1] = rect;
+      const rects = Array.from(
+        { length: load.count },
+        (_, index) => [x0, y0 + index * load.step, x1, y1 + index * load.step] as const,
+      );
+      const pdf = new Uint8Array(readFileSync(join(FIXTURES, load.name)));
+      const outcome = yield* Effect.result(
+        core.redact(pdf, { targets: [{ pageIndex: 0, rects }] }),
+      );
+      expect(Result.isFailure(outcome) ? outcome.failure.code : undefined).toBe(
+        ERROR_CODES[load.expected],
+      );
+    }),
+  );
 });
