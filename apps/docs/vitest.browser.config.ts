@@ -35,7 +35,6 @@ export default defineConfig({
       "effect/ui/testing",
       "effect/workers/WorkerRunner",
     ],
-    exclude: ["@typeonce/effect-machine"],
   },
   test: {
     include: ["apps/docs/**/*.browser.test.*"],

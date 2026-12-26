@@ -22,27 +22,12 @@ export class WorkerObservability extends Context.Service<
   { readonly install: (config: ObservabilityConfig) => Effect.Effect<void> }
 >()("@signature-kit/browser/WorkerObservability") {}
 
-export const ObservabilityExporterErrorCode = Schema.Literals([
-  "exporterUnavailable",
-  "exporterBuildFailed",
-  "exporterTimeout",
-]);
-export type ObservabilityExporterErrorCode = typeof ObservabilityExporterErrorCode.Type;
-
-export const observabilityExporterErrorMessages = {
-  exporterUnavailable: "The telemetry exporter module could not be loaded.",
-  exporterBuildFailed: "The telemetry exporters could not be started.",
-  exporterTimeout: "The telemetry exporters did not start before the install deadline.",
-} satisfies Record<ObservabilityExporterErrorCode, string>;
-
-export class ObservabilityExporterError extends Schema.TaggedError<
-  ObservabilityExporterError,
-  { readonly brand: unique symbol }
->()("ObservabilityExporterError", { code: ObservabilityExporterErrorCode }) {
-  get message(): string {
-    return observabilityExporterErrorMessages[this.code];
-  }
-}
+class ExporterError extends Schema.TaggedError<ExporterError, { readonly brand: unique symbol }>()(
+  "ExporterError",
+  {
+    code: Schema.Literals(["exporterUnavailable", "exporterBuildFailed", "exporterTimeout"]),
+  },
+) {}
 
 const exporterInstallDeadline = Duration.seconds(1);
 
@@ -73,7 +58,7 @@ const consoleLoggersOf = (config: ObservabilityConfig) =>
 
 const loadExporters = Effect.tryPromise({
   try: () => import("./observability-otlp.js"),
-  catch: () => new ObservabilityExporterError({ code: "exporterUnavailable" }),
+  catch: () => new ExporterError({ code: "exporterUnavailable" }),
 });
 
 type Installed = {
@@ -83,8 +68,8 @@ type Installed = {
   readonly exporters: "none" | "pending" | "ready" | "failed";
 };
 
-const reportExporterFailure = (error: ObservabilityExporterError) =>
-  Effect.logDebug("SignatureKit telemetry exporters unavailable", error.code);
+const reportExporterFailure = ({ code }: ExporterError) =>
+  Effect.logDebug("SignatureKit telemetry exporters unavailable", code);
 
 export const workerObservabilityLayer = Layer.unwrap(
   Effect.gen(function* () {
@@ -103,7 +88,7 @@ export const workerObservabilityLayer = Layer.unwrap(
           Effect.flatMap(loadExporters, ({ otlpExporters }) =>
             Layer.buildWithScope(otlpExporters(config, consoleLoggers), attempt).pipe(
               Effect.catchDefect(() =>
-                Effect.fail(new ObservabilityExporterError({ code: "exporterBuildFailed" })),
+                Effect.fail(new ExporterError({ code: "exporterBuildFailed" })),
               ),
             ),
           ),
@@ -156,9 +141,7 @@ export const workerObservabilityLayer = Layer.unwrap(
               exporterInstallDeadline,
             );
             if (Option.isNone(joined))
-              yield* reportExporterFailure(
-                new ObservabilityExporterError({ code: "exporterTimeout" }),
-              );
+              yield* reportExporterFailure(new ExporterError({ code: "exporterTimeout" }));
           }),
         );
       });

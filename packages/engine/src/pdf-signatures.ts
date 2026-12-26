@@ -121,6 +121,7 @@ export class StampResolver extends Context.Service<
     revision: RevisionRef,
     options: WorkerPrepareOptions,
     facts?: StampFacts,
+    fields?: PdfCoreSignatureFields,
   ) => Effect.Effect<PdfPrepareOptions, LocalError>
 >()("@signature-kit/engine/StampResolver") {}
 

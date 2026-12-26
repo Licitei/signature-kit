@@ -36,7 +36,7 @@ export const makeHandleRouting = Effect.fnUntraced(function* (
               .call("control", (rpc) => rpc.DocumentsRelease({ handle: revision.handle }), {
                 handles: [revision.handle],
               })
-              .pipe(Effect.ignore),
+              .pipe(Effect.ignore, Effect.when(destination.owns(revision.handle))),
           );
           return revision;
         }),

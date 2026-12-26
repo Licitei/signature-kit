@@ -73,7 +73,6 @@
         "@signature-kit/engine": "workspace:^",
       },
       "devDependencies": {
-        "@typeonce/effect-machine": "0.47.1",
         "pdfjs-dist": "6.3.289",
       },
       "peerDependencies": {
@@ -664,8 +663,6 @@
     "@tooling/typescript": ["@tooling/typescript@workspace:tooling/typescript"],
 
     "@tybys/wasm-util": ["@tybys/wasm-util@0.9.0", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-6+7nlbMVX/PVDCwaIQ8nTOPveOcFLSt8GcXdx8hD0bt39uWxYT88uXzqTd4fTvqta7oeUJqudepapKNt2DYJFw=="],
-
-    "@typeonce/effect-machine": ["@typeonce/effect-machine@0.47.1", "", { "peerDependencies": { "effect": "^4.0.0" } }, "sha512-j9SiaXGsUU2YSNXxnwRQHFzLAJa8sb3mm2HQwmRWxco4AtbJj6RG/z/nmTK3vCMdTlKuZltnNfxQjW20K+Fpog=="],
 
     "@types/bun": ["@types/bun@1.4.3", "", { "dependencies": { "bun-types": "1.4.3" } }, "sha512-N67Pqy8JXbAY/j0tNraS3V5mubGvc6rrrNDmDCtZLlFzccbUJPDb0tvgUBC5q4m8ybkP93Jcn1QB+RYQ6PvBhw=="],
 

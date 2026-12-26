@@ -100,7 +100,7 @@ it("gives up with workerUnavailable when every recreated copy loses its worker, 
         const tools = yield* session("tools", worker("../src/worker.ts"), undefined, ends);
         const signer = yield* session("signer", worker("../src/signing-worker.ts"));
         const losing = yield* Ref.make(false);
-        const lost = yield* Ref.make(0);
+        const lost = yield* Ref.make<ReadonlySet<unknown>>(new Set());
         const source = yield* signer.call(
           "control",
           (rpc) => rpc.DocumentsOpen({ bytes: new Uint8Array(createPages(1)) }),
@@ -113,7 +113,7 @@ it("gives up with workerUnavailable when every recreated copy loses its worker, 
               if (handle !== source.handle && (yield* Ref.get(losing))) {
                 const end = ends.at(-1) ?? (yield* Effect.die("no tools generation"));
                 yield* end(Exit.fail("lost"));
-                yield* Ref.update(lost, (count) => count + 1);
+                yield* Ref.update(lost, (ended) => new Set(ended).add(end));
               }
               return yield* tools.owns(handle);
             }),
@@ -123,11 +123,11 @@ it("gives up with workerUnavailable when every recreated copy loses its worker, 
         const exhausted = yield* routing
           .localHandle(lossyTools, source.handle)
           .pipe(Effect.timeout("5 seconds"), Effect.flip);
-        const losses = yield* Ref.get(lost);
+        const losses = (yield* Ref.get(lost)).size;
         const recovering = yield* Effect.forkChild(routing.localHandle(lossyTools, source.handle), {
           startImmediately: true,
         });
-        while ((yield* Ref.get(lost)) < losses + 1) yield* Effect.sleep("5 millis");
+        while ((yield* Ref.get(lost)).size < losses + 1) yield* Effect.sleep("5 millis");
         yield* Fiber.interrupt(recovering).pipe(Effect.timeout("2 seconds"));
         yield* Ref.set(losing, false);
         const recovered = yield* routing.localHandle(lossyTools, source.handle);

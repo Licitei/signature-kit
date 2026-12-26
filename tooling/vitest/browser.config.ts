@@ -33,7 +33,6 @@ export default defineConfig({
       "effect/encoding",
       "effect/testing/TestClock",
     ],
-    exclude: ["@typeonce/effect-machine"],
   },
   test: {
     include: ["packages/**/*.browser.test.*"],

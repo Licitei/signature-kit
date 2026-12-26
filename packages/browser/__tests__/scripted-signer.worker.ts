@@ -9,10 +9,17 @@ import {
   LocalRpcs,
   PROTOCOL_VERSION,
   type PdfReceipt,
-  type PreparationId,
+  PreparationId,
 } from "@signature-kit/engine/rpc";
 
-const kept = ["Hello", "PdfConfirm", "PdfRelease", "DocumentsRelease", "DocumentsExport"] as const;
+const kept = [
+  "Hello",
+  "PdfPrepare",
+  "PdfConfirm",
+  "PdfRelease",
+  "DocumentsRelease",
+  "DocumentsExport",
+] as const;
 type Omitted = Exclude<RpcGroup.Rpcs<typeof LocalRpcs>["_tag"], (typeof kept)[number]>;
 const keptTags: ReadonlyArray<string> = kept;
 const ScriptedRpcs = LocalRpcs.omit(
@@ -21,15 +28,23 @@ const ScriptedRpcs = LocalRpcs.omit(
 
 const instanceId = crypto.randomUUID();
 const channel = new BroadcastChannel(self.name);
-const waiting: Array<() => void> = [];
+const waiting = { confirming: Array<() => void>(), preparing: Array<() => void>() };
 const receipts = new Map<PreparationId, PdfReceipt>();
 const released = new Set<Handle>();
 channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
-  if (data === "answer") waiting.shift()?.();
+  if (data === "answer confirming") waiting.confirming.shift()?.();
+  if (data === "answer preparing") waiting.preparing.shift()?.();
+  if (data === "crash") throw new Error("Worker crash");
 });
-const answered = Effect.callback<void>((resume) => {
-  waiting.push(() => resume(Effect.void));
-  channel.postMessage("confirming");
+const answered = (request: keyof typeof waiting) =>
+  Effect.callback<void>((resume) => {
+    waiting[request].push(() => resume(Effect.void));
+    channel.postMessage(request);
+  });
+const repeated = PreparationId.make("a".repeat(64));
+const revision = () => ({
+  handle: Handle.make(`${instanceId}/${crypto.randomUUID()}`),
+  byteLength: 3,
 });
 const live = (handle: Handle) =>
   handle.startsWith(instanceId + "/") && !released.has(handle)
@@ -49,16 +64,27 @@ BrowserRuntime.runMain(
               offscreenCanvas: false,
               onlineValidation: false,
             }),
+          PdfPrepare: ({ options }) =>
+            answered("preparing").pipe(
+              Effect.map(() => ({
+                preparationId: repeated,
+                previewRevision: revision(),
+                widget: { kind: "invisible" as const },
+                binding: {
+                  certificateFingerprint: "0".repeat(64),
+                  session: options.session,
+                  fieldName: "Approval",
+                  policy: "cades" as const,
+                },
+              })),
+            ),
           PdfConfirm: ({ preparationId }) =>
-            answered.pipe(
+            answered("confirming").pipe(
               Effect.map(() => {
                 const receipt = receipts.get(preparationId) ?? {
                   receiptId: "0".repeat(64),
                   preparationId,
-                  signedRevision: {
-                    handle: Handle.make(`${instanceId}/${crypto.randomUUID()}`),
-                    byteLength: 3,
-                  },
+                  signedRevision: revision(),
                   signedAt: new Date(0),
                   certificateFingerprint: "0".repeat(64),
                   fieldName: "Approval",
@@ -67,9 +93,20 @@ BrowserRuntime.runMain(
                 return receipt;
               }),
             ),
-          PdfRelease: ({ preparationId }) => Effect.sync(() => void receipts.delete(preparationId)),
+          PdfRelease: ({ preparationId }) =>
+            Effect.sync(() => {
+              receipts.delete(preparationId);
+              channel.postMessage("released");
+            }),
           DocumentsRelease: ({ handle }) =>
-            live(handle).pipe(Effect.andThen(Effect.sync(() => void released.add(handle)))),
+            live(handle).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  released.add(handle);
+                  channel.postMessage("document released");
+                }),
+              ),
+            ),
           DocumentsExport: ({ handle }) => live(handle).pipe(Effect.as(new Uint8Array([1, 2, 3]))),
         }),
       ),

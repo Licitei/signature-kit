@@ -64,7 +64,6 @@ export const rpcClient = RpcClient.make(LocalServerRpcs, {
   spanPrefix: "signatureKit.rpc",
 });
 export type Rpc = Effect.Success<typeof rpcClient>;
-export const clientScope: unique symbol = Symbol.for("@signature-kit/browser/LocalClient.scope");
 const timeout = (kind: OperationClass) =>
   new LocalError({ code: "workerTimeout", workerReason: "requestDeadline", detail: kind });
 
@@ -211,16 +210,32 @@ export const supervise = Effect.fn(function* (
   const idler = yield* FiberHandle.make<void, never>();
   const expire = (generation: number) =>
     ScopedCache.invalidateWhen(sessions, lane, (session) => session.generation === generation);
+  const retire = (generation: number, crashed: boolean) =>
+    Ref.modify(usage, (state) => {
+      const live = new Set(state.live);
+      return [live.delete(generation), { ...state, live }];
+    }).pipe(
+      Effect.tap((live) =>
+        Effect.andThen(
+          Ref.update(
+            current,
+            Option.filter((session) => session.generation !== generation),
+          ),
+          live && crashed
+            ? Effect.andThen(
+                Ref.set(recovering, true),
+                Effect.sync(() => notify("worker.crashed")),
+              )
+            : Effect.void,
+        ),
+      ),
+    );
   const ended = (generation: number) =>
     Effect.fnUntraced(function* (exit: Exit.Exit<unknown, unknown>) {
-      yield* Ref.update(
-        current,
-        Option.filter((session) => session.generation !== generation),
-      );
+      const crashed = Exit.isFailure(exit) && !Exit.hasInterrupts(exit);
+      const live = yield* retire(generation, crashed);
       yield* endGeneration(generation);
-      if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
-        yield* Ref.set(recovering, true);
-        notify("worker.crashed");
+      if (live && crashed) {
         yield* Effect.logDebug("SignatureKit worker crashed; respawning").pipe(
           Effect.annotateLogs("signatureKit.worker", lane),
         );
@@ -314,15 +329,11 @@ export const supervise = Effect.fn(function* (
         return session;
       }),
   });
-  const kill = (session: Session) =>
-    expire(session.generation).pipe(
-      Effect.flatMap((killed) =>
-        killed
-          ? Ref.set(recovering, true).pipe(
-              Effect.andThen(Effect.sync(() => notify("worker.crashed"))),
-            )
-          : Effect.void,
-      ),
+  const stop = ({ generation }: Session, crashed: boolean) =>
+    expire(generation).pipe(
+      Effect.when(retire(generation, crashed)),
+      Effect.asVoid,
+      Effect.uninterruptible,
     );
   const probe = Ref.get(current).pipe(
     Effect.flatMap(
@@ -334,7 +345,7 @@ export const supervise = Effect.fn(function* (
             Effect.catch(() =>
               Ref.get(usage).pipe(
                 Effect.flatMap(({ calls, orphans }) =>
-                  calls === orphans ? kill(session) : Effect.void,
+                  calls === orphans ? stop(session, true) : Effect.void,
                 ),
               ),
             ),
@@ -353,7 +364,7 @@ export const supervise = Effect.fn(function* (
         onNone: () => Effect.void,
         onSome: (session) =>
           Ref.get(usage).pipe(
-            Effect.flatMap((state) => (unused(state) ? expire(session.generation) : Effect.void)),
+            Effect.flatMap((state) => (unused(state) ? stop(session, false) : Effect.void)),
           ),
       }),
     ),
@@ -558,7 +569,7 @@ export const supervise = Effect.fn(function* (
         ).pipe(
           Effect.tapError((error) =>
             Schema.is(LocalError)(error) && error.code === "workerTimeout" && kind !== "thumbnail"
-              ? kill(session)
+              ? stop(session, true)
               : Effect.void,
           ),
         ),
@@ -574,7 +585,7 @@ export const supervise = Effect.fn(function* (
       effect.pipe(
         Effect.timeoutOrElse({
           duration: duration("control"),
-          orElse: () => kill(session),
+          orElse: () => stop(session, true),
         }),
         Effect.exit,
         Effect.asVoid,
@@ -582,13 +593,18 @@ export const supervise = Effect.fn(function* (
     const cleanup = (session: Session, value: A) => bounded(session, orphan(session.rpc, value));
     const { receipt, rollback, taken } = binding;
     const undo = ({ session, value, retained }: Effect.Success<ReturnType<typeof attempt>>) =>
-      receipt === undefined
-        ? cleanup(session, value).pipe(Effect.ensuring(relinquish(retained)))
-        : conclude(receipt.group, receipt.handle(value), (closed) =>
-            (closed ? Effect.void : bounded(session, receipt.release(session.rpc))).pipe(
-              Effect.andThen(cleanup(session, value)),
-            ),
-          );
+      Effect.acquireUseRelease(
+        enter,
+        () =>
+          receipt === undefined
+            ? cleanup(session, value).pipe(Effect.ensuring(relinquish(retained)))
+            : conclude(receipt.group, receipt.handle(value), (closed) =>
+                (closed ? Effect.void : bounded(session, receipt.release(session.rpc))).pipe(
+                  Effect.andThen(cleanup(session, value)),
+                ),
+              ),
+        (_, exit) => leave(exit),
+      );
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const limit =

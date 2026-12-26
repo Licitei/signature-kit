@@ -108,7 +108,8 @@ const toolsHandlers = Effect.gen(function* () {
       );
     });
   return {
-    PdfResolveStamp: ({ revision, options, facts }) => resolveStamp(revision, options, facts),
+    PdfResolveStamp: ({ revision, options, facts, fields }) =>
+      resolveStamp(revision, options, facts, fields),
     PdfReadPage: (input) => raster("visible", pdf.readPage(input)),
     PdfFindText: (input) =>
       Stream.unwrap(

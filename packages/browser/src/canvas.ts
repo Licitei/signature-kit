@@ -27,6 +27,7 @@ import {
   isArrayBufferBytes,
 } from "@signature-kit/engine/rpc";
 import type { PdfCoreDisplayList, PdfCorePaintOptions, Matrix } from "@signature-kit/engine/rpc";
+import { deviceScale, invert, multiply } from "./affine.js";
 
 export type PdfCoreCanvasContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type PdfCoreImageSource = ImageBitmap | OffscreenCanvas;
@@ -163,32 +164,6 @@ const FAMILIES = [
 
 const utf8 = new TextDecoder();
 
-const multiply = (first: Matrix, second: Matrix): Matrix => [
-  first[0] * second[0] + first[1] * second[2],
-  first[0] * second[1] + first[1] * second[3],
-  first[2] * second[0] + first[3] * second[2],
-  first[2] * second[1] + first[3] * second[3],
-  first[4] * second[0] + first[5] * second[2] + second[4],
-  first[4] * second[1] + first[5] * second[3] + second[5],
-];
-
-const invert = (matrix: Matrix): Matrix | undefined => {
-  const [a, b, c, d, e, f] = matrix;
-  const determinant = a * d - b * c;
-  if (determinant === 0 || !Number.isFinite(determinant)) return undefined;
-  return [
-    d / determinant,
-    -b / determinant,
-    -c / determinant,
-    a / determinant,
-    (c * f - d * e) / determinant,
-    (b * e - a * f) / determinant,
-  ];
-};
-
-const deviceScale = (matrix: Matrix): number =>
-  Math.sqrt(Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]));
-
 const rgba = (red: number, green: number, blue: number, alpha: number): string =>
   `rgba(${red},${green},${blue},${alpha / 255})`;
 
@@ -233,6 +208,13 @@ class OpReader {
   f32(): number {
     const at = this.claim(4);
     return at === undefined ? 0 : this.view.getFloat32(at, true);
+  }
+
+  count(stride: number): number {
+    const count = this.u32();
+    if (count * stride <= this.ops.byteLength - this.offset) return count;
+    this.claim(count * stride);
+    return 0;
   }
 
   matrix(): Matrix {
@@ -309,7 +291,7 @@ class OpReader {
       this.f32(),
     ];
     const matrix: Matrix = withMatrix ? this.matrix() : [1, 0, 0, 1, 0, 0];
-    const count = this.u32();
+    const count = this.count(8);
     const stops = Array.from({ length: count }, (): readonly [number, string] => {
       const offset = this.f32();
       const red = this.u8();
@@ -629,8 +611,7 @@ const paintOps = (
         context.miterLimit = Math.max(1, reader.f32());
         break;
       case OP_DASH: {
-        const count = reader.u32();
-        const lengths = Array.from({ length: count }, () => Math.max(0, reader.f32()));
+        const lengths = Array.from({ length: reader.count(4) }, () => Math.max(0, reader.f32()));
         const phase = reader.f32();
         const visible = lengths.some((length) => length > 0) && lengths.every(Number.isFinite);
         context.setLineDash(visible ? lengths : []);
@@ -914,8 +895,11 @@ export const makeDisplayListImageCache = (
           const ids = Array.from(resident.keys());
           resident.clear();
           totals.bytes = 0;
-          if (close) totals.closed = true;
-          return Effect.forEach(ids, invalidate, { discard: true });
+          if (!close) return Effect.forEach(ids, invalidate, { discard: true });
+          totals.closed = true;
+          return Effect.flatMap(RcMap.keys(images), (keys) =>
+            Effect.forEach(Array.from(keys), ({ id }) => invalidate(id), { discard: true }),
+          );
         }),
       );
 
@@ -993,25 +977,28 @@ export const makeDisplayListImageCache = (
         scope,
       );
 
-    const count = (missed: boolean) => {
-      if (missed) totals.misses += 1;
-      else totals.hits += 1;
-      return Metric.update(missed ? imageCacheMisses : imageCacheHits, 1);
-    };
+    const count = (missed: boolean) =>
+      Effect.suspend(() => {
+        if (missed) totals.misses += 1;
+        else totals.hits += 1;
+        return Metric.update(missed ? imageCacheMisses : imageCacheHits, 1);
+      });
 
     return {
       acquire: Effect.fnUntraced(function* (image, bytes, maskBytes, decode) {
         const id = yield* cacheKey(image, bytes, maskBytes);
-        if (totals.closed) {
-          yield* count(true);
-          return yield* Effect.acquireRelease(decode, releaseImageSource);
-        }
+        const uncached = Effect.andThen(
+          count(true),
+          Effect.acquireRelease(decode, releaseImageSource),
+        );
+        if (totals.closed) return yield* uncached;
         const key = new ImageCacheKey(id, decode);
         const leased = yield* Effect.exit(RcMap.get(images, key)).pipe(
           Effect.onInterrupt(() => adopt(id)),
         );
         const missed = key.consumed;
         key.take();
+        if (totals.closed && Exit.hasInterrupts(leased)) return yield* uncached;
         yield* exclusive(Effect.andThen(count(missed), settle(id, leased)));
         return yield* leased;
       }),
@@ -1056,10 +1043,17 @@ const releaseBitmap = (bitmap: Option.Option<ImageBitmap>): Effect.Effect<void> 
     if (Option.isSome(bitmap)) bitmap.value.close();
   });
 
-const maskAlpha = (
+type Mask = {
+  readonly alpha: Uint8Array | Uint8ClampedArray;
+  readonly stride: number;
+  readonly width: number;
+  readonly height: number;
+};
+
+const readMask = (
   image: ImageOp,
   bytes: Uint8Array,
-): Effect.Effect<Uint8Array | undefined, PdfCoreError> =>
+): Effect.Effect<Mask | undefined, PdfCoreError> =>
   image.maskJpeg
     ? Effect.acquireUseRelease(
         decodeJpeg(bytes).pipe(Effect.option),
@@ -1067,47 +1061,45 @@ const maskAlpha = (
           Option.isNone(bitmap)
             ? Effect.succeed(undefined)
             : Effect.scoped(
-                scopedOffscreenCanvas(
-                  bitmap.value.width,
-                  bitmap.value.height,
-                  imageCanvasFailure,
-                ).pipe(
-                  Effect.map(({ context }) => {
-                    context.drawImage(bitmap.value, 0, 0);
-                    const pixels = context.getImageData(
-                      0,
-                      0,
-                      image.maskWidth,
-                      image.maskHeight,
-                    ).data;
-                    return Uint8Array.from(
-                      { length: image.maskWidth * image.maskHeight },
-                      (_, index) => pixels[index * 4] ?? 255,
-                    );
-                  }),
-                ),
+                Effect.gen(function* () {
+                  const { width, height } = bitmap.value;
+                  const { context } = yield* scopedOffscreenCanvas(
+                    width,
+                    height,
+                    imageCanvasFailure,
+                  );
+                  context.drawImage(bitmap.value, 0, 0);
+                  const { data } = context.getImageData(0, 0, width, height);
+                  return { alpha: data, stride: 4, width, height };
+                }),
               ),
         releaseBitmap,
       )
-    : Effect.succeed(bytes);
+    : Effect.succeed(
+        image.maskWidth === 0 ||
+          image.maskHeight === 0 ||
+          bytes.byteLength < image.maskWidth * image.maskHeight
+          ? undefined
+          : { alpha: bytes, stride: 1, width: image.maskWidth, height: image.maskHeight },
+      );
 
 const maskedImage = (
   bitmap: ImageBitmap,
-  image: ImageOp,
-  mask: Uint8Array,
+  matte: ImageOp["matte"],
+  mask: Mask,
 ): Effect.Effect<PdfCoreImageSource, PdfCoreError> =>
   buildOffscreenCanvas(bitmap.width, bitmap.height, imageCanvasFailure, ({ canvas, context }) =>
     Effect.sync(() => {
       context.drawImage(bitmap, 0, 0);
       const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
       const data = pixels.data;
-      const matte = image.matte;
       const maskRows = Array.from(
         { length: canvas.height },
-        (_, y) => Math.floor((y * image.maskHeight) / canvas.height) * image.maskWidth,
+        (_, y) => Math.floor((y * mask.height) / canvas.height) * mask.width * mask.stride,
       );
-      const maskColumns = Array.from({ length: canvas.width }, (_, x) =>
-        Math.floor((x * image.maskWidth) / canvas.width),
+      const maskColumns = Array.from(
+        { length: canvas.width },
+        (_, x) => Math.floor((x * mask.width) / canvas.width) * mask.stride,
       );
       const rows = Array.from({ length: canvas.height }, (_, y) => y);
       const columns = Array.from({ length: canvas.width }, (_, x) => x);
@@ -1117,7 +1109,7 @@ const maskedImage = (
       for (const y of rows) {
         const row = maskRows[y] ?? 0;
         for (const x of columns) {
-          const alpha = mask[row + (maskColumns[x] ?? 0)] ?? 255;
+          const alpha = mask.alpha[row + (maskColumns[x] ?? 0)] ?? 255;
           const at = (y * canvas.width + x) * 4;
           if (matte !== undefined && alpha > 0 && alpha < 255) {
             unmatte(at, matte[0], alpha);
@@ -1153,16 +1145,14 @@ const decodeImageSource = (
   maskBytes: Uint8Array | undefined,
 ): Effect.Effect<Option.Option<PdfCoreImageSource>, PdfCoreError> =>
   Effect.gen(function* () {
-    const alpha = maskBytes === undefined ? undefined : yield* maskAlpha(image, maskBytes);
-    if (alpha === undefined || alpha.byteLength < image.maskWidth * image.maskHeight) {
-      return yield* decodeImage(image, bytes);
-    }
+    const mask = maskBytes === undefined ? undefined : yield* readMask(image, maskBytes);
+    if (mask === undefined) return yield* decodeImage(image, bytes);
     return yield* Effect.acquireUseRelease(
       decodeImage(image, bytes),
       (bitmap) =>
         Option.isNone(bitmap)
           ? Effect.succeed(Option.none<PdfCoreImageSource>())
-          : maskedImage(bitmap.value, image, alpha).pipe(Effect.asSome),
+          : maskedImage(bitmap.value, image.matte, mask).pipe(Effect.asSome),
       releaseBitmap,
     );
   });
@@ -1173,26 +1163,27 @@ export const prepareDisplayListImages = (
 ): Effect.Effect<ReadonlyMap<number, PdfCoreImageSource>, PdfCoreError, Scope.Scope> =>
   Effect.gen(function* () {
     const prepared = new Map<number, PdfCoreImageSource>();
+    const images = new Map<number, readonly [ImageOp, Uint8Array]>();
     for (const image of displayListImageBlobs(list)) {
-      if (prepared.has(image.blob)) continue;
       const bytes = list.blobs[image.blob];
-      if (bytes === undefined || image.width === 0 || image.height === 0) continue;
+      if (images.has(image.blob) || bytes === undefined) continue;
+      if (image.width === 0 || image.height === 0) continue;
       if (!image.jpeg && bytes.byteLength !== image.width * image.height * 4) continue;
-      const maskBytes = image.mask === NO_BLOB ? undefined : list.blobs[image.mask];
-      const decoded =
-        cache === undefined
-          ? yield* Effect.acquireRelease(
-              decodeImageSource(image, bytes, maskBytes),
-              releaseImageSource,
-            )
-          : yield* cache.acquire(
-              image,
-              bytes,
-              maskBytes,
-              decodeImageSource(image, bytes, maskBytes),
-            );
-      if (Option.isSome(decoded)) prepared.set(image.blob, decoded.value);
+      images.set(image.blob, [image, bytes]);
     }
+    yield* Effect.forEach(
+      images.values(),
+      Effect.fnUntraced(function* ([image, bytes]) {
+        const maskBytes = image.mask === NO_BLOB ? undefined : list.blobs[image.mask];
+        const decode = decodeImageSource(image, bytes, maskBytes);
+        const decoded =
+          cache === undefined
+            ? yield* Effect.acquireRelease(decode, releaseImageSource)
+            : yield* cache.acquire(image, bytes, maskBytes, decode);
+        if (Option.isSome(decoded)) prepared.set(image.blob, decoded.value);
+      }),
+      { concurrency: 4, discard: true },
+    );
     return prepared;
   });
 
