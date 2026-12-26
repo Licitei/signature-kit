@@ -189,7 +189,7 @@ const OCR_LAYER_VERSION: u32 = 1;
 #[cfg(feature = "tools")]
 const DIFF_MAGIC: u32 = 0x4644_4450;
 #[cfg(feature = "tools")]
-const DIFF_VERSION: u32 = 1;
+const DIFF_VERSION: u32 = 2;
 #[cfg(feature = "tools")]
 const SANITIZE_MAGIC: u32 = 0x4e53_4450;
 #[cfg(feature = "tools")]
@@ -2017,6 +2017,7 @@ fn encode_diff(report: &PdfDiffReport) -> Outcome<Writer> {
     out.u32(DIFF_MAGIC);
     out.u32(DIFF_VERSION);
     out.u32(u32::from(report.identical));
+    out.u32(report.incomplete_reasons.bits());
     out.u32(report.left_pages);
     out.u32(report.right_pages);
     out.u32(len32(report.pages.len())?);
@@ -2029,7 +2030,9 @@ fn encode_diff(report: &PdfDiffReport) -> Outcome<Writer> {
             PageDiffStatus::TextAndVisualChanged => 3,
             PageDiffStatus::AddedPage => 4,
             PageDiffStatus::RemovedPage => 5,
+            PageDiffStatus::Incomplete => 6,
         });
+        out.u32(page.incomplete_reasons.bits());
         out.f64(page.visual_diff_ratio);
         out.u32(len32(page.changed_regions.len())?);
         for region in &page.changed_regions {

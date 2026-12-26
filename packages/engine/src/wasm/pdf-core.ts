@@ -126,6 +126,7 @@ import {
   OCR_LAYER_MAGIC,
   OCR_LAYER_VERSION,
   DIFF_MAGIC,
+  DIFF_RESULT_HEADER,
   DIFF_VERSION,
   SANITIZE_MAGIC,
   SANITIZE_VERSION,
@@ -151,6 +152,7 @@ import {
   writeSplitPlan,
   optimizeRequest,
   splitParts,
+  diffIncompleteReasons,
   diffPages,
   decodeBook,
   decodeBookRange,
@@ -882,20 +884,22 @@ export const makePdfCore = (
       );
       const view = new DataView(result.buffer, result.byteOffset, result.byteLength);
       if (
-        result.byteLength < 24 ||
+        result.byteLength < DIFF_RESULT_HEADER ||
         view.getUint32(0, true) !== DIFF_MAGIC ||
         view.getUint32(4, true) !== DIFF_VERSION
       ) {
         return yield* invalidResult(operation);
       }
       const identical = view.getUint32(8, true) !== 0;
-      const leftPages = view.getUint32(12, true);
-      const rightPages = view.getUint32(16, true);
-      const pageCount = view.getUint32(20, true);
+      const incompleteReasons = diffIncompleteReasons(view.getUint32(12, true));
+      const leftPages = view.getUint32(16, true);
+      const rightPages = view.getUint32(20, true);
+      const pageCount = view.getUint32(24, true);
       const pages = diffPages(result, view, pageCount);
       if (pages === undefined) return yield* invalidResult(operation);
       return yield* Schema.decodeUnknownEffect(PdfCoreDiffReportSchema)({
         identical,
+        incompleteReasons,
         leftPages,
         rightPages,
         pages,

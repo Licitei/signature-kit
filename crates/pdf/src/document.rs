@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use crate::encryption::Encryption;
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::filters;
+use crate::gaps::{IncompleteReason, IncompleteReasons};
 use crate::inspection::{
     Graphics, InspectOptions, Inspection, Limits, LinkInfo, PageGraphics, PageInfo, PageText,
 };
@@ -372,6 +373,7 @@ pub struct Document<'data> {
     encryption: RefCell<Option<Encryption>>,
     indexed: bool,
     limits: Limits,
+    marks: Cell<Option<IncompleteReasons>>,
     repaired: Cell<bool>,
     shift: Cell<usize>,
     sparse: Option<SparseDocument<'data>>,
@@ -614,6 +616,10 @@ impl<'data> Document<'data> {
         self.encryption.borrow().is_some()
     }
 
+    pub(crate) const fn is_marking(&self) -> bool {
+        cfg!(feature = "tools") && self.marks.get().is_some()
+    }
+
     fn length_of(&self, reference: ObjRef) -> Option<i64> {
         if self.depth.get() >= MAX_LENGTH_DEPTH {
             return None;
@@ -796,6 +802,7 @@ impl<'data> Document<'data> {
             depth: Cell::new(0),
             encryption: RefCell::new(None),
             indexed: false,
+            marks: Cell::new(None),
         }
     }
 
@@ -965,12 +972,14 @@ impl<'data> Document<'data> {
             return Ok(Vec::new());
         };
         let Some(resolved) = lenient(follow(self, contents))? else {
+            self.mark(IncompleteReason::Content);
             return Ok(Vec::new());
         };
         let max = self.limits.max_decoded_stream_bytes;
         let mut out: Vec<u8> = Vec::new();
         let mut append = |object: &Object| -> Outcome<()> {
             let Object::Stream(stream) = object else {
+                self.mark(IncompleteReason::Content);
                 return Ok(());
             };
             let Some(mut data) = lenient(self.stream_data(stream))? else {
@@ -1010,6 +1019,8 @@ impl<'data> Document<'data> {
             for item in items {
                 if let Some(part) = lenient(follow(self, item))? {
                     append(&part)?;
+                } else {
+                    self.mark(IncompleteReason::Content);
                 }
             }
         } else {
@@ -1767,6 +1778,13 @@ impl<'data> Document<'data> {
         Ok(lenient(self.follow_transient(object))?.and_then(|found| subtype(&found)))
     }
 
+    #[cfg(feature = "tools")]
+    pub(crate) fn take_marks(&self) -> IncompleteReasons {
+        self.marks
+            .replace(Some(IncompleteReasons::default()))
+            .unwrap_or_default()
+    }
+
     fn touch_pages(&self, stack: &[(Object, Inherited)], budget: usize) -> Outcome<()> {
         let mut queue: VecDeque<Object> =
             stack.iter().rev().map(|(node, _)| node.clone()).collect();
@@ -2039,6 +2057,10 @@ impl fmt::Debug for Transient<'_, '_> {
 }
 
 impl Resolver for Transient<'_, '_> {
+    fn mark(&self, reason: IncompleteReason) {
+        self.0.mark(reason);
+    }
+
     fn resolve(&self, object: &Object) -> Outcome<Rc<Object>> {
         self.0.follow_transient(object)
     }
@@ -2053,21 +2075,43 @@ impl Resolver for Transient<'_, '_> {
 }
 
 impl Resolver for Document<'_> {
+    #[inline(never)]
+    fn mark(&self, reason: IncompleteReason) {
+        if self.is_marking() {
+            let found = self.marks.get().unwrap_or_default();
+            self.marks
+                .set(Some(found.union(IncompleteReasons::of(reason))));
+        }
+    }
+
     fn resolve(&self, object: &Object) -> Outcome<Rc<Object>> {
         self.follow(object)
     }
 
     fn stream_data(&self, stream: &Stream) -> Outcome<Vec<u8>> {
-        self.decode_stream(stream, None)
+        if !self.is_marking() {
+            return self.decode_stream(stream, None, None);
+        }
+        let damaged = Cell::new(false);
+        let decoded = self.decode_stream(stream, None, Some(&damaged));
+        if decoded.is_err() || damaged.get() {
+            self.mark(IncompleteReason::Content);
+        }
+        decoded
     }
 
     fn stream_prefix(&self, stream: &Stream, len: usize) -> Outcome<Vec<u8>> {
-        self.decode_stream(stream, Some(len))
+        self.decode_stream(stream, Some(len), None)
     }
 }
 
 impl Document<'_> {
-    fn decode_stream(&self, stream: &Stream, prefix: Option<usize>) -> Outcome<Vec<u8>> {
+    fn decode_stream(
+        &self,
+        stream: &Stream,
+        prefix: Option<usize>,
+        damaged: Option<&Cell<bool>>,
+    ) -> Outcome<Vec<u8>> {
         let raw = if let Some(sparse) = &self.sparse
             && stream.decrypted.is_none()
         {
@@ -2098,9 +2142,9 @@ impl Document<'_> {
                     .entries
                     .push((b"DecodeParms".to_vec(), self.resolve_deep(parms, 0)?));
             }
-            filters::decode_stream(&resolved, raw, max, prefix)?
+            filters::decode_checked(&resolved, raw, max, prefix, damaged)?
         } else {
-            filters::decode_stream(&stream.dict, raw, max, prefix)?
+            filters::decode_checked(&stream.dict, raw, max, prefix, damaged)?
         };
         let next = used
             .checked_add(decoded.len())

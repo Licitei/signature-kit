@@ -1,6 +1,9 @@
-use alloc::collections::VecDeque;
+use alloc::borrow::Cow;
+use alloc::rc::Rc;
 use core::cmp::Ordering;
 use core::mem;
+use core::ops::Range;
+use core::slice;
 use core::str;
 use std::collections::HashMap;
 
@@ -8,129 +11,57 @@ use crate::display::{
     DisplayList, Matrix, NO_BLOB, OP_BLEND, OP_CLIP, OP_DASH, OP_FILL, OP_FILL_COLOR,
     OP_FILL_GRADIENT, OP_GLYPH, OP_GLYPH_DEFINE, OP_IMAGE, OP_LINE_CAP, OP_LINE_JOIN,
     OP_LINE_WIDTH, OP_MITER, OP_PATH, OP_RESTORE, OP_SAVE, OP_SHADE, OP_STROKE, OP_STROKE_COLOR,
-    OP_STROKE_GRADIENT, OP_TEXT, OP_TEXT_CLIP, OP_TRANSFORM, PathData, VERB_CLOSE, VERB_CUBIC,
-    VERB_LINE, VERB_MOVE, VERB_QUAD, inverted, multiply,
+    OP_STROKE_GRADIENT, OP_TEXT, OP_TEXT_CLIP, OP_TRANSFORM, PaintOp, PathData, VERB_CLOSE,
+    VERB_CUBIC, VERB_LINE, VERB_MOVE, VERB_QUAD, inverted, multiply,
 };
 use crate::document::{Document, Page, borrow_pages};
 use crate::failure::{Failure, Outcome};
+use crate::fingerprint::{Digest, Fingerprints, SharedStreams, StreamBytes};
+use crate::gaps::{IncompleteReason, IncompleteReasons};
+use crate::image::unmatte;
 use crate::inspection::Limits;
 use crate::layout::{TextOptions, opened_text};
 use crate::num::{bounded, f64_to_usize, sort_total, unit_to_u8, usize_to_f64, widen};
 use crate::photo::jpeg_pixels;
 use crate::render::{RenderSession, RenderedPage, opened_render};
+use crate::text::{apply, rows, spans, transformed_bounds};
 
+const CAP_ROUND: u8 = 1;
+const CAP_SQUARE: u8 = 2;
 const CELL_SHIFT: u32 = 3;
 const CELL_SIZE: usize = 1 << CELL_SHIFT;
 const CURVE_STEPS: usize = 8;
+const DISC: [(f64, f64); 12] = [
+    (1.0, 0.0),
+    (0.866, 0.5),
+    (0.5, 0.866),
+    (0.0, 1.0),
+    (-0.5, 0.866),
+    (-0.866, 0.5),
+    (-1.0, 0.0),
+    (-0.866, -0.5),
+    (-0.5, -0.866),
+    (0.0, -1.0),
+    (0.5, -0.866),
+    (0.866, -0.5),
+];
+const FLAT: f64 = 1e-9;
 const GLYPH_CLIP: u8 = 4;
 const GLYPH_FILL: u8 = 1;
 const GLYPH_STROKE: u8 = 2;
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 const IMAGE_FLIP: Matrix = [1.0, 0.0, 0.0, -1.0, 0.0, 1.0];
-const MAX_LCS_CELLS: usize = 0x0004_0000;
+const JOIN_MITER: u8 = 0;
+const JOIN_ROUND: u8 = 1;
 const MAX_RASTER_PIXELS: usize = 0x0100_0000;
 const MAX_RENDER_SCALE: f64 = 16.0;
+const MAX_SPLIT_EDITS: usize = 512;
+const MAX_THIN_WORK: usize = 1 << 20;
+const MIN_JOIN_GAP: f64 = 0.5;
+const MIN_THICKNESS: f64 = 1e-4;
 const RULE_EVENODD: u8 = 1;
+const RULE_NONZERO: u8 = 0;
 const TEXT_FILL: u8 = 16;
-const TEXT_STROKE: u8 = 32;
-
-const FONT_5X7: [[u8; 7]; 95] = [
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
-    [0x0a, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x0a, 0x1f, 0x0a, 0x0a, 0x1f, 0x0a, 0x00],
-    [0x04, 0x0f, 0x14, 0x0e, 0x05, 0x1e, 0x04],
-    [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
-    [0x08, 0x14, 0x14, 0x08, 0x15, 0x12, 0x0d],
-    [0x04, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
-    [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
-    [0x00, 0x0a, 0x04, 0x1f, 0x04, 0x0a, 0x00],
-    [0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
-    [0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x0c],
-    [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-    [0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e],
-    [0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e],
-    [0x0e, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1f],
-    [0x1f, 0x02, 0x04, 0x06, 0x01, 0x11, 0x0e],
-    [0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02],
-    [0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e],
-    [0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e],
-    [0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-    [0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e],
-    [0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c],
-    [0x00, 0x0c, 0x0c, 0x00, 0x0c, 0x0c, 0x00],
-    [0x00, 0x0c, 0x0c, 0x00, 0x0c, 0x04, 0x08],
-    [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
-    [0x00, 0x00, 0x1f, 0x00, 0x1f, 0x00, 0x00],
-    [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
-    [0x0e, 0x11, 0x02, 0x04, 0x04, 0x00, 0x04],
-    [0x0e, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0f],
-    [0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11],
-    [0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e],
-    [0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e],
-    [0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c],
-    [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f],
-    [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10],
-    [0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f],
-    [0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11],
-    [0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e],
-    [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0c],
-    [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-    [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f],
-    [0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11],
-    [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-    [0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e],
-    [0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10],
-    [0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d],
-    [0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11],
-    [0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e],
-    [0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-    [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e],
-    [0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04],
-    [0x11, 0x11, 0x11, 0x15, 0x15, 0x1b, 0x11],
-    [0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11],
-    [0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04],
-    [0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f],
-    [0x0e, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0e],
-    [0x10, 0x08, 0x08, 0x04, 0x02, 0x02, 0x01],
-    [0x0e, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0e],
-    [0x04, 0x0a, 0x11, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f],
-    [0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0x00, 0x00, 0x0e, 0x01, 0x0f, 0x11, 0x0f],
-    [0x10, 0x10, 0x1e, 0x11, 0x11, 0x11, 0x1e],
-    [0x00, 0x00, 0x0f, 0x10, 0x10, 0x10, 0x0f],
-    [0x01, 0x01, 0x0f, 0x11, 0x11, 0x11, 0x0f],
-    [0x00, 0x00, 0x0e, 0x11, 0x1f, 0x10, 0x0e],
-    [0x06, 0x08, 0x1e, 0x08, 0x08, 0x08, 0x08],
-    [0x00, 0x00, 0x0f, 0x11, 0x0f, 0x01, 0x0e],
-    [0x10, 0x10, 0x1e, 0x11, 0x11, 0x11, 0x11],
-    [0x04, 0x00, 0x0c, 0x04, 0x04, 0x04, 0x0e],
-    [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0c],
-    [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
-    [0x0c, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e],
-    [0x00, 0x00, 0x1a, 0x15, 0x15, 0x11, 0x11],
-    [0x00, 0x00, 0x1e, 0x11, 0x11, 0x11, 0x11],
-    [0x00, 0x00, 0x0e, 0x11, 0x11, 0x11, 0x0e],
-    [0x00, 0x00, 0x1e, 0x11, 0x1e, 0x10, 0x10],
-    [0x00, 0x00, 0x0f, 0x11, 0x0f, 0x01, 0x01],
-    [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
-    [0x00, 0x00, 0x0f, 0x10, 0x0e, 0x01, 0x1e],
-    [0x08, 0x08, 0x1e, 0x08, 0x08, 0x09, 0x06],
-    [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0d],
-    [0x00, 0x00, 0x11, 0x11, 0x11, 0x0a, 0x04],
-    [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0a],
-    [0x00, 0x00, 0x11, 0x0a, 0x04, 0x0a, 0x11],
-    [0x00, 0x00, 0x11, 0x11, 0x0f, 0x01, 0x0e],
-    [0x00, 0x00, 0x1f, 0x02, 0x04, 0x08, 0x1f],
-    [0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02],
-    [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-    [0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08],
-    [0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00],
-];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[expect(
@@ -184,6 +115,7 @@ pub struct TextDiffChange {
 pub enum PageDiffStatus {
     AddedPage,
     Identical,
+    Incomplete,
     RemovedPage,
     TextAndVisualChanged,
     TextChanged,
@@ -197,6 +129,7 @@ pub enum PageDiffStatus {
 )]
 pub struct PageDiff {
     pub changed_regions: Vec<[f64; 4]>,
+    pub incomplete_reasons: IncompleteReasons,
     pub page_index: u32,
     pub status: PageDiffStatus,
     pub text_changes: Vec<TextDiffChange>,
@@ -206,28 +139,51 @@ pub struct PageDiff {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PdfDiffReport {
     pub identical: bool,
+    pub incomplete_reasons: IncompleteReasons,
     pub left_pages: u32,
     pub pages: Vec<PageDiff>,
     pub right_pages: u32,
 }
 
+type NumericToken<'text> = (usize, &'static str, &'text str);
+type Polyline = Vec<(f64, f64)>;
+
+struct Subpath {
+    closed: bool,
+    points: Polyline,
+}
+
+impl Subpath {
+    fn edges(&self) -> impl Iterator<Item = ((f64, f64), (f64, f64))> {
+        let ends = self.points.iter().skip(1).chain(self.points.first());
+        self.points.iter().copied().zip(ends.copied())
+    }
+
+    fn turning_levels(&self, levels: &mut Vec<f64>) {
+        let mut heading = Ordering::Equal;
+        for (start, end) in self.edges() {
+            let ahead = end.1.total_cmp(&start.1);
+            if (end.0 - start.0).abs() > 1.0_f64 && sample_row(start.1) == sample_row(end.1) {
+                levels.extend([start.1, end.1]);
+            }
+            if ahead != Ordering::Equal && ahead != heading {
+                levels.push(start.1);
+                heading = ahead;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-enum BlobFormat {
-    Jpeg,
-    Rgba,
+enum Detail {
+    Contours,
+    Edges,
 }
 
 #[derive(Clone, Copy)]
 enum GradientLayout {
     Pattern,
     Shading,
-}
-
-#[derive(Clone, Copy)]
-enum LineOp<'line> {
-    Added(&'line str),
-    Equal,
-    Removed(&'line str),
 }
 
 #[derive(Clone, Copy)]
@@ -238,171 +194,613 @@ struct CellBox {
     min_y: usize,
 }
 
+impl CellBox {
+    fn join(self, other: Self) -> Self {
+        Self {
+            max_x: self.max_x.max(other.max_x),
+            max_y: self.max_y.max(other.max_y),
+            min_x: self.min_x.min(other.min_x),
+            min_y: self.min_y.min(other.min_y),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Comparison {
+    ratio: f64,
+    reasons: IncompleteReasons,
+    regions: Vec<[f64; 4]>,
+    text_changes: Vec<TextDiffChange>,
+}
+
+struct Side<'side, 'data> {
+    decoded: Fingerprints<'side, 'data>,
+    document: &'side Document<'data>,
+    encoded: Fingerprints<'side, 'data>,
+    pages: &'side [(usize, &'side Page)],
+    session: RenderSession,
+}
+
 struct Edge {
+    bottom: (f64, f64),
     dir: i32,
-    x0: f64,
-    x1: f64,
-    y0: f64,
-    y1: f64,
+    first: usize,
+    last: usize,
+    next: usize,
+    top: (f64, f64),
+}
+
+impl Edge {
+    fn at(&self, y: f64) -> f64 {
+        let along = (y - self.top.1) / (self.bottom.1 - self.top.1);
+        self.top.0 + (self.bottom.0 - self.top.0) * along
+    }
+}
+
+struct Rows<'paint> {
+    bounds: [usize; 4],
+    crossings: Vec<(f64, i32)>,
+    paint: &'paint mut dyn FnMut(usize, Range<usize>),
+    row: usize,
+    rule: u8,
+    spans: Vec<(f64, i32)>,
+}
+
+impl Rows<'_> {
+    fn cover(&mut self, active: &[&Edge], level: f64) {
+        let row = f64_to_usize(level);
+        if row != self.row {
+            self.flush();
+            self.row = row;
+        }
+        self.crossings.clear();
+        self.crossings.extend(
+            active
+                .iter()
+                .filter(|edge| edge.top.1 <= level && level < edge.bottom.1)
+                .map(|edge| (edge.at(level), edge.dir)),
+        );
+        sort_total(&mut self.crossings, &|one, other| one.0.total_cmp(&other.0));
+        let mut winding = 0_i32;
+        for pair in self.crossings.windows(2) {
+            let [from, to] = pair else {
+                continue;
+            };
+            winding = if self.rule == RULE_EVENODD {
+                winding ^ 1_i32
+            } else {
+                winding.saturating_add(from.1)
+            };
+            if winding != 0_i32 && to.0 - from.0 > MIN_THICKNESS {
+                let end = f64_to_usize(to.0.ceil()).min(self.bounds[2]);
+                self.spans
+                    .push((from.0, i32::try_from(end).unwrap_or(i32::MAX)));
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        sort_total(&mut self.spans, &|one, other| one.0.total_cmp(&other.0));
+        let mut painted = self.bounds[0];
+        for (left, right) in self.spans.drain(..) {
+            let start = f64_to_usize(left.floor()).max(painted);
+            let end = usize::try_from(right).unwrap_or(0);
+            if start < end {
+                (self.paint)(self.row, start..end);
+                painted = end;
+            }
+        }
+    }
 }
 
 struct ImageDraw {
     alpha: u8,
     blob: u32,
-    format: BlobFormat,
     height: u32,
+    jpeg: bool,
     mask: u32,
-    mask_format: BlobFormat,
     mask_height: u32,
+    mask_jpeg: bool,
     mask_width: u32,
+    matte: Option<[u8; 3]>,
     width: u32,
 }
 
-#[derive(Clone, Copy)]
+struct Texture<'blobs> {
+    channels: usize,
+    height: usize,
+    samples: Cow<'blobs, [u8]>,
+    width: usize,
+}
+
+impl Texture<'_> {
+    fn texel(&self, (across, down): (f64, f64)) -> Option<[u8; 4]> {
+        let column =
+            f64_to_usize(across * usize_to_f64(self.width)).min(self.width.checked_sub(1)?);
+        let row = f64_to_usize(down * usize_to_f64(self.height)).min(self.height.checked_sub(1)?);
+        let start = row
+            .checked_mul(self.width)?
+            .checked_add(column)?
+            .checked_mul(self.channels)?;
+        match *self.samples.get(start..start.checked_add(self.channels)?)? {
+            [gray] => Some([gray, gray, gray, 255]),
+            [red, green, blue] => Some([red, green, blue, 255]),
+            [red, green, blue, alpha] => Some([red, green, blue, alpha]),
+            _ => None,
+        }
+    }
+}
+
 struct Viewport {
     height: usize,
     inverse: Matrix,
     transform: Matrix,
-    view: [f64; 4],
     width: usize,
 }
 
 struct Canvas {
     height: usize,
-    pixels: Vec<u8>,
+    pixels: Vec<[u8; 4]>,
     width: usize,
 }
 
 impl Canvas {
-    fn blend_pixel(&mut self, px: usize, py: usize, color: [u8; 4], clip: [usize; 4]) {
-        if px < clip[0] || px >= clip[2] || py < clip[1] || py >= clip[3] {
-            return;
-        }
-        let alpha = color[3];
-        if alpha == 0 {
-            return;
-        }
-        let offset = py
-            .saturating_mul(self.width)
-            .saturating_add(px)
-            .saturating_mul(4);
-        let Some(dst) = self.pixels.get_mut(offset..offset.saturating_add(4)) else {
-            return;
-        };
-        if alpha == 255 {
-            dst.copy_from_slice(&color);
-            return;
-        }
-        let src_a = u16::from(alpha);
-        let inv_a = 255_u16.saturating_sub(src_a);
-        for (dst_ch, &src_ch) in dst.iter_mut().take(3).zip(color.iter().take(3)) {
-            let mixed = u16::from(src_ch)
-                .saturating_mul(src_a)
-                .saturating_add(u16::from(*dst_ch).saturating_mul(inv_a));
-            *dst_ch = div_255(mixed);
-        }
-        if let Some(dst_alpha) = dst.get_mut(3) {
-            let tail = div_255(u16::from(*dst_alpha).saturating_mul(inv_a));
-            *dst_alpha = alpha.saturating_add(tail);
-        }
-    }
-
     fn new(width: usize, height: usize) -> Self {
-        let len = width.saturating_mul(height).saturating_mul(4);
         Self {
             height,
-            pixels: vec![255_u8; len],
+            pixels: vec![[255_u8; 4]; width.saturating_mul(height)],
             width,
         }
     }
 
-    fn pixel(&self, px: usize, py: usize) -> Option<[u8; 4]> {
-        if px >= self.width || py >= self.height {
-            return None;
+    fn paint(&mut self, px: usize, py: usize, color: [u8; 4], brush: &Brush<'_>) {
+        if color[3] == 0 || !brush.clip.covers(px, py) {
+            return;
         }
-        let offset = py
-            .saturating_mul(self.width)
-            .saturating_add(px)
-            .saturating_mul(4);
-        let slice = self.pixels.get(offset..offset.saturating_add(4))?;
-        <[u8; 4]>::try_from(slice).ok()
+        let offset = py.saturating_mul(self.width).saturating_add(px);
+        let Some(target) = self.pixels.get_mut(offset) else {
+            return;
+        };
+        if color[3] == 255 {
+            *target = color;
+            return;
+        }
+        let cover = u16::from(color[3]);
+        for (below, above) in target.iter_mut().zip(color).take(3) {
+            *below =
+                div_255(u16::from(above).saturating_mul(cover).saturating_add(
+                    u16::from(*below).saturating_mul(255_u16.saturating_sub(cover)),
+                ));
+        }
+    }
+
+    fn row(&self, py: usize) -> &[[u8; 4]] {
+        let start = py.saturating_mul(self.width);
+        self.pixels
+            .get(start..start.saturating_add(self.width))
+            .unwrap_or_default()
     }
 }
 
-#[derive(Clone)]
 struct GradientPaint {
     coords: [f64; 6],
+    extend_end: bool,
+    extend_start: bool,
     matrix: Matrix,
     radial: bool,
     stops: Vec<(f64, [u8; 4])>,
 }
 
 impl GradientPaint {
-    fn middle_color(&self) -> [u8; 4] {
-        let mid = self.stops.len() >> 1_u32;
-        self.stops
-            .get(mid)
-            .map_or([0, 0, 0, 255], |&(_, color)| color)
+    fn axial_position(&self, x: f64, y: f64) -> Option<f64> {
+        let [x0, y0, x1, y1, ..] = self.coords;
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let length_squared = dx * dx + dy * dy;
+        let position = ((x - x0) * dx + (y - y0) * dy) / length_squared;
+        (length_squared > 0.0_f64 && self.extends_to(position)).then_some(position)
     }
 
-    fn sample_at(&self, raw_pos: f64) -> [u8; 4] {
-        let Some(&(first_t, first_c)) = self.stops.first() else {
-            return [0, 0, 0, 255];
+    fn extends_to(&self, position: f64) -> bool {
+        (position >= 0.0_f64 || self.extend_start) && (position <= 1.0_f64 || self.extend_end)
+    }
+
+    fn radial_position(&self, x: f64, y: f64) -> Option<f64> {
+        let [x0, y0, r0, x1, y1, r1] = self.coords;
+        let (dx, dy, dr) = (x1 - x0, y1 - y0, r1 - r0);
+        let (px, py) = (x - x0, y - y0);
+        let square = dx * dx + dy * dy - dr * dr;
+        let half_linear = px * dx + py * dy + r0 * dr;
+        let constant = px * px + py * py - r0 * r0;
+        let roots = if square.abs() <= FLAT {
+            [constant / (2.0_f64 * half_linear), f64::NAN]
+        } else {
+            let product = square * constant;
+            let root = (half_linear * half_linear - product).sqrt();
+            [(half_linear + root) / square, (half_linear - root) / square]
         };
-        let pos = bounded(raw_pos, 0.0_f64, 1.0_f64);
-        if pos <= first_t {
-            return first_c;
-        }
-        let mut prev = (first_t, first_c);
-        for &(next_t, next_c) in self.stops.iter().skip(1) {
-            if pos <= next_t {
-                let span = next_t - prev.0;
-                if span <= 0.0_f64 {
-                    return next_c;
-                }
-                let frac = (pos - prev.0) / span;
-                let mut out = [0_u8; 4];
-                for (slot, (&c0, &c1)) in out.iter_mut().zip(prev.1.iter().zip(next_c.iter())) {
-                    let val = f64::from(c0) + (f64::from(c1) - f64::from(c0)) * frac;
-                    *slot = unit_to_u8(val / 255.0_f64);
-                }
-                return out;
-            }
-            prev = (next_t, next_c);
-        }
-        prev.1
+        roots
+            .into_iter()
+            .filter(|&position| r0 + position * dr >= 0.0_f64 && self.extends_to(position))
+            .reduce(f64::max)
     }
 
-    fn sample_device(&self, px: f64, py: f64, inverse_pattern: &Matrix) -> [u8; 4] {
-        let (gx, gy) = apply_matrix(inverse_pattern, px, py);
-        if self.radial {
-            let dx = gx - self.coords[0];
-            let dy = gy - self.coords[1];
-            let dist = (dx * dx + dy * dy).sqrt();
-            let r0 = self.coords[2].max(0.0_f64);
-            let r1 = self.coords[5].max(r0 + 1e-6_f64);
-            return self.sample_at((dist - r0) / (r1 - r0));
+    fn sample_at(&self, position: f64) -> [u8; 4] {
+        let mut previous: Option<(f64, [u8; 4])> = None;
+        for &(offset, color) in &self.stops {
+            if position <= offset {
+                let Some((start, from)) = previous else {
+                    return color;
+                };
+                let span = offset - start;
+                if span <= 0.0_f64 {
+                    return color;
+                }
+                let along = (position - start) / span;
+                return [
+                    mix(from[0], color[0], along),
+                    mix(from[1], color[1], along),
+                    mix(from[2], color[2], along),
+                    mix(from[3], color[3], along),
+                ];
+            }
+            previous = Some((offset, color));
         }
-        let dx = self.coords[2] - self.coords[0];
-        let dy = self.coords[3] - self.coords[1];
-        let len_sq = dx * dx + dy * dy;
-        if len_sq <= 1e-12_f64 {
-            return self.middle_color();
+        previous.map_or([0, 0, 0, 255], |(_, color)| color)
+    }
+
+    fn sample_device(&self, px: f64, py: f64, inverse: &Matrix) -> [u8; 4] {
+        let (x, y) = apply(inverse, px, py);
+        let position = if self.radial {
+            self.radial_position(x, y)
+        } else {
+            self.axial_position(x, y)
+        };
+        position.map_or([0; 4], |found| self.sample_at(found))
+    }
+}
+
+#[derive(Clone)]
+struct Clip {
+    bounds: [usize; 4],
+    shape: Option<Rc<ClipShape>>,
+}
+
+struct ClipShape {
+    bounds: [usize; 4],
+    inside: Vec<u8>,
+}
+
+impl Clip {
+    fn covers(&self, px: usize, py: usize) -> bool {
+        let [x0, y0, x1, y1] = self.bounds;
+        (x0..x1).contains(&px)
+            && (y0..y1).contains(&py)
+            && self.shape.as_ref().is_none_or(|shape| shape.covers(px, py))
+    }
+
+    fn intersect(&self, subpaths: &[Subpath], rule: u8) -> (Self, bool) {
+        let covered = extent(subpaths);
+        let bounds = device_bounds(covered, self.bounds);
+        let thinnest = (covered[2] - covered[0]).min(covered[3] - covered[1]);
+        if self.shape.is_none() && thinnest > MIN_THICKNESS && is_axis_aligned(subpaths) {
+            let clip = Self {
+                bounds,
+                shape: None,
+            };
+            return (clip, true);
         }
-        let pos = ((gx - self.coords[0]) * dx + (gy - self.coords[1]) * dy) / len_sq;
-        self.sample_at(pos)
+        let [x0, y0, x1, y1] = bounds;
+        let stride = x1.saturating_sub(x0).div_ceil(8);
+        let mut shape = ClipShape {
+            bounds,
+            inside: vec![0; stride.saturating_mul(y1.saturating_sub(y0))],
+        };
+        let resolved = scan_fill(subpaths, rule, bounds, Detail::Edges, &mut |py, span| {
+            for px in span.filter(|&px| self.covers(px, py)) {
+                let (index, bit) = shape.locate(px, py);
+                if let Some(cell) = shape.inside.get_mut(index) {
+                    *cell |= bit;
+                }
+            }
+        });
+        let clip = Self {
+            bounds,
+            shape: Some(Rc::new(shape)),
+        };
+        (clip, resolved)
+    }
+}
+
+impl ClipShape {
+    fn covers(&self, px: usize, py: usize) -> bool {
+        let (index, bit) = self.locate(px, py);
+        self.inside.get(index).is_some_and(|cell| cell & bit != 0)
+    }
+
+    const fn locate(&self, px: usize, py: usize) -> (usize, u8) {
+        let [x0, y0, x1, _] = self.bounds;
+        let column = px.saturating_sub(x0);
+        let index = py
+            .saturating_sub(y0)
+            .saturating_mul(x1.saturating_sub(x0).div_ceil(8))
+            .saturating_add(column >> 3_u32);
+        (index, 1_u8 << (column & 7))
+    }
+}
+
+struct Brush<'paint> {
+    clip: &'paint Clip,
+    color: [u8; 4],
+    gradient: Option<(&'paint GradientPaint, Matrix)>,
+}
+
+impl Brush<'_> {
+    fn color_at(&self, px: usize, py: usize) -> [u8; 4] {
+        self.gradient
+            .as_ref()
+            .map_or(self.color, |(paint, inverse)| {
+                paint.sample_device(
+                    usize_to_f64(px) + 0.5_f64,
+                    usize_to_f64(py) + 0.5_f64,
+                    inverse,
+                )
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct StrokeStyle {
+    cap: u8,
+    join: u8,
+    miter: f64,
+    width: f64,
+}
+
+struct Stroker<'style> {
+    device: &'style Matrix,
+    half: f64,
+    shapes: Vec<Subpath>,
+    style: &'style StrokeStyle,
+}
+
+impl StrokeStyle {
+    fn outline(&self, subpaths: &[Subpath], device: &Matrix) -> Vec<Subpath> {
+        let mut stroker = Stroker {
+            device,
+            half: self.width * 0.5_f64,
+            shapes: Vec::new(),
+            style: self,
+        };
+        for subpath in subpaths {
+            stroker.stroke(subpath);
+        }
+        stroker.shapes
+    }
+}
+
+impl Stroker<'_> {
+    fn dot(&mut self, (x, y): (f64, f64)) {
+        let half = self.half;
+        self.shape(&DISC.map(|(across, up)| (x + across * half, y + up * half)));
+    }
+
+    #[inline(never)]
+    fn shape(&mut self, points: &[(f64, f64)]) {
+        self.shapes.push(Subpath {
+            closed: true,
+            points: points
+                .iter()
+                .map(|&(x, y)| apply(self.device, x, y))
+                .collect(),
+        });
+    }
+
+    fn stroke(&mut self, subpath: &Subpath) {
+        let (half, style) = (self.half, self.style);
+        let mut segments: Vec<Segment> = subpath
+            .points
+            .windows(2)
+            .filter_map(|pair| Segment::new(pair, half, self.device))
+            .collect();
+        if segments.is_empty() {
+            if let Some(&(x, y)) = subpath.points.get(1) {
+                match style.cap {
+                    CAP_ROUND if half <= 0.0_f64 => {
+                        let (px, py) = apply(self.device, x, y);
+                        self.shapes.push(Subpath {
+                            closed: true,
+                            points: DISC
+                                .map(|(across, up)| (px + across * 0.5_f64, py + up * 0.5_f64))
+                                .to_vec(),
+                        });
+                    }
+                    CAP_ROUND => self.dot((x, y)),
+                    CAP_SQUARE => self.shape(&[
+                        (x - half, y - half),
+                        (x + half, y - half),
+                        (x + half, y + half),
+                        (x - half, y + half),
+                    ]),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        let next = segments
+            .iter()
+            .skip(1)
+            .chain(segments.first().filter(|_| subpath.closed));
+        for (from, to) in segments.iter().zip(next) {
+            let turn = (from.normal.0 - to.normal.0, from.normal.1 - to.normal.1);
+            let gap = device_length(self.device, turn);
+            if gap < MIN_JOIN_GAP {
+                continue;
+            }
+            if style.join == JOIN_ROUND {
+                self.dot(from.end);
+            } else {
+                self.shape(&from.join(to, half, style.miter, style.join));
+            }
+        }
+        if !subpath.closed && style.cap == CAP_ROUND {
+            let ends = [
+                segments.first().map(|segment| segment.start),
+                segments.last().map(|segment| segment.end),
+            ];
+            for at in ends.into_iter().flatten() {
+                self.dot(at);
+            }
+        }
+        if !subpath.closed && style.cap == CAP_SQUARE {
+            if let Some(segment) = segments.first_mut() {
+                segment.start.0 -= segment.normal.1;
+                segment.start.1 += segment.normal.0;
+            }
+            if let Some(segment) = segments.last_mut() {
+                segment.end.0 += segment.normal.1;
+                segment.end.1 -= segment.normal.0;
+            }
+        }
+        for segment in &segments {
+            self.shape(&segment.body());
+        }
+    }
+}
+
+struct Segment {
+    edge: (f64, f64),
+    end: (f64, f64),
+    normal: (f64, f64),
+    start: (f64, f64),
+}
+
+impl Segment {
+    const fn body(&self) -> [(f64, f64); 4] {
+        let (nx, ny) = self.edge;
+        [
+            (self.start.0 - nx, self.start.1 - ny),
+            (self.end.0 - nx, self.end.1 - ny),
+            (self.end.0 + nx, self.end.1 + ny),
+            (self.start.0 + nx, self.start.1 + ny),
+        ]
+    }
+
+    fn join(&self, next: &Self, half: f64, miter: f64, join: u8) -> [(f64, f64); 4] {
+        let (x, y) = self.end;
+        let turn = self.normal.0 * next.normal.1 - self.normal.1 * next.normal.0;
+        let (first, second, side) = if turn > 0.0_f64 {
+            (self.normal, next.normal, -1.0_f64)
+        } else {
+            (next.normal, self.normal, 1.0_f64)
+        };
+        let corner = |(nx, ny): (f64, f64)| (x + side * nx, y + side * ny);
+        let area = half * half;
+        let reach = 1.0_f64 + (first.0 * second.0 + first.1 * second.1) / area;
+        let tip = if join == JOIN_MITER && reach * miter * miter >= 2.0_f64 {
+            ((first.0 + second.0) / reach, (first.1 + second.1) / reach)
+        } else {
+            second
+        };
+        [(x, y), corner(first), corner(tip), corner(second)]
+    }
+
+    fn new(pair: &[(f64, f64)], half: f64, device: &Matrix) -> Option<Self> {
+        let &[start, end] = pair else {
+            return None;
+        };
+        let along = (end.0 - start.0, end.1 - start.1);
+        let length = device_length(&IDENTITY, along);
+        let [a, b, c, d, _, _] = *device;
+        let thinnest = 0.5_f64 * device_length(device, along) / (length * (a * d - b * c).abs());
+        let across = |reach: f64| (-along.1 * reach / length, along.0 * reach / length);
+        (length > 1e-6_f64).then(|| Self {
+            edge: across(half.max(thinnest)),
+            end,
+            normal: across(half),
+            start,
+        })
     }
 }
 
 #[derive(Clone)]
 struct PaintState {
-    clip: [usize; 4],
+    clip: Clip,
     ctm: Matrix,
     fill_color: [u8; 4],
-    fill_gradient: Option<GradientPaint>,
-    line_width: f64,
+    fill_gradient: Option<Rc<GradientPaint>>,
+    stroke: StrokeStyle,
     stroke_color: [u8; 4],
-    stroke_gradient: Option<GradientPaint>,
+    stroke_gradient: Option<Rc<GradientPaint>>,
+}
+
+impl PaintState {
+    fn brush(&self, op: PaintOp, base: &Matrix) -> Brush<'_> {
+        let (color, gradient) = match op {
+            PaintOp::Fill => (self.fill_color, &self.fill_gradient),
+            PaintOp::Stroke => (self.stroke_color, &self.stroke_gradient),
+        };
+        Brush {
+            clip: &self.clip,
+            color,
+            gradient: gradient.as_deref().and_then(|paint| {
+                inverted(&multiply(&paint.matrix, base), 0.0_f64).map(|inverse| (paint, inverse))
+            }),
+        }
+    }
+}
+
+impl<'side, 'data> Side<'side, 'data> {
+    fn draw(
+        &mut self,
+        index: usize,
+        options: DiffOptions,
+        limits: &Limits,
+    ) -> Outcome<Option<RenderedPage>> {
+        let rendered = opened_render(
+            self.document,
+            self.selected(index),
+            options.render_scale,
+            limits,
+            &mut self.session,
+        )?;
+        Ok(rendered.into_iter().next())
+    }
+
+    fn lines(&self, index: usize, limits: &Limits) -> Outcome<Vec<String>> {
+        let options = TextOptions {
+            drop_running: false,
+            markdown: false,
+            merge_across_pages: false,
+        };
+        let texts = opened_text(self.document, self.selected(index), limits, options)?;
+        Ok(normalized_lines(texts.first()))
+    }
+
+    fn new(
+        document: &'side Document<'data>,
+        pages: &'side [(usize, &'side Page)],
+        shared: &'side SharedStreams<'data>,
+    ) -> Self {
+        Self {
+            decoded: Fingerprints::new(document, shared, StreamBytes::Decoded),
+            document,
+            encoded: Fingerprints::new(document, shared, StreamBytes::Encoded),
+            pages,
+            session: RenderSession::default(),
+        }
+    }
+
+    fn selected(&self, index: usize) -> &'side [(usize, &'side Page)] {
+        self.pages.get(index..=index).unwrap_or_default()
+    }
+
+    fn take_marks(&mut self) -> IncompleteReasons {
+        let marks = self.document.take_marks();
+        if !marks.is_empty() {
+            self.session.clear();
+        }
+        marks
+    }
 }
 
 struct OpReader<'ops> {
@@ -411,10 +809,6 @@ struct OpReader<'ops> {
 }
 
 impl<'ops> OpReader<'ops> {
-    const fn done(&self) -> bool {
-        self.pos >= self.data.len()
-    }
-
     fn f32(&mut self) -> Option<f64> {
         let bytes: [u8; 4] = self.take(4)?.try_into().ok()?;
         Some(f64::from(f32::from_le_bytes(bytes)))
@@ -422,10 +816,7 @@ impl<'ops> OpReader<'ops> {
 
     fn gradient(&mut self, layout: GradientLayout) -> Option<GradientPaint> {
         let flags = self.u8()?;
-        let mut coords = [0.0_f64; 6];
-        for slot in &mut coords {
-            *slot = self.f32()?;
-        }
+        let coords = self.matrix()?;
         let matrix = match layout {
             GradientLayout::Pattern => self.matrix()?,
             GradientLayout::Shading => IDENTITY,
@@ -446,9 +837,30 @@ impl<'ops> OpReader<'ops> {
         }
         Some(GradientPaint {
             coords,
+            extend_end: (flags & 4) != 0,
+            extend_start: (flags & 2) != 0,
             matrix,
             radial: (flags & 1) != 0,
             stops,
+        })
+    }
+
+    fn image(&mut self) -> Option<ImageDraw> {
+        let flags = self.u8()?;
+        Some(ImageDraw {
+            jpeg: (flags & 1) != 0,
+            mask_jpeg: (flags & 2) != 0,
+            alpha: self.u8()?,
+            blob: self.u32()?,
+            width: self.u32()?,
+            height: self.u32()?,
+            mask: self.u32()?,
+            mask_width: self.u32()?,
+            mask_height: self.u32()?,
+            matte: {
+                let [red, green, blue, _] = self.rgba()?;
+                (flags & 4 != 0).then_some([red, green, blue])
+            },
         })
     }
 
@@ -470,6 +882,10 @@ impl<'ops> OpReader<'ops> {
             coords.push(f32::from_le_bytes(chunk));
         }
         Some(PathData { coords, verbs })
+    }
+
+    fn rgba(&mut self) -> Option<[u8; 4]> {
+        self.take(4)?.try_into().ok()
     }
 
     fn take(&mut self, len: usize) -> Option<&'ops [u8]> {
@@ -494,285 +910,460 @@ impl<'ops> OpReader<'ops> {
 struct Rasterizer<'blobs> {
     blobs: &'blobs [Vec<u8>],
     canvas: Canvas,
-    current_path: Vec<Vec<(f64, f64)>>,
+    current_path: PathData,
     glyphs: HashMap<u32, PathData>,
-    pending_text_clip: Option<[usize; 4]>,
+    last_jpeg: Option<(u32, Rc<Texture<'blobs>>)>,
+    marks: IncompleteReasons,
+    pending_text_clip: Option<Vec<Subpath>>,
     stack: Vec<PaintState>,
     state: PaintState,
-    viewport: Viewport,
+    transform: Matrix,
 }
 
 impl<'blobs> Rasterizer<'blobs> {
-    fn apply_text_clip(&mut self) {
-        if let Some(bounds) = self.pending_text_clip.take() {
-            let x0 = self.state.clip[0].max(bounds[0]);
-            let y0 = self.state.clip[1].max(bounds[1]);
-            let x1 = self.state.clip[2].min(bounds[2]).max(x0);
-            let y1 = self.state.clip[3].min(bounds[3]).max(y0);
-            self.state.clip = [x0, y0, x1, y1];
+    fn clip(&mut self, subpaths: &[Subpath], rule: u8) {
+        let (clip, resolved) = self.state.clip.intersect(subpaths, rule);
+        self.state.clip = clip;
+        if !resolved {
+            self.mark(IncompleteReason::Resolution);
         }
     }
 
-    fn execute_op(&mut self, code: u8, reader: &mut OpReader<'_>) -> bool {
-        let device = multiply(&self.state.ctm, &self.viewport.transform);
+    fn execute_op(&mut self, code: u8, reader: &mut OpReader<'_>) -> Option<()> {
+        let device = multiply(&self.state.ctm, &self.transform);
         match code {
             OP_SAVE => self.stack.push(self.state.clone()),
             OP_RESTORE => {
-                if let Some(prev) = self.stack.pop() {
-                    self.state = prev;
+                if let Some(previous) = self.stack.pop() {
+                    self.state = previous;
                 }
             }
-            OP_TRANSFORM => {
-                let Some(ctm) = reader.matrix() else {
-                    return false;
-                };
-                self.state.ctm = ctm;
-            }
-            OP_PATH => {
-                let Some(path) = reader.path() else {
-                    return false;
-                };
-                self.current_path = flatten_path(&path, &device);
-            }
+            OP_TRANSFORM => self.state.ctm = reader.matrix()?,
+            OP_PATH => self.current_path = reader.path()?,
             OP_FILL => {
-                let Some(rule) = reader.u8() else {
-                    return false;
-                };
-                self.paint_fill(rule);
+                let outline = flatten_path(&self.current_path, &device);
+                self.fill(&outline, reader.u8()?, PaintOp::Fill, Detail::Edges);
             }
-            OP_STROKE => self.paint_stroke(&device),
+            OP_STROKE => {
+                let line = flatten_path(&self.current_path, &IDENTITY);
+                let outline = self.state.stroke.outline(&line, &device);
+                self.fill(&outline, RULE_NONZERO, PaintOp::Stroke, Detail::Contours);
+            }
             OP_CLIP => {
-                if reader.u8().is_none() {
-                    return false;
-                }
-                self.state.clip = subpaths_bounds(&self.current_path, self.state.clip);
+                let outline = flatten_path(&self.current_path, &device);
+                self.clip(&outline, reader.u8()?);
             }
             OP_FILL_COLOR => {
-                let Some(bytes) = reader.take(4) else {
-                    return false;
-                };
-                if let Ok(color) = <[u8; 4]>::try_from(bytes) {
-                    self.state.fill_color = color;
-                    self.state.fill_gradient = None;
-                }
+                self.state.fill_color = reader.rgba()?;
+                self.state.fill_gradient = None;
             }
             OP_STROKE_COLOR => {
-                let Some(bytes) = reader.take(4) else {
-                    return false;
-                };
-                if let Ok(color) = <[u8; 4]>::try_from(bytes) {
-                    self.state.stroke_color = color;
-                    self.state.stroke_gradient = None;
-                }
+                self.state.stroke_color = reader.rgba()?;
+                self.state.stroke_gradient = None;
             }
             OP_LINE_WIDTH => {
-                let Some(width) = reader.f32() else {
-                    return false;
-                };
+                let width = reader.f32()?;
                 if width.is_finite() && width >= 0.0_f64 {
-                    self.state.line_width = width;
+                    self.state.stroke.width = width;
                 }
             }
-            OP_LINE_CAP | OP_LINE_JOIN | OP_BLEND => return reader.u8().is_some(),
-            OP_MITER => return reader.f32().is_some(),
+            OP_LINE_CAP => self.state.stroke.cap = reader.u8()?,
+            OP_LINE_JOIN => self.state.stroke.join = reader.u8()?,
+            OP_BLEND => {
+                let _: u8 = reader.u8()?;
+            }
+            OP_MITER => self.state.stroke.miter = reader.f32()?.max(1.0_f64),
             OP_DASH => {
-                let Some(count) = reader.u32() else {
-                    return false;
-                };
-                let byte_len = widen(count).saturating_add(1).saturating_mul(4);
-                return reader.take(byte_len).is_some();
+                let lengths = widen(reader.u32()?);
+                let _: &[u8] = reader.take(lengths.checked_add(1)?.checked_mul(4)?)?;
             }
             OP_GLYPH_DEFINE => {
-                let (Some(id), Some(path)) = (reader.u32(), reader.path()) else {
-                    return false;
-                };
-                drop(self.glyphs.insert(id, path));
+                let id = reader.u32()?;
+                drop(self.glyphs.insert(id, reader.path()?));
             }
-            OP_GLYPH => return self.paint_glyph(reader, &device),
-            OP_TEXT_CLIP => self.apply_text_clip(),
-            OP_TEXT => return self.paint_text(reader, &device),
+            OP_GLYPH => self.paint_glyph(reader, &device)?,
+            OP_TEXT_CLIP => {
+                if let Some(outlines) = self.pending_text_clip.take() {
+                    self.clip(&outlines, RULE_NONZERO);
+                }
+            }
+            OP_TEXT => self.paint_text(reader, &device)?,
             OP_IMAGE => {
-                let Some(op) = read_image_op(reader) else {
-                    return false;
-                };
-                draw_image_op(&mut self.canvas, self.blobs, &op, &device, self.state.clip);
+                let image = reader.image()?;
+                self.paint_image(&image, &device);
             }
-            OP_SHADE => return self.paint_shade(reader, &device),
+            OP_SHADE => {
+                let shading = reader.gradient(GradientLayout::Shading)?;
+                self.paint_shade(&shading, &device);
+            }
             OP_FILL_GRADIENT => {
-                let Some(grad) = reader.gradient(GradientLayout::Pattern) else {
-                    return false;
-                };
-                self.state.fill_gradient = Some(grad);
+                self.state.fill_gradient = Some(Rc::new(reader.gradient(GradientLayout::Pattern)?));
             }
             OP_STROKE_GRADIENT => {
-                let Some(grad) = reader.gradient(GradientLayout::Pattern) else {
-                    return false;
-                };
-                self.state.stroke_gradient = Some(grad);
+                self.state.stroke_gradient =
+                    Some(Rc::new(reader.gradient(GradientLayout::Pattern)?));
             }
-            _ => return false,
+            _ => return None,
         }
-        true
+        Some(())
+    }
+
+    fn fill(&mut self, subpaths: &[Subpath], rule: u8, op: PaintOp, detail: Detail) {
+        let brush = self.state.brush(op, &self.transform);
+        let canvas = &mut self.canvas;
+        let resolved = scan_fill(
+            subpaths,
+            rule,
+            brush.clip.bounds,
+            detail,
+            &mut |py, span| {
+                for px in span {
+                    canvas.paint(px, py, brush.color_at(px, py), &brush);
+                }
+            },
+        );
+        if !resolved {
+            self.mark(IncompleteReason::Resolution);
+        }
+    }
+
+    fn jpeg(&mut self, id: u32) -> Option<Rc<Texture<'blobs>>> {
+        if let Some((cached, texture)) = &self.last_jpeg
+            && *cached == id
+        {
+            return Some(Rc::clone(texture));
+        }
+        let encoded = self.blobs.get(widen(id))?;
+        let Ok(decoded) = jpeg_pixels(encoded, [0, 0], [0, u32::MAX]) else {
+            self.mark(IncompleteReason::Image);
+            return None;
+        };
+        let texture = Rc::new(Texture {
+            channels: usize::from(decoded.channels),
+            height: widen(decoded.height),
+            samples: Cow::Owned(decoded.samples),
+            width: widen(decoded.width),
+        });
+        self.last_jpeg = Some((id, Rc::clone(&texture)));
+        Some(texture)
+    }
+
+    const fn mark(&mut self, reason: IncompleteReason) {
+        self.marks = self.marks.union(IncompleteReasons::of(reason));
     }
 
     fn new(blobs: &'blobs [Vec<u8>], viewport: &Viewport) -> Self {
-        let full_clip = [0, 0, viewport.width, viewport.height];
         Self {
             blobs,
             canvas: Canvas::new(viewport.width, viewport.height),
-            current_path: Vec::new(),
+            current_path: PathData::default(),
             glyphs: HashMap::new(),
+            last_jpeg: None,
+            marks: IncompleteReasons::default(),
             pending_text_clip: None,
             stack: Vec::new(),
             state: PaintState {
-                clip: full_clip,
+                clip: Clip {
+                    bounds: [0, 0, viewport.width, viewport.height],
+                    shape: None,
+                },
                 ctm: IDENTITY,
                 fill_color: [0, 0, 0, 255],
                 fill_gradient: None,
-                line_width: 1.0,
+                stroke: StrokeStyle {
+                    cap: 0,
+                    join: JOIN_MITER,
+                    miter: 10.0,
+                    width: 1.0,
+                },
                 stroke_color: [0, 0, 0, 255],
                 stroke_gradient: None,
             },
-            viewport: *viewport,
+            transform: viewport.transform,
         }
     }
 
-    fn paint_fill(&mut self, rule: u8) {
-        let grad_pair = self.state.fill_gradient.as_ref().and_then(|grad| {
-            let pattern_device = multiply(&grad.matrix, &self.viewport.transform);
-            inverted(&pattern_device, 0.0_f64).map(|inv| (grad, inv))
-        });
-        fill_polylines(
-            &mut self.canvas,
-            &self.current_path,
-            rule,
-            self.state.fill_color,
-            grad_pair.as_ref().map(|(grad, inv)| (*grad, inv)),
-            self.state.clip,
-        );
-    }
-
-    fn paint_glyph(&mut self, reader: &mut OpReader<'_>, device: &Matrix) -> bool {
-        let (Some(modes), Some(id), Some(local)) = (reader.u8(), reader.u32(), reader.matrix())
-        else {
-            return false;
+    fn paint_glyph(&mut self, reader: &mut OpReader<'_>, device: &Matrix) -> Option<()> {
+        let (modes, id, local) = (reader.u8()?, reader.u32()?, reader.matrix()?);
+        let Some(path) = self.glyphs.get(&id) else {
+            return Some(());
         };
-        let Some(glyph_path) = self.glyphs.get(&id) else {
-            return true;
-        };
-        let matrix = multiply(&local, device);
-        let flattened = flatten_path(glyph_path, &matrix);
+        let outline = flatten_path(path, &multiply(&local, device));
+        let line = ((modes & GLYPH_STROKE) != 0).then(|| flatten_path(path, &local));
         if (modes & GLYPH_FILL) != 0 {
-            let color = self
-                .state
-                .fill_gradient
-                .as_ref()
-                .map_or(self.state.fill_color, GradientPaint::middle_color);
-            fill_polylines(
-                &mut self.canvas,
-                &flattened,
-                0,
-                color,
-                None,
-                self.state.clip,
-            );
+            self.fill(&outline, RULE_NONZERO, PaintOp::Fill, Detail::Contours);
         }
-        if (modes & GLYPH_STROKE) != 0 {
-            let width_px = (self.state.line_width * device_scale(device)).max(1.0_f64);
-            stroke_polylines(
-                &mut self.canvas,
-                &flattened,
-                width_px * 0.5_f64,
-                self.state.stroke_color,
-                None,
-                self.state.clip,
-            );
+        if let Some(stroke) = line {
+            let stroked = self.state.stroke.outline(&stroke, device);
+            self.fill(&stroked, RULE_NONZERO, PaintOp::Stroke, Detail::Contours);
         }
         if (modes & GLYPH_CLIP) != 0 {
-            let bounds = subpaths_bounds(&flattened, self.state.clip);
-            self.pending_text_clip = Some(self.pending_text_clip.map_or(bounds, |prev| {
-                [
-                    prev[0].min(bounds[0]),
-                    prev[1].min(bounds[1]),
-                    prev[2].max(bounds[2]),
-                    prev[3].max(bounds[3]),
-                ]
-            }));
+            self.pending_text_clip
+                .get_or_insert_default()
+                .extend(outline);
         }
-        true
+        Some(())
     }
 
-    fn paint_shade(&mut self, reader: &mut OpReader<'_>, device: &Matrix) -> bool {
-        let Some(grad) = reader.gradient(GradientLayout::Shading) else {
-            return false;
+    fn paint_image(&mut self, image: &ImageDraw, device: &Matrix) {
+        let texture = if image.jpeg {
+            self.jpeg(image.blob)
+        } else {
+            raw_texture(self.blobs, image.blob, 4, image.width, image.height)
         };
-        if let Some(inv) = inverted(device, 0.0_f64) {
-            for py in self.state.clip[1]..self.state.clip[3] {
-                let cy = usize_to_f64(py) + 0.5_f64;
-                for px in self.state.clip[0]..self.state.clip[2] {
-                    let cx = usize_to_f64(px) + 0.5_f64;
-                    let color = grad.sample_device(cx, cy, &inv);
-                    self.canvas.blend_pixel(px, py, color, self.state.clip);
+        let Some(pixels) = texture else {
+            return;
+        };
+        let mask = if image.mask_jpeg {
+            self.jpeg(image.mask)
+        } else {
+            raw_texture(
+                self.blobs,
+                image.mask,
+                1,
+                image.mask_width,
+                image.mask_height,
+            )
+        };
+        let placement = multiply(&IMAGE_FLIP, device);
+        let Some(inverse) = inverted(&placement, 0.0_f64) else {
+            return;
+        };
+        let [x0, y0, x1, y1] = device_bounds(
+            transformed_bounds(&placement, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64),
+            self.state.clip.bounds,
+        );
+        let brush = Brush {
+            clip: &self.state.clip,
+            color: [0; 4],
+            gradient: None,
+        };
+        let [a, b, c, d, _, _] = inverse;
+        let [across, down] = [a.abs() + c.abs(), b.abs() + d.abs()].map(|step| {
+            let reach = 0.5_f64 * step.max(1.0_f64);
+            0.5_f64 - reach..0.5_f64 + reach
+        });
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let at = apply(
+                    &inverse,
+                    usize_to_f64(px) + 0.5_f64,
+                    usize_to_f64(py) + 0.5_f64,
+                );
+                if !across.contains(&at.0) || !down.contains(&at.1) {
+                    continue;
+                }
+                let Some(mut color) = pixels.texel(at) else {
+                    continue;
+                };
+                let cover = mask
+                    .as_ref()
+                    .and_then(|found| found.texel(at))
+                    .map_or(255, |[level, ..]| level);
+                if [cover, image.alpha] != [255; 2] {
+                    if let Some(matte) = image.matte {
+                        unmatte(&mut color, matte, u32::from(cover));
+                    }
+                    for level in [cover, image.alpha] {
+                        color[3] = div_255(u16::from(color[3]).saturating_mul(u16::from(level)));
+                    }
+                }
+                self.canvas.paint(px, py, color, &brush);
+            }
+        }
+    }
+
+    fn paint_shade(&mut self, shading: &GradientPaint, device: &Matrix) {
+        let Some(inverse) = inverted(device, 0.0_f64) else {
+            return;
+        };
+        let brush = Brush {
+            clip: &self.state.clip,
+            color: [0; 4],
+            gradient: Some((shading, inverse)),
+        };
+        let [x0, y0, x1, y1] = brush.clip.bounds;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                self.canvas.paint(px, py, brush.color_at(px, py), &brush);
+            }
+        }
+    }
+
+    fn paint_text(&mut self, reader: &mut OpReader<'_>, device: &Matrix) -> Option<()> {
+        let (flags, local, width) = (reader.u8()?, reader.matrix()?, reader.f32()?);
+        let len = widen(reader.u32()?);
+        let text = str::from_utf8(reader.take(len)?).unwrap_or_default();
+        let op = if flags & TEXT_FILL == 0 {
+            PaintOp::Stroke
+        } else {
+            PaintOp::Fill
+        };
+        let brush = self.state.brush(op, &self.transform);
+        draw_fallback_text(
+            &mut self.canvas,
+            text,
+            width,
+            &multiply(&local, device),
+            &brush,
+        );
+        Some(())
+    }
+}
+
+fn is_axis_aligned(subpaths: &[Subpath]) -> bool {
+    let [subpath] = subpaths else {
+        return false;
+    };
+    let corners = match subpath.points.as_slice() {
+        [corners @ .., last] if corners.len() == 4 && corners.first() == Some(last) => corners,
+        corners => corners,
+    };
+    let [p0, p1, p2, p3] = corners else {
+        return false;
+    };
+    let level = |a: &(f64, f64), b: &(f64, f64)| (a.1 - b.1).abs() <= FLAT;
+    let upright = |a: &(f64, f64), b: &(f64, f64)| (a.0 - b.0).abs() <= FLAT;
+    (level(p0, p1) && upright(p1, p2) && level(p2, p3) && upright(p3, p0))
+        || (upright(p0, p1) && level(p1, p2) && upright(p2, p3) && level(p3, p0))
+}
+
+fn sample_row(y: f64) -> usize {
+    f64_to_usize((y - 0.5_f64).ceil())
+}
+
+fn scan_fill(
+    subpaths: &[Subpath],
+    rule: u8,
+    bounds: [usize; 4],
+    detail: Detail,
+    paint: &mut dyn FnMut(usize, Range<usize>),
+) -> bool {
+    let levels = thin_levels(subpaths, bounds, detail);
+    let banded = |row: usize| {
+        let found = levels.partition_point(|level| sample_row(*level) < row);
+        levels.get(found).map(|level| sample_row(*level)) == Some(row)
+    };
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut rows = bounds[3]..bounds[1];
+    for subpath in subpaths {
+        for (start, end) in subpath.edges() {
+            let (dir, top, bottom) = if start.1 < end.1 {
+                (1_i32, start, end)
+            } else {
+                (-1_i32, end, start)
+            };
+            let (from, to) = (sample_row(top.1), sample_row(bottom.1));
+            let seen = from != to || (top.1 < bottom.1 && banded(from));
+            let (first, last) = (from.max(bounds[1]), to.min(bounds[3]));
+            if seen && first <= last && (top.0 + bottom.0 + top.1 + bottom.1).is_finite() {
+                rows = rows.start.min(first)..rows.end.max(last.saturating_add(1));
+                edges.push(Edge {
+                    bottom,
+                    dir,
+                    first,
+                    last,
+                    next: usize::MAX,
+                    top,
+                });
+            }
+        }
+    }
+    let mut heads = vec![usize::MAX; rows.len()];
+    for (index, edge) in edges.iter_mut().enumerate() {
+        if let Some(head) = heads.get_mut(edge.first.saturating_sub(rows.start)) {
+            edge.next = mem::replace(head, index);
+        }
+    }
+    let mut output = Rows {
+        bounds,
+        crossings: Vec::new(),
+        paint,
+        row: 0,
+        rule,
+        spans: Vec::new(),
+    };
+    let mut work = MAX_THIN_WORK;
+    let mut thin = levels.iter().peekable();
+    let mut active: Vec<&Edge> = Vec::new();
+    for (row, head) in rows.zip(heads) {
+        active.retain(|edge| row <= edge.last);
+        let mut arriving = edges.get(head);
+        while let Some(edge) = arriving {
+            active.push(edge);
+            arriving = edges.get(edge.next);
+        }
+        while let Some(&level) = thin.next_if(|level| sample_row(**level) <= row) {
+            work = work.saturating_sub(active.len());
+            if work > 0 {
+                output.cover(&active, level);
+            }
+        }
+        if row < bounds[3] {
+            output.cover(&active, usize_to_f64(row) + 0.5_f64);
+        }
+    }
+    output.flush();
+    work > 0
+}
+
+fn thin_levels(subpaths: &[Subpath], bounds: [usize; 4], detail: Detail) -> Vec<f64> {
+    let mut turns: Vec<f64> = Vec::new();
+    for subpath in subpaths {
+        match detail {
+            Detail::Contours => {
+                let [_, above, _, below] = extent(slice::from_ref(subpath));
+                if sample_row(above) == sample_row(below) {
+                    turns.extend([above, below]);
                 }
             }
+            Detail::Edges => subpath.turning_levels(&mut turns),
         }
-        true
     }
-
-    fn paint_stroke(&mut self, device: &Matrix) {
-        let width_px = (self.state.line_width * device_scale(device)).max(1.0_f64);
-        let grad_pair = self.state.stroke_gradient.as_ref().and_then(|grad| {
-            let pattern_device = multiply(&grad.matrix, &self.viewport.transform);
-            inverted(&pattern_device, 0.0_f64).map(|inv| (grad, inv))
-        });
-        stroke_polylines(
-            &mut self.canvas,
-            &self.current_path,
-            width_px * 0.5_f64,
-            self.state.stroke_color,
-            grad_pair.as_ref().map(|(grad, inv)| (*grad, inv)),
-            self.state.clip,
-        );
+    let (top, bottom) = (usize_to_f64(bounds[1]), usize_to_f64(bounds[3]));
+    for turn in &mut turns {
+        *turn = turn.max(top).min(bottom);
     }
-
-    fn paint_text(&mut self, reader: &mut OpReader<'_>, device: &Matrix) -> bool {
-        let (Some(flags), Some(local), Some(width), Some(len)) =
-            (reader.u8(), reader.matrix(), reader.f32(), reader.u32())
-        else {
-            return false;
-        };
-        let Some(text_bytes) = reader.take(widen(len)) else {
-            return false;
-        };
-        if let Ok(text) = str::from_utf8(text_bytes) {
-            let matrix = multiply(&local, device);
-            if (flags & TEXT_FILL) != 0 {
-                let color = self
-                    .state
-                    .fill_gradient
-                    .as_ref()
-                    .map_or(self.state.fill_color, GradientPaint::middle_color);
-                draw_fallback_text(
-                    &mut self.canvas,
-                    text,
-                    width,
-                    &matrix,
-                    color,
-                    self.state.clip,
-                );
-            } else if (flags & TEXT_STROKE) != 0 {
-                draw_fallback_text(
-                    &mut self.canvas,
-                    text,
-                    width,
-                    &matrix,
-                    self.state.stroke_color,
-                    self.state.clip,
-                );
-            }
+    sort_total(&mut turns, &f64::total_cmp);
+    let mut levels = Vec::new();
+    for pair in turns.windows(2) {
+        if let &[above, below] = pair
+            && below - above > MIN_THICKNESS
+            && sample_row(above) == sample_row(below)
+        {
+            levels.push(f64::midpoint(above, below));
         }
-        true
     }
+    levels
+}
+
+fn device_length(matrix: &Matrix, (dx, dy): (f64, f64)) -> f64 {
+    let [a, b, c, d, _, _] = *matrix;
+    let (x, y) = (a * dx + c * dy, b * dx + d * dy);
+    (x * x + y * y).sqrt()
+}
+
+fn device_bounds([min_x, min_y, max_x, max_y]: [f64; 4], clip: [usize; 4]) -> [usize; 4] {
+    let x0 = f64_to_usize(min_x.floor()).clamp(clip[0], clip[2]);
+    let y0 = f64_to_usize(min_y.floor()).clamp(clip[1], clip[3]);
+    [
+        x0,
+        y0,
+        f64_to_usize(max_x.ceil()).clamp(x0, clip[2]),
+        f64_to_usize(max_y.ceil()).clamp(y0, clip[3]),
+    ]
+}
+
+fn extent(subpaths: &[Subpath]) -> [f64; 4] {
+    subpaths.iter().flat_map(|subpath| &subpath.points).fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |[x0, y0, x1, y1], &(x, y)| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+    )
 }
 
 #[expect(
@@ -798,471 +1389,394 @@ pub fn diff_pdfs(
     let right_entries: Vec<(usize, Page)> = right_doc.pages()?.into_iter().enumerate().collect();
     let left_borrowed = borrow_pages(&left_entries);
     let right_borrowed = borrow_pages(&right_entries);
-
-    let text_options = TextOptions {
-        drop_running: false,
-        markdown: false,
-        merge_across_pages: false,
-    };
-    let left_texts = opened_text(&left_doc, &left_borrowed, limits, text_options)?;
-    let right_texts = opened_text(&right_doc, &right_borrowed, limits, text_options)?;
-
-    let common = left_entries.len().min(right_entries.len());
     let total = left_entries.len().max(right_entries.len());
-    let (left_rendered, right_rendered) = render_common_pages(
-        &left_doc,
-        &right_doc,
-        &left_borrowed,
-        &right_borrowed,
-        common,
-        *options,
-        limits,
-    )?;
-
+    let shared = SharedStreams::default();
+    let mut left_side = Side::new(&left_doc, &left_borrowed, &shared);
+    let mut right_side = Side::new(&right_doc, &right_borrowed, &shared);
+    let mut incomplete_reasons = IncompleteReasons::default();
     let mut pages = Vec::with_capacity(total);
+    let same_file = left == right;
     for index in 0..total {
-        let page_index = u32::try_from(index)
-            .ok()
-            .ok_or_else(Failure::page_out_of_range)?;
-        let entry = if index >= left_entries.len() {
-            unmatched_page_diff(
-                page_index,
-                right_texts.get(index).map(String::as_str),
-                right_entries
-                    .get(index)
-                    .map(|(_, page)| page.info().crop_box),
-                DiffChangeKind::Added,
-                PageDiffStatus::AddedPage,
-                *options,
-            )
-        } else if index >= right_entries.len() {
-            unmatched_page_diff(
-                page_index,
-                left_texts.get(index).map(String::as_str),
-                left_entries
-                    .get(index)
-                    .map(|(_, page)| page.info().crop_box),
-                DiffChangeKind::Removed,
-                PageDiffStatus::RemovedPage,
-                *options,
-            )
+        let compared = if same_file {
+            Comparison::default()
         } else {
-            matched_page_diff(
-                page_index,
-                left_texts.get(index).map(String::as_str),
-                right_texts.get(index).map(String::as_str),
-                left_rendered.get(index),
-                right_rendered.get(index),
-                *options,
-            )
+            compare_pages(&mut left_side, &mut right_side, index, *options, limits)?
         };
-        pages.push(entry);
+        let same = (
+            compared.text_changes.is_empty(),
+            compared.regions.is_empty(),
+            compared.reasons.is_empty(),
+        );
+        incomplete_reasons = incomplete_reasons.union(compared.reasons);
+        pages.push(PageDiff {
+            changed_regions: compared.regions,
+            incomplete_reasons: compared.reasons,
+            page_index: u32::try_from(index).map_err(|_err| Failure::page_out_of_range())?,
+            status: match same {
+                _ if index >= left_entries.len() => PageDiffStatus::AddedPage,
+                _ if index >= right_entries.len() => PageDiffStatus::RemovedPage,
+                (true, true, true) => PageDiffStatus::Identical,
+                (true, true, false) => PageDiffStatus::Incomplete,
+                (false, true, _) => PageDiffStatus::TextChanged,
+                (true, false, _) => PageDiffStatus::VisualOnlyChanged,
+                (false, false, _) => PageDiffStatus::TextAndVisualChanged,
+            },
+            text_changes: compared.text_changes,
+            visual_diff_ratio: compared.ratio,
+        });
     }
 
-    let left_count = u32::try_from(left_entries.len())
-        .ok()
-        .ok_or_else(Failure::page_out_of_range)?;
-    let right_count = u32::try_from(right_entries.len())
-        .ok()
-        .ok_or_else(Failure::page_out_of_range)?;
-    let identical = left_count == right_count
-        && pages
-            .iter()
-            .all(|page| page.status == PageDiffStatus::Identical);
-
     Ok(PdfDiffReport {
-        identical,
-        left_pages: left_count,
+        identical: pages
+            .iter()
+            .all(|page| page.status == PageDiffStatus::Identical),
+        incomplete_reasons,
+        left_pages: u32::try_from(left_entries.len())
+            .map_err(|_err| Failure::page_out_of_range())?,
         pages,
-        right_pages: right_count,
+        right_pages: u32::try_from(right_entries.len())
+            .map_err(|_err| Failure::page_out_of_range())?,
     })
 }
 
-fn render_common_pages(
-    left_doc: &Document<'_>,
-    right_doc: &Document<'_>,
-    left_borrowed: &[(usize, &Page)],
-    right_borrowed: &[(usize, &Page)],
-    common: usize,
+fn compare_pages(
+    left: &mut Side<'_, '_>,
+    right: &mut Side<'_, '_>,
+    index: usize,
     options: DiffOptions,
     limits: &Limits,
-) -> Outcome<(Vec<RenderedPage>, Vec<RenderedPage>)> {
-    if !options.check_visual || common == 0 {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let mut left_session = RenderSession::default();
-    let mut right_session = RenderSession::default();
-    let left_common = left_borrowed.get(..common).unwrap_or_default();
-    let right_common = right_borrowed.get(..common).unwrap_or_default();
-    Ok((
-        opened_render(
-            left_doc,
-            left_common,
-            options.render_scale,
-            limits,
-            &mut left_session,
-        )?,
-        opened_render(
-            right_doc,
-            right_common,
-            options.render_scale,
-            limits,
-            &mut right_session,
-        )?,
-    ))
-}
-
-fn unmatched_page_diff(
-    page_index: u32,
-    text: Option<&str>,
-    crop_box: Option<[f64; 4]>,
-    kind: DiffChangeKind,
-    status: PageDiffStatus,
-    options: DiffOptions,
-) -> PageDiff {
-    let lines = text.map_or_else(Vec::new, normalized_lines);
-    let text_changes = lines
-        .into_iter()
-        .map(|line| match kind {
-            DiffChangeKind::Added => TextDiffChange {
-                has_numeric_change: has_numeric_delta(None, Some(&line)),
-                kind,
-                left_text: None,
-                right_text: Some(line),
-            },
-            DiffChangeKind::Removed | DiffChangeKind::Modified => TextDiffChange {
-                has_numeric_change: has_numeric_delta(Some(&line), None),
-                kind,
-                left_text: Some(line),
-                right_text: None,
-            },
-        })
-        .collect();
-    let (visual_diff_ratio, changed_regions) = if options.check_visual {
-        (1.0_f64, crop_box.into_iter().collect())
-    } else {
-        (0.0_f64, Vec::new())
+) -> Outcome<Comparison> {
+    let only = match (left.pages.get(index), right.pages.get(index)) {
+        (Some(&(_, before)), Some(&(_, after))) => {
+            if same_print(left.encoded.page(before), right.encoded.page(after)) {
+                return Ok(Comparison::default());
+            }
+            None
+        }
+        (one, other) => one.or(other),
     };
-    PageDiff {
-        changed_regions,
-        page_index,
-        status,
-        text_changes,
-        visual_diff_ratio,
-    }
-}
-
-fn matched_page_diff(
-    page_index: u32,
-    left_text: Option<&str>,
-    right_text: Option<&str>,
-    left_rendered: Option<&RenderedPage>,
-    right_rendered: Option<&RenderedPage>,
-    options: DiffOptions,
-) -> PageDiff {
-    let left_lines = left_text.map_or_else(Vec::new, normalized_lines);
-    let right_lines = right_text.map_or_else(Vec::new, normalized_lines);
-    let text_changes = diff_lines(&left_lines, &right_lines);
-
-    let (visual_diff_ratio, changed_regions) = if options.check_visual {
-        match (left_rendered, right_rendered) {
-            (Some(left_page), Some(right_page)) => compare_rendered_pages(
-                left_page,
-                right_page,
-                options.render_scale,
-                options.pixel_tolerance,
-            ),
-            _ => (0.0_f64, Vec::new()),
+    let mut compared = Comparison::default();
+    let _: [IncompleteReasons; 2] = [left.take_marks(), right.take_marks()];
+    let text_changes = diff_lines(&left.lines(index, limits)?, &right.lines(index, limits)?);
+    if let Some((_, page)) = only {
+        if options.check_visual {
+            compared.ratio = 1.0_f64;
+            compared.regions = vec![page.info().crop_box];
         }
     } else {
-        (0.0_f64, Vec::new())
-    };
-
-    let has_text = !text_changes.is_empty();
-    let has_visual =
-        options.check_visual && (!changed_regions.is_empty() || visual_diff_ratio > 0.0_f64);
-    let status = match (has_text, has_visual) {
-        (false, false) => PageDiffStatus::Identical,
-        (true, false) => PageDiffStatus::TextChanged,
-        (false, true) => PageDiffStatus::VisualOnlyChanged,
-        (true, true) => PageDiffStatus::TextAndVisualChanged,
-    };
-    PageDiff {
-        changed_regions,
-        page_index,
-        status,
-        text_changes,
-        visual_diff_ratio,
+        if options.check_visual
+            && let Some(before) = left.draw(index, options, limits)?
+            && let Some(after) = right.draw(index, options, limits)?
+        {
+            compared = compare_drawings(&before, &after, options);
+        }
+        let marks = left.take_marks().union(right.take_marks());
+        compared.reasons = compared.reasons.union(marks);
+        if text_changes.is_empty()
+            && compared.regions.is_empty()
+            && !compared.reasons.is_empty()
+            && let (Some(&(_, before)), Some(&(_, after))) =
+                (left.pages.get(index), right.pages.get(index))
+            && same_print(left.decoded.page(before), right.decoded.page(after))
+        {
+            return Ok(Comparison::default());
+        }
     }
+    compared.text_changes = text_changes;
+    Ok(compared)
 }
 
-fn normalized_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|line| !line.is_empty())
-        .collect()
+fn same_print(left: Option<Digest>, right: Option<Digest>) -> bool {
+    left.is_some() && left == right
+}
+
+fn normalized_lines(text: Option<&String>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in text.into_iter().flat_map(|page| page.lines()) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if !words.is_empty() {
+            lines.push(words.join(" "));
+        }
+    }
+    lines
 }
 
 fn diff_lines(left: &[String], right: &[String]) -> Vec<TextDiffChange> {
-    let mut prefix = 0_usize;
-    while prefix < left.len() && prefix < right.len() && left.get(prefix) == right.get(prefix) {
-        prefix = prefix.saturating_add(1);
-    }
-    let mut left_end = left.len();
-    let mut right_end = right.len();
-    while left_end > prefix && right_end > prefix {
-        let left_tail = left.get(left_end.saturating_sub(1));
-        let right_tail = right.get(right_end.saturating_sub(1));
-        if left_tail != right_tail {
-            break;
-        }
-        left_end = left_end.saturating_sub(1);
-        right_end = right_end.saturating_sub(1);
-    }
-    let left_mid = left.get(prefix..left_end).unwrap_or_default();
-    let right_mid = right.get(prefix..right_end).unwrap_or_default();
-    if left_mid.is_empty() && right_mid.is_empty() {
-        return Vec::new();
-    }
-    let ops = lcs_diff_ops(left_mid, right_mid);
-    group_diff_ops(&ops)
-}
-
-fn lcs_diff_ops<'line>(left: &'line [String], right: &'line [String]) -> Vec<LineOp<'line>> {
-    let rows = left.len();
-    let cols = right.len();
-    if rows == 0 {
-        return right
-            .iter()
-            .map(|line| LineOp::Added(line.as_str()))
-            .collect();
-    }
-    if cols == 0 {
-        return left
-            .iter()
-            .map(|line| LineOp::Removed(line.as_str()))
-            .collect();
-    }
-    let stride = cols.saturating_add(1);
-    let cells = rows.saturating_add(1).saturating_mul(stride);
-    if cells > MAX_LCS_CELLS {
-        let mut fallback = Vec::with_capacity(rows.saturating_add(cols));
-        for line in left {
-            fallback.push(LineOp::Removed(line.as_str()));
-        }
-        for line in right {
-            fallback.push(LineOp::Added(line.as_str()));
-        }
-        return fallback;
-    }
-
-    let mut table = vec![0_u32; cells];
-    for row in (0..rows).rev() {
-        for col in (0..cols).rev() {
-            let value = if left.get(row) == right.get(col) {
-                let diag = row
-                    .saturating_add(1)
-                    .saturating_mul(stride)
-                    .saturating_add(col.saturating_add(1));
-                table.get(diag).copied().unwrap_or(0).saturating_add(1)
-            } else {
-                let down = row
-                    .saturating_add(1)
-                    .saturating_mul(stride)
-                    .saturating_add(col);
-                let next = row
-                    .saturating_mul(stride)
-                    .saturating_add(col.saturating_add(1));
-                table
-                    .get(down)
-                    .copied()
-                    .unwrap_or(0)
-                    .max(table.get(next).copied().unwrap_or(0))
-            };
-            let cell = row.saturating_mul(stride).saturating_add(col);
-            if let Some(slot) = table.get_mut(cell) {
-                *slot = value;
-            }
-        }
-    }
-
-    let mut ops = Vec::with_capacity(rows.saturating_add(cols));
-    let mut row = 0_usize;
-    let mut col = 0_usize;
-    while row < rows && col < cols {
-        if left.get(row) == right.get(col) {
-            ops.push(LineOp::Equal);
-            row = row.saturating_add(1);
-            col = col.saturating_add(1);
-        } else {
-            let down = table
-                .get(
-                    row.saturating_add(1)
-                        .saturating_mul(stride)
-                        .saturating_add(col),
-                )
-                .copied()
-                .unwrap_or(0);
-            let next = table
-                .get(
-                    row.saturating_mul(stride)
-                        .saturating_add(col.saturating_add(1)),
-                )
-                .copied()
-                .unwrap_or(0);
-            if down >= next {
-                if let Some(line) = left.get(row) {
-                    ops.push(LineOp::Removed(line.as_str()));
-                }
-                row = row.saturating_add(1);
-            } else {
-                if let Some(line) = right.get(col) {
-                    ops.push(LineOp::Added(line.as_str()));
-                }
-                col = col.saturating_add(1);
-            }
-        }
-    }
-    while row < rows {
-        if let Some(line) = left.get(row) {
-            ops.push(LineOp::Removed(line.as_str()));
-        }
-        row = row.saturating_add(1);
-    }
-    while col < cols {
-        if let Some(line) = right.get(col) {
-            ops.push(LineOp::Added(line.as_str()));
-        }
-        col = col.saturating_add(1);
-    }
-    ops
-}
-
-fn flush_hunk(
-    pending_removed: &mut Vec<&str>,
-    pending_added: &mut Vec<&str>,
-    output: &mut Vec<TextDiffChange>,
-) {
-    let paired = pending_removed.len().min(pending_added.len());
-    for idx in 0..paired {
-        if let (Some(&left_str), Some(&right_str)) =
-            (pending_removed.get(idx), pending_added.get(idx))
-        {
-            output.push(TextDiffChange {
-                has_numeric_change: has_numeric_delta(Some(left_str), Some(right_str)),
-                kind: DiffChangeKind::Modified,
-                left_text: Some(left_str.to_owned()),
-                right_text: Some(right_str.to_owned()),
-            });
-        }
-    }
-    for &left_str in pending_removed.get(paired..).unwrap_or_default() {
-        output.push(TextDiffChange {
-            has_numeric_change: has_numeric_delta(Some(left_str), None),
-            kind: DiffChangeKind::Removed,
-            left_text: Some(left_str.to_owned()),
-            right_text: None,
-        });
-    }
-    for &right_str in pending_added.get(paired..).unwrap_or_default() {
-        output.push(TextDiffChange {
-            has_numeric_change: has_numeric_delta(None, Some(right_str)),
-            kind: DiffChangeKind::Added,
-            left_text: None,
-            right_text: Some(right_str.to_owned()),
-        });
-    }
-    pending_removed.clear();
-    pending_added.clear();
-}
-
-fn group_diff_ops(ops: &[LineOp<'_>]) -> Vec<TextDiffChange> {
+    let (left_kept, right_kept) = kept_lines(left, right);
     let mut changes = Vec::new();
-    let mut removed: Vec<&str> = Vec::new();
-    let mut added: Vec<&str> = Vec::new();
-    for &op in ops {
-        match op {
-            LineOp::Equal => flush_hunk(&mut removed, &mut added, &mut changes),
-            LineOp::Removed(line) => removed.push(line),
-            LineOp::Added(line) => added.push(line),
+    let mut left_lines = left.iter().zip(left_kept);
+    let mut right_lines = right.iter().zip(right_kept);
+    loop {
+        let removed: Vec<&str> = changed_run(&mut left_lines);
+        let added: Vec<&str> = changed_run(&mut right_lines);
+        push_hunk(&removed, &added, &mut changes);
+        if left_lines.len() == 0 && right_lines.len() == 0 {
+            return changes;
         }
     }
-    flush_hunk(&mut removed, &mut added, &mut changes);
-    changes
+}
+
+fn changed_run<'line, I>(lines: &mut I) -> Vec<&'line str>
+where
+    I: Iterator<Item = (&'line String, bool)>,
+{
+    lines
+        .take_while(|&(_, kept)| !kept)
+        .map(|(line, _)| line.as_str())
+        .collect()
+}
+
+fn kept_lines(left: &[String], right: &[String]) -> (Vec<bool>, Vec<bool>) {
+    let lines: Vec<&String> = left.iter().chain(right).collect();
+    let mut kept = vec![false; lines.len()];
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    sort_total(&mut order, &|&one, &other| {
+        lines.get(one).cmp(&lines.get(other))
+    });
+    let mut kinds: Vec<Option<usize>> = vec![None; lines.len()];
+    for alike in order.chunk_by(|&one, &other| lines.get(one) == lines.get(other)) {
+        let on_left = alike.iter().filter(|&&index| index < left.len()).count();
+        if on_left == 0 || on_left == alike.len() {
+            continue;
+        }
+        for &index in alike {
+            if let Some(kind) = kinds.get_mut(index) {
+                *kind = alike.first().copied();
+            }
+        }
+    }
+    let shared = |range: Range<usize>| -> Vec<(usize, usize)> {
+        range
+            .filter_map(|index| Some((index, (*kinds.get(index)?)?)))
+            .collect()
+    };
+    let rows = shared(0..left.len());
+    let cols = shared(left.len()..lines.len());
+    let same = |row: usize, col: usize| -> bool {
+        rows.get(row).map(|&(_, kind)| kind) == cols.get(col).map(|&(_, kind)| kind)
+    };
+    let mut keep = |row: usize, col: usize| {
+        for &(index, _) in [rows.get(row), cols.get(col)].into_iter().flatten() {
+            if let Some(flag) = kept.get_mut(index) {
+                *flag = true;
+            }
+        }
+    };
+    let mut boxes = vec![(0..rows.len(), 0..cols.len())];
+    while let Some((mut across, mut down)) = boxes.pop() {
+        while !across.is_empty() && !down.is_empty() && same(across.start, down.start) {
+            keep(across.start, down.start);
+            across.start = across.start.saturating_add(1);
+            down.start = down.start.saturating_add(1);
+        }
+        while !across.is_empty()
+            && !down.is_empty()
+            && same(across.end.saturating_sub(1), down.end.saturating_sub(1))
+        {
+            across.end = across.end.saturating_sub(1);
+            down.end = down.end.saturating_sub(1);
+            keep(across.end, down.end);
+        }
+        if across.is_empty() || down.is_empty() {
+            continue;
+        }
+        let (row, col) = split_box(across.len(), down.len(), &|x, y| {
+            same(across.start.saturating_add(x), down.start.saturating_add(y))
+        });
+        let middle_row = across.start.saturating_add(row);
+        let middle_col = down.start.saturating_add(col);
+        boxes.push((across.start..middle_row, down.start..middle_col));
+        boxes.push((middle_row..across.end, middle_col..down.end));
+    }
+    let right_kept = kept.split_off(left.len());
+    (kept, right_kept)
+}
+
+fn split_box(width: usize, height: usize, same: &dyn Fn(usize, usize) -> bool) -> (usize, usize) {
+    let last = width.saturating_add(height);
+    let inside = |x: usize, diagonal: usize| -> Option<usize> {
+        let y = x.saturating_add(height).checked_sub(diagonal)?;
+        (x <= width && y <= height).then_some(y)
+    };
+    let reach = |from: usize, edits: usize| {
+        let low = from
+            .checked_sub(edits)
+            .unwrap_or_else(|| edits.saturating_sub(from) & 1);
+        let over = from.saturating_add(edits).saturating_sub(last);
+        let high = if over == 0 {
+            from.saturating_add(edits)
+        } else {
+            last.saturating_sub(over & 1)
+        };
+        (low..=high).step_by(2)
+    };
+    let mut start: Vec<Option<usize>> = vec![None; last.saturating_add(1)];
+    if let Some(slot) = start.get_mut(height) {
+        *slot = Some(0);
+    }
+    let mut reached = [start.clone(), start];
+    let at = |found: &[Option<usize>], diagonal: Option<usize>| -> Option<usize> {
+        found.get(diagonal?).copied().flatten()
+    };
+    let mirrored = |x: usize, y: usize| (width.saturating_sub(x), height.saturating_sub(y));
+    for (edits, backwards) in
+        (1..=MAX_SPLIT_EDITS).flat_map(|edits| [(edits, false), (edits, true)])
+    {
+        let [forward, backward] = &mut reached;
+        let (own, other) = if backwards {
+            (backward, forward)
+        } else {
+            (forward, backward)
+        };
+        for diagonal in reach(height, edits) {
+            let inserted = at(own, diagonal.checked_add(1));
+            let deleted = at(own, diagonal.checked_sub(1)).and_then(|x| x.checked_add(1));
+            let Some((mut x, mut y)) = [inserted, deleted]
+                .into_iter()
+                .flatten()
+                .filter_map(|x| Some((x, inside(x, diagonal)?)))
+                .max()
+            else {
+                continue;
+            };
+            while x < width && y < height {
+                let (row, col) = if backwards {
+                    mirrored(x.saturating_add(1), y.saturating_add(1))
+                } else {
+                    (x, y)
+                };
+                if !same(row, col) {
+                    break;
+                }
+                x = x.saturating_add(1);
+                y = y.saturating_add(1);
+            }
+            let facing = at(other, last.checked_sub(diagonal));
+            if facing.is_some_and(|far| far.saturating_add(x) >= width) {
+                return if backwards { mirrored(x, y) } else { (x, y) };
+            }
+            if let Some(slot) = own.get_mut(diagonal) {
+                *slot = Some(x);
+            }
+        }
+    }
+    let [forward, _] = &reached;
+    forward
+        .iter()
+        .enumerate()
+        .filter_map(|(diagonal, x)| Some(((*x)?, inside((*x)?, diagonal)?)))
+        .max_by_key(|&(x, y)| x.saturating_add(y))
+        .unwrap_or((width, 0))
+}
+
+fn push_hunk(removed: &[&str], added: &[&str], output: &mut Vec<TextDiffChange>) {
+    for index in 0..removed.len().max(added.len()) {
+        let left = removed.get(index).copied();
+        let right = added.get(index).copied();
+        if left == right {
+            continue;
+        }
+        output.push(TextDiffChange {
+            has_numeric_change: has_numeric_delta(left, right),
+            kind: match (left, right) {
+                (Some(_), Some(_)) => DiffChangeKind::Modified,
+                (Some(_), None) => DiffChangeKind::Removed,
+                (None, _) => DiffChangeKind::Added,
+            },
+            left_text: left.map(str::to_owned),
+            right_text: right.map(str::to_owned),
+        });
+    }
 }
 
 fn has_numeric_delta(left: Option<&str>, right: Option<&str>) -> bool {
-    match (left, right) {
-        (Some(left_str), Some(right_str)) => {
-            extract_numeric_tokens(left_str) != extract_numeric_tokens(right_str)
-        }
-        (Some(line), None) | (None, Some(line)) => !extract_numeric_tokens(line).is_empty(),
-        (None, None) => false,
-    }
+    left.map_or_else(Vec::new, numeric_tokens) != right.map_or_else(Vec::new, numeric_tokens)
 }
 
-fn currency_prefix(text: &str) -> Option<(&'static str, usize)> {
-    for (prefix, canonical) in [
-        ("US$", "US$"),
-        ("USD", "USD"),
-        ("BRL", "BRL"),
-        ("EUR", "EUR"),
-        ("R$", "R$"),
-        ("U$", "U$"),
-        ("$", "$"),
-        ("\u{20ac}", "\u{20ac}"),
-        ("\u{00a3}", "\u{00a3}"),
-    ] {
-        if text.starts_with(prefix) {
-            return Some((canonical, prefix.len()));
-        }
-    }
-    None
+fn currency(text: &str) -> Option<&'static str> {
+    [
+        "US$", "USD", "BRL", "EUR", "R$", "U$", "$", "\u{20ac}", "\u{00a3}",
+    ]
+    .into_iter()
+    .find(|symbol| text.starts_with(symbol))
+}
+
+fn split_sign(text: &str) -> (&'static str, &str) {
+    text.strip_prefix(['-', '\u{2212}']).map_or_else(
+        || ("", text.strip_prefix('+').unwrap_or(text)),
+        |rest| ("-", rest),
+    )
+}
+
+fn starts_with_digit(text: &str) -> bool {
+    text.starts_with(|ch: char| ch.is_ascii_digit())
 }
 
 const fn is_numeric_separator(ch: char) -> bool {
     matches!(ch, '.' | ',' | '/' | '-' | ':')
 }
 
-fn extract_numeric_tokens(text: &str) -> Vec<String> {
+fn numeric_token(text: &str, previous: char) -> Option<(NumericToken<'_>, &str)> {
+    let inside_word = previous.is_alphanumeric();
+    let (outer_sign, unsigned) = if inside_word {
+        ("", text)
+    } else {
+        split_sign(text)
+    };
+    let leading = currency(unsigned)
+        .filter(|symbol| !(inside_word && symbol.starts_with(char::is_alphabetic)));
+    let (inner_sign, digits) = leading.map_or(("", unsigned), |symbol| {
+        split_sign(
+            unsigned
+                .get(symbol.len()..)
+                .unwrap_or_default()
+                .trim_start(),
+        )
+    });
+    if !starts_with_digit(digits) {
+        return None;
+    }
+    let (number, rest) = scan_numeric_run(digits);
+    let trailing = leading
+        .is_none()
+        .then(|| {
+            let unit = rest.trim_start();
+            let symbol = currency(unit)?;
+            let after = unit.get(symbol.len()..)?;
+            (!after.starts_with(char::is_alphanumeric)
+                && !starts_with_digit(split_sign(after.trim_start()).1))
+            .then_some((symbol, after))
+        })
+        .flatten();
+    let unit = leading.or_else(|| trailing.map(|(symbol, _)| symbol));
+    Some((
+        (
+            outer_sign.len().saturating_add(inner_sign.len()),
+            unit.unwrap_or_default(),
+            number,
+        ),
+        trailing.map_or(rest, |(_, after)| after),
+    ))
+}
+
+fn numeric_tokens(text: &str) -> Vec<NumericToken<'_>> {
     let mut tokens = Vec::new();
-    let mut pos = 0_usize;
-    while let Some(rest) = text.get(pos..) {
-        if rest.is_empty() {
-            break;
-        }
-        if let Some((canonical, prefix_len)) = currency_prefix(rest) {
-            let after_prefix = rest.get(prefix_len..).unwrap_or_default();
-            let trimmed = after_prefix.trim_start();
-            let ws_len = after_prefix.len().saturating_sub(trimmed.len());
-            if trimmed.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
-                let (number, num_len) = scan_numeric_run(trimmed);
-                let mut token = String::with_capacity(canonical.len().saturating_add(number.len()));
-                token.push_str(canonical);
-                token.push_str(number);
-                tokens.push(token);
-                pos = pos
-                    .saturating_add(prefix_len)
-                    .saturating_add(ws_len)
-                    .saturating_add(num_len);
-                continue;
-            }
-        }
-        let Some(first) = rest.chars().next() else {
-            break;
-        };
-        if first.is_ascii_digit() {
-            let (number, num_len) = scan_numeric_run(rest);
-            tokens.push(number.to_owned());
-            pos = pos.saturating_add(num_len);
+    let mut rest = text;
+    let mut previous = ' ';
+    while let Some(first) = rest.chars().next() {
+        if let Some((token, after)) = numeric_token(rest, previous) {
+            tokens.push(token);
+            rest = after;
+            previous = '0';
         } else {
-            pos = pos.saturating_add(first.len_utf8());
+            rest = rest.get(first.len_utf8()..).unwrap_or_default();
+            previous = first;
         }
     }
     tokens
 }
 
-fn scan_numeric_run(text: &str) -> (&str, usize) {
+fn scan_numeric_run(text: &str) -> (&str, &str) {
     let mut end = 0_usize;
     let mut iter = text.char_indices().peekable();
     while let Some((index, ch)) = iter.next() {
@@ -1271,16 +1785,20 @@ fn scan_numeric_run(text: &str) -> (&str, usize) {
                 && iter
                     .peek()
                     .is_some_and(|&(_, next_ch)| next_ch.is_ascii_digit()));
-        if continues {
+        if continues || ch == '%' {
             end = index.saturating_add(ch.len_utf8());
-        } else {
-            if ch == '%' {
-                end = index.saturating_add(ch.len_utf8());
-            }
+        }
+        if !continues {
             break;
         }
     }
-    (text.get(..end).unwrap_or_default(), end)
+    text.split_at_checked(end).unwrap_or((text, ""))
+}
+
+#[inline(never)]
+fn mix(from: u8, to: u8, along: f64) -> u8 {
+    let (low, high) = (f64::from(from), f64::from(to));
+    unit_to_u8((low + (high - low) * along) / 255.0_f64)
 }
 
 fn div_255(value: u16) -> u8 {
@@ -1289,133 +1807,52 @@ fn div_255(value: u16) -> u8 {
     u8::try_from(rounded.min(255)).unwrap_or(255)
 }
 
-fn compute_viewport(view: [f64; 4], rotate: i32, requested_scale: f64) -> Viewport {
-    let [x0, y0, x1, y1] = view;
-    let raw_w = (x1 - x0).abs().max(1.0_f64);
-    let raw_h = (y1 - y0).abs().max(1.0_f64);
-    let norm_rot = rotate.rem_euclid(360);
-    let sideways = norm_rot == 90_i32 || norm_rot == 270_i32;
-    let (base_w, base_h) = if sideways {
-        (raw_h, raw_w)
+fn displayed_size(page: &RenderedPage) -> (f64, f64) {
+    let [x0, y0, x1, y1] = page.view;
+    let width = (x1 - x0).abs().max(1.0_f64);
+    let height = (y1 - y0).abs().max(1.0_f64);
+    if page.rotate.rem_euclid(180) == 0_i32 {
+        (width, height)
     } else {
-        (raw_w, raw_h)
-    };
-    let max_pixels = usize_to_f64(MAX_RASTER_PIXELS);
-    let est_pixels = (base_w * requested_scale) * (base_h * requested_scale);
-    let scale = if est_pixels > max_pixels && est_pixels > 0.0_f64 {
-        requested_scale * (max_pixels / est_pixels).sqrt()
-    } else {
-        requested_scale
-    };
-    let width = f64_to_usize((base_w * scale).ceil()).max(1);
-    let height = f64_to_usize((base_h * scale).ceil()).max(1);
-    let transform: Matrix = match norm_rot {
+        (height, width)
+    }
+}
+
+fn compute_viewport(page: &RenderedPage, scale: f64) -> Viewport {
+    let [x0, y0, x1, y1] = page.view;
+    let (width, height) = displayed_size(page);
+    let transform: Matrix = match page.rotate.rem_euclid(360) {
         90_i32 => [0.0, scale, scale, 0.0, -y0 * scale, -x0 * scale],
         180_i32 => [-scale, 0.0, 0.0, scale, x1 * scale, -y0 * scale],
         270_i32 => [0.0, -scale, -scale, 0.0, y1 * scale, x1 * scale],
         _ => [scale, 0.0, 0.0, -scale, -x0 * scale, y1 * scale],
     };
-    let inverse = inverted(&transform, 0.0_f64).unwrap_or(IDENTITY);
     Viewport {
-        height,
-        inverse,
+        height: f64_to_usize((height * scale).ceil()).max(1),
+        inverse: inverted(&transform, 0.0_f64).unwrap_or(IDENTITY),
         transform,
-        view,
-        width,
+        width: f64_to_usize((width * scale).ceil()).max(1),
     }
 }
 
-fn apply_matrix(matrix: &Matrix, x: f64, y: f64) -> (f64, f64) {
-    (
-        matrix[0] * x + matrix[2] * y + matrix[4],
-        matrix[1] * x + matrix[3] * y + matrix[5],
-    )
-}
-
-fn device_scale(matrix: &Matrix) -> f64 {
-    (matrix[0] * matrix[3] - matrix[1] * matrix[2]).abs().sqrt()
-}
-
-fn read_image_op(reader: &mut OpReader<'_>) -> Option<ImageDraw> {
-    let flags = reader.u8()?;
-    let alpha = reader.u8()?;
-    let blob = reader.u32()?;
-    let width = reader.u32()?;
-    let height = reader.u32()?;
-    let mask = reader.u32()?;
-    let mask_width = reader.u32()?;
-    let mask_height = reader.u32()?;
-    let _matte = reader.take(4)?;
-    Some(ImageDraw {
-        alpha,
-        blob,
-        format: if (flags & 1) != 0 {
-            BlobFormat::Jpeg
-        } else {
-            BlobFormat::Rgba
-        },
-        height,
-        mask,
-        mask_format: if (flags & 2) != 0 {
-            BlobFormat::Jpeg
-        } else {
-            BlobFormat::Rgba
-        },
-        mask_height,
-        mask_width,
-        width,
-    })
-}
-
-fn decode_blob_rgba(
+fn raw_texture(
     blobs: &[Vec<u8>],
-    blob_id: u32,
-    format: BlobFormat,
-    expected_w: u32,
-    expected_h: u32,
-) -> Option<(usize, usize, Vec<u8>)> {
-    if blob_id == NO_BLOB {
-        return None;
-    }
-    let data = blobs.get(widen(blob_id))?;
-    if matches!(format, BlobFormat::Rgba) {
-        let img_w = widen(expected_w);
-        let img_h = widen(expected_h);
-        let needed = img_w.checked_mul(img_h)?.checked_mul(4)?;
-        if data.len() >= needed {
-            return Some((img_w, img_h, data.get(..needed)?.to_vec()));
-        }
-        return None;
-    }
-    let decoded = jpeg_pixels(data, [0, 0], [0, u32::MAX]).ok()?;
-    let img_w = widen(decoded.width);
-    let img_h = widen(decoded.height);
-    let count = img_w.checked_mul(img_h)?;
-    let mut rgba = Vec::with_capacity(count.checked_mul(4)?);
-    match decoded.channels {
-        1 => {
-            for &gray in decoded.samples.iter().take(count) {
-                rgba.extend_from_slice(&[gray, gray, gray, 255]);
-            }
-        }
-        3 => {
-            for &[red, green, blue] in decoded.samples.as_chunks::<3>().0.iter().take(count) {
-                rgba.extend_from_slice(&[red, green, blue, 255]);
-            }
-        }
-        4 => {
-            for &px in decoded.samples.as_chunks::<4>().0.iter().take(count) {
-                rgba.extend_from_slice(&px);
-            }
-        }
-        _ => return None,
-    }
-    Some((img_w, img_h, rgba))
+    id: u32,
+    channels: usize,
+    width: u32,
+    height: u32,
+) -> Option<Rc<Texture<'_>>> {
+    Some(Rc::new(Texture {
+        channels,
+        height: widen(height),
+        samples: Cow::Borrowed(blobs.get(widen(id)).filter(|_| id != NO_BLOB)?),
+        width: widen(width),
+    }))
 }
 
-fn flatten_path(path: &PathData, matrix: &Matrix) -> Vec<Vec<(f64, f64)>> {
-    let mut subpaths: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut current: Vec<(f64, f64)> = Vec::new();
+fn flatten_path(path: &PathData, matrix: &Matrix) -> Vec<Subpath> {
+    let mut subpaths: Vec<Subpath> = Vec::new();
+    let mut current: Polyline = Vec::with_capacity(path.coords.len().saturating_mul(2));
     let mut cursor = 0_usize;
     let mut pen = (0.0_f64, 0.0_f64);
     let mut start = (0.0_f64, 0.0_f64);
@@ -1429,12 +1866,16 @@ fn flatten_path(path: &PathData, matrix: &Matrix) -> Vec<Vec<(f64, f64)>> {
         match verb {
             VERB_MOVE => {
                 if !current.is_empty() {
-                    subpaths.push(mem::take(&mut current));
+                    subpaths.push(Subpath {
+                        closed: false,
+                        points: current.clone(),
+                    });
+                    current.clear();
                 }
                 let (Some(x), Some(y)) = (next_coord(), next_coord()) else {
                     break;
                 };
-                pen = apply_matrix(matrix, x, y);
+                pen = apply(matrix, x, y);
                 start = pen;
                 current.push(pen);
             }
@@ -1442,63 +1883,57 @@ fn flatten_path(path: &PathData, matrix: &Matrix) -> Vec<Vec<(f64, f64)>> {
                 let (Some(x), Some(y)) = (next_coord(), next_coord()) else {
                     break;
                 };
-                pen = apply_matrix(matrix, x, y);
+                pen = apply(matrix, x, y);
                 current.push(pen);
             }
-            VERB_QUAD => {
-                let (Some(cx), Some(cy), Some(x), Some(y)) =
+            VERB_QUAD | VERB_CUBIC => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2)) =
                     (next_coord(), next_coord(), next_coord(), next_coord())
                 else {
                     break;
                 };
                 let p0 = pen;
-                let p1 = apply_matrix(matrix, cx, cy);
-                let p2 = apply_matrix(matrix, x, y);
+                let mut p1 = apply(matrix, x1, y1);
+                let mut p2 = apply(matrix, x2, y2);
+                if verb == VERB_CUBIC {
+                    let (Some(x3), Some(y3)) = (next_coord(), next_coord()) else {
+                        break;
+                    };
+                    pen = apply(matrix, x3, y3);
+                } else {
+                    let control = p1;
+                    let toward = |end: f64, middle: f64| (end + 2.0_f64 * middle) / 3.0_f64;
+                    pen = p2;
+                    p1 = (toward(p0.0, control.0), toward(p0.1, control.1));
+                    p2 = (toward(pen.0, control.0), toward(pen.1, control.1));
+                }
                 for step in 1..=CURVE_STEPS {
                     let frac = usize_to_f64(step) / usize_to_f64(CURVE_STEPS);
                     let inv = 1.0_f64 - frac;
-                    let qx = inv * inv * p0.0 + 2.0_f64 * inv * frac * p1.0 + frac * frac * p2.0;
-                    let qy = inv * inv * p0.1 + 2.0_f64 * inv * frac * p1.1 + frac * frac * p2.1;
-                    current.push((qx, qy));
+                    let weights = [
+                        inv * inv * inv,
+                        3.0_f64 * inv * inv * frac,
+                        3.0_f64 * inv * frac * frac,
+                        frac * frac * frac,
+                    ];
+                    let at = |points: [f64; 4]| -> f64 {
+                        weights
+                            .iter()
+                            .zip(points)
+                            .map(|(weight, point)| weight * point)
+                            .sum()
+                    };
+                    current.push((at([p0.0, p1.0, p2.0, pen.0]), at([p0.1, p1.1, p2.1, pen.1])));
                 }
-                pen = p2;
-            }
-            VERB_CUBIC => {
-                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
-                    next_coord(),
-                    next_coord(),
-                    next_coord(),
-                    next_coord(),
-                    next_coord(),
-                    next_coord(),
-                ) else {
-                    break;
-                };
-                let p0 = pen;
-                let p1 = apply_matrix(matrix, x1, y1);
-                let p2 = apply_matrix(matrix, x2, y2);
-                let p3 = apply_matrix(matrix, x3, y3);
-                for step in 1..=CURVE_STEPS {
-                    let frac = usize_to_f64(step) / usize_to_f64(CURVE_STEPS);
-                    let inv = 1.0_f64 - frac;
-                    let inv2 = inv * inv;
-                    let frac2 = frac * frac;
-                    let qx = inv2 * inv * p0.0
-                        + 3.0_f64 * inv2 * frac * p1.0
-                        + 3.0_f64 * inv * frac2 * p2.0
-                        + frac2 * frac * p3.0;
-                    let qy = inv2 * inv * p0.1
-                        + 3.0_f64 * inv2 * frac * p1.1
-                        + 3.0_f64 * inv * frac2 * p2.1
-                        + frac2 * frac * p3.1;
-                    current.push((qx, qy));
-                }
-                pen = p3;
             }
             VERB_CLOSE => {
                 if !current.is_empty() {
                     current.push(start);
-                    subpaths.push(mem::take(&mut current));
+                    subpaths.push(Subpath {
+                        closed: true,
+                        points: current.clone(),
+                    });
+                    current.clear();
                 }
                 pen = start;
             }
@@ -1506,199 +1941,18 @@ fn flatten_path(path: &PathData, matrix: &Matrix) -> Vec<Vec<(f64, f64)>> {
         }
     }
     if !current.is_empty() {
-        subpaths.push(current);
+        subpaths.push(Subpath {
+            closed: false,
+            points: current,
+        });
     }
     subpaths
 }
 
-fn fill_polylines(
-    canvas: &mut Canvas,
-    subpaths: &[Vec<(f64, f64)>],
-    rule: u8,
-    color: [u8; 4],
-    gradient: Option<(&GradientPaint, &Matrix)>,
-    clip: [usize; 4],
-) {
-    let mut edges: Vec<Edge> = Vec::new();
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for subpath in subpaths {
-        if subpath.len() < 2 {
-            continue;
-        }
-        let closed_end = subpath.first().copied();
-        let len = subpath.len();
-        for idx in 0..len {
-            let Some(&p0) = subpath.get(idx) else {
-                continue;
-            };
-            let Some(p1) = subpath.get(idx.saturating_add(1)).copied().or(closed_end) else {
-                continue;
-            };
-            if (p1.1 - p0.1).abs() <= 1e-9_f64 {
-                continue;
-            }
-            let (edge, lo, hi) = if p0.1 < p1.1 {
-                (
-                    Edge {
-                        dir: 1,
-                        x0: p0.0,
-                        x1: p1.0,
-                        y0: p0.1,
-                        y1: p1.1,
-                    },
-                    p0.1,
-                    p1.1,
-                )
-            } else {
-                (
-                    Edge {
-                        dir: -1,
-                        x0: p1.0,
-                        x1: p0.0,
-                        y0: p1.1,
-                        y1: p0.1,
-                    },
-                    p1.1,
-                    p0.1,
-                )
-            };
-            min_y = min_y.min(lo);
-            max_y = max_y.max(hi);
-            edges.push(edge);
-        }
-    }
-    if edges.is_empty() || !min_y.is_finite() || !max_y.is_finite() {
-        return;
-    }
-    let y_start = f64_to_usize(min_y.floor().max(0.0_f64)).max(clip[1]);
-    let y_end = f64_to_usize(max_y.ceil().max(0.0_f64)).min(clip[3]);
-    if y_start >= y_end {
-        return;
-    }
-
-    let mut crossings: Vec<(f64, i32)> = Vec::new();
-    for py in y_start..y_end {
-        let sy = usize_to_f64(py) + 0.5_f64;
-        crossings.clear();
-        for edge in &edges {
-            if sy >= edge.y0 && sy < edge.y1 {
-                let frac = (sy - edge.y0) / (edge.y1 - edge.y0);
-                let hit_x = edge.x0 + (edge.x1 - edge.x0) * frac;
-                crossings.push((hit_x, edge.dir));
-            }
-        }
-        if crossings.len() < 2 {
-            continue;
-        }
-        sort_total(&mut crossings, &|left, right| left.0.total_cmp(&right.0));
-        let mut winding = 0_i32;
-        let mut even_odd = false;
-        for pair in crossings.windows(2) {
-            let [first, second] = pair else {
-                continue;
-            };
-            winding = winding.saturating_add(first.1);
-            even_odd = !even_odd;
-            let inside = if rule == RULE_EVENODD {
-                even_odd
-            } else {
-                winding != 0_i32
-            };
-            if !inside {
-                continue;
-            }
-            let x_start = f64_to_usize(first.0.floor().max(0.0_f64)).max(clip[0]);
-            let x_end = f64_to_usize(second.0.ceil().max(0.0_f64)).min(clip[2]);
-            for px in x_start..x_end {
-                let px_color = gradient.map_or(color, |(grad, inv)| {
-                    grad.sample_device(usize_to_f64(px) + 0.5_f64, sy, inv)
-                });
-                canvas.blend_pixel(px, py, px_color, clip);
-            }
-        }
-    }
-}
-
-fn stroke_polylines(
-    canvas: &mut Canvas,
-    subpaths: &[Vec<(f64, f64)>],
-    half_width: f64,
-    color: [u8; 4],
-    gradient: Option<(&GradientPaint, &Matrix)>,
-    clip: [usize; 4],
-) {
-    let hw = half_width.max(0.5_f64);
-    let mut quads: Vec<Vec<(f64, f64)>> = Vec::new();
-    for subpath in subpaths {
-        for pair in subpath.windows(2) {
-            let [p0, p1] = pair else {
-                continue;
-            };
-            let dx = p1.0 - p0.0;
-            let dy = p1.1 - p0.1;
-            let len = (dx * dx + dy * dy).sqrt();
-            if len <= 1e-6_f64 {
-                quads.push(vec![
-                    (p0.0 - hw, p0.1 - hw),
-                    (p0.0 + hw, p0.1 - hw),
-                    (p0.0 + hw, p0.1 + hw),
-                    (p0.0 - hw, p0.1 + hw),
-                ]);
-                continue;
-            }
-            let nx = -dy * (hw / len);
-            let ny = dx * (hw / len);
-            quads.push(vec![
-                (p0.0 + nx, p0.1 + ny),
-                (p1.0 + nx, p1.1 + ny),
-                (p1.0 - nx, p1.1 - ny),
-                (p0.0 - nx, p0.1 - ny),
-            ]);
-        }
-    }
-    fill_polylines(canvas, &quads, 0, color, gradient, clip);
-}
-
-fn subpaths_bounds(subpaths: &[Vec<(f64, f64)>], clip: [usize; 4]) -> [usize; 4] {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for subpath in subpaths {
-        for &(px, py) in subpath {
-            min_x = min_x.min(px);
-            min_y = min_y.min(py);
-            max_x = max_x.max(px);
-            max_y = max_y.max(py);
-        }
-    }
-    if !min_x.is_finite() {
-        return clip;
-    }
-    let x0 = f64_to_usize(min_x.floor().max(0.0_f64)).max(clip[0]);
-    let y0 = f64_to_usize(min_y.floor().max(0.0_f64)).max(clip[1]);
-    let x1 = f64_to_usize(max_x.ceil().max(0.0_f64)).min(clip[2]);
-    let y1 = f64_to_usize(max_y.ceil().max(0.0_f64)).min(clip[3]);
-    [x0, y0, x1.max(x0), y1.max(y0)]
-}
-
 fn glyph_bitmap(ch: char) -> [u8; 7] {
-    let code = u32::from(ch);
-    if (0x20..=0x7e).contains(&code) {
-        let index = widen(code.saturating_sub(0x20));
-        if let Some(&rows) = FONT_5X7.get(index) {
-            return rows;
-        }
-    }
-    let mut hash = code.wrapping_mul(0x9e37_79b1).wrapping_add(0x517c_c1b7);
-    let mut rows = [0_u8; 7];
-    for row in &mut rows {
-        hash = hash.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let bits = u8::try_from((hash >> 24_u32) & 0x1f).unwrap_or(0);
-        *row = bits | 0x04;
-    }
-    rows
+    let code = u32::from(ch).wrapping_mul(0x9e37_79b1);
+    [0_u32, 5, 10, 15, 20, 25, 30]
+        .map(|shift| u8::try_from((code >> shift) & 0x1f).unwrap_or_default())
 }
 
 fn draw_fallback_text(
@@ -1706,8 +1960,7 @@ fn draw_fallback_text(
     text: &str,
     width: f64,
     matrix: &Matrix,
-    color: [u8; 4],
-    clip: [usize; 4],
+    brush: &Brush<'_>,
 ) {
     let count = text.chars().count();
     if count == 0 {
@@ -1722,6 +1975,8 @@ fn draw_fallback_text(
     let glyph_w = cell_w * 0.84_f64;
     let dot_w = glyph_w / 5.0_f64;
     let dot_h = 0.72_f64 / 7.0_f64;
+    let upright = matrix[0] * matrix[1] == 0.0_f64 && matrix[2] * matrix[3] == 0.0_f64;
+    let longest_run = if upright { 5 } else { 1 };
 
     for (char_idx, ch) in text.chars().enumerate() {
         if ch.is_whitespace() {
@@ -1734,33 +1989,24 @@ fn draw_fallback_text(
                 continue;
             }
             let v_top = 0.72_f64 - usize_to_f64(row_idx) * dot_h;
-            let v_bot = v_top - dot_h;
-            for col in 0_usize..5 {
-                let shift = 4_u32.saturating_sub(u32::try_from(col).unwrap_or(0));
-                if (row_bits >> shift) & 1 == 0 {
+            let row = rows(matrix, v_top - dot_h, v_top);
+            let mut dots = row_bits << 3_u32;
+            while dots != 0 {
+                let col = dots.leading_zeros();
+                let run = dots.unbounded_shl(col).leading_ones().min(longest_run);
+                dots &= u8::MAX.unbounded_shr(col.saturating_add(run));
+                let u0 = base_u + f64::from(col) * dot_w;
+                let u1 = u0 + f64::from(run) * dot_w;
+                let dot = spans(matrix, u0, u1, row);
+                let [_, _, max_x, max_y] = dot;
+                let clip = brush.clip.bounds;
+                if max_x <= usize_to_f64(clip[0]) || max_y <= usize_to_f64(clip[1]) {
                     continue;
                 }
-                let u0 = base_u + usize_to_f64(col) * dot_w;
-                let u1 = u0 + dot_w;
-                let p0 = apply_matrix(matrix, u0, v_bot);
-                let p1 = apply_matrix(matrix, u1, v_bot);
-                let p2 = apply_matrix(matrix, u1, v_top);
-                let p3 = apply_matrix(matrix, u0, v_top);
-                let min_x = p0.0.min(p1.0).min(p2.0).min(p3.0);
-                let max_x = p0.0.max(p1.0).max(p2.0).max(p3.0);
-                let min_y = p0.1.min(p1.1).min(p2.1).min(p3.1);
-                let max_y = p0.1.max(p1.1).max(p2.1).max(p3.1);
-                let x0 = f64_to_usize(min_x.floor().max(0.0_f64)).max(clip[0]);
-                let x1 = f64_to_usize(max_x.ceil().max(0.0_f64))
-                    .max(x0.saturating_add(1))
-                    .min(clip[2]);
-                let y0 = f64_to_usize(min_y.floor().max(0.0_f64)).max(clip[1]);
-                let y1 = f64_to_usize(max_y.ceil().max(0.0_f64))
-                    .max(y0.saturating_add(1))
-                    .min(clip[3]);
-                for py in y0..y1 {
-                    for px in x0..x1 {
-                        canvas.blend_pixel(px, py, color, clip);
+                let [x0, y0, x1, y1] = device_bounds(dot, clip);
+                for py in y0..y1.max(y0.saturating_add(1)) {
+                    for px in x0..x1.max(x0.saturating_add(1)) {
+                        canvas.paint(px, py, brush.color_at(px, py), brush);
                     }
                 }
             }
@@ -1768,120 +2014,19 @@ fn draw_fallback_text(
     }
 }
 
-fn draw_image_op(
-    canvas: &mut Canvas,
-    blobs: &[Vec<u8>],
-    op: &ImageDraw,
-    device: &Matrix,
-    clip: [usize; 4],
-) {
-    let Some((src_w, src_h, rgba)) =
-        decode_blob_rgba(blobs, op.blob, op.format, op.width, op.height)
-    else {
-        return;
-    };
-    if src_w == 0 || src_h == 0 {
-        return;
-    }
-    let mask = if op.mask == NO_BLOB {
-        None
-    } else {
-        decode_blob_rgba(
-            blobs,
-            op.mask,
-            op.mask_format,
-            op.mask_width,
-            op.mask_height,
-        )
-    };
-    let img_matrix = multiply(&IMAGE_FLIP, device);
-    let Some(inv) = inverted(&img_matrix, 0.0_f64) else {
-        return;
-    };
-    let corners = [
-        apply_matrix(&img_matrix, 0.0, 0.0),
-        apply_matrix(&img_matrix, 1.0, 0.0),
-        apply_matrix(&img_matrix, 1.0, 1.0),
-        apply_matrix(&img_matrix, 0.0, 1.0),
-    ];
-    let min_x = corners
-        .iter()
-        .map(|&(px, _)| px)
-        .fold(f64::INFINITY, f64::min);
-    let max_x = corners
-        .iter()
-        .map(|&(px, _)| px)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let min_y = corners
-        .iter()
-        .map(|&(_, py)| py)
-        .fold(f64::INFINITY, f64::min);
-    let max_y = corners
-        .iter()
-        .map(|&(_, py)| py)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let x0 = f64_to_usize(min_x.floor().max(0.0_f64)).max(clip[0]);
-    let x1 = f64_to_usize(max_x.ceil().max(0.0_f64)).min(clip[2]);
-    let y0 = f64_to_usize(min_y.floor().max(0.0_f64)).max(clip[1]);
-    let y1 = f64_to_usize(max_y.ceil().max(0.0_f64)).min(clip[3]);
-    let tex_w = usize_to_f64(src_w);
-    let tex_h = usize_to_f64(src_h);
-    for py in y0..y1 {
-        let cy = usize_to_f64(py) + 0.5_f64;
-        for px in x0..x1 {
-            let cx = usize_to_f64(px) + 0.5_f64;
-            let (tex_u, tex_v) = apply_matrix(&inv, cx, cy);
-            if !(0.0_f64..1.0_f64).contains(&tex_u) || !(0.0_f64..1.0_f64).contains(&tex_v) {
-                continue;
-            }
-            let sx = f64_to_usize((tex_u * tex_w).floor()).min(src_w.saturating_sub(1));
-            let sy = f64_to_usize((tex_v * tex_h).floor()).min(src_h.saturating_sub(1));
-            let idx = sy
-                .saturating_mul(src_w)
-                .saturating_add(sx)
-                .saturating_mul(4);
-            let Some(mut color) = rgba
-                .get(idx..idx.saturating_add(4))
-                .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
-            else {
-                continue;
-            };
-            if let Some((mw, mh, mdata)) = &mask
-                && *mw > 0
-                && *mh > 0
-            {
-                let mx =
-                    f64_to_usize((tex_u * usize_to_f64(*mw)).floor()).min(mw.saturating_sub(1));
-                let my =
-                    f64_to_usize((tex_v * usize_to_f64(*mh)).floor()).min(mh.saturating_sub(1));
-                let midx = my.saturating_mul(*mw).saturating_add(mx).saturating_mul(4);
-                if let Some(&mask_alpha) = mdata.get(midx) {
-                    color[3] = div_255(u16::from(color[3]).saturating_mul(u16::from(mask_alpha)));
-                }
-            }
-            if op.alpha < 255 {
-                color[3] = div_255(u16::from(color[3]).saturating_mul(u16::from(op.alpha)));
-            }
-            canvas.blend_pixel(px, py, color, clip);
-        }
-    }
-}
-
-fn rasterize_display_list(list: &DisplayList, viewport: &Viewport) -> Canvas {
+fn rasterize_display_list(list: &DisplayList, viewport: &Viewport) -> (Canvas, IncompleteReasons) {
     let mut raster = Rasterizer::new(&list.blobs, viewport);
     let mut reader = OpReader {
         data: &list.ops,
         pos: 0,
     };
-    while !reader.done() {
-        let Some(code) = reader.u8() else {
-            break;
-        };
-        if !raster.execute_op(code, &mut reader) {
+    while let Some(code) = reader.u8() {
+        if raster.execute_op(code, &mut reader).is_none() {
+            raster.mark(IncompleteReason::Content);
             break;
         }
     }
-    raster.canvas
+    (raster.canvas, raster.marks)
 }
 
 fn exact_rect(left: [f64; 4], right: [f64; 4]) -> bool {
@@ -1890,47 +2035,75 @@ fn exact_rect(left: [f64; 4], right: [f64; 4]) -> bool {
         .all(|(lhs, rhs)| lhs.to_bits() == rhs.to_bits())
 }
 
-fn compare_rendered_pages(
-    left: &RenderedPage,
-    right: &RenderedPage,
-    scale: f64,
-    tolerance: u8,
-) -> (f64, Vec<[f64; 4]>) {
+fn compare_drawings(left: &RenderedPage, right: &RenderedPage, options: DiffOptions) -> Comparison {
     if exact_rect(left.view, right.view)
         && left.rotate == right.rotate
         && left.list.ops == right.list.ops
         && left.list.blobs == right.list.blobs
     {
-        return (0.0_f64, Vec::new());
+        return Comparison::default();
     }
-    let left_vp = compute_viewport(left.view, left.rotate, scale);
-    let right_vp = compute_viewport(right.view, right.rotate, scale);
-    let left_canvas = rasterize_display_list(&left.list, &left_vp);
-    let right_canvas = rasterize_display_list(&right.list, &right_vp);
-    diff_canvases(&left_canvas, &right_canvas, &left_vp, tolerance)
+    let (left_width, left_height) = displayed_size(left);
+    let (right_width, right_height) = displayed_size(right);
+    let width = left_width.max(right_width);
+    let height = left_height.max(right_height);
+    let most = (usize_to_f64(MAX_RASTER_PIXELS) / (width * height)).sqrt();
+    let scale = options.render_scale.min(most);
+    let left_viewport = compute_viewport(left, scale);
+    let right_viewport = compute_viewport(right, scale);
+    let limits = transformed_bounds(
+        &left_viewport.inverse,
+        0.0_f64,
+        0.0_f64,
+        width * scale,
+        height * scale,
+    );
+    let (left_canvas, left_marks) = rasterize_display_list(&left.list, &left_viewport);
+    let (right_canvas, right_marks) = rasterize_display_list(&right.list, &right_viewport);
+    let mut reasons = left_marks.union(right_marks);
+    if most < options.render_scale {
+        reasons = reasons.union(IncompleteReasons::of(IncompleteReason::Resolution));
+    }
+    let (ratio, regions) = diff_canvases(
+        &left_canvas,
+        &right_canvas,
+        &|cluster| pixel_box_to_pdf_rect(cluster, &left_viewport.inverse, limits),
+        options.pixel_tolerance,
+    );
+    Comparison {
+        ratio,
+        reasons,
+        regions,
+        text_changes: Vec::new(),
+    }
 }
 
 fn diff_canvases(
     left: &Canvas,
     right: &Canvas,
-    viewport: &Viewport,
+    to_region: &dyn Fn(CellBox) -> [f64; 4],
     tolerance: u8,
 ) -> (f64, Vec<[f64; 4]>) {
     let width = left.width.max(right.width);
     let height = left.height.max(right.height);
-    let total_pixels = width.saturating_mul(height);
-    if total_pixels == 0 {
-        return (0.0_f64, Vec::new());
-    }
+    let area = |across: usize, down: usize| across.saturating_mul(down);
+    let shared = area(left.width.min(right.width), left.height.min(right.height));
+    let total_pixels = area(left.width, left.height)
+        .saturating_add(area(right.width, right.height))
+        .saturating_sub(shared);
     let grid_w = width.div_ceil(CELL_SIZE);
     let grid_h = height.div_ceil(CELL_SIZE);
     let mut cells: Vec<Option<CellBox>> = vec![None; grid_w.saturating_mul(grid_h)];
     let mut changed_pixels = 0_usize;
 
     for py in 0..height {
+        let (before, after) = (left.row(py), right.row(py));
+        if before == after {
+            continue;
+        }
         let cy = py >> CELL_SHIFT;
         for px in 0..width {
-            let changed = match (left.pixel(px, py), right.pixel(px, py)) {
+            let changed = match (before.get(px), after.get(px)) {
                 (Some(lpx), Some(rpx)) => {
                     let delta = lpx[0]
                         .abs_diff(rpx[0])
@@ -1939,6 +2112,7 @@ fn diff_canvases(
                         .max(lpx[3].abs_diff(rpx[3]));
                     delta > tolerance
                 }
+                (None, None) => false,
                 _ => true,
             };
             if !changed {
@@ -1948,20 +2122,13 @@ fn diff_canvases(
             let cx = px >> CELL_SHIFT;
             let cell_idx = cy.saturating_mul(grid_w).saturating_add(cx);
             if let Some(slot) = cells.get_mut(cell_idx) {
-                *slot = Some(slot.map_or(
-                    CellBox {
-                        max_x: px,
-                        max_y: py,
-                        min_x: px,
-                        min_y: py,
-                    },
-                    |existing| CellBox {
-                        max_x: existing.max_x.max(px),
-                        max_y: existing.max_y.max(py),
-                        min_x: existing.min_x.min(px),
-                        min_y: existing.min_y.min(py),
-                    },
-                ));
+                let pixel = CellBox {
+                    max_x: px,
+                    max_y: py,
+                    min_x: px,
+                    min_y: py,
+                };
+                *slot = Some(slot.map_or(pixel, |known| known.join(pixel)));
             }
         }
     }
@@ -1971,7 +2138,7 @@ fn diff_canvases(
     }
 
     let ratio = usize_to_f64(changed_pixels) / usize_to_f64(total_pixels);
-    let mut regions = cluster_changed_cells(&cells, grid_w, grid_h, viewport);
+    let mut regions = cluster_changed_cells(&mut cells, grid_w, to_region);
     sort_total(&mut regions, &|lhs, rhs| {
         let by_y = rhs[3].total_cmp(&lhs[3]);
         if by_y == Ordering::Equal {
@@ -1984,102 +2151,572 @@ fn diff_canvases(
 }
 
 fn cluster_changed_cells(
-    cells: &[Option<CellBox>],
+    cells: &mut [Option<CellBox>],
     grid_w: usize,
-    grid_h: usize,
-    viewport: &Viewport,
+    to_region: &dyn Fn(CellBox) -> [f64; 4],
 ) -> Vec<[f64; 4]> {
-    let mut visited = vec![false; cells.len()];
     let mut regions: Vec<[f64; 4]> = Vec::new();
-    let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
-
-    for start_y in 0..grid_h {
-        for start_x in 0..grid_w {
-            let start_idx = start_y.saturating_mul(grid_w).saturating_add(start_x);
-            let Some(first_box) = cells.get(start_idx).copied().flatten() else {
+    let mut waiting: Vec<usize> = Vec::new();
+    for start in 0..cells.len() {
+        let mut cluster: Option<CellBox> = None;
+        waiting.push(start);
+        while let Some(index) = waiting.pop() {
+            let Some(found) = cells.get_mut(index).and_then(Option::take) else {
                 continue;
             };
-            if visited.get(start_idx).copied().unwrap_or(true) {
-                continue;
+            cluster = Some(cluster.map_or(found, |known| known.join(found)));
+            let column = index.checked_rem(grid_w).unwrap_or(0);
+            let columns = column.saturating_sub(1)..column.saturating_add(2).min(grid_w);
+            let row = index.saturating_sub(column);
+            let near = [row.checked_sub(grid_w), Some(row), row.checked_add(grid_w)];
+            for first in near.into_iter().flatten() {
+                waiting.extend(columns.clone().map(|across| first.saturating_add(across)));
             }
-            if let Some(flag) = visited.get_mut(start_idx) {
-                *flag = true;
-            }
-            queue.push_back((start_x, start_y));
-            let mut cluster = first_box;
-
-            while let Some((cx, cy)) = queue.pop_front() {
-                let y_lo = cy.saturating_sub(1);
-                let y_hi = cy.saturating_add(1).min(grid_h.saturating_sub(1));
-                let x_lo = cx.saturating_sub(1);
-                let x_hi = cx.saturating_add(1).min(grid_w.saturating_sub(1));
-                for ny in y_lo..=y_hi {
-                    for nx in x_lo..=x_hi {
-                        let nidx = ny.saturating_mul(grid_w).saturating_add(nx);
-                        if visited.get(nidx).copied().unwrap_or(true) {
-                            continue;
-                        }
-                        let Some(nbox) = cells.get(nidx).copied().flatten() else {
-                            continue;
-                        };
-                        if let Some(flag) = visited.get_mut(nidx) {
-                            *flag = true;
-                        }
-                        cluster.min_x = cluster.min_x.min(nbox.min_x);
-                        cluster.min_y = cluster.min_y.min(nbox.min_y);
-                        cluster.max_x = cluster.max_x.max(nbox.max_x);
-                        cluster.max_y = cluster.max_y.max(nbox.max_y);
-                        queue.push_back((nx, ny));
-                    }
-                }
-            }
-
-            regions.push(pixel_box_to_pdf_rect(cluster, viewport));
         }
+        regions.extend(cluster.map(to_region));
     }
     regions
 }
 
-fn pixel_box_to_pdf_rect(cluster: CellBox, viewport: &Viewport) -> [f64; 4] {
-    let px0 = usize_to_f64(cluster.min_x);
-    let py0 = usize_to_f64(cluster.min_y);
-    let px1 = usize_to_f64(cluster.max_x.saturating_add(1));
-    let py1 = usize_to_f64(cluster.max_y.saturating_add(1));
-    let corners = [
-        apply_matrix(&viewport.inverse, px0, py0),
-        apply_matrix(&viewport.inverse, px1, py0),
-        apply_matrix(&viewport.inverse, px1, py1),
-        apply_matrix(&viewport.inverse, px0, py1),
+fn pixel_box_to_pdf_rect(cluster: CellBox, inverse: &Matrix, limits: [f64; 4]) -> [f64; 4] {
+    let [left, top, right, bottom] = [
+        usize_to_f64(cluster.min_x),
+        usize_to_f64(cluster.min_y),
+        usize_to_f64(cluster.max_x.saturating_add(1)),
+        usize_to_f64(cluster.max_y.saturating_add(1)),
     ];
-    let min_x = corners
-        .iter()
-        .map(|&(px, _)| px)
-        .fold(f64::INFINITY, f64::min);
-    let max_x = corners
-        .iter()
-        .map(|&(px, _)| px)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let min_y = corners
-        .iter()
-        .map(|&(_, py)| py)
-        .fold(f64::INFINITY, f64::min);
-    let max_y = corners
-        .iter()
-        .map(|&(_, py)| py)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let [vx0, vy0, vx1, vy1] = viewport.view;
+    let [x0, y0, x1, y1] = transformed_bounds(inverse, left, top, right, bottom);
     [
-        bounded(min_x, vx0, vx1),
-        bounded(min_y, vy0, vy1),
-        bounded(max_x, vx0, vx1),
-        bounded(max_y, vy0, vy1),
+        x0.max(limits[0]),
+        y0.max(limits[1]),
+        x1.min(limits[2]),
+        y1.min(limits[3]),
     ]
 }
 
 #[cfg(test)]
 mod tests {
+    use core::fmt::Write as _;
+    use core::iter;
+    use std::fs;
+
     use super::*;
-    use crate::test_pdf::{document, page, text};
+    use crate::display::ImageRef;
+    use crate::test_pdf::{Shuffle, build, document, page, stream_object, text};
+
+    const GRAY_JPEG: &[u8] = include_bytes!("../tests/fixtures/jpeg/gray_baseline.jpg");
+    const NUMERIC_DELTA: &str = include_str!("../tests/fixtures/diff/numeric-delta.tsv");
+    const PAIRS: &str = include_str!("../tests/fixtures/diff/pairs.tsv");
+    const REASONS: [IncompleteReason; 10] = [
+        IncompleteReason::Annotation,
+        IncompleteReason::Color,
+        IncompleteReason::Content,
+        IncompleteReason::Font,
+        IncompleteReason::Image,
+        IncompleteReason::Pattern,
+        IncompleteReason::Resolution,
+        IncompleteReason::Stroke,
+        IncompleteReason::SubstitutedFont,
+        IncompleteReason::Transparency,
+    ];
+    const SCENES: &str = include_str!("../tests/fixtures/diff/scenes.tsv");
+    const THIN: &str = include_str!("../tests/fixtures/diff/thin.tsv");
+    const VISUAL: &str = include_str!("../tests/fixtures/diff/visual.tsv");
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().fold(String::new(), |mut out, byte| {
+            write!(out, "{byte:02x}").expect("write hex");
+            out
+        })
+    }
+
+    fn visual_page(media_box: [f64; 4], rotate: i32, content: &str) -> Vec<u8> {
+        let [x0, y0, x1, y1] = media_box;
+        let mask = |sample: u8| {
+            stream_object(
+                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode",
+                &format!("{}>", hex(&[sample; 4])),
+            )
+        };
+        let masked = |mask_object: u32| {
+            stream_object(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 45 /Height 31 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] /SMask {mask_object} 0 R"
+                ),
+                &format!("{}>", hex(GRAY_JPEG)),
+            )
+        };
+        let blends = [
+            "Multiply",
+            "Luminosity",
+            "Screen",
+            "Lighten",
+            "ColorDodge",
+            "Overlay",
+            "SoftLight",
+            "Color",
+            "Hue",
+        ]
+        .map(|mode| format!("/{mode} << /BM /{mode} >>"))
+        .concat();
+        let tile = |drawing: &str| {
+            stream_object(
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << >>",
+                drawing,
+            )
+        };
+        let ramp = "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>";
+        build(&[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (
+                3,
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [{x0} {y0} {x1} {y1}] /Rotate {rotate} /Contents 4 0 R /Resources 5 0 R >>"
+                ),
+            ),
+            (4, stream_object("", content)),
+            (
+                5,
+                format!(
+                    "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >> >> /Pattern << /Dots 12 0 R /Lines 13 0 R >> /XObject << /MaskOpaque 6 0 R /MaskHalf 7 0 R /MaskClear 8 0 R >> /ExtGState << /Masked << /SMask << /S /Luminosity /G 14 0 R >> >> {blends} >> /Shading << /RadialCentred << /ShadingType 3 /ColorSpace /DeviceRGB /Coords [300 400 0 300 400 200] {ramp} >> /RadialShifted << /ShadingType 3 /ColorSpace /DeviceRGB /Coords [300 400 0 400 400 200] {ramp} >> /AxialClamped << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [200 0 400 0] {ramp} >> /AxialExtended << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [200 0 400 0] /Extend [true true] {ramp} >> >> >>"
+                ),
+            ),
+            (6, masked(9)),
+            (7, masked(10)),
+            (8, masked(11)),
+            (9, mask(255)),
+            (10, mask(128)),
+            (11, mask(0)),
+            (12, tile("1 0 0 rg 0 0 5 5 re f")),
+            (13, tile("1 0 0 rg 0 0 20 5 re f")),
+            (
+                14,
+                stream_object(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Group << /S /Transparency /CS /DeviceGray >>",
+                    "0.5 g 0 0 600 800 re f",
+                ),
+            ),
+        ])
+    }
+
+    fn visual_diff(left: &[u8], right: &[u8]) -> PageDiff {
+        diff_pdfs(left, right, &DiffOptions::default(), &Limits::default())
+            .expect("visual diff")
+            .pages
+            .remove(0)
+    }
+
+    fn mismatches<F>(table: &str, documents: F) -> Vec<String>
+    where
+        F: Fn(&[&str]) -> [Vec<u8>; 2],
+    {
+        let mut wrong = Vec::new();
+        for row in table.lines().skip(1) {
+            let cells: Vec<&str> = row.split('\t').collect();
+            let [name, verdict, reasons, ..] = cells[..] else {
+                panic!("malformed fixture row {row:?}");
+            };
+            let [left, right] = documents(&cells);
+            for (first, second, expected) in [
+                (&left, &right, format!("{verdict} [{reasons}]")),
+                (&right, &left, format!("{verdict} [{reasons}]")),
+                (&left, &left, "same []".to_owned()),
+                (&right, &right, "same []".to_owned()),
+            ] {
+                let report =
+                    diff_pdfs(first, second, &DiffOptions::default(), &Limits::default()).unwrap();
+                for page_diff in &report.pages {
+                    let found = match page_diff.status {
+                        PageDiffStatus::Identical => "same",
+                        PageDiffStatus::Incomplete => "incomplete",
+                        PageDiffStatus::AddedPage
+                        | PageDiffStatus::RemovedPage
+                        | PageDiffStatus::TextAndVisualChanged
+                        | PageDiffStatus::TextChanged
+                        | PageDiffStatus::VisualOnlyChanged => "changed",
+                    };
+                    let given: Vec<String> = REASONS
+                        .iter()
+                        .filter(|&&reason| page_diff.incomplete_reasons.contains(reason))
+                        .map(|reason| format!("{reason:?}"))
+                        .collect();
+                    let result = format!("{found} [{}]", given.join(","));
+                    if result != expected {
+                        wrong.push(format!("{name}: expected {expected}, got {result}"));
+                    }
+                    assert_eq!(report.incomplete_reasons, page_diff.incomplete_reasons);
+                    assert_eq!(report.identical, found == "same");
+                }
+            }
+        }
+        wrong
+    }
+
+    fn pair_document(name: &str, side: &str) -> Vec<u8> {
+        fs::read(format!(
+            "{}/tests/fixtures/diff/pairs/{name}-{side}.pdf",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("fixture document")
+    }
+
+    fn one_side(template: &str, side: usize) -> String {
+        let mut out = String::new();
+        let mut rest = template;
+        while let Some((before, tail)) = rest.split_once('{') {
+            let (choice, after) = tail.split_once('}').expect("closed alternative");
+            out.push_str(before);
+            out.push_str(choice.split('|').nth(side).expect("two alternatives"));
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn scene(cells: &[&str]) -> [Vec<u8>; 2] {
+        [0, 1].map(|side| {
+            let sides: Vec<String> = cells.iter().map(|cell| one_side(cell, side)).collect();
+            let [_, _, _, catalog, page_entries, resources, content, extra] = &*sides else {
+                panic!("malformed fixture row {cells:?}");
+            };
+            let contents = if page_entries.contains("/Contents") {
+                ""
+            } else {
+                "/Contents 4 0 R"
+            };
+            let mut objects = vec![
+                (1, format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>")),
+                (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+                (3, format!("<< /Type /Page /Parent 2 0 R {page_entries} {contents} /Resources << {resources} >> >>")),
+                (4, stream_object("", content)),
+            ];
+            let bodies = extra.split(" ;; ").filter(|body| !body.is_empty());
+            objects.extend(bodies.zip(5_u32..).map(|(body, number)| {
+                let parts = body.split_once(" ~ ");
+                let stream = parts.map(|(dict, data)| stream_object(dict, data));
+                (number, stream.unwrap_or_else(|| body.to_owned()))
+            }));
+            build(&objects)
+        })
+    }
+
+    #[test]
+    fn scenes_match_their_expected_verdict() {
+        assert_eq!(mismatches(SCENES, scene), Vec::<String>::new());
+    }
+
+    fn drawings(cells: &[&str]) -> [Vec<u8>; 2] {
+        let [.., left, right] = cells else {
+            panic!("malformed fixture row {cells:?}");
+        };
+        [left, right]
+            .map(|content| visual_page([0.0_f64, 0.0_f64, 600.0_f64, 800.0_f64], 0, content))
+    }
+
+    #[test]
+    fn drawings_match_their_expected_verdict() {
+        assert_eq!(mismatches(VISUAL, drawings), Vec::<String>::new());
+    }
+
+    #[test]
+    fn thin_shapes_match_their_expected_verdict() {
+        assert_eq!(mismatches(THIN, drawings), Vec::<String>::new());
+    }
+
+    #[test]
+    fn too_many_thin_shapes_in_one_path_are_not_called_identical() {
+        let rules = |last: f64| {
+            let shapes = (0_u32..2_000)
+                .map(|index| 399.0_f64 - f64::from(index) * 0.000_45_f64)
+                .map(|bottom| format!("100 {bottom:.6} 200 .0003 re "))
+                .collect::<Vec<_>>()
+                .concat();
+            let content = format!("{shapes} {last} 398.05 200 .02 re f");
+            visual_page([0.0_f64, 0.0_f64, 600.0_f64, 800.0_f64], 0, &content)
+        };
+        let page = visual_diff(&rules(100.0_f64), &rules(350.0_f64));
+        assert_eq!(page.status, PageDiffStatus::Incomplete);
+        assert!(
+            page.incomplete_reasons
+                .contains(IncompleteReason::Resolution)
+        );
+    }
+
+    #[test]
+    fn documents_match_their_expected_verdict() {
+        let wrong = mismatches(PAIRS, |cells| {
+            ["a", "b"].map(|side| pair_document(cells[0], side))
+        });
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_text_only_diff_reports_undecodable_content() {
+        let options = DiffOptions {
+            check_visual: false,
+            ..DiffOptions::default()
+        };
+        let [left, right] = ["a", "b"].map(|side| pair_document("broken-content", side));
+        let report = diff_pdfs(&left, &right, &options, &Limits::default()).unwrap();
+        assert_eq!(report.pages[0].status, PageDiffStatus::Incomplete);
+        assert!(!report.identical);
+        let same = diff_pdfs(&left, &left, &options, &Limits::default()).unwrap();
+        assert!(same.identical);
+        let cut = "BT /F 40 Tf 100 400 Td (Total) Tj ET ({A|B}";
+        for (content, objects) in [
+            (cut, String::new()),
+            (
+                "/X Do",
+                format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] ~ {cut}"),
+            ),
+        ] {
+            let page = "/MediaBox [0 0 600 800]";
+            let resources = "/XObject << /X 5 0 R >>";
+            let [one, other] = scene(&["", "", "", "", page, resources, content, &objects]);
+            let cut_page = diff_pdfs(&one, &other, &options, &Limits::default())
+                .unwrap()
+                .pages
+                .remove(0);
+            assert_eq!(cut_page.status, PageDiffStatus::Incomplete);
+            assert!(
+                cut_page
+                    .incomplete_reasons
+                    .contains(IncompleteReason::Content)
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_past_the_depth_limit_does_not_hide_a_change_on_the_next_one() {
+        let [left, right] = ["0", "1"].map(|gray| {
+            let page = "<< /Type /Page /Parent 2 0 R /Contents";
+            let mut objects = vec![
+                (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+                (2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources 5 0 R >>".to_owned()),
+                (3, format!("{page} 6 0 R >>")),
+                (4, format!("{page} 7 0 R >>")),
+                (5, "<< /Properties 10 0 R /XObject << /Stamp 8 0 R >> >>".to_owned()),
+                (6, stream_object("", "")),
+                (7, stream_object("", "/Stamp Do")),
+                (8, stream_object("/Type /XObject /Subtype /Form /BBox [0 0 600 800]", &format!("{gray} g 100 300 200 200 re f"))),
+            ];
+            objects.extend((10_u32..100).map(|number| {
+                (number, format!("<< /Next {} 0 R >>", number.saturating_add(1)))
+            }));
+            build(&objects)
+        });
+        let report = diff_pdfs(&left, &right, &DiffOptions::default(), &Limits::default()).unwrap();
+        assert_eq!(report.pages[0].status, PageDiffStatus::Identical);
+        assert_eq!(report.pages[1].status, PageDiffStatus::VisualOnlyChanged);
+    }
+
+    #[test]
+    fn pages_that_share_no_area_outside_both_count_only_covered_pixels() {
+        let [left, right] = ["a", "b"].map(|side| pair_document("crossed-page-sizes", side));
+        let page_diff = visual_diff(&left, &right);
+        assert!((page_diff.visual_diff_ratio - 2.0_f64 / 3.0_f64).abs() < 1e-12_f64);
+    }
+
+    #[test]
+    fn a_wider_right_page_reports_its_extra_content_where_it_is() {
+        let shared = "0 0 1 rg 100 600 80 40 re f";
+        let page_diff = visual_diff(
+            &visual_page([0.0_f64, 0.0_f64, 600.0_f64, 800.0_f64], 0, shared),
+            &visual_page(
+                [0.0_f64, 0.0_f64, 700.0_f64, 800.0_f64],
+                0,
+                &format!("{shared} 1 0 0 rg 640 300 20 20 re f"),
+            ),
+        );
+        assert_eq!(
+            page_diff.changed_regions,
+            [[600.0_f64, 0.0_f64, 700.0_f64, 800.0_f64]]
+        );
+    }
+
+    #[test]
+    fn pages_of_different_sizes_are_compared_at_one_scale() {
+        let shared = "0 0 1 rg 100 100 80 40 re f";
+        let left = visual_page([0.0_f64, 0.0_f64, 4000.0_f64, 5000.0_f64], 0, shared);
+        let right = visual_page([0.0_f64, 0.0_f64, 4100.0_f64, 5000.0_f64], 0, shared);
+        let page_diff = visual_diff(&left, &right);
+        assert_eq!(page_diff.changed_regions.len(), 1);
+        assert!(
+            page_diff.changed_regions[0][0] >= 3_998.0_f64,
+            "{:?}",
+            page_diff.changed_regions
+        );
+    }
+
+    #[test]
+    fn numeric_changes_match_the_fixture() {
+        let mut wrong = Vec::new();
+        for row in NUMERIC_DELTA.lines().skip(1) {
+            let cells: Vec<&str> = row.split('\t').collect();
+            let [left, right, expected] = cells[..] else {
+                panic!("malformed fixture row {row:?}");
+            };
+            if has_numeric_delta(Some(left), Some(right)) != (expected == "1") {
+                wrong.push(row);
+            }
+        }
+        assert_eq!(wrong, Vec::<&str>::new());
+    }
+
+    fn common_length(left: &[String], right: &[String]) -> usize {
+        let mut row = vec![0_usize; right.len().saturating_add(1)];
+        for line in left {
+            let mut diagonal = 0;
+            for (col, other) in right.iter().enumerate() {
+                let above = row[col.saturating_add(1)];
+                row[col.saturating_add(1)] = if line == other {
+                    1_usize.saturating_add(diagonal)
+                } else {
+                    above.max(row[col])
+                };
+                diagonal = above;
+            }
+        }
+        row[right.len()]
+    }
+
+    fn random_lines(shuffle: &mut Shuffle, count: usize, alphabet: u64) -> Vec<String> {
+        iter::repeat_with(|| shuffle.next(alphabet).to_string())
+            .take(count)
+            .collect()
+    }
+
+    fn kept(lines: &[String], flags: &[bool]) -> Vec<String> {
+        lines
+            .iter()
+            .zip(flags)
+            .filter(|&(_, &flag)| flag)
+            .map(|(line, _)| line.clone())
+            .collect()
+    }
+
+    fn assert_real_changes(changes: &[TextDiffChange]) {
+        for change in changes {
+            assert_ne!(change.left_text, change.right_text, "{change:?}");
+        }
+    }
+
+    #[test]
+    fn line_diff_keeps_a_longest_common_subsequence() {
+        let mut shuffle = Shuffle(0x9e37_79b9_7f4a_7c15);
+        for _ in 0_i32..2_000_i32 {
+            let alphabet = shuffle.next(12).saturating_add(1);
+            let left_count = usize::try_from(shuffle.next(24)).unwrap();
+            let right_count = usize::try_from(shuffle.next(24)).unwrap();
+            let left = random_lines(&mut shuffle, left_count, alphabet);
+            let right = random_lines(&mut shuffle, right_count, alphabet);
+            let (left_kept, right_kept) = kept_lines(&left, &right);
+            let common = kept(&left, &left_kept);
+            assert_eq!(common, kept(&right, &right_kept));
+            assert_eq!(
+                common.len(),
+                common_length(&left, &right),
+                "{left:?} {right:?}"
+            );
+            assert_real_changes(&diff_lines(&left, &right));
+            assert_eq!(diff_lines(&left, &left), []);
+        }
+    }
+
+    #[test]
+    fn line_diff_stays_valid_past_its_work_limit() {
+        let mut shuffle = Shuffle(0x0123_4567_89ab_cdef);
+        let left = random_lines(&mut shuffle, 6_000, 3_000);
+        let right = random_lines(&mut shuffle, 6_000, 3_000);
+        let (left_kept, right_kept) = kept_lines(&left, &right);
+        let common = kept(&left, &left_kept);
+        assert_eq!(common, kept(&right, &right_kept));
+        assert!(common.len().saturating_mul(10) >= common_length(&left, &right).saturating_mul(8));
+        assert_real_changes(&diff_lines(&left, &right));
+        assert_eq!(diff_lines(&left, &left), []);
+    }
+
+    fn rasterized(list: &DisplayList) -> Canvas {
+        rasterize_display_list(
+            list,
+            &Viewport {
+                height: 40,
+                inverse: IDENTITY,
+                transform: IDENTITY,
+                width: 40,
+            },
+        )
+        .0
+    }
+
+    #[test]
+    fn an_empty_glyph_does_not_widen_a_text_clip() {
+        let mut square = PathData::default();
+        square.rect(0.0, 0.0, 10.0, 10.0);
+        let mut page_path = PathData::default();
+        page_path.rect(0.0, 0.0, 40.0, 40.0);
+        let mut list = DisplayList::default();
+        list.glyph_define(1, &square);
+        list.glyph_define(2, &PathData::default());
+        list.glyph(GLYPH_CLIP, 1, &IDENTITY);
+        list.glyph(GLYPH_CLIP, 2, &IDENTITY);
+        list.op(OP_TEXT_CLIP);
+        list.color(PaintOp::Fill, [255, 0, 0, 255]);
+        list.path(&page_path);
+        list.op_u8(OP_FILL, RULE_NONZERO);
+        let canvas = rasterized(&list);
+        assert_eq!(canvas.row(5).get(5), Some(&[255, 0, 0, 255]));
+        assert_eq!(canvas.row(20).get(20), Some(&[255; 4]));
+    }
+
+    #[test]
+    fn a_matted_image_is_restored_before_it_is_composited() {
+        let mut list = DisplayList::default();
+        let blob = list.blob([100, 50, 0, 255].repeat(4));
+        let mask = list.blob(vec![128; 4]);
+        list.transform(&[40.0_f64, 0.0_f64, 0.0_f64, 40.0_f64, 0.0_f64, 0.0_f64]);
+        list.image(
+            &ImageRef {
+                blob,
+                height: 2,
+                interpolate: false,
+                jpeg: false,
+                mask,
+                mask_height: 2,
+                mask_jpeg: false,
+                mask_width: 2,
+                matte: Some([0; 3]),
+                width: 2,
+            },
+            255,
+        );
+        assert_eq!(
+            rasterized(&list).row(20).get(20),
+            Some(&[227, 177, 127, 255])
+        );
+    }
+
+    #[test]
+    fn long_pages_report_only_the_lines_that_changed() {
+        let left: Vec<String> = (0_i32..520_i32)
+            .map(|line| format!("linha {line}"))
+            .collect();
+        let mut right = left.clone();
+        "primeira".clone_into(&mut right[0]);
+        "ultima".clone_into(&mut right[519]);
+        let changes = diff_lines(&left, &right);
+        assert_eq!(changes.len(), 2, "{} changes", changes.len());
+        assert!(
+            changes
+                .iter()
+                .all(|change| change.left_text != change.right_text)
+        );
+
+        right.insert(0, "inserida".to_owned());
+        let shifted = diff_lines(&left, &right);
+        assert_eq!(shifted.len(), 3, "{} changes", shifted.len());
+    }
 
     fn rects_overlap(lhs: [f64; 4], rhs: [f64; 4]) -> bool {
         lhs[0] <= rhs[2] && lhs[2] >= rhs[0] && lhs[1] <= rhs[3] && lhs[3] >= rhs[1]

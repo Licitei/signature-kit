@@ -1,0 +1,36 @@
+%PDF-1.7
+%úûüý
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800]  /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /BrokenOne /FontDescriptor << /Type /FontDescriptor /FontName /BrokenOne /FontFile2 5 0 R >> >> >> >> >>
+endobj
+4 0 obj
+<<  /Length 36 >>
+stream
+BT /F1 80 Tf 80 310 Td (HELLO) Tj ET
+endstream
+endobj
+5 0 obj
+<<  /Length 12 >>
+stream
+badBrokenOne
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000382 00000 n 
+0000000469 00000 n 
+trailer
+<< /Root 1 0 R /Size 6 >>
+startxref
+532
+%%EOF

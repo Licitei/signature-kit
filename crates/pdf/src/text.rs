@@ -12,6 +12,7 @@ use crate::document::{Document, Page, Transient};
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::font::{Font, Glyph, embedded_style, push_piece};
 use crate::fontprog::FontStyle;
+use crate::gaps::IncompleteReason;
 use crate::inspection::{Graphics, Limits, TextItem};
 use crate::object::{Dict, ObjRef, Object, Resolver as _};
 use crate::syntax::{ContentLexer, Operand};
@@ -704,6 +705,7 @@ impl Interpreter<'_, '_, '_> {
                 Ok(data) => match reference {
                     Some(known)
                         if self.scan.is_none()
+                            && !self.document.is_marking()
                             && !self.capture.collects_graphics()
                             && scan_shows(&data) == Shows::Nothing =>
                     {
@@ -1288,7 +1290,8 @@ impl Interpreter<'_, '_, '_> {
             .budget
             .checked_sub(data.len())
             .ok_or_else(|| Failure::limit("content streams exceed limit"))?;
-        if self.scan.is_none() && !self.capture.collects_graphics() {
+        let marking = self.document.is_marking();
+        if self.scan.is_none() && !marking && !self.capture.collects_graphics() {
             match scan_shows(data) {
                 Shows::Text => {}
                 Shows::Forms if scope.has_forms(self.document) => {}
@@ -1304,7 +1307,11 @@ impl Interpreter<'_, '_, '_> {
         let mut marked: Vec<bool> = Vec::new();
         let mut scratch: Vec<u8> = Vec::new();
         let mut lexer = ContentLexer::new(data);
-        while let Some(Ok(name)) = lexer.operator(&mut operands, MAX_OPERANDS) {
+        while let Some(token) = lexer.operator(&mut operands, MAX_OPERANDS) {
+            let Ok(name) = token else {
+                self.document.mark(IncompleteReason::Content);
+                break;
+            };
             let code = op(name);
             match code {
                 OP_END_IMAGE if self.scan.is_some() || self.capture.collects_graphics() => {
@@ -1348,6 +1355,9 @@ impl Interpreter<'_, '_, '_> {
                 }
             }
         }
+        if !operands.is_empty() {
+            self.document.mark(IncompleteReason::Content);
+        }
         if marked.contains(&true) {
             self.actual = None;
         }
@@ -1370,6 +1380,7 @@ impl Interpreter<'_, '_, '_> {
 
     fn show(&mut self, state: &GState, matrices: &mut TextMatrices, bytes: &[u8]) -> Outcome<()> {
         let Some(entry) = state.font.clone() else {
+            self.document.mark(IncompleteReason::Font);
             if let Some(scan) = self.scan.as_deref_mut() {
                 scan.missing_font(bytes.len());
             }
@@ -1387,6 +1398,7 @@ impl Interpreter<'_, '_, '_> {
         scratch: &mut Vec<u8>,
     ) -> Outcome<()> {
         let Some(entry) = state.font.clone() else {
+            self.document.mark(IncompleteReason::Font);
             for item in items {
                 if let Some(bytes) = item.string(scratch) {
                     if let Some(scan) = self.scan.as_deref_mut() {
@@ -1790,7 +1802,7 @@ fn ordered(first: f64, second: f64) -> (f64, f64) {
     }
 }
 
-fn apply(matrix: &Matrix, x: f64, y: f64) -> (f64, f64) {
+pub(crate) fn apply(matrix: &Matrix, x: f64, y: f64) -> (f64, f64) {
     let [a, b, c, d, e, f] = *matrix;
     (x * a + y * c + e, x * b + y * d + f)
 }

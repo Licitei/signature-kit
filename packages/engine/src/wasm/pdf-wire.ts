@@ -15,6 +15,7 @@ import {
   PdfCoreDocumentSchema,
   PdfCoreFieldNameFailureSchema,
   PdfCorePageDiagnosticsSchema,
+  PdfCoreDiffIncompleteReasonSchema,
   PdfCorePageDiffStatusSchema,
   PdfCoreSignatureSlotFailureSchema,
   PdfCoreTablesSchema,
@@ -90,7 +91,9 @@ export const OCR_LAYER_VERSION = 1;
 
 export const DIFF_MAGIC = 0x4644_4450;
 
-export const DIFF_VERSION = 1;
+export const DIFF_VERSION = 2;
+
+export const DIFF_RESULT_HEADER = 28;
 
 export const SANITIZE_MAGIC = 0x4e53_4450;
 
@@ -457,8 +460,11 @@ export const splitParts = (bytes: Uint8Array): PdfCoreSplitDocuments | undefined
   return first === undefined ? undefined : [first, ...rest];
 };
 
+export const diffIncompleteReasons = (bits: number) =>
+  PdfCoreDiffIncompleteReasonSchema.literals.filter((_, index) => (bits & (1 << index)) !== 0);
+
 export const diffPages = (result: Uint8Array, view: DataView, pageCount: number) => {
-  const cursor = new Cursor(24);
+  const cursor = new Cursor(DIFF_RESULT_HEADER);
   const fits = (length: number) => cursor.position + length <= result.byteLength;
   const text = (present: boolean): string | undefined | false => {
     if (!present) return undefined;
@@ -472,10 +478,10 @@ export const diffPages = (result: Uint8Array, view: DataView, pageCount: number)
   };
   const pages = [];
   while (pages.length < pageCount) {
-    if (!fits(20)) return undefined;
+    if (!fits(24)) return undefined;
     const at = cursor.position;
-    const regionCount = view.getUint32(at + 16, true);
-    cursor.advance(20);
+    const regionCount = view.getUint32(at + 20, true);
+    cursor.advance(24);
     if (!fits(regionCount * 32 + 4)) return undefined;
     const regionsAt = cursor.position;
     const changedRegions = Array.from({ length: regionCount }, (_, region) => [
@@ -507,7 +513,8 @@ export const diffPages = (result: Uint8Array, view: DataView, pageCount: number)
     pages.push({
       pageIndex: view.getUint32(at, true),
       status: PdfCorePageDiffStatusSchema.literals[view.getUint32(at + 4, true)],
-      visualDiffRatio: view.getFloat64(at + 8, true),
+      incompleteReasons: diffIncompleteReasons(view.getUint32(at + 8, true)),
+      visualDiffRatio: view.getFloat64(at + 12, true),
       changedRegions,
       textChanges,
     });

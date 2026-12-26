@@ -108,6 +108,12 @@ impl PathData {
         self.line(x, y + height);
         self.verbs.push(VERB_CLOSE);
     }
+
+    pub(crate) fn resume(&mut self, (x, y): (f64, f64)) {
+        if matches!(self.verbs.last(), None | Some(&VERB_CLOSE)) {
+            self.move_to(x, y);
+        }
+    }
 }
 
 impl<'path> Pen<'path> {

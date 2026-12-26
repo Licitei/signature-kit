@@ -553,6 +553,46 @@ const inspection = Effect.gen(function* () {
 
 A style bit is set when every glyph of the item carries it. It comes from the embedded font program, the font name (`Helvetica-Bold`), the font descriptor, and fill-and-stroke rendering. Without `runs` an item can mix styles (its bits then cover only the style shared by all its glyphs), and embedded TrueType fonts are not probed for their weight, so read `styles` with `runs: true`. Results are decoded straight from wasm memory, and the typed arrays copied out, before the wasm buffers are released.
 
+## Comparing two documents
+
+`diffPdfs(left, right, options)` compares pages by position. Each page reports a `status`, the changed text lines, the changed regions in PDF points and the share of changed pixels. `checkVisual: false` compares text only, `pixelTolerance` (default 12) ignores small channel differences and `renderScale` (default 1) sets the pixels per point.
+
+A page is compared in this order:
+
+1. Everything that can affect what the page paints is hashed: its content, every resource it reaches, inherited page attributes, annotations with their appearances and inherited form field values, form defaults and the optional content configuration. Two pages with the same hash are `identical` and are not drawn. A page whose streams were only recompressed also counts as the same. Layers are told apart by their position in the document's layer list, even when their entries are equal. A page that reaches past the hash limits (64 levels or 256 MiB) has no hash and is always drawn. Annotations that cannot be seen are left out: hidden ones, pop-ups and form fields without a size, such as an invisible signature.
+2. Otherwise both sides are drawn with a small rasterizer, not a complete PDF renderer, and compared pixel by pixel. If the page uses anything outside the features that rasterizer draws faithfully, on either side, `incompleteReasons` names it.
+
+`status` is `incomplete` when the hashes differ, no difference was found and there is a reason. A page with a difference keeps its own status (`textChanged`, `visualOnlyChanged` or `textAndVisualChanged`) and can have reasons too: other changes on that page may be missing, so check the reasons on changed pages as well. The reasons describe the whole page, not only the content that changed. A tool that rewrites content streams without a visual change, for example by normalizing their white space, also makes the hashes differ. The report lists the reasons of all pages, and `identical` on the report is `true` only when every page is `identical`.
+
+| Reason            | Content                                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `annotation`      | An annotation without a usable appearance, or a form field whose appearance the viewer has to rebuild.             |
+| `color`           | CMYK, ICC, calibrated and Lab colors, which are converted without a color profile, and default color spaces.       |
+| `content`         | A stream, form, layer setting, operator or graphics state entry that is missing, damaged, unknown or over a limit. |
+| `font`            | An embedded font or glyph that is missing or could not be read.                                                    |
+| `image`           | An image or mask that could not be decoded (JPEG 2000, JBIG2, damaged data) or uses an option that is not applied. |
+| `pattern`         | Tiling patterns, and shadings other than plain, evenly blended linear or radial ones between two colors.           |
+| `resolution`      | The page is too large for `renderScale`, so it was compared at a lower scale.                                      |
+| `stroke`          | Dashed lines, which are drawn solid.                                                                               |
+| `substitutedFont` | Text in a font that is not embedded, which is drawn with a placeholder shape.                                      |
+| `transparency`    | Blend modes, soft masks in the graphics state, and groups or patterns with opacity.                                |
+
+Known limits: a visual difference smaller than one pixel at the scale used can go unreported. Shapes thinner than a pixel are drawn at least one pixel wide, whichever way the page scales or turns them, while shapes without area and shapes that cancel under their fill rule are not drawn. A path with too many overlapping thin pieces to tell apart adds `resolution`. A comparison draws at most 16,777,216 pixels per page and reports `resolution` when that lowers the scale. The changed lines are a shortest edit script while each section needs at most 1,022 edits; past that limit the script is still valid, but a line that moved can appear as removed and added. With `checkVisual: false` nothing is drawn, and only damaged content (`content`) and unreadable fonts (`font`) that hide text are reported.
+
+```ts
+import { PdfCore } from "@signature-kit/engine/node";
+import { Effect } from "effect";
+
+declare const before: Uint8Array<ArrayBuffer>;
+declare const after: Uint8Array<ArrayBuffer>;
+
+const needsReview = Effect.gen(function* () {
+  const core = yield* PdfCore;
+  const report = yield* core.diffPdfs(before, after);
+  return report.pages.filter((page) => page.incompleteReasons.length > 0);
+});
+```
+
 ## Signatures and revisions
 
 `signatures(pdf, analysis)` reports the signature dictionaries of a PDF. Every dictionary carries its kind (`signature` or `documentTimestamp`), its object number and start offset, the exact byte spans of its `/ByteRange` and `/Contents` entries, the parsed byte-range values when they are four non-negative safe integers, its `subFilter` name when present, and whether it is an unsigned placeholder (`[0 /********** /********** /**********]` with a zero-filled `/Contents`).

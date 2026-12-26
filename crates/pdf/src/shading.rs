@@ -1,9 +1,12 @@
 use crate::color::ColorSpace;
 use crate::display::{Gradient, Matrix};
 use crate::function::Function;
+use crate::gaps::IncompleteReason;
 use crate::num::usize_to_f64;
 use crate::object::{Dict, Object, Resolver, numbers};
+use crate::render::has_other;
 
+const DRAWN_KEYS: &[u8] = b"AntiAlias ColorSpace Coords Domain Extend Function ShadingType";
 const STOPS: usize = 48;
 const MAX_FUNCTIONS: usize = 32;
 
@@ -93,6 +96,15 @@ pub(crate) fn parse_shading(
         .and_then(|value| value.as_integer())?;
     let space = ColorSpace::parse(resolver, dict.get(b"ColorSpace")?, named)?;
     let functions = functions(resolver, dict);
+    let coords = numbers(resolver, dict, b"Coords");
+    let smooth = functions.iter().all(Function::is_gradual);
+    if !smooth
+        || !matches!((kind, coords.len()), (2, 4) | (3, 6))
+        || !matches!(functions.len(), 1 | 3 | 4)
+        || has_other(dict, DRAWN_KEYS)
+    {
+        resolver.mark(IncompleteReason::Pattern);
+    }
     let mut scratch = Vec::new();
     let mut out = Vec::new();
     match kind {
@@ -100,21 +112,17 @@ pub(crate) fn parse_shading(
             if functions.is_empty() {
                 return None;
             }
-            let coords = numbers(resolver, dict, b"Coords");
             let domain = numbers(resolver, dict, b"Domain");
             let t0 = domain.first().copied().unwrap_or(0.0);
             let t1 = domain.get(1).copied().unwrap_or(1.0);
             let extend = dict
                 .get(b"Extend")
-                .and_then(|value| resolver.resolve(value).ok())
-                .and_then(|value| {
-                    let items = value.as_array()?;
-                    Some((
-                        matches!(items.first(), Some(Object::Bool(true))),
-                        matches!(items.get(1), Some(Object::Bool(true))),
-                    ))
-                })
-                .unwrap_or((false, false));
+                .and_then(|value| resolver.resolve(value).ok());
+            let ends = extend.as_deref().and_then(Object::as_array);
+            let extends = |index: usize| {
+                let end = ends.and_then(|items| resolver.resolve(items.get(index)?).ok());
+                end.is_some_and(|value| matches!(*value, Object::Bool(true)))
+            };
             let radial = kind == 3;
             let at = |index: usize| coords.get(index).copied().unwrap_or(0.0_f64);
             let coords_next = if radial {
@@ -139,7 +147,7 @@ pub(crate) fn parse_shading(
                 .collect();
             Some(Shading::Gradient(GradientPaint {
                 coords: coords_next,
-                extend,
+                extend: (extends(0), extends(1)),
                 matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 radial,
                 stops,

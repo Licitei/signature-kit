@@ -153,7 +153,7 @@ pub struct OverlayOptions {
 }
 
 #[derive(Clone, Copy)]
-enum FontWeight {
+pub(crate) enum FontWeight {
     Bold,
     Regular,
 }
@@ -164,7 +164,7 @@ enum WatermarkLayout {
     Tiled,
 }
 
-struct SharedAssets {
+pub(crate) struct SharedAssets {
     bold_font: Option<ObjRef>,
     ext_gstates: HashMap<u32, ObjRef>,
     next_object: u32,
@@ -174,7 +174,7 @@ struct SharedAssets {
 }
 
 impl SharedAssets {
-    fn font(&mut self, changes: &mut Changes, weight: FontWeight) -> Outcome<ObjRef> {
+    pub(crate) fn font(&mut self, changes: &mut Changes, weight: FontWeight) -> Outcome<ObjRef> {
         let existing = match weight {
             FontWeight::Bold => self.bold_font,
             FontWeight::Regular => self.regular_font,
@@ -207,7 +207,7 @@ impl SharedAssets {
         Ok(reference)
     }
 
-    fn new(document: &Document<'_>) -> Self {
+    pub(crate) fn new(document: &Document<'_>) -> Self {
         let declared = document
             .trailer()
             .get(b"Size")
@@ -249,7 +249,7 @@ impl SharedAssets {
         Ok(reference)
     }
 
-    fn q_wrapper(&mut self, changes: &mut Changes) -> Outcome<(ObjRef, ObjRef)> {
+    pub(crate) fn q_wrapper(&mut self, changes: &mut Changes) -> Outcome<(ObjRef, ObjRef)> {
         let open = if let Some(existing) = self.q_open {
             existing
         } else {
@@ -269,7 +269,7 @@ impl SharedAssets {
         Ok((open, close))
     }
 
-    fn reserve(&mut self) -> Outcome<ObjRef> {
+    pub(crate) fn reserve(&mut self) -> Outcome<ObjRef> {
         let number = self.next_object;
         self.next_object = self
             .next_object

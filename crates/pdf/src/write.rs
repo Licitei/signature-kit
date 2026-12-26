@@ -1484,6 +1484,12 @@ pub(crate) fn push_matrix(out: &mut Vec<u8>, matrix: [f64; 6]) {
 }
 
 #[cfg(feature = "tools")]
+#[inline(never)]
+pub(crate) fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(bytes);
+}
+
+#[cfg(feature = "tools")]
 pub(crate) fn push_number(out: &mut Vec<u8>, value: f64) {
     serialize(out, &number_object(value), &Object::Ref);
 }

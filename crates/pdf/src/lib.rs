@@ -22,10 +22,13 @@ pub mod edit;
 mod encryption;
 pub mod failure;
 pub mod filters;
+#[cfg(feature = "tools")]
+mod fingerprint;
 pub mod font;
 pub mod font_tables;
 pub mod fontprog;
 pub mod function;
+pub mod gaps;
 mod glyph;
 pub mod glyph_path;
 pub mod image;

@@ -1,23 +1,34 @@
+use core::fmt::{self, Write as _};
 use std::collections::HashMap;
 
 use crate::document::{Document, Page};
 use crate::failure::{Failure, FailureCode, Outcome};
-use crate::font_tables::{Standard14Font, encode_win_ansi_char as encode_win_ansi_byte};
+use crate::font_tables::{Standard14Font, encode_win_ansi_char};
 use crate::inspection::{Limits, visual_frame};
-use crate::object::{Dict, ObjRef, Object};
+use crate::num::usize_to_f64;
+use crate::object::{ObjRef, Object};
+use crate::overlay::{FontWeight, SharedAssets};
 use crate::revision::contains_signature;
+use crate::syntax::{Grammar, Parser};
 use crate::write::{
     Body, Changes, Packing, PageResources, StreamEncoding, existing_contents, insert_stream,
-    push_matrix, push_number, rewrite, serialize,
+    push_bytes, push_matrix, push_number, rewrite, serialize,
 };
 
+const CMAP_BLOCK: usize = 100;
 const DEFAULT_ASCENT: f64 = 0.945;
 const DEFAULT_DESCENT: f64 = 0.224;
+const MAX_FONT_NESTING: usize = 8;
 const MAX_FONT_SIZE: f64 = 2_000.0;
 const MAX_HORIZ_SCALE: f64 = 10_000.0;
-const MIN_BOX_SIDE: f64 = 1.0e-3;
 const MIN_FONT_SIZE: f64 = 0.5;
 const MIN_HORIZ_SCALE: f64 = 1.0;
+const UNICODE_FONT: &str = "/Type /Font /Subtype /Type0 /BaseFont /SignatureKitOcr /Encoding /Identity-H \
+    /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SignatureKitOcr \
+    /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 \
+    /FontDescriptor << /Type /FontDescriptor /FontName /SignatureKitOcr /Flags 4 \
+    /FontBBox [0 -224 1000 945] /ItalicAngle 0 /Ascent 945 /Descent -224 /CapHeight 945 \
+    /StemV 80 >> >>]";
 
 #[derive(Clone, Debug, PartialEq)]
 #[expect(
@@ -48,85 +59,92 @@ pub struct OcrLayerOptions {
     pub invalidate_signatures: bool,
 }
 
-struct SharedAssets {
-    font: Option<ObjRef>,
-    next_object: u32,
-    q_close: Option<ObjRef>,
-    q_open: Option<ObjRef>,
+#[derive(Default)]
+struct UnicodeFont {
+    characters: Vec<char>,
+    codes: HashMap<u32, u32>,
+    reference: Option<ObjRef>,
 }
 
-impl SharedAssets {
-    fn font(&mut self, changes: &mut Changes) -> Outcome<ObjRef> {
-        if let Some(existing) = self.font {
+struct EncodedWord {
+    advance: f64,
+    bytes: Vec<u8>,
+    font: ObjRef,
+}
+
+impl UnicodeFont {
+    fn encode(&mut self, text: &str) -> Outcome<Vec<u8>> {
+        let mut encoded = Vec::with_capacity(text.len().saturating_mul(2));
+        for character in text.chars() {
+            let next = u32::try_from(self.characters.len().saturating_add(1)).unwrap_or(u32::MAX);
+            let slot = *self.codes.entry(u32::from(character)).or_insert(next);
+            if slot == next {
+                self.characters.push(character);
+            }
+            let code = u16::try_from(slot)
+                .map_err(|_err| Failure::limit("OCR text uses too many distinct characters"))?;
+            encoded.extend_from_slice(&code.to_be_bytes());
+        }
+        Ok(encoded)
+    }
+
+    fn reference(&mut self, assets: &mut SharedAssets) -> Outcome<ObjRef> {
+        if let Some(existing) = self.reference {
             return Ok(existing);
         }
-        let reference = self.reserve()?;
-        let mut dict = Dict::default();
-        dict.insert(b"Type", Object::Name(b"Font".to_vec()));
-        dict.insert(b"Subtype", Object::Name(b"Type1".to_vec()));
-        dict.insert(b"BaseFont", Object::Name(b"Helvetica".to_vec()));
-        dict.insert(b"Encoding", Object::Name(b"WinAnsiEncoding".to_vec()));
+        let reference = assets.reserve()?;
+        self.reference = Some(reference);
+        Ok(reference)
+    }
+
+    fn unicode_map(&self) -> String {
+        let mut map = String::from(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+        );
+        let mut code = 0_u32;
+        for block in self.characters.chunks(CMAP_BLOCK) {
+            append(&mut map, format_args!("{} beginbfchar\n", block.len()));
+            for character in block {
+                code = code.saturating_add(1);
+                append(&mut map, format_args!("<{code:04X}> <"));
+                for unit in character.encode_utf16(&mut [0; 2]) {
+                    append(&mut map, format_args!("{unit:04X}"));
+                }
+                map.push_str(">\n");
+            }
+            map.push_str("endbfchar\n");
+        }
+        map.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+        map
+    }
+
+    fn write(&self, assets: &mut SharedAssets, changes: &mut Changes) -> Outcome<()> {
+        let Some(reference) = self.reference else {
+            return Ok(());
+        };
+        let map = assets.reserve()?;
+        insert_stream(
+            changes,
+            map,
+            self.unicode_map().into_bytes(),
+            StreamEncoding::Flate,
+        );
+        let syntax = format!("<< {UNICODE_FONT} /ToUnicode {} 0 R >>", map.number);
+        let mut font = Parser::new(syntax.as_bytes(), 0, MAX_FONT_NESTING, Grammar::Object);
         changes.insert(
             reference.number,
             Body {
                 data: None,
                 generation: 0,
-                object: Object::Dict(dict),
+                object: font.parse_object()?,
             },
         );
-        self.font = Some(reference);
-        Ok(reference)
+        Ok(())
     }
+}
 
-    fn new(document: &Document<'_>) -> Self {
-        let declared = document
-            .trailer()
-            .get(b"Size")
-            .and_then(Object::as_integer)
-            .and_then(|value| u32::try_from(value).ok())
-            .unwrap_or(0);
-        let next_object = declared
-            .max(u32::try_from(document.object_count()).unwrap_or(u32::MAX))
-            .max(1);
-        Self {
-            font: None,
-            next_object,
-            q_close: None,
-            q_open: None,
-        }
-    }
-
-    fn q_wrapper(&mut self, changes: &mut Changes) -> Outcome<(ObjRef, ObjRef)> {
-        let open = if let Some(existing) = self.q_open {
-            existing
-        } else {
-            let reference = self.reserve()?;
-            insert_stream(changes, reference, b"q\n".to_vec(), StreamEncoding::Raw);
-            self.q_open = Some(reference);
-            reference
-        };
-        let close = if let Some(existing) = self.q_close {
-            existing
-        } else {
-            let reference = self.reserve()?;
-            insert_stream(changes, reference, b"\nQ\n".to_vec(), StreamEncoding::Raw);
-            self.q_close = Some(reference);
-            reference
-        };
-        Ok((open, close))
-    }
-
-    fn reserve(&mut self) -> Outcome<ObjRef> {
-        let number = self.next_object;
-        self.next_object = self
-            .next_object
-            .checked_add(1)
-            .ok_or_else(|| Failure::limit("too many PDF objects"))?;
-        Ok(ObjRef {
-            generation: 0,
-            number,
-        })
-    }
+fn append(out: &mut String, piece: fmt::Arguments<'_>) {
+    let _written: fmt::Result = out.write_fmt(piece);
 }
 
 #[must_use = "the searchable PDF is the result of the operation"]
@@ -165,20 +183,36 @@ pub fn embed_ocr_text_layer(
                     "OCR word rectangle must contain finite coordinates",
                 ));
             }
-            words_by_page.entry(index).or_default().push(word);
+            if word.text.contains(is_unmappable) {
+                return Err(Failure::request(
+                    "OCR word contains a character PDF text cannot carry",
+                ));
+            }
+            if !word.text.trim().is_empty() {
+                words_by_page.entry(index).or_default().push(word);
+            }
         }
+    }
+    if words_by_page.is_empty() {
+        return Ok(bytes.to_vec());
     }
     let mut changes = Changes::default();
     let mut assets = SharedAssets::new(&document);
+    let mut unicode = UnicodeFont::default();
     for (index, page) in doc_pages.iter().enumerate() {
         let Some(page_words) = words_by_page.get(&index) else {
             continue;
         };
-        if page_words.is_empty() {
-            continue;
-        }
-        inject_page_layer(&document, page, page_words, &mut assets, &mut changes)?;
+        inject_page_layer(
+            &document,
+            page,
+            page_words,
+            &mut assets,
+            &mut unicode,
+            &mut changes,
+        )?;
     }
+    unicode.write(&mut assets, &mut changes)?;
     rewrite(&document, &changes, Packing::Classic)
 }
 
@@ -187,64 +221,52 @@ fn inject_page_layer(
     page: &Page,
     words: &[&OcrLayerWord],
     assets: &mut SharedAssets,
+    unicode: &mut UnicodeFont,
     changes: &mut Changes,
 ) -> Outcome<()> {
     let page_ref = page
         .obj_ref
         .ok_or_else(|| Failure::invalid("page is missing an object reference"))?;
     let mut resources = PageResources::load(document, page)?;
-    let font_ref = assets.font(changes)?;
-    let font_name = resources.add_font(font_ref, "SKOcrF");
+    let mut font_names: Vec<(ObjRef, Vec<u8>)> = Vec::new();
     let box_rect = page.info.visible_box();
     let rotate = page.info.rotate;
     let (_, _, frame_ctm) = visual_frame(box_rect, rotate);
     let mut ops = Vec::new();
-    let mut emitted = false;
+    push_bytes(&mut ops, b"q\n");
+    push_matrix(&mut ops, frame_ctm);
     for word in words {
-        let encoded = encode_win_ansi_lossy(&word.text);
-        if encoded.is_empty() {
-            continue;
+        let encoded = encode_word(word.text.trim(), assets, unicode, changes)?;
+        if !font_names.iter().any(|(font, _)| *font == encoded.font) {
+            let added = resources.add_font(encoded.font, "SKOcrF");
+            font_names.push((encoded.font, added));
         }
         let [vx0, vy0, vx1, vy1] = pdf_rect_to_visual(box_rect, rotate, word.rect);
         let box_w = vx1 - vx0;
         let box_h = vy1 - vy0;
-        if box_w <= MIN_BOX_SIDE || box_h <= MIN_BOX_SIDE {
-            continue;
-        }
-        if !emitted {
-            ops.extend_from_slice(b"q\n");
-            if !is_identity_matrix(frame_ctm) {
-                push_matrix(&mut ops, frame_ctm);
-            }
-            emitted = true;
-        }
         let font_size =
             (box_h / (DEFAULT_ASCENT + DEFAULT_DESCENT)).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         let baseline_y = vy0 + DEFAULT_DESCENT * font_size;
-        let unscaled_w = helvetica_width(&encoded, font_size);
-        let horiz_scale = if unscaled_w > MIN_BOX_SIDE {
-            ((box_w / unscaled_w) * 100.0_f64).clamp(MIN_HORIZ_SCALE, MAX_HORIZ_SCALE)
-        } else {
-            100.0_f64
-        };
-        ops.extend_from_slice(b"BT 3 Tr /");
-        ops.extend_from_slice(&font_name);
-        ops.push(b' ');
-        push_number(&mut ops, font_size);
-        ops.extend_from_slice(b" Tf ");
-        push_number(&mut ops, horiz_scale);
-        ops.extend_from_slice(b" Tz 1 0 0 1 ");
-        push_number(&mut ops, vx0);
-        ops.push(b' ');
-        push_number(&mut ops, baseline_y);
-        ops.extend_from_slice(b" Tm ");
-        serialize(&mut ops, &Object::String(encoded), &Object::Ref);
-        ops.extend_from_slice(b" Tj ET\n");
+        let horiz_scale = (box_w * 100.0_f64 / (encoded.advance * font_size))
+            .clamp(MIN_HORIZ_SCALE, MAX_HORIZ_SCALE);
+        push_bytes(&mut ops, b"BT 3 Tr /");
+        if let Some((_, name)) = font_names.iter().find(|(font, _)| *font == encoded.font) {
+            push_bytes(&mut ops, name);
+        }
+        for (before, value) in [
+            (b" ".as_slice(), font_size),
+            (b" Tf ", horiz_scale),
+            (b" Tz 1 0 0 1 ", vx0),
+            (b" ", baseline_y),
+        ] {
+            push_bytes(&mut ops, before);
+            push_number(&mut ops, value);
+        }
+        push_bytes(&mut ops, b" Tm ");
+        serialize(&mut ops, &Object::String(encoded.bytes), &Object::Ref);
+        push_bytes(&mut ops, b" Tj ET\n");
     }
-    if !emitted {
-        return Ok(());
-    }
-    ops.extend_from_slice(b"Q\n");
+    push_bytes(&mut ops, b"Q\n");
     let existing = existing_contents(document, &page.dict)?;
     let mut content_items = Vec::new();
     if !existing.is_empty() {
@@ -258,13 +280,7 @@ fn inject_page_layer(
     content_items.push(Object::Ref(layer_ref));
     let mut updated_page = page.dict.clone();
     updated_page.insert(b"Resources", Object::Dict(resources.finish()));
-    if content_items.len() == 1 {
-        if let Some(only) = content_items.into_iter().next() {
-            updated_page.insert(b"Contents", only);
-        }
-    } else if !content_items.is_empty() {
-        updated_page.insert(b"Contents", Object::Array(content_items));
-    }
+    updated_page.insert(b"Contents", Object::Array(content_items));
     changes.insert(
         page_ref.number,
         Body {
@@ -276,162 +292,41 @@ fn inject_page_layer(
     Ok(())
 }
 
-const fn compose_combining(base: char, mark: char) -> Option<char> {
-    match (base, mark) {
-        ('a', '\u{0300}') => Some('\u{00E0}'),
-        ('a', '\u{0301}') => Some('\u{00E1}'),
-        ('a', '\u{0302}') => Some('\u{00E2}'),
-        ('a', '\u{0303}') => Some('\u{00E3}'),
-        ('a', '\u{0308}') => Some('\u{00E4}'),
-        ('A', '\u{0300}') => Some('\u{00C0}'),
-        ('A', '\u{0301}') => Some('\u{00C1}'),
-        ('A', '\u{0302}') => Some('\u{00C2}'),
-        ('A', '\u{0303}') => Some('\u{00C3}'),
-        ('A', '\u{0308}') => Some('\u{00C4}'),
-        ('c', '\u{0327}') => Some('\u{00E7}'),
-        ('C', '\u{0327}') => Some('\u{00C7}'),
-        ('e', '\u{0300}') => Some('\u{00E8}'),
-        ('e', '\u{0301}') => Some('\u{00E9}'),
-        ('e', '\u{0302}') => Some('\u{00EA}'),
-        ('e', '\u{0308}') => Some('\u{00EB}'),
-        ('E', '\u{0300}') => Some('\u{00C8}'),
-        ('E', '\u{0301}') => Some('\u{00C9}'),
-        ('E', '\u{0302}') => Some('\u{00CA}'),
-        ('E', '\u{0308}') => Some('\u{00CB}'),
-        ('i', '\u{0300}') => Some('\u{00EC}'),
-        ('i', '\u{0301}') => Some('\u{00ED}'),
-        ('i', '\u{0302}') => Some('\u{00EE}'),
-        ('i', '\u{0308}') => Some('\u{00EF}'),
-        ('I', '\u{0300}') => Some('\u{00CC}'),
-        ('I', '\u{0301}') => Some('\u{00CD}'),
-        ('I', '\u{0302}') => Some('\u{00CE}'),
-        ('I', '\u{0308}') => Some('\u{00CF}'),
-        ('n', '\u{0303}') => Some('\u{00F1}'),
-        ('N', '\u{0303}') => Some('\u{00D1}'),
-        ('o', '\u{0300}') => Some('\u{00F2}'),
-        ('o', '\u{0301}') => Some('\u{00F3}'),
-        ('o', '\u{0302}') => Some('\u{00F4}'),
-        ('o', '\u{0303}') => Some('\u{00F5}'),
-        ('o', '\u{0308}') => Some('\u{00F6}'),
-        ('O', '\u{0300}') => Some('\u{00D2}'),
-        ('O', '\u{0301}') => Some('\u{00D3}'),
-        ('O', '\u{0302}') => Some('\u{00D4}'),
-        ('O', '\u{0303}') => Some('\u{00D5}'),
-        ('O', '\u{0308}') => Some('\u{00D6}'),
-        ('u', '\u{0300}') => Some('\u{00F9}'),
-        ('u', '\u{0301}') => Some('\u{00FA}'),
-        ('u', '\u{0302}') => Some('\u{00FB}'),
-        ('u', '\u{0308}') => Some('\u{00FC}'),
-        ('U', '\u{0300}') => Some('\u{00D9}'),
-        ('U', '\u{0301}') => Some('\u{00DA}'),
-        ('U', '\u{0302}') => Some('\u{00DB}'),
-        ('U', '\u{0308}') => Some('\u{00DC}'),
-        _ => None,
-    }
+fn is_unmappable(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{FEFF}' | '\u{FFFD}')
 }
 
-fn encode_win_ansi_char(character: char) -> Option<u8> {
-    if character == '\u{00A0}' {
-        return Some(b' ');
+fn encode_word(
+    text: &str,
+    assets: &mut SharedAssets,
+    unicode: &mut UnicodeFont,
+    changes: &mut Changes,
+) -> Outcome<EncodedWord> {
+    let simple: Option<Vec<u8>> = text
+        .chars()
+        .map(|character| {
+            encode_win_ansi_char(character)
+                .filter(|_| !matches!(character, '\u{00A0}' | '\u{00AD}'))
+        })
+        .collect();
+    if let Some(bytes) = simple {
+        let widths = Standard14Font::Helvetica.widths();
+        let advance = bytes
+            .iter()
+            .filter_map(|&code| widths.get(usize::from(code)))
+            .map(|&width| f64::from(width) / 1_000.0_f64)
+            .sum();
+        return Ok(EncodedWord {
+            advance,
+            bytes,
+            font: assets.font(changes, FontWeight::Regular)?,
+        });
     }
-    encode_win_ansi_byte(character)
-}
-
-fn transliterate_fallback(character: char) -> &'static [u8] {
-    match character {
-        '\t' | '\n' | '\r' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => b" ",
-        '\u{0300}'..='\u{036F}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}' => b"",
-        '\u{2010}'..='\u{2012}' | '\u{2015}' | '\u{2212}' => b"-",
-        '\u{2116}' => b"No",
-        '\u{FB00}' => b"ff",
-        '\u{FB01}' => b"fi",
-        '\u{FB02}' => b"fl",
-        '\u{FB03}' => b"ffi",
-        '\u{FB04}' => b"ffl",
-        '\u{0100}' | '\u{0102}' | '\u{0104}' => b"A",
-        '\u{0101}' | '\u{0103}' | '\u{0105}' => b"a",
-        '\u{0106}' | '\u{0108}' | '\u{010A}' | '\u{010C}' => b"C",
-        '\u{0107}' | '\u{0109}' | '\u{010B}' | '\u{010D}' => b"c",
-        '\u{010E}' | '\u{0110}' => b"D",
-        '\u{010F}' | '\u{0111}' => b"d",
-        '\u{0112}' | '\u{0114}' | '\u{0116}' | '\u{0118}' | '\u{011A}' => b"E",
-        '\u{0113}' | '\u{0115}' | '\u{0117}' | '\u{0119}' | '\u{011B}' => b"e",
-        '\u{0128}' | '\u{012A}' | '\u{012C}' | '\u{012E}' | '\u{0130}' => b"I",
-        '\u{0129}' | '\u{012B}' | '\u{012D}' | '\u{012F}' | '\u{0131}' => b"i",
-        '\u{0141}' => b"L",
-        '\u{0142}' => b"l",
-        '\u{0143}' | '\u{0145}' | '\u{0147}' => b"N",
-        '\u{0144}' | '\u{0146}' | '\u{0148}' => b"n",
-        '\u{014C}' | '\u{014E}' | '\u{0150}' => b"O",
-        '\u{014D}' | '\u{014F}' | '\u{0151}' => b"o",
-        '\u{0154}' | '\u{0156}' | '\u{0158}' => b"R",
-        '\u{0155}' | '\u{0157}' | '\u{0159}' => b"r",
-        '\u{015A}' | '\u{015C}' | '\u{015E}' => b"S",
-        '\u{015B}' | '\u{015D}' | '\u{015F}' => b"s",
-        '\u{0162}' | '\u{0164}' | '\u{0166}' => b"T",
-        '\u{0163}' | '\u{0165}' | '\u{0167}' => b"t",
-        '\u{0168}' | '\u{016A}' | '\u{016C}' | '\u{016E}' | '\u{0170}' | '\u{0172}' => b"U",
-        '\u{0169}' | '\u{016B}' | '\u{016D}' | '\u{016F}' | '\u{0171}' | '\u{0173}' => b"u",
-        '\u{0179}' | '\u{017B}' => b"Z",
-        '\u{017A}' | '\u{017C}' => b"z",
-        other if other.is_control() => b"",
-        _ => b"?",
-    }
-}
-
-fn encode_win_ansi_lossy(text: &str) -> Vec<u8> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let mut out = Vec::with_capacity(trimmed.len());
-    let mut chars = trimmed.chars().peekable();
-    while let Some(character) = chars.next() {
-        let resolved = if let Some(&next_char) = chars.peek()
-            && let Some(composed) = compose_combining(character, next_char)
-        {
-            let _: Option<char> = chars.next();
-            composed
-        } else {
-            character
-        };
-        if let Some(byte) = encode_win_ansi_char(resolved) {
-            out.push(byte);
-        } else {
-            out.extend_from_slice(transliterate_fallback(resolved));
-        }
-    }
-    while out.last() == Some(&b' ') {
-        let _: Option<u8> = out.pop();
-    }
-    let start = out
-        .iter()
-        .position(|&byte| byte != b' ')
-        .unwrap_or(out.len());
-    if start > 0 {
-        drop(out.drain(..start));
-    }
-    out
-}
-
-fn helvetica_width(encoded: &[u8], font_size: f64) -> f64 {
-    let widths = Standard14Font::Helvetica.widths();
-    let units = encoded.iter().fold(0_u64, |sum, &code| {
-        let width = widths.get(usize::from(code)).copied().unwrap_or(500);
-        sum.saturating_add(u64::from(width))
-    });
-    let units_f64 = f64::from(u32::try_from(units).unwrap_or(u32::MAX));
-    units_f64 * font_size / 1_000.0_f64
-}
-
-fn is_identity_matrix(matrix: [f64; 6]) -> bool {
-    let [a, b, c, d, e, f] = matrix;
-    (a - 1.0_f64).abs() < 1.0e-9_f64
-        && b.abs() < 1.0e-9_f64
-        && c.abs() < 1.0e-9_f64
-        && (d - 1.0_f64).abs() < 1.0e-9_f64
-        && e.abs() < 1.0e-9_f64
-        && f.abs() < 1.0e-9_f64
+    Ok(EncodedWord {
+        advance: usize_to_f64(text.chars().count()),
+        bytes: unicode.encode(text)?,
+        font: unicode.reference(assets)?,
+    })
 }
 
 fn pdf_rect_to_visual(box_rect: [f64; 4], rotate: i32, rect: [f64; 4]) -> [f64; 4] {
@@ -461,6 +356,143 @@ mod tests {
     use crate::test_pdf::{build, stream_object};
 
     const SIGNED: &[u8] = include_bytes!("../tests/fixtures/pdf/icp-signed.pdf");
+    const WORDS: &str = include_str!("../tests/fixtures/ocr-layer/words.txt");
+
+    fn layer(words: &[&str]) -> Vec<OcrLayerPage> {
+        vec![OcrLayerPage {
+            page_index: 0,
+            words: words
+                .iter()
+                .zip(0_u32..)
+                .map(|(&word, row)| {
+                    let top = 780.0_f64 - 20.0_f64 * f64::from(row);
+                    OcrLayerWord {
+                        rect: [50.0_f64, top - 14.0_f64, 350.0_f64, top],
+                        text: word.to_owned(),
+                    }
+                })
+                .collect(),
+        }]
+    }
+
+    fn extracted(pdf: &[u8]) -> Vec<String> {
+        inspect(
+            pdf,
+            &InspectOptions {
+                graphics: Graphics::Skip,
+                links: false,
+                page_indexes: None,
+                runs: true,
+                text: true,
+            },
+            &Limits::default(),
+        )
+        .expect("inspect the text layer")
+        .text
+        .remove(0)
+        .items
+        .into_iter()
+        .map(|item| item.text)
+        .collect()
+    }
+
+    #[test]
+    fn every_fixture_word_is_extracted_back_unchanged() {
+        let words: Vec<&str> = WORDS.lines().collect();
+        let searchable = embed_ocr_text_layer(
+            &image_only_pdf(0, None),
+            &layer(&words),
+            &OcrLayerOptions::default(),
+            &Limits::default(),
+        )
+        .expect("embed the fixture words");
+        qpdf_check_if_installed(&searchable, "fixture-words");
+        assert_eq!(extracted(&searchable), words);
+    }
+
+    #[test]
+    fn every_mappable_character_is_extracted_back_unchanged() {
+        let mappable: Vec<char> = ('\u{21}'..=char::MAX)
+            .step_by(7)
+            .chain('\u{21}'..='\u{2FF}')
+            .filter(|&character| !is_unmappable(character) && !character.is_whitespace())
+            .collect();
+        for block in mappable.chunks(50_000) {
+            let words: Vec<String> = block
+                .chunks(1_000)
+                .map(|characters| characters.iter().collect())
+                .collect();
+            let borrowed: Vec<&str> = words.iter().map(String::as_str).collect();
+            let searchable = embed_ocr_text_layer(
+                &image_only_pdf(0, None),
+                &layer(&borrowed),
+                &OcrLayerOptions::default(),
+                &Limits::default(),
+            )
+            .expect("embed every character");
+            assert!(extracted(&searchable) == words, "a character changed");
+        }
+    }
+
+    #[test]
+    fn text_that_cannot_be_carried_fails_with_a_typed_error() {
+        for word in [
+            "a\u{0}b",
+            "a\tb",
+            "a\nb",
+            "a\u{85}b",
+            "a\u{FEFF}b",
+            "a\u{FFFD}b",
+        ] {
+            let refused = embed_ocr_text_layer(
+                &image_only_pdf(0, None),
+                &layer(&[word]),
+                &OcrLayerOptions::default(),
+                &Limits::default(),
+            )
+            .expect_err("unmappable character");
+            assert_eq!(refused.code, FailureCode::InvalidRequest, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn words_in_degenerate_boxes_keep_their_text() {
+        for rect in [
+            [50.0_f64, 700.0_f64, 50.0_f64, 712.0_f64],
+            [50.0_f64, 700.0_f64, 90.0_f64, 700.0_f64],
+        ] {
+            let pages = [OcrLayerPage {
+                page_index: 0,
+                words: vec![OcrLayerWord {
+                    rect,
+                    text: "Total".to_owned(),
+                }],
+            }];
+            let searchable = embed_ocr_text_layer(
+                &image_only_pdf(0, None),
+                &pages,
+                &OcrLayerOptions::default(),
+                &Limits::default(),
+            )
+            .expect("embed a word without area");
+            assert_eq!(extracted(&searchable), ["Total"]);
+        }
+    }
+
+    #[test]
+    fn a_layer_without_words_returns_the_document_unchanged() {
+        let scan_pdf = image_only_pdf(0, None);
+        for pages in [Vec::new(), layer(&[]), layer(&["  "])] {
+            let unchanged = embed_ocr_text_layer(
+                &scan_pdf,
+                &pages,
+                &OcrLayerOptions::default(),
+                &Limits::default(),
+            )
+            .expect("empty layer");
+            assert_eq!(unchanged, scan_pdf);
+        }
+    }
 
     fn image_only_pdf(rotate: i32, crop_box: Option<&str>) -> Vec<u8> {
         let crop = crop_box.map_or_else(String::new, |box_str| format!(" /CropBox {box_str}"));
@@ -675,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn handles_all_portuguese_accents_nfd_and_non_winansi_gracefully() {
+    fn keeps_portuguese_accents_nfd_and_non_winansi_exactly() {
         let scan_pdf = image_only_pdf(0, None);
         let portuguese = "\u{00E1}\u{00E0}\u{00E2}\u{00E3}\u{00E9}\u{00EA}\u{00ED}\u{00F3}\u{00F4}\u{00F5}\u{00FA}\u{00FC}\u{00E7}\u{00C1}\u{00C0}\u{00C2}\u{00C3}\u{00C9}\u{00CA}\u{00CD}\u{00D3}\u{00D4}\u{00D5}\u{00DA}\u{00DC}\u{00C7}\u{00BA}\u{00AA}\u{00A7}\u{00B0}";
         let nfd = "Prega\u{0303}o e Licita\u{0063}\u{0327}a\u{0303}o";
@@ -702,7 +734,7 @@ mod tests {
             &OcrLayerOptions::default(),
             &Limits::default(),
         )
-        .expect("transliterate non-WinAnsi without failing");
+        .expect("embed non-WinAnsi text");
 
         let inspected = inspect(
             &searchable,
@@ -719,8 +751,8 @@ mod tests {
         let items = &inspected.text[0].items;
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].text, portuguese);
-        assert_eq!(items[1].text, "Preg\u{00E3}o e Licita\u{00E7}\u{00E3}o");
-        assert_eq!(items[2].text, "No 10 - fim ?");
+        assert_eq!(items[1].text, nfd);
+        assert_eq!(items[2].text, exotic);
     }
 
     #[test]

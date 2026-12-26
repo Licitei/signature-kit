@@ -605,6 +605,37 @@ layer(testLayer)("PdfCore", (it) => {
     }),
   );
 
+  it.effect("diffPdfs names what it could not compare instead of reporting equality", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const directory = join(PDF_CORE_FIXTURES_DIR, "../diff");
+      const document = (name: string, side: string) =>
+        new Uint8Array(readFileSync(join(directory, "pairs", `${name}-${side}.pdf`)));
+      const rows = readFileSync(join(directory, "pairs.tsv"), "utf8").trim().split("\n").slice(1);
+      yield* Effect.forEach(
+        rows,
+        (row) =>
+          Effect.gen(function* () {
+            const [name = "", verdict, reasons = ""] = row.split("\t");
+            const report = yield* core.diffPdfs(document(name, "a"), document(name, "b"));
+            const expected = reasons
+              .split(",")
+              .filter((reason) => reason !== "")
+              .map((reason) => reason.charAt(0).toLowerCase() + reason.slice(1));
+            expect(report.identical, name).toBe(false);
+            expect(report.incompleteReasons, name).toEqual(expected);
+            expect(report.pages[0]?.incompleteReasons, name).toEqual(expected);
+            expect(report.pages[0]?.status === "incomplete", name).toBe(verdict === "incomplete");
+
+            const same = yield* core.diffPdfs(document(name, "a"), document(name, "a"));
+            expect(same.identical, name).toBe(true);
+            expect(same.incompleteReasons, name).toEqual([]);
+          }),
+        { discard: true },
+      );
+    }),
+  );
+
   it.effect("exposes tools-only WASM ABI operations cleanly", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;
@@ -655,6 +686,41 @@ layer(testLayer)("PdfCore", (it) => {
       expect(
         (yield* core.inspect(decryptedPlain, { text: false, links: false })).pages,
       ).toHaveLength(1);
+    }),
+  );
+
+  it.effect("extracts OCR layer words back unchanged or fails with a typed error", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const words = readFileSync(join(PDF_CORE_FIXTURES_DIR, "../ocr-layer/words.txt"), "utf8")
+        .trimEnd()
+        .split("\n");
+      const blank = yield* core.create({ pages: [{ width: 600, height: 800 }] });
+      const layerOf = (texts: ReadonlyArray<string>) => [
+        {
+          pageIndex: 0,
+          words: texts.map((text, row) => ({
+            rect: [50, 766 - row * 20, 350, 780 - row * 20] as const,
+            text,
+          })),
+        },
+      ];
+
+      const searchable = yield* core.embedOcrTextLayer(blank, layerOf(words));
+      const inspection = yield* core.inspect(searchable, { text: true, links: false });
+      const page = inspection.text[0];
+      expect(page).toBeDefined();
+      if (page === undefined) {
+        return;
+      }
+      const extracted = Array.from({ length: page.offsets.length - 1 }, (_, index) =>
+        page.text.slice(page.offsets[index], page.offsets[index + 1]),
+      );
+      expect(extracted).toEqual(words);
+
+      const refused = yield* Effect.flip(core.embedOcrTextLayer(blank, layerOf(["a\u0000b"])));
+      expect(refused).toBeInstanceOf(PdfCoreError);
+      expect(refused.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
     }),
   );
 

@@ -331,11 +331,27 @@ export const PdfCorePageDiffStatusSchema = Schema.Literals([
   "textAndVisualChanged",
   "addedPage",
   "removedPage",
+  "incomplete",
 ]);
 export type PdfCorePageDiffStatus = (typeof PdfCorePageDiffStatusSchema)["Type"];
 
+export const PdfCoreDiffIncompleteReasonSchema = Schema.Literals([
+  "annotation",
+  "color",
+  "content",
+  "font",
+  "image",
+  "pattern",
+  "resolution",
+  "stroke",
+  "substitutedFont",
+  "transparency",
+]);
+export type PdfCoreDiffIncompleteReason = (typeof PdfCoreDiffIncompleteReasonSchema)["Type"];
+
 export const PdfCorePageDiffSchema = Schema.Struct({
   changedRegions: Schema.Array(PdfCoreBoxSchema),
+  incompleteReasons: Schema.Array(PdfCoreDiffIncompleteReasonSchema),
   pageIndex: pageIndexSchema,
   status: PdfCorePageDiffStatusSchema,
   textChanges: Schema.Array(PdfCoreTextDiffChangeSchema),
@@ -345,6 +361,7 @@ export type PdfCorePageDiff = (typeof PdfCorePageDiffSchema)["Type"];
 
 export const PdfCoreDiffReportSchema = Schema.Struct({
   identical: Schema.Boolean,
+  incompleteReasons: Schema.Array(PdfCoreDiffIncompleteReasonSchema),
   leftPages: pageIndexSchema,
   pages: Schema.Array(PdfCorePageDiffSchema),
   rightPages: pageIndexSchema,
