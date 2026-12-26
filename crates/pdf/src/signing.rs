@@ -17,14 +17,16 @@ use crate::font_tables::encode_win_ansi;
 use crate::inspection::visual_frame;
 use crate::num::f64_to_i64;
 use crate::png;
-use crate::revision::{DocumentRevisions, RevisionIndex};
+use crate::revision::{DocumentRevisions, Keyed, RevisionIndex};
 use crate::syntax::find_bytes;
 use crate::write::{incremental_update, number_object, rect_object, serialize};
 use signature_kit_crypto::sha2::{Sha512Variant, sha256_parts, sha512_parts};
 
 const REQUEST_MAGIC: u32 = 0x5250_5350;
 const REQUEST_VERSION: u32 = 1;
+const DEFAULT_DOC_MDP: u32 = 2;
 const MAX_APPEARANCE_LINES: u32 = 1024;
+const READ_ONLY: i64 = 1;
 const PUSH_BUTTON: i64 = 0x0001_0000;
 const MAX_RUBRIC_MARKS: u32 = 8;
 const RUBRIC_PREFIX: &str = "rubric-";
@@ -69,7 +71,7 @@ pub struct SignatureValue {
     pub sub_filter: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldLock {
     pub action: Option<String>,
     pub fields: Vec<String>,
@@ -109,18 +111,28 @@ pub struct SignaturePolicy {
 }
 
 pub(crate) struct RevisionField {
+    pub(crate) button: bool,
     pub(crate) name: String,
     pub(crate) references: Vec<ObjRef>,
+    pub(crate) role: FieldRole,
     pub(crate) signature: bool,
     pub(crate) value: Option<Object>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldRole {
+    Editable,
+    Fixed,
+    Rubric,
+}
+
 #[derive(Debug)]
 struct Field {
+    button: bool,
     lock: Option<Object>,
     name: String,
     reference: Option<ObjRef>,
-    rubric: bool,
+    role: FieldRole,
     signature: bool,
     terminal: bool,
     value: Option<Object>,
@@ -128,11 +140,11 @@ struct Field {
 }
 
 struct FieldTree<'doc, 'data> {
-    annotations: HashMap<ObjRef, u32>,
+    annotations: Keyed<u32>,
     characters: usize,
     document: &'doc Document<'data>,
     fields: Vec<Field>,
-    pages: HashMap<ObjRef, u32>,
+    pages: Keyed<u32>,
     rotated_pages: Vec<[u32; 2]>,
     seen: HashSet<ObjRef>,
     work: usize,
@@ -140,7 +152,9 @@ struct FieldTree<'doc, 'data> {
 
 #[derive(Clone, Copy, Debug)]
 struct FieldContext<'field> {
+    button: bool,
     depth: usize,
+    flags: i64,
     name: &'field str,
     signature: bool,
     value: Option<&'field Object>,
@@ -151,6 +165,13 @@ pub(crate) struct AppearanceFrame {
     pub(crate) matrix: [f64; 6],
     pub(crate) rotate: u32,
     pub(crate) size: [f64; 2],
+}
+
+struct SignedPolicy {
+    doc_mdp: Option<u32>,
+    field_locks: Vec<FieldLock>,
+    name: String,
+    signature: Rc<Object>,
 }
 
 struct WrittenAppearance {
@@ -225,12 +246,6 @@ struct Line<'data> {
 enum Color {
     Gray(f64),
     Rgb([f64; 3]),
-}
-
-#[derive(Clone, Copy)]
-enum Certification {
-    Certified,
-    Uncertified,
 }
 
 #[derive(Clone, Copy)]
@@ -360,10 +375,10 @@ impl<'data> Request<'data> {
 impl<'doc, 'data> FieldTree<'doc, 'data> {
     fn read(document: &'doc Document<'data>, pages: PageIndex) -> Outcome<Self> {
         let mut tree = Self {
-            annotations: HashMap::new(),
+            annotations: Keyed::default(),
             document,
             fields: Vec::new(),
-            pages: HashMap::new(),
+            pages: Keyed::default(),
             rotated_pages: Vec::new(),
             seen: HashSet::new(),
             work: 0,
@@ -388,7 +403,9 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
                 tree.visit(
                     &field,
                     FieldContext {
+                        button: false,
                         depth: 0,
+                        flags: 0,
                         name: "",
                         signature: false,
                         value: None,
@@ -405,7 +422,7 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
             let page_index = u32::try_from(index)
                 .map_err(|_cause| Failure::limit("page index exceeds its limit"))?;
             if let Some(reference) = page.obj_ref {
-                let _: Option<u32> = self.pages.insert(reference, page_index);
+                self.pages.insert(reference, page_index);
             }
             if page.info.rotate != 0_i32 {
                 self.rotated_pages
@@ -417,11 +434,14 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
                 return Err(Failure::limit("too many page annotations"));
             }
             for reference in items.iter().filter_map(Object::as_reference) {
-                if let Some(previous) = self.annotations.insert(reference, page_index)
-                    && previous != page_index
+                if self
+                    .annotations
+                    .get(reference)
+                    .is_some_and(|previous| *previous != page_index)
                 {
                     return Err(Failure::invalid("annotation belongs to multiple pages"));
                 }
+                self.annotations.insert(reference, page_index);
             }
         }
         Ok(())
@@ -462,12 +482,15 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
         let signature = kind
             .as_deref()
             .map_or(parent.signature, |found| found == b"Sig");
-        let flags = resolved(self.document, dict, b"Ff")?
-            .and_then(|flags| flags.as_integer())
-            .unwrap_or(0);
+        let button = kind
+            .as_deref()
+            .map_or(parent.button, |found| found == b"Btn");
+        let own_flags = resolved(self.document, dict, b"Ff")?.and_then(|value| value.as_integer());
+        let inherited = own_flags.unwrap_or(parent.flags);
+        let flags = own_flags.unwrap_or(0);
         let rubric = kind.as_deref() == Some(b"Btn")
             && flags & PUSH_BUTTON != 0
-            && flags & 1 != 0
+            && flags & READ_ONLY != 0
             && dict.get(b"A").is_none()
             && dict.get(b"AA").is_none()
             && name.starts_with(RUBRIC_PREFIX);
@@ -505,7 +528,9 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
                 self.visit(
                     &kid,
                     FieldContext {
+                        button,
                         depth: parent.depth.saturating_add(1),
+                        flags: inherited,
                         name: &name,
                         signature,
                         value,
@@ -513,11 +538,27 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
                 )?;
             }
         }
+        let calculated = resolved(self.document, dict, b"AA")?.is_some_and(|actions| {
+            actions
+                .as_dict()
+                .is_some_and(|entries| entries.get(b"C").is_some())
+        });
+        let role = if rubric {
+            FieldRole::Rubric
+        } else if inherited & READ_ONLY != 0 && !signature && !calculated {
+            FieldRole::Fixed
+        } else {
+            FieldRole::Editable
+        };
         self.fields.push(Field {
-            lock: dict.get(b"Lock").cloned(),
+            button,
+            lock: dict
+                .get(b"Lock")
+                .filter(|item| !matches!(item, Object::Null))
+                .cloned(),
             name,
             reference: object.as_reference(),
-            rubric,
+            role,
             signature,
             terminal,
             value: value.cloned().or(widget_value),
@@ -529,10 +570,10 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
     fn widget(&self, object: &Object, dict: &Dict) -> Outcome<Widget> {
         let reference = object.as_reference();
         let page = reference
-            .and_then(|key| self.annotations.get(&key).copied())
+            .and_then(|key| self.annotations.get(key).copied())
             .or_else(|| {
                 let key = dict.get(b"P").and_then(Object::as_reference)?;
-                self.pages.get(&key).copied()
+                self.pages.get(key).copied()
             });
         Ok(Widget {
             page,
@@ -786,45 +827,111 @@ fn named(document: &Document<'_>, dict: &Dict, key: &[u8], name: &[u8]) -> Outco
     Ok(resolved(document, dict, key)?.is_some_and(|value| value.as_name() == Some(name)))
 }
 
-fn doc_mdp(document: &Document<'_>) -> Outcome<(Certification, Option<u32>)> {
+fn read_permission(document: &Document<'_>, dict: &Dict) -> Outcome<Option<u32>> {
+    Ok(match resolved(document, dict, b"P")?.as_deref() {
+        None | Some(Object::Null) => None,
+        Some(value) => Some(
+            value
+                .as_integer()
+                .and_then(|number| u32::try_from(number).ok())
+                .filter(|number| (1..=3).contains(number))
+                .unwrap_or(1),
+        ),
+    })
+}
+
+fn strictest(left: Option<u32>, right: Option<u32>) -> Option<u32> {
+    left.into_iter().chain(right).min()
+}
+
+fn signed_policies(
+    document: &Document<'_>,
+    tree: &FieldTree<'_, '_>,
+) -> Outcome<Vec<SignedPolicy>> {
     let catalog = document
         .catalog()?
         .ok_or_else(|| Failure::invalid("missing catalog"))?;
     let catalog_dict = catalog
         .as_dict()
         .ok_or_else(|| Failure::invalid("invalid catalog"))?;
-    let Some(perms) = resolved(document, catalog_dict, b"Perms")? else {
-        return Ok((Certification::Uncertified, None));
-    };
-    let Some(doc_mdp_entry) = perms.as_dict().and_then(|dict| dict.get(b"DocMDP")) else {
-        return Ok((Certification::Uncertified, None));
-    };
-    let signature = document.follow(doc_mdp_entry)?;
-    Ok((
-        Certification::Certified,
-        doc_mdp_permission(document, &signature)?,
-    ))
-}
-
-fn doc_mdp_permission(document: &Document<'_>, signature: &Object) -> Outcome<Option<u32>> {
-    let Some(dict) = signature.as_dict() else {
-        return Ok(None);
-    };
-    for entry in array(document, dict, b"Reference")? {
-        let reference = document.follow(&entry)?;
-        if let Some(reference_dict) = reference.as_dict()
-            && named(document, reference_dict, b"TransformMethod", b"DocMDP")?
-            && let Some(params) = resolved(document, reference_dict, b"TransformParams")?
-            && let Some(params_dict) = params.as_dict()
+    let certification = match resolved(document, catalog_dict, b"Perms")?.as_deref() {
+        Some(Object::Dict(perms)) => resolved(document, perms, b"DocMDP")?,
+        _ => None,
+    }
+    .filter(|signature| **signature != Object::Null);
+    let mut policies: Vec<SignedPolicy> = Vec::new();
+    for field in tree.fields.iter().filter(|field| field.signature) {
+        let Some(value) = &field.value else { continue };
+        let signature = document.follow(value)?;
+        let mut policy = signature_policy(document, signature, &field.name)?;
+        if let Some(object) = &field.lock {
+            let lock = read_field_lock(document, object)?;
+            if let Some(dict) = document.follow(object)?.as_dict() {
+                policy.doc_mdp = strictest(policy.doc_mdp, read_permission(document, dict)?);
+            }
+            if !policy.field_locks.contains(&lock) {
+                policy.field_locks.push(lock);
+            }
+        }
+        if let Some(known) = policies
+            .iter_mut()
+            .find(|known| known.signature == policy.signature)
         {
-            let permission = resolved(document, params_dict, b"P")?
-                .and_then(|value| value.as_integer())
-                .and_then(|number| u32::try_from(number).ok())
-                .filter(|number| (1..=3).contains(number));
-            return Ok(permission);
+            known.doc_mdp = strictest(known.doc_mdp, policy.doc_mdp);
+            known.field_locks.append(&mut policy.field_locks);
+        } else {
+            policies.push(policy);
         }
     }
-    Ok(None)
+    if let Some(signature) = certification {
+        if let Some(policy) = policies
+            .iter_mut()
+            .find(|policy| policy.signature == signature)
+        {
+            policy.doc_mdp = policy.doc_mdp.or(Some(1));
+        } else {
+            let mut policy = signature_policy(document, signature, "")?;
+            policy.doc_mdp = policy.doc_mdp.or(Some(1));
+            policies.push(policy);
+        }
+    }
+    Ok(policies)
+}
+
+fn signature_policy(
+    document: &Document<'_>,
+    signature: Rc<Object>,
+    name: &str,
+) -> Outcome<SignedPolicy> {
+    let mut doc_mdp = None;
+    let mut field_locks = Vec::new();
+    if let Some(dict) = signature.as_dict() {
+        for entry in array(document, dict, b"Reference")? {
+            let resolved_entry = document.follow(&entry)?;
+            let Some(reference) = resolved_entry.as_dict() else {
+                continue;
+            };
+            let params = resolved(document, reference, b"TransformParams")?;
+            if named(document, reference, b"TransformMethod", b"DocMDP")? {
+                let permission = match params.as_deref().and_then(Object::as_dict) {
+                    Some(transform) => read_permission(document, transform)?,
+                    None => None,
+                };
+                doc_mdp = strictest(doc_mdp, Some(permission.unwrap_or(DEFAULT_DOC_MDP)));
+            } else if named(document, reference, b"TransformMethod", b"FieldMDP")? {
+                let lock = read_field_lock(document, params.as_deref().unwrap_or(&Object::Null))?;
+                if !field_locks.contains(&lock) {
+                    field_locks.push(lock);
+                }
+            }
+        }
+    }
+    Ok(SignedPolicy {
+        doc_mdp,
+        field_locks,
+        name: name.to_owned(),
+        signature,
+    })
 }
 
 fn read_field_lock(document: &Document<'_>, object: &Object) -> Outcome<FieldLock> {
@@ -849,72 +956,60 @@ fn read_field_lock(document: &Document<'_>, object: &Object) -> Outcome<FieldLoc
     Ok(FieldLock { action, fields })
 }
 
-#[inline(never)]
-fn field_locked(
-    document: &Document<'_>,
-    tree: &FieldTree<'_, '_>,
-    names: &[&str],
-) -> Outcome<bool> {
-    let applies = |lock: FieldLock| {
-        names.iter().any(|name| {
-            let listed = lock.fields.iter().any(|field| {
-                *name == field
-                    || name
-                        .strip_prefix(field)
-                        .is_some_and(|tail| tail.starts_with('.'))
-            });
-            match lock.action.as_deref() {
-                Some("Include") => lock.fields.is_empty() || listed,
-                Some("Exclude") => !listed,
-                _ => true,
+fn enforce_policies(policies: &[SignedPolicy], names: &[&str], update: UpdateKind) -> Outcome<()> {
+    for policy in policies {
+        match (policy.doc_mdp, update) {
+            (Some(_), UpdateKind::AddFields) => {
+                return Err(Failure::new(
+                    FailureCode::DocumentLocked,
+                    "DocMDP forbids creating signature fields",
+                ));
             }
-        })
-    };
-    for field in tree.fields.iter().filter(|field| field.signature) {
-        let Some(value) = &field.value else { continue };
-        if let Some(lock) = &field.lock
-            && applies(read_field_lock(document, lock)?)
-        {
-            return Ok(true);
+            (Some(1), UpdateKind::Sign) => {
+                return Err(Failure::new(
+                    FailureCode::DocumentLocked,
+                    "DocMDP forbids signing this document",
+                ));
+            }
+            _ => {}
         }
-        let signature = document.follow(value)?;
-        let Some(dict) = signature.as_dict() else {
-            continue;
-        };
-        for entry in array(document, dict, b"Reference")? {
-            let resolved_entry = document.follow(&entry)?;
-            let Some(reference) = resolved_entry.as_dict() else {
-                continue;
-            };
-            if named(document, reference, b"TransformMethod", b"FieldMDP")?
-                && match reference.get(b"TransformParams") {
-                    Some(params) => applies(read_field_lock(document, params)?),
-                    None => true,
-                }
-            {
-                return Ok(true);
-            }
+        if policy
+            .field_locks
+            .iter()
+            .any(|lock| names.iter().any(|name| lock_applies(lock, name)))
+        {
+            return Err(Failure::new(
+                FailureCode::DocumentLocked,
+                "FieldMDP forbids changing the selected field",
+            ));
         }
     }
-    Ok(false)
+    Ok(())
+}
+
+fn lock_applies(lock: &FieldLock, name: &str) -> bool {
+    let listed = lock.fields.iter().any(|field| {
+        name == field
+            || name
+                .strip_prefix(field.as_str())
+                .is_some_and(|tail| tail.starts_with('.'))
+    });
+    match lock.action.as_deref() {
+        Some("Include") => lock.fields.is_empty() || listed,
+        Some("Exclude") => !listed,
+        _ => true,
+    }
 }
 
 #[inline(never)]
 fn check_historical_transforms(
     revision: &DocumentRevisions<'_>,
-    tree: &FieldTree<'_, '_>,
-    certification: Certification,
+    policies: &[SignedPolicy],
     names: &[&str],
     update: UpdateKind,
     limits: &Limits,
 ) -> Outcome<()> {
-    if matches!(certification, Certification::Uncertified)
-        && !tree
-            .fields
-            .iter()
-            .any(|field| field.signature && field.value.is_some())
-        && revision.single_revision()
-    {
+    if policies.is_empty() && revision.single_revision() {
         return Ok(());
     }
     let pdf = revision.bytes();
@@ -939,25 +1034,8 @@ fn check_historical_transforms(
             .get(..end)
             .ok_or_else(|| Failure::invalid("invalid signed revision end"))?;
         let document = Document::open(bytes, limits)?;
-        let (signed_certification, permission) = doc_mdp(&document)?;
-        if matches!(signed_certification, Certification::Certified)
-            && (matches!(update, UpdateKind::AddFields) || !matches!(permission, Some(2 | 3)))
-        {
-            return Err(Failure::new(
-                FailureCode::DocumentLocked,
-                "DocMDP forbids signing this document",
-            ));
-        }
-        if field_locked(
-            &document,
-            &FieldTree::read(&document, PageIndex::Skip)?,
-            names,
-        )? {
-            return Err(Failure::new(
-                FailureCode::DocumentLocked,
-                "FieldMDP forbids changing the selected field",
-            ));
-        }
+        let tree = FieldTree::read(&document, PageIndex::Skip)?;
+        enforce_policies(&signed_policies(&document, &tree)?, names, update)?;
     }
     Ok(())
 }
@@ -1017,14 +1095,16 @@ pub fn signature_fields_in(
     let index = revision.index()?;
     let document = Document::open(index.current(), limits)?;
     let mut tree = FieldTree::read(&document, PageIndex::Build)?;
-    let (_, permission) = doc_mdp(&document)?;
+    let permission = signed_policies(&document, &tree)?
+        .iter()
+        .fold(None, |strict, policy| strictest(strict, policy.doc_mdp));
     let mut fields = Vec::new();
     let rotated_pages = take(&mut tree.rotated_pages);
     let mut other_names = Vec::new();
     let mut rubrics = Vec::new();
     let ends = index.ends();
     for field in tree.fields {
-        if field.rubric && field.terminal {
+        if field.role == FieldRole::Rubric && field.terminal {
             other_names.push(field.name.clone());
             let revision_end = field
                 .value
@@ -1086,7 +1166,7 @@ fn stamp_rubric(
     let (field, owner) = tree
         .fields
         .iter()
-        .filter(|field| field.rubric && field.terminal && field.value.is_none())
+        .filter(|field| field.role == FieldRole::Rubric && field.terminal && field.value.is_none())
         .filter(|field| field.name == rubric.name)
         .find_map(|field| Some((field, field.reference?)))
         .ok_or_else(|| Failure::new(FailureCode::FieldNotFound, "signature field is missing"))?;
@@ -1096,7 +1176,9 @@ fn stamp_rubric(
         let (Some(reference), Some(rect), Some(page)) =
             (widget.reference, widget.rect, widget.page)
         else {
-            continue;
+            return Err(Failure::invalid(
+                "rubric widget needs an indirect reference, a rectangle and a page",
+            ));
         };
         let frame = appearance_frame(
             store.page_rotate(page),
@@ -1255,6 +1337,7 @@ const fn widget_for_page(page: u32, rect: [f64; 4], reference: ObjRef) -> Widget
 #[inline(never)]
 fn create_field(
     store: &mut Store<'_, '_>,
+    objects: &mut Objects,
     field: &NewField<'_>,
     lock: Option<&FieldLock>,
     reference: ObjRef,
@@ -1268,7 +1351,9 @@ fn create_field(
         (b"Rect", rect_object(field.rect)),
     ]);
     if let Some(value) = lock {
-        dict.insert(b"Lock", Object::Dict(lock_dictionary(value)));
+        let lock_reference = objects.reserve()?;
+        store.set_body(lock_reference, Object::Dict(lock_dictionary(value)), None);
+        dict.insert(b"Lock", Object::Ref(lock_reference));
     }
     store.set_body(reference, Object::Dict(dict), None);
     append_field(store, reference)?;
@@ -1319,7 +1404,7 @@ fn select_field(
                 ));
             }
             let reference = objects.reserve()?;
-            let widget = create_field(store, new, request.lock.as_ref(), reference)?;
+            let widget = create_field(store, objects, new, request.lock.as_ref(), reference)?;
             Ok((reference, vec![widget]))
         }
         Selection::Existing(title) => {
@@ -1426,7 +1511,7 @@ fn write_widget(
     if let Some(value) = characteristics {
         dict.insert(b"MK", Object::Dict(value));
     }
-    if !tree.annotations.contains_key(&reference) {
+    if tree.annotations.get(reference).is_none() {
         store.edit_array(
             &Target {
                 base: Base::Page(page),
@@ -1643,91 +1728,45 @@ fn operands(contents: &mut Vec<u8>, numbers: &[f64]) {
     }
 }
 
-fn ensure_first_signature(
-    revision: &DocumentRevisions<'_>,
-    document: &Document<'_>,
-    tree: &FieldTree<'_, '_>,
-    certification: Certification,
-) -> Outcome<()> {
-    prior_signature(revision, document, tree, certification)
-        .map_or(Ok(()), |reason| Err(Failure::request(reason)))
+fn prior_signature(revision: &DocumentRevisions<'_>, policies: &[SignedPolicy]) -> bool {
+    if !policies.is_empty() {
+        return true;
+    }
+    if revision.single_revision() {
+        return false;
+    }
+    let report = revision.verification();
+    report.failure.is_some()
+        || report
+            .dictionaries
+            .iter()
+            .any(|dictionary| !dictionary.usage_rights)
 }
 
-fn prior_signature(
-    revision: &DocumentRevisions<'_>,
-    document: &Document<'_>,
-    tree: &FieldTree<'_, '_>,
-    certification: Certification,
-) -> Option<&'static str> {
-    if matches!(certification, Certification::Certified)
-        || tree
-            .fields
-            .iter()
-            .any(|field| field.signature && field.value.is_some())
-    {
-        return Some("DocMDP certification must be the first signature");
-    }
-    let trimmed;
-    let report = if document.bytes().len() == revision.bytes().len() {
-        revision.verification()
-    } else {
-        trimmed = DocumentRevisions::new(document.bytes());
-        trimmed.verification()
-    };
-    (report.failure.is_some() || !report.dictionaries.is_empty())
-        .then_some("DocMDP certification requires a document without previous signatures")
+pub(crate) fn has_signature_value(document: &Document<'_>) -> Outcome<bool> {
+    let tree = FieldTree::read(document, PageIndex::Skip)?;
+    Ok(signed_policies(document, &tree)?
+        .iter()
+        .any(|policy| *policy.signature != Object::Null))
 }
 
 pub(crate) fn signature_policies(
     document: &Document<'_>,
     index: &RevisionIndex<'_>,
 ) -> Outcome<Vec<SignaturePolicy>> {
-    let catalog = document.catalog()?;
-    let perms = match catalog.as_deref().and_then(Object::as_dict) {
-        Some(dict) => resolved(document, dict, b"Perms")?,
-        None => None,
-    };
-    let certification = perms
-        .as_deref()
-        .and_then(Object::as_dict)
-        .and_then(|dict| dict.get(b"DocMDP"));
-    let mut policies = Vec::new();
-    for field in FieldTree::read(document, PageIndex::Skip)?.fields {
-        let Some(value) = field.value.filter(|_| field.signature && field.terminal) else {
-            continue;
-        };
-        let Some(byte_range) =
-            signature_value(document, index, &value)?.and_then(|signature| signature.byte_range)
+    let tree = FieldTree::read(document, PageIndex::Skip)?;
+    let mut policies: Vec<SignaturePolicy> = Vec::new();
+    for policy in signed_policies(document, &tree)? {
+        let Some(byte_range) = signature_value(document, index, &policy.signature)?
+            .and_then(|signature| signature.byte_range)
         else {
             continue;
         };
-        let signature = document.follow(&value)?;
-        let mut field_locks = Vec::new();
-        if let Some(dict) = signature.as_dict() {
-            for item in array(document, dict, b"Reference")? {
-                let resolved_item = document.follow(&item)?;
-                if let Some(reference) = resolved_item.as_dict()
-                    && named(document, reference, b"TransformMethod", b"FieldMDP")?
-                {
-                    field_locks.push(match reference.get(b"TransformParams") {
-                        Some(params) => read_field_lock(document, params)?,
-                        None => FieldLock {
-                            action: None,
-                            fields: Vec::new(),
-                        },
-                    });
-                }
-            }
-        }
         policies.push(SignaturePolicy {
             byte_range,
-            doc_mdp: if certification == Some(&value) {
-                Some(doc_mdp_permission(document, &signature)?.unwrap_or(1))
-            } else {
-                None
-            },
-            field_locks,
-            field_name: field.name,
+            doc_mdp: policy.doc_mdp,
+            field_locks: policy.field_locks,
+            field_name: policy.name,
         });
     }
     Ok(policies)
@@ -1741,8 +1780,10 @@ pub(crate) fn revision_fields(document: &Document<'_>) -> Outcome<Vec<RevisionFi
             let mut references: Vec<_> = field.reference.into_iter().collect();
             references.extend(field.widgets.iter().filter_map(|widget| widget.reference));
             RevisionField {
+                button: field.button,
                 name: field.name,
                 references,
+                role: field.role,
                 signature: field.signature,
                 value: field.value,
             }
@@ -1826,12 +1867,7 @@ pub fn add_rubric_fields(
     }
     let document = appendable_revision(revision, limits)?;
     let tree = FieldTree::read(&document, PageIndex::Build)?;
-    if matches!(doc_mdp(&document)?.0, Certification::Certified)
-        || tree
-            .fields
-            .iter()
-            .any(|field| field.signature && field.value.is_some())
-    {
+    if prior_signature(revision, &signed_policies(&document, &tree)?) {
         return Err(Failure::new(FailureCode::DocumentLocked, "signed document"));
     }
     let names: HashSet<_> = tree
@@ -1942,14 +1978,9 @@ pub fn add_signature_fields_in(
         return Err(Failure::request("no signature fields supplied"));
     }
     let document = appendable_revision(revision, limits)?;
-    let (certification, _) = doc_mdp(&document)?;
-    if matches!(certification, Certification::Certified) {
-        return Err(Failure::new(
-            FailureCode::DocumentLocked,
-            "DocMDP forbids creating signature fields",
-        ));
-    }
     let tree = FieldTree::read(&document, PageIndex::Build)?;
+    let policies = signed_policies(&document, &tree)?;
+    enforce_policies(&policies, &[], UpdateKind::AddFields)?;
     let mut names = Vec::with_capacity(tree.fields.len().saturating_add(count));
     for field in &tree.fields {
         let name = field.name.as_str();
@@ -1979,7 +2010,8 @@ pub fn add_signature_fields_in(
         names.insert(index, field.name);
         selected_names.push(field.name);
         let lock = read_lock(&mut reader)?;
-        let widget = create_field(&mut store, &field, lock.as_ref(), objects.reserve()?)?;
+        let reference = objects.reserve()?;
+        let widget = create_field(&mut store, &mut objects, &field, lock.as_ref(), reference)?;
         write_widget(
             &mut store,
             &mut objects,
@@ -1995,16 +2027,10 @@ pub fn add_signature_fields_in(
             "signature fields payload has trailing bytes",
         ));
     }
-    if field_locked(&document, &tree, &selected_names)? {
-        return Err(Failure::new(
-            FailureCode::DocumentLocked,
-            "FieldMDP forbids changing the selected field",
-        ));
-    }
+    enforce_policies(&policies, &selected_names, UpdateKind::AddFields)?;
     check_historical_transforms(
         revision,
-        &tree,
-        certification,
+        &policies,
         &selected_names,
         UpdateKind::AddFields,
         limits,
@@ -2021,22 +2047,19 @@ fn prepare_update(
     trace.count(Counter::Bytes, revision.bytes().len());
     let pdf = revision.bytes();
     let document = appendable_revision(revision, limits)?;
-    let (certification, permission) = doc_mdp(&document)?;
-    if matches!(certification, Certification::Certified) && !matches!(permission, Some(2 | 3)) {
-        return Err(Failure::new(
-            FailureCode::DocumentLocked,
-            "DocMDP forbids signing this document",
-        ));
-    }
     let tree = FieldTree::read(
         &document,
         match request.selection {
-            Selection::Create(_) => PageIndex::Skip,
-            Selection::Existing(_) => PageIndex::Build,
+            Selection::Create(_) if request.rubric.is_none() => PageIndex::Skip,
+            Selection::Create(_) | Selection::Existing(_) => PageIndex::Build,
         },
     )?;
-    if request.certification != 0 {
-        ensure_first_signature(revision, &document, &tree, certification)?;
+    let policies = signed_policies(&document, &tree)?;
+    enforce_policies(&policies, &[], UpdateKind::Sign)?;
+    if request.certification != 0 && prior_signature(revision, &policies) {
+        return Err(Failure::request(
+            "DocMDP certification must be the first signature",
+        ));
     }
     let title = match &request.selection {
         Selection::Create(field) => field.name,
@@ -2046,20 +2069,8 @@ fn prepare_update(
         title,
         request.rubric.as_ref().map_or(title, |rubric| rubric.name),
     ];
-    if field_locked(&document, &tree, &touched)? {
-        return Err(Failure::new(
-            FailureCode::DocumentLocked,
-            "FieldMDP forbids changing the selected field",
-        ));
-    }
-    check_historical_transforms(
-        revision,
-        &tree,
-        certification,
-        &touched,
-        UpdateKind::Sign,
-        limits,
-    )?;
+    enforce_policies(&policies, &touched, UpdateKind::Sign)?;
+    check_historical_transforms(revision, &policies, &touched, UpdateKind::Sign, limits)?;
     let lock = match &request.selection {
         Selection::Create(_) => request.lock.clone(),
         Selection::Existing(_) => tree
@@ -2081,18 +2092,10 @@ fn prepare_update(
     if request.appearance.is_some() && widgets.is_empty() {
         return Err(Failure::request("visible signature field has no widget"));
     }
-    let unsigned_single_revision = matches!(certification, Certification::Uncertified)
-        && !tree
-            .fields
-            .iter()
-            .any(|existing| existing.signature && existing.value.is_some())
-        && revision.single_revision();
-    let links = if unsigned_single_revision
-        || prior_signature(revision, &document, &tree, certification).is_none()
-    {
-        LinkImport::Keep
-    } else {
+    let links = if prior_signature(revision, &policies) {
         LinkImport::Drop
+    } else {
+        LinkImport::Keep
     };
     for widget in &widgets {
         write_widget(
@@ -2795,7 +2798,7 @@ mod tests {
         let source = signature_fields(&first.pdf, &limits).unwrap();
         let end = *source.revisions.last().unwrap();
         assert_eq!(end, first_end);
-        let changes = revision_changes(&second.pdf, end, &limits).unwrap();
+        let changes = revision_changes(&second.pdf, end).unwrap();
         assert!(!changes.page_content_changed);
         assert!(
             changes
@@ -2805,7 +2808,7 @@ mod tests {
                     && change.revision_end == second.pdf.len())
         );
         assert_eq!(
-            revision_changes(&second.pdf, first.pdf.len(), &limits)
+            revision_changes(&second.pdf, first.pdf.len())
                 .unwrap_err()
                 .code,
             FailureCode::IncompleteRevision

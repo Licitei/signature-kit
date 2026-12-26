@@ -122,7 +122,18 @@ Delivery order is fixed:
   (recognised vs unknown), timestamp evidence and revocation. Revocation has three
   distinct states: `notChecked`, `embeddedEvidence` (OCSP/CRL present but not
   evaluated) and `verified { good | revoked | unknown }`. Present evidence is never
-  reported as verified. Each signature also reports its DocMDP/FieldMDP outcome,
+  reported as verified. A later change is permitted only when it is proven harmless:
+  added signatures count after they verify, read-only fields count as page content, and
+  objects without a proven role stay unknown. Permitted changes that lie over signed text or
+  redraw a field without a value change add a warning. Changes are tracked by object
+  number and by the page that lists them, and a page tree node never changes. The covering
+  check never interprets what a later change draws. It compares the annotation rectangle, or
+  the whole page when the annotation has no usable appearance, with the boxes of the signed
+  text. A signed annotation that showed text also warns when it is removed, hidden or moved. Reading the signed text has one budget per document, and when it
+  runs out the report says that the check was not finished. A document whose revisions cannot be read
+  fails instead of reporting no signatures. One policy reader serves signing and
+  verification; a missing DocMDP `/P` means 2 (ISO 32000-1, Table 254). Each signature
+  also reports its DocMDP/FieldMDP outcome,
   verified time evidence and PAdES level (`B-B`, `B-T`, `B-LT`, `B-LTA`).
 
 ## Certificate and evidence rules

@@ -1,5 +1,5 @@
 import { describe, expect, layer } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import { TestClock } from "effect/testing";
 import { trustAt } from "../../../tooling/testing/cosign.js";
 import { pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
@@ -408,7 +408,10 @@ layer(signableLayer, { buildPerTest: true })((it) => {
                 appearance: { ...appearance.appearance, signedAt: facts.signedAt },
               }),
             );
-            expect(failure).toMatchObject({ code: "stampIdentityMismatch" });
+            expect(failure).toMatchObject({
+              code: "stampIdentityMismatch",
+              stampReason: "contradictsCertificate",
+            });
           }
           const Bare: StampView = (h, { size }) =>
             h.view.style(size).children(h.text.style({ fontSize: 8 }).children("Aprovado"));
@@ -420,7 +423,10 @@ layer(signableLayer, { buildPerTest: true })((it) => {
           });
           expect(
             yield* Effect.flip(pdf.prepare(source, { session, policy: "cades", ...nameless })),
-          ).toMatchObject({ code: "stampIdentityMismatch" });
+          ).toMatchObject({
+            code: "stampIdentityMismatch",
+            stampReason: "contradictsCertificate",
+          });
           const honest = yield* signatoryAppearance({ report, id: alice.id, facts });
           const invisible = yield* Effect.flip(
             pdf.prepare(source, {
@@ -433,6 +439,112 @@ layer(signableLayer, { buildPerTest: true })((it) => {
           expect(["stampNeedsVisibleField", "pdfPrepareFailed"]).toContain(invisible.code);
         }),
       60_000,
+    );
+
+    it.effect(
+      "draws every rubric when the signature field is created while signing",
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(trustAt.getTime());
+          const documents = yield* Documents;
+          const pdf = yield* PdfSignatures;
+          const draft = yield* documents.open(
+            pdfObjects([
+              "<< /Type /Catalog /Pages 2 0 R >>",
+              "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+              "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> >>",
+              "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> >>",
+            ]),
+          );
+          const name = rubricFieldName(person.id);
+          const source = yield* pdf.addRubricFields(draft, [
+            { name, page: 0, rect: [20, 20, 80, 40] },
+            { name: `${name}-b`, page: 1, rect: [20, 20, 80, 40] },
+          ]);
+          const session = yield* openSession("ecpf");
+          const Mark: StampView = (h, { size }) =>
+            h.view.style(size).children(h.text.style({ fontSize: 7 }).children("rubricado"));
+          const mark = yield* composeStamp(Mark, {
+            data: yield* pdf.stampFacts(session),
+            size: { width: 60, height: 20 },
+          });
+          const prepared = yield* pdf.prepare(source, {
+            session,
+            policy: "cades",
+            field: { kind: "create", name: "Assinatura", page: 1, rect: [100, 100, 260, 160] },
+            appearance: { kind: "visible" },
+            rubric: { name, marks: [{ width: 60, height: 20, pdf: mark }] },
+          });
+          const signed = (yield* pdf.confirm(prepared.preparationId)).signedRevision;
+          const shown = (yield* words(yield* exported(signed)))
+            .filter(({ text }) => text === "rubricado")
+            .map(({ page }) => page);
+          expect(shown).toEqual([0]);
+          expect(
+            (yield* pdf.fields(signed)).rubrics.map(({ name: field, stamped }) => [field, stamped]),
+          ).toEqual([
+            [name, true],
+            [`${name}-b`, false],
+          ]);
+        }),
+      60_000,
+    );
+
+    it.effect.each([
+      { text: "visible", show: "0 Tr 10 10 Td (*) Tj", reason: undefined },
+      { text: "invisible", show: "3 Tr 10 10 Td (*) Tj", reason: "noReadableText" },
+      { text: "clip-only", show: "7 Tr 10 10 Td (*) Tj", reason: "noReadableText" },
+      { text: "off-page", show: "0 Tr 10 -300 Td (*) Tj", reason: "noReadableText" },
+      { text: "no", show: "", reason: "noReadableText" },
+      { text: "tiny", show: "0.05 0 0 0.05 10 10 Tm (*) Tj", reason: "noReadableText" },
+      { text: "small", show: "0.5 0 0 0.5 10 10 Tm (*) Tj", reason: undefined },
+      { text: "transparent", show: "/G0 gs 10 10 Td (*) Tj", reason: "noReadableText" },
+      { text: "translucent", show: "/G1 gs 10 10 Td (*) Tj", reason: undefined },
+      {
+        text: "path-clipped",
+        show: "ET 0 0 1 1 re W n BT /F1 8 Tf 10 10 Td (*) Tj",
+        reason: "noReadableText",
+      },
+      {
+        text: "path-framed",
+        show: "ET 0 0 160 60 re W n BT /F1 8 Tf 10 10 Td (*) Tj",
+        reason: undefined,
+      },
+      {
+        text: "another",
+        show: "0 Tr 10 10 Td (Someone Else) Tj",
+        reason: "contradictsCertificate",
+      },
+    ])("proves the signer name of a custom stamp from $text text", ({ show, reason }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(trustAt.getTime());
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const session = yield* openSession("ecpf");
+        const facts = yield* pdf.stampFacts(session);
+        const content = `10 40 100 2 re f BT /F1 8 Tf ${show.replace("*", facts.name)} ET`;
+        const stamp = pdfObjects([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 60] /Contents 4 0 R /Resources << /ExtGState << /G0 << /ca 0 >> /G1 << /ca 0.5 >> >> /Font << /F1 5 0 R >> >> >>",
+          `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+          "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        ]);
+        const source = yield* documents.open(yield* contract([alice], 1));
+        const prepared = yield* Effect.result(
+          pdf.prepare(source, {
+            session,
+            policy: "cades",
+            field: { kind: "create", name: "Nova", page: 0, rect: [10, 10, 170, 70] },
+            appearance: { kind: "stamp", pdf: stamp, signedAt: facts.signedAt },
+          }),
+        );
+        expect(
+          Result.isFailure(prepared)
+            ? [prepared.failure.code, prepared.failure.stampReason]
+            : [prepared.success.stampCheck, undefined],
+        ).toEqual([reason === undefined ? "textOnly" : "stampIdentityMismatch", reason]);
+      }),
     );
 
     it.effect(

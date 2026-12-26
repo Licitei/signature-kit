@@ -35,7 +35,7 @@ use signature_kit_pdf_core::failure::{Failure, Outcome};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::font_tables::{Standard14Font, win_ansi_unicode};
 use signature_kit_pdf_core::inspection::{
-    Graphics, InspectOptions, Inspection, Limits, text_limits,
+    Graphics, HiddenText, InspectOptions, Inspection, Limits, text_limits,
 };
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::layout::{self, TextOptions};
@@ -105,6 +105,7 @@ const FLAG_PAGE_LIMIT: u32 = 128;
 const FLAG_LAZY_RECOVER: u32 = 256;
 const FLAG_RUNS: u32 = 32;
 const FLAG_GRAPHICS: u32 = 512;
+const FLAG_VISIBLE_TEXT: u32 = 1024;
 const STATUS_OK: u32 = 0;
 #[cfg(feature = "tools")]
 const TEXT_MAGIC: u32 = 0x5854_4450;
@@ -872,8 +873,22 @@ pub(crate) unsafe extern "C" fn pdf_core_inspect(
             page_indexes: page_indexes(&inner_request, &document)?,
             runs: inner_request.has(FLAG_RUNS),
         };
-        encode(&document::inspect_opened(&document, &options, &limits)?)
+        let hidden_text = hidden_text(inner_request.flags);
+        encode(&document::inspect_opened(
+            &document,
+            &options,
+            hidden_text,
+            &limits,
+        )?)
     }))
+}
+
+const fn hidden_text(flags: u32) -> HiddenText {
+    if flags & FLAG_VISIBLE_TEXT != 0 {
+        HiddenText::Skip
+    } else {
+        HiddenText::Keep
+    }
 }
 
 fn search_options(
@@ -1337,7 +1352,8 @@ fn encode_signatures(report: &Report) -> Outcome<Writer> {
             | (u32::from(byte_range.is_some()) << 1_i32)
             | (u32::from(contents.is_some()) << 2_i32)
             | (u32::from(dictionary.byte_range_values.is_some()) << 3_i32)
-            | (u32::from(dictionary.unsigned_placeholder) << 4_i32);
+            | (u32::from(dictionary.unsigned_placeholder) << 4_i32)
+            | (u32::from(dictionary.usage_rights) << 5_i32);
         out.u32(u32::try_from(dictionary.number).unwrap_or(u32::MAX));
         out.u32(u32::try_from(dictionary.generation).unwrap_or(u32::MAX));
         out.u32(saturate(dictionary.object_start));
@@ -1499,13 +1515,19 @@ fn encode_revision_changes(report: &RevisionChanges) -> Outcome<Writer> {
         Writer::with_capacity(20_usize.saturating_add(report.changes.len().saturating_mul(20)));
     out.u32(REVISION_CHANGES_MAGIC);
     out.u32(SIGNING_RESULT_VERSION);
-    out.u32(u32::from(report.page_content_changed));
+    out.u32(
+        u32::from(report.page_content_changed) | (u32::from(!report.covering_checked) << 1_i32),
+    );
     out.u32(len32(report.from_revision_index)?);
     out.u32(len32(report.changes.len())?);
     for change in &report.changes {
         object_ref(&mut out, Some(change.reference));
         out.u32(u32::from(change.kind));
-        out.u32(u32::from(change.added) | (u32::from(change.removed) << 1_i32));
+        out.u32(
+            u32::from(change.added)
+                | (u32::from(change.removed) << 1_i32)
+                | (u32::from(change.covers) << 2_i32),
+        );
         out.u32(len32(change.revision_end)?);
         out.u32(len32(change.field_names.len())?);
         for field in &change.field_names {
@@ -2267,11 +2289,7 @@ pub(crate) unsafe extern "C" fn pdf_core_revision_changes(
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     finish(pdf.and_then(|bytes| {
         with_revision(bytes, pdf_len, |revision| {
-            encode_revision_changes(&revision_changes_in(
-                revision,
-                from_revision_end,
-                &Limits::default(),
-            )?)
+            encode_revision_changes(&revision_changes_in(revision, from_revision_end)?)
         })
     }))
 }
@@ -2787,7 +2805,10 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
                                 .collect::<Outcome<Vec<_>>>()?,
                         ),
                     };
-                    encode(&document::inspect_opened(document, &options, &limits)?)
+                    let hidden = hidden_text(flags);
+                    encode(&document::inspect_opened(
+                        document, &options, hidden, &limits,
+                    )?)
                 }
                 _ => Err(Failure::invalid("invalid lazy profile")),
             })?

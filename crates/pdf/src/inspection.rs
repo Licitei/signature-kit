@@ -38,6 +38,17 @@ pub enum Graphics {
     Skip,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the internal ABI shares this enum with the WASM crate"
+)]
+pub enum HiddenText {
+    #[default]
+    Keep,
+    Skip,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InspectOptions {
     pub graphics: Graphics,

@@ -9,7 +9,7 @@ import {
   signatureLtv,
 } from "./decisions.js";
 import { verifyIcpBrasilPolicyHash } from "../cms/icp-brasil.js";
-import { reportPolicy } from "../verification-evidence.js";
+import { reportPolicy, violatesFieldLock } from "../verification-evidence.js";
 import type {
   SignatureEvidence,
   VerificationServices,
@@ -91,11 +91,12 @@ export const changeCategory = (
     Match.when("signature", () => "signature"),
     Match.whenOr("signatureField", "widgetAppearance", "acroForm", () => "signatureField"),
     Match.when("formValue", () => "formFill"),
+    Match.when("fieldAppearance", () => "fieldAppearance"),
     Match.whenOr("annotation", "link", () => "annotation"),
     Match.when("dss", () => "validationData"),
     Match.when("docTimeStamp", () => "documentTimestamp"),
     Match.when("pageContent", () => "pageContent"),
-    Match.when("catalogOther", () => "metadata"),
+    Match.whenOr("catalogOther", "metadata", () => "metadata"),
     Match.when("unknown", () => "unknown"),
     Match.exhaustive,
   );
@@ -664,6 +665,11 @@ export const signatureReport = Effect.fn(function* (
       : changes.policies.find(
           ({ byteRange }) => verification.coverage.revisionEnd === byteRange[2] + byteRange[3],
         );
+  const granted =
+    policyEntry?.docMdp ??
+    changes?.policies
+      .flatMap(({ docMdp }) => (docMdp === undefined ? [] : [docMdp]))
+      .toSorted((left, right) => left - right)[0];
   if (changes === undefined && verification.coverage.kind !== "invalid" && intact) {
     issues.push("unknownChangesAfterSigning");
   }
@@ -676,7 +682,7 @@ export const signatureReport = Effect.fn(function* (
         byteRange: policyEntry?.byteRange ?? [0, 0, 0, 0],
         fieldName: policyEntry?.fieldName ?? "",
         fieldLocks: policyEntry?.fieldLocks ?? [],
-        docMdp: policyEntry?.docMdp ?? 2,
+        docMdp: granted ?? 2,
       },
       changes,
       context.fieldNames,
@@ -695,10 +701,18 @@ export const signatureReport = Effect.fn(function* (
       issues.push("unknownObjectsAfterSigning");
     if (violations.some(({ kind }) => kind !== "unknown")) {
       issues.push(
-        policyEntry?.docMdp !== undefined || (policyEntry?.fieldLocks.length ?? 0) > 0
+        granted !== undefined ||
+          violations.some((change) => violatesFieldLock(policyEntry?.fieldLocks ?? [], change))
           ? "mdpViolation"
           : "forbiddenChangesAfterSigning",
       );
+    }
+    if (changes.changes.some(({ coversSignedText }) => coversSignedText === true)) {
+      issues.push("signedTextCovered");
+    }
+    if (changes.signedTextNotChecked === true) issues.push("signedTextNotChecked");
+    if (permitted.some(({ kind }) => kind === "fieldAppearance")) {
+      issues.push("fieldAppearanceChanged");
     }
     if (permitted.length > 0) issues.push("permittedChangesAfterSigning");
     return {

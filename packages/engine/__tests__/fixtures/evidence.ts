@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -76,4 +76,35 @@ export const inProcessEvidenceServers = Effect.gen(function* () {
       : { status: 200, headers: { "content-type": "application/ocsp-response" }, body: status };
   });
   return { tsaUrl: `${server.baseUrl}/tsa`, ocspUrl: `${server.baseUrl}/ocsp` };
+});
+
+export const timestampImprint = Effect.fnUntraced(function* (digest: Uint8Array) {
+  const signer = yield* tsaSigner;
+  const genTime = yield* DateTime.nowAsDate;
+  return yield* Effect.promise(async () => {
+    const request = new pkijs.TimeStampReq({
+      version: 1,
+      messageImprint: new pkijs.MessageImprint({
+        hashAlgorithm: new pkijs.AlgorithmIdentifier({
+          algorithmId: "2.16.840.1.101.3.4.2.1",
+          algorithmParams: new asn1js.Null(),
+        }),
+        hashedMessage: new asn1js.OctetString({ valueHex: new Uint8Array(digest).buffer }),
+      }),
+    });
+    const response = await timestampResponse(
+      new Uint8Array(request.toSchema().toBER(false)),
+      signer,
+      { primitiveContent: true, genTime },
+    );
+    const token = pkijs.TimeStampResp.fromBER(new Uint8Array(response).buffer).timeStampToken;
+    return new Uint8Array(token?.toSchema().toBER(false) ?? new ArrayBuffer(0));
+  });
+});
+
+export const timestampToken = Effect.fnUntraced(function* (content: Uint8Array) {
+  const digest = yield* Effect.promise(() =>
+    crypto.subtle.digest("SHA-256", new Uint8Array(content)),
+  );
+  return yield* timestampImprint(new Uint8Array(digest));
 });

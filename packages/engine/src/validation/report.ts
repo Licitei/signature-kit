@@ -87,6 +87,9 @@ export const ValidationCode = Schema.Literals([
   "pageContentChangedAfterSigning",
   "unknownObjectsAfterSigning",
   "forbiddenChangesAfterSigning",
+  "signedTextCovered",
+  "signedTextNotChecked",
+  "fieldAppearanceChanged",
   "permittedChangesAfterSigning",
   "rubricsAfterSigning",
   "laterRevisions",
@@ -149,6 +152,9 @@ export const validationSeverities = {
   pageContentChangedAfterSigning: "error",
   unknownObjectsAfterSigning: "error",
   forbiddenChangesAfterSigning: "error",
+  signedTextCovered: "warning",
+  signedTextNotChecked: "warning",
+  fieldAppearanceChanged: "warning",
   permittedChangesAfterSigning: "info",
   rubricsAfterSigning: "info",
   laterRevisions: "info",
@@ -228,6 +234,12 @@ export const validationMessages = {
     pageContentChangedAfterSigning: "O conteúdo de páginas foi alterado depois da assinatura.",
     unknownObjectsAfterSigning: "Objetos não reconhecidos foram adicionados depois da assinatura.",
     forbiddenChangesAfterSigning: "Alterações não permitidas foram feitas depois da assinatura.",
+    signedTextCovered:
+      "Algo adicionado depois desta assinatura está sobre texto assinado. Compare com a versão assinada.",
+    signedTextNotChecked:
+      "Não foi possível ler todo o texto assinado para verificar se algo adicionado depois desta assinatura está sobre ele. Compare com a versão assinada.",
+    fieldAppearanceChanged:
+      "A aparência de um campo de formulário foi alterada sem alteração correspondente no valor.",
     permittedChangesAfterSigning:
       "Houve alterações permitidas depois da assinatura (novas assinaturas, campos ou dados de validação).",
     rubricsAfterSigning: "Rubricas foram adicionadas depois desta assinatura.",
@@ -303,6 +315,12 @@ export const validationMessages = {
     pageContentChangedAfterSigning: "Page content was changed after signing.",
     unknownObjectsAfterSigning: "Unrecognised objects were added after signing.",
     forbiddenChangesAfterSigning: "Changes that are not permitted were made after signing.",
+    signedTextCovered:
+      "Something added after this signature lies over signed text. Compare with the signed version.",
+    signedTextNotChecked:
+      "The signed text could not be read in full to check whether something added after this signature lies over it. Compare with the signed version.",
+    fieldAppearanceChanged:
+      "The appearance of a form field was changed without a matching change to its value.",
     permittedChangesAfterSigning:
       "Permitted changes were made after signing (new signatures, fields or validation data).",
     rubricsAfterSigning: "Initials were added after this signature.",
@@ -469,6 +487,7 @@ export const ChangeCategory = Schema.Literals([
   "signatureField",
   "rubric",
   "formFill",
+  "fieldAppearance",
   "annotation",
   "validationData",
   "documentTimestamp",
@@ -586,6 +605,7 @@ export const RevisionEventSchema = Schema.Struct({
     "validationData",
     "rubric",
     "formFill",
+    "fieldAppearance",
     "annotation",
     "fields",
     "pageContent",

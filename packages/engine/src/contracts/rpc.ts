@@ -243,6 +243,7 @@ const PdfReportedChanges = Schema.Struct({
   recognisedObjectCount: Count,
   unknownObjectCount: Count,
   pageContentChanged: Schema.Boolean,
+  signedTextNotChecked: Schema.optional(Schema.Boolean),
 });
 
 const TimestampEvidence = Schema.Union([
@@ -266,7 +267,7 @@ const TimestampEvidence = Schema.Union([
 
 const PdfSignatureVerification = Schema.Struct({
   fieldName: Schema.optional(Schema.String),
-  kind: PdfCoreSignatureDictionaryKindSchema,
+  kind: PdfCoreSignatureDictionaryKindSchema.pick(["signature", "documentTimestamp"]),
   integrity: Schema.Literals(["valid", "invalid", "unsupported"]),
   coverage: Schema.Struct({
     kind: Schema.Literals(["wholeFile", "partial", "invalid"]),
@@ -309,6 +310,7 @@ const pdfSignatureVerificationCodec: Schema.Codec<PdfSignatureVerification> =
   PdfSignatureVerification;
 export const PdfVerificationReport = Schema.Struct({
   signatures: Schema.Array(pdfSignatureVerificationCodec),
+  usageRightsSignatures: Schema.optional(Count),
 });
 export type PdfVerificationReport = (typeof PdfVerificationReport)["Type"];
 
@@ -325,6 +327,8 @@ export const ComparisonReport = Schema.Struct({
     "unknownChanges",
     "untrustedSignatures",
     "noSignatures",
+    "signedTextCovered",
+    "signedTextNotChecked",
   ]),
   reasons: Schema.Array(
     Schema.Literals([
@@ -338,6 +342,8 @@ export const ComparisonReport = Schema.Struct({
       "untrustedSignature",
       "revokedSignature",
       "noNewSignatures",
+      "signedTextCovered",
+      "signedTextNotChecked",
     ]),
   ),
 });

@@ -118,6 +118,7 @@ const revisionTimeline = (
         Match.when("signatureField", () => "fields"),
         Match.when("rubric", () => "rubric"),
         Match.when("formFill", () => "formFill"),
+        Match.when("fieldAppearance", () => "fieldAppearance"),
         Match.when("annotation", () => "annotation"),
         Match.when("validationData", () => "validationData"),
         Match.when("pageContent", () => "pageContent"),
@@ -328,6 +329,15 @@ const validatePdf = Effect.fn(function* (
   }
   if (signatures.some(({ modifications }) => modifications.status === "forbidden")) {
     documentIssues.push("modifiedAfterSigning");
+  }
+  for (const code of [
+    "signedTextCovered",
+    "signedTextNotChecked",
+    "fieldAppearanceChanged",
+  ] as const) {
+    if (signatures.some(({ issues }) => issues.some((found) => found.code === code))) {
+      documentIssues.push(code);
+    }
   }
   for (const { kind, verdict } of signatures) {
     if (kind !== "documentTimestamp" || verdict.indication === "TOTAL-PASSED") continue;

@@ -1,5 +1,5 @@
 use core::slice::from_ref;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::signing::AppearanceFrame;
 use super::{Compression, Store};
@@ -8,6 +8,7 @@ use crate::failure::{Failure, Outcome};
 use crate::inspection::Limits;
 use crate::num::sort_total;
 use crate::object::{Dict, ObjRef, Object};
+use crate::revision::Keyed;
 
 const MAX_IMPORT_DEPTH: usize = 32;
 const MAX_IMPORT_OBJECTS: usize = 512;
@@ -30,7 +31,7 @@ pub(crate) struct ImportedLink {
 
 struct Copier<'store, 'source, 'target_doc, 'target_data, Reserve> {
     active: HashSet<ObjRef>,
-    copied: HashMap<ObjRef, ObjRef>,
+    copied: Keyed<ObjRef>,
     reserve: &'store mut Reserve,
     source: &'source Document<'source>,
     store: &'store mut Store<'target_doc, 'target_data>,
@@ -76,7 +77,7 @@ where
     }
 
     fn reference(&mut self, reference: ObjRef, depth: usize) -> Outcome<ObjRef> {
-        if let Some(found) = self.copied.get(&reference) {
+        if let Some(found) = self.copied.get(reference) {
             return Ok(*found);
         }
         if !self.active.insert(reference) {
@@ -96,7 +97,7 @@ where
             self.store.set_body(target, object, None);
         }
         let _removed = self.active.remove(&reference);
-        let _inserted = self.copied.insert(reference, target);
+        self.copied.insert(reference, target);
         Ok(target)
     }
 }
@@ -245,9 +246,10 @@ fn reusable_fonts(
     target: &Document<'_>,
     resources: &Object,
     previous: &[ObjRef],
-) -> HashMap<ObjRef, ObjRef> {
+) -> Keyed<ObjRef> {
+    let mut reused = Keyed::default();
     if previous.is_empty() {
-        return HashMap::new();
+        return reused;
     }
     let mut existing: Vec<_> = previous
         .iter()
@@ -259,23 +261,20 @@ fn reusable_fonts(
         .collect();
     sort_total(&mut existing, &Ord::cmp);
     existing.dedup();
-    fonts(source, resources)
-        .into_iter()
-        .flatten()
-        .filter_map(|font| {
-            existing
-                .iter()
-                .find(|candidate| {
-                    FontComparison {
-                        source,
-                        target,
-                        remaining: 4_096,
-                    }
-                    .equal(&Object::Ref(font), &Object::Ref(**candidate), 0)
-                })
-                .map(|candidate| (font, *candidate))
-        })
-        .collect()
+    for font in fonts(source, resources).into_iter().flatten() {
+        let equal = existing.iter().find(|candidate| {
+            FontComparison {
+                source,
+                target,
+                remaining: 4_096,
+            }
+            .equal(&Object::Ref(font), &Object::Ref(**candidate), 0)
+        });
+        if let Some(candidate) = equal {
+            reused.insert(font, *candidate);
+        }
+    }
+    reused
 }
 
 fn map_links(
