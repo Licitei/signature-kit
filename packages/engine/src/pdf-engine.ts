@@ -253,6 +253,12 @@ export const pdfEngineLayer = Layer.effectContext(
           signing,
           fields,
           layout,
+          visibleText: core.pipe(
+            Effect.flatMap((backend) =>
+              backend.inspect(bytes(), { links: false, text: true, visibleOnly: true }),
+            ),
+            Effect.mapError(LocalError.fromPdfCore("pdfInspectFailed")),
+          ),
           digest,
           append,
           check,

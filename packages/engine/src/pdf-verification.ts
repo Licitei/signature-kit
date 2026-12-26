@@ -52,7 +52,12 @@ export const pdfVerificationLayer = Layer.effect(
               options,
               source.hash.checkpoint,
             );
-            return { signatures: result.signatures };
+            return {
+              signatures: result.signatures,
+              ...(result.usageRightsSignatures === undefined
+                ? {}
+                : { usageRightsSignatures: result.usageRightsSignatures }),
+            };
           }),
         ),
       compare: (sent, returned, options) =>

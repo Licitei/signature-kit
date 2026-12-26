@@ -46,7 +46,12 @@ import { BrazilianFieldsSchema } from "../certificates/config.js";
 import { pageIndexSchema } from "../wasm/integers.js";
 import { FontFace } from "./fonts.js";
 import { PlacementContext, PlacementCorner } from "./placement.js";
-import { DeclaredSignatorySchema, StampFactsSchema, StampTimeZone } from "../stamp-facts.js";
+import {
+  DeclaredSignatorySchema,
+  StampFactsSchema,
+  StampRefusal,
+  StampTimeZone,
+} from "../stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "../stamp-facts.js";
 import { Effect, Predicate, Schema, SchemaAST, SchemaIssue } from "effect";
@@ -422,6 +427,7 @@ export const PdfPreparation = Schema.Struct({
     fieldName: Schema.String,
     policy: PdfPreparationPolicy,
   }),
+  stampCheck: Schema.optional(Schema.Literal("textOnly")),
 });
 export type PdfPreparation = (typeof PdfPreparation)["Type"];
 
@@ -749,6 +755,7 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
     status: Schema.optional(Schema.Int),
     composeCode: Schema.optional(ComposeErrorCode),
     detail: Schema.optional(Schema.String),
+    stampReason: Schema.optional(StampRefusal),
     check: Schema.optional(SelfVerificationCheck),
     workerReason: Schema.optional(WorkerUnavailableReason),
     schemaName: Schema.optional(LocalErrorSchemaName),

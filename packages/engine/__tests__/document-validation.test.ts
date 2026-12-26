@@ -489,20 +489,116 @@ describe("validateDocument", () => {
         new TextEncoder().encode("%PDF-1.7\n%%EOF"),
         source.slice(0, source.byteLength >> 1),
         hidden,
-        ...Array.from({ length: 12 }, (_, index) => {
-          const copy = source.slice();
-          const at = Math.floor(((index + 1) * copy.byteLength) / 13);
-          copy[at] = (copy[at] ?? 0) ^ 0x20;
-          return copy;
-        }),
       ];
-      const statuses = yield* Effect.forEach(samples, (sample) =>
-        validateDocument(sample, offline).pipe(Effect.map(({ verdict }) => verdict.status)),
-      );
-      expect(statuses.filter((status) => status === "valid")).toEqual([]);
-      expect(statuses[3]).toBe("invalid");
+      const reports = yield* Effect.forEach(samples, (sample) => validateDocument(sample, offline));
+      expect(reports.map(({ verdict }) => verdict.status)).toEqual([
+        "invalid",
+        "invalid",
+        "invalid",
+        "invalid",
+      ]);
+      expect(
+        reports.map(({ issues }) => issues.some(({ code }) => code === "unreadableDocument")),
+      ).toEqual([true, true, true, true]);
+      expect(
+        reports.flatMap(({ signatures }) => signatures.map(({ integrity }) => integrity.status)),
+      ).toEqual([]);
     }).pipe(Effect.provide(withStore(customStore(root)))),
   );
+
+  describe("a flipped byte in a co-signed contract", () => {
+    const flip = (source: Uint8Array, at: number) => {
+      const copy = source.slice();
+      copy[at] = (copy[at] ?? 0) ^ 0x20;
+      return copy;
+    };
+    const untouched = Effect.gen(function* () {
+      const source = yield* fixture("cosign/cosigned.pdf");
+      const report = yield* validateDocument(source, offline);
+      expect(report.verdict.status).toBe("indeterminate");
+      expect(report.signatures.map(({ integrity }) => integrity.status)).toEqual([
+        "intact",
+        "intact",
+      ]);
+      return {
+        source,
+        ranges: report.signatures.flatMap(({ integrity }) =>
+          integrity.byteRange === undefined ? [] : [integrity.byteRange],
+        ),
+      };
+    });
+    const spread = (start: number, length: number, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        Math.min(start + length - 1, start + Math.floor((index * length) / (count - 1))),
+      );
+    const validateFlip = Effect.fnUntraced(function* (source: Uint8Array, at: number) {
+      const report = yield* validateDocument(flip(source, at), offline);
+      return {
+        report,
+        intact: report.signatures.flatMap(({ integrity }) =>
+          integrity.status === "intact" && integrity.byteRange !== undefined
+            ? [integrity.byteRange.join(" ")]
+            : [],
+        ),
+      };
+    });
+
+    it.effect("breaks every signature whose ByteRange covers it", () =>
+      Effect.gen(function* () {
+        const { source, ranges } = yield* untouched;
+        const positions = new Set(
+          ranges.flatMap(([start, first, second, last]) => [
+            ...spread(start, first, 14),
+            ...spread(second, last, 14),
+          ]),
+        );
+        for (const at of positions) {
+          const { report, intact } = yield* validateFlip(source, at);
+          const covering = ranges.filter(
+            ([start, first, second, last]) =>
+              (at >= start && at < start + first) || (at >= second && at < second + last),
+          );
+          expect(covering.length, `offset ${at}`).toBeGreaterThan(0);
+          for (const range of covering)
+            expect(intact, `offset ${at}`).not.toContain(range.join(" "));
+          expect(report.verdict.status, `offset ${at}`).toBe("invalid");
+          expect(
+            report.signatures.length === ranges.length ||
+              report.issues.some(({ code }) => code === "unreadableDocument"),
+            `offset ${at}`,
+          ).toBe(true);
+        }
+      }).pipe(Effect.provide(withStore(customStore(root)))),
+    );
+
+    it.effect("breaks the signature whose Contents it changes and leaves the earlier one", () =>
+      Effect.gen(function* () {
+        const { source, ranges } = yield* untouched;
+        expect(ranges).toHaveLength(2);
+        const latest = ranges[1] ?? [0, 0, 0, 0];
+        const [, first, second] = latest;
+        const hexadecimal = (at: number) => /[0-9a-f]/i.test(String.fromCharCode(source[at] ?? 0));
+        const letter = (at: number) => /[a-f]/i.test(String.fromCharCode(source[at] ?? 0));
+        const digits = Array.from(
+          source.subarray(first, second),
+          (_, index) => first + index,
+        ).filter(hexadecimal);
+        const changed = digits.filter((at) => !letter(at)).filter((_, index) => index % 400 === 0);
+        const sameValue = digits.filter(letter).filter((_, index) => index % 200 === 0);
+        expect(changed.length).toBeGreaterThan(4);
+        expect(sameValue.length).toBeGreaterThan(4);
+        for (const at of changed) {
+          const { report, intact } = yield* validateFlip(source, at);
+          expect(intact, `offset ${at}`).not.toContain(latest.join(" "));
+          expect(report.verdict.status, `offset ${at}`).toBe("invalid");
+        }
+        for (const at of sameValue) {
+          const { intact } = yield* validateFlip(source, at);
+          expect(intact, `offset ${at}`).toEqual(ranges.map((range) => range.join(" ")));
+        }
+      }).pipe(Effect.provide(withStore(customStore(root)))),
+    );
+  });
 
   it.effect("validates the leased revision without reading another runtime's document store", () =>
     Effect.scoped(

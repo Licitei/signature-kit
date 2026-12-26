@@ -148,7 +148,7 @@ const rows = Effect.gen(function* () {
 | `documentLocked` | A certificação do documento ou um bloqueio de campo impede a assinatura. |
 | `signatoryMismatch` | O certificado não pertence ao signatário informado. |
 | `stampNameMissing` | O selo precisa mostrar o nome do titular do certificado. |
-| `stampIdentityMismatch` | O selo indica identidade, horário ou nível legal que o certificado não comprova. |
+| `stampIdentityMismatch` | O selo indica identidade, horário ou nível legal que o certificado não comprova. `stampReason` diz se faltou texto legível (`noReadableText`) ou se o texto contradiz o certificado (`contradictsCertificate`). |
 | `stampTimeOutOfRange` | O horário do selo está fora do intervalo permitido. Solicite novos dados do selo. |
 | `stampNeedsVisibleField` | O selo exige um campo de assinatura visível. |
 | `rubricForeignValue` | A rubrica foi preenchida fora da assinatura do próprio signatário. |

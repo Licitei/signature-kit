@@ -4,6 +4,9 @@ use crate::failure::{Failure, Outcome};
 use crate::inspection::Limits;
 use crate::text::{Session, scan_page};
 
+const SAME_LINE: f64 = 0.1;
+const WORD_GAP: f64 = 0.5;
+
 type Rect = [f64; 4];
 
 #[derive(Clone, Copy)]
@@ -37,6 +40,37 @@ pub struct PageDiagnostics {
     pub usable_chars: u32,
 }
 
+#[derive(Default)]
+struct Trace {
+    areas: Vec<Rect>,
+}
+
+impl Trace {
+    fn glyph(&mut self, bounds: Rect) {
+        let [left, bottom, right, top] = bounds;
+        let (width, height) = (right - left, top - bottom);
+        if let Some([x0, y0, x1, y1]) = self.areas.last_mut() {
+            let close = |from: f64, to: f64, size: f64| (from - to).abs() <= size * SAME_LINE;
+            if close(*y0, bottom, height) && close(*y1, top, height) {
+                let gap = height * WORD_GAP;
+                if left <= *x1 + gap && right >= *x0 - gap {
+                    *x0 = x0.min(left);
+                    *x1 = x1.max(right);
+                    return;
+                }
+            } else if close(*x0, left, width) && close(*x1, right, width) {
+                let gap = width * WORD_GAP;
+                if bottom <= *y1 + gap && top >= *y0 - gap {
+                    *y0 = y0.min(bottom);
+                    *y1 = y1.max(top);
+                    return;
+                }
+            }
+        }
+        self.areas.push([left, bottom, right, top]);
+    }
+}
+
 pub(crate) struct PageScan {
     crop: Rect,
     filled_curves: u32,
@@ -44,6 +78,7 @@ pub(crate) struct PageScan {
     image_count: u32,
     largest_image_fraction: f64,
     nonblank: bool,
+    trace: Option<Trace>,
     unmapped: u32,
     usable_chars: u32,
     visible_chars: u32,
@@ -90,6 +125,12 @@ impl PageScan {
         self.glyphs = self.glyphs.saturating_add(1);
         let invisible = matches!(visibility, Visibility::Hidden);
         let mut unmapped = matches!(source, GlyphSource::Font) && extracted.is_empty();
+        if let Some(trace) = &mut self.trace
+            && let Some(rect) = bounds
+            && !(matches!(source, GlyphSource::Font) && blank(extracted))
+        {
+            trace.glyph(rect);
+        }
         let on_page = bounds.is_some_and(|rect| area(rect, self.crop) > 0.0_f64);
         for ch in extracted.chars() {
             let unknown = unmapped_character(ch);
@@ -118,7 +159,16 @@ impl PageScan {
         }
     }
 
+    pub(crate) fn into_areas(self) -> Vec<Rect> {
+        self.trace.map(|trace| trace.areas).unwrap_or_default()
+    }
+
     pub(crate) fn missing_font(&mut self, bytes: usize) {
+        if let Some(trace) = &mut self.trace
+            && bytes > 0
+        {
+            trace.areas.push(self.crop);
+        }
         let count = u32::try_from(bytes).unwrap_or(u32::MAX);
         self.glyphs = self.glyphs.saturating_add(count);
         self.unmapped = self.unmapped.saturating_add(count);
@@ -129,6 +179,7 @@ impl PageScan {
             crop,
             glyphs: 0,
             nonblank: false,
+            trace: None,
             usable_chars: 0,
             visible_chars: 0,
             unmapped: 0,
@@ -137,9 +188,20 @@ impl PageScan {
             filled_curves: 0,
         }
     }
+
+    pub(crate) const fn traces(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    pub(crate) fn tracing(crop: Rect) -> Self {
+        Self {
+            trace: Some(Trace::default()),
+            ..Self::new(crop)
+        }
+    }
 }
 
-const fn intersection([x0, y0, x1, y1]: Rect, [a0, b0, a1, b1]: Rect) -> Rect {
+pub(crate) const fn intersection([x0, y0, x1, y1]: Rect, [a0, b0, a1, b1]: Rect) -> Rect {
     [x0.max(a0), y0.max(b0), x1.min(a1), y1.min(b1)]
 }
 
@@ -151,6 +213,13 @@ const fn area(bounds: Rect, crop: Rect) -> f64 {
     } else {
         0.0_f64
     }
+}
+
+fn blank(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|ch| ch.is_whitespace() || matches!(ch, '_' | '.' | '\u{b7}' | '\u{2026}'))
 }
 
 fn unmapped_character(ch: char) -> bool {

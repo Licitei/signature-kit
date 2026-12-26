@@ -6,6 +6,7 @@ export const PdfCoreInspectOptionsSchema = Schema.Struct({
   links: Schema.Boolean,
   runs: Schema.optional(Schema.Boolean),
   graphics: Schema.optional(Schema.Boolean),
+  visibleOnly: Schema.optional(Schema.Boolean),
   pageIndexes: Schema.optional(Schema.Array(pageIndexSchema)),
 });
 export type PdfCoreInspectOptions = (typeof PdfCoreInspectOptionsSchema)["Type"];
@@ -131,6 +132,7 @@ export type PdfCoreDiffChangeKind = (typeof PdfCoreDiffChangeKindSchema)["Type"]
 export const PdfCoreSignatureDictionaryKindSchema = Schema.Literals([
   "signature",
   "documentTimestamp",
+  "usageRights",
 ]);
 export type PdfCoreSignatureDictionaryKind = (typeof PdfCoreSignatureDictionaryKindSchema)["Type"];
 
@@ -364,6 +366,8 @@ export const PdfCoreRevisionChangeKindSchema = Schema.Literals([
   "unknown",
   "formValue",
   "link",
+  "metadata",
+  "fieldAppearance",
 ]);
 export const PdfCoreSigningChangeKindSchema = PdfCoreRevisionChangeKindSchema.pick([
   "signature",
@@ -392,6 +396,7 @@ export const PdfCoreRevisionChangesSchema = Schema.Struct({
       change: PdfCoreDiffChangeKindSchema,
       revisionEnd: byteOffsetSchema,
       fieldNames: Schema.Array(Schema.String),
+      coversSignedText: Schema.optional(Schema.Boolean),
     }),
   ),
   policies: Schema.Array(
@@ -408,5 +413,6 @@ export const PdfCoreRevisionChangesSchema = Schema.Struct({
     }),
   ),
   pageContentChanged: Schema.Boolean,
+  signedTextNotChecked: Schema.optional(Schema.Boolean),
 });
 export type PdfCoreRevisionChanges = (typeof PdfCoreRevisionChangesSchema)["Type"];

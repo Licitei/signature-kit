@@ -20,9 +20,11 @@ import {
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { AutoPlaceSigner, autoPlace } from "../src/placement.js";
-import type { RevisionRef } from "../src/rpc.js";
+import type { PdfVerificationReport, RevisionRef } from "../src/rpc.js";
 import { signatureFieldsFor } from "../src/signature-placement.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
+import { timestampImprint } from "./fixtures/evidence.js";
+import { validationFixture } from "../../../tooling/testing/evidence-servers.js";
 
 const wasm = pdfCoreBackendLayer.pipe(
   Layer.provideMerge(
@@ -63,6 +65,64 @@ const files = [
   "scanned/recorte-01.pdf",
 ];
 
+const signEverySigner = Effect.fnUntraced(function* (file: string) {
+  const raw = yield* Effect.promise(() => readFile(new URL("manifest.json", corpus), "utf8"));
+  const manifest = yield* Schema.decodeUnknownEffect(Manifest)(JSON.parse(raw));
+  const entry = manifest.find((candidate) => candidate.file === file);
+  if (entry === undefined) return yield* Effect.die(`missing ${file}`);
+  const documents = yield* Documents;
+  const pdf = yield* PdfSignatures;
+  const a1 = yield* A1Sessions;
+  const session = yield* a1.open({ pfx: yield* certificate, password });
+  const bytes = new Uint8Array(yield* Effect.promise(() => readFile(new URL(file, corpus))));
+  const source = yield* documents.open(bytes);
+  const context = yield* pdf.placementContext(source);
+  const plan = autoPlace(context, entry.signers, { rubrics: false });
+  expect(plan.placements).toHaveLength(entry.signers.length);
+  const created = plan.placements.flatMap(({ signer, placement, field }) =>
+    field === undefined ? [{ name: `Signer-${signer}`, placement }] : [],
+  );
+  const [first, ...rest] = created;
+  const withFields: RevisionRef =
+    first === undefined
+      ? source
+      : yield* pdf.addFields(source, yield* signatureFieldsFor(context.pages, [first, ...rest]));
+  const revision = yield* Effect.reduce(
+    plan.placements,
+    (): RevisionRef => withFields,
+    (current, placement) =>
+      Effect.gen(function* () {
+        const preparation = yield* pdf.prepare(current, {
+          session,
+          field: {
+            kind: "existing",
+            name: placement.field ?? `Signer-${placement.signer}`,
+          },
+          appearance: { kind: "badge" },
+          policy: "cades",
+        });
+        expect(preparation.widget.kind).toBe("visible");
+        return (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+      }),
+  );
+  return { revision, signatures: plan.placements.length };
+});
+
+const acceptedBy = (report: PdfVerificationReport) => ({
+  integrity: report.signatures.map(({ integrity }) => integrity),
+  unknown: report.signatures.flatMap(({ changes }) => changes?.unknown ?? []),
+  violations: report.signatures.flatMap(({ mdp }) => mdp?.violations ?? []),
+  covering: report.signatures
+    .flatMap(({ changes }) => changes?.recognised ?? [])
+    .filter(({ coversSignedText }) => coversSignedText === true),
+});
+const accepted = (signatures: number) => ({
+  integrity: Array.from({ length: signatures }, () => "valid"),
+  unknown: [],
+  violations: [],
+  covering: [],
+});
+
 describe("auto placement end to end", () => {
   for (const file of files)
     it.effect(
@@ -70,56 +130,11 @@ describe("auto placement end to end", () => {
       () =>
         Effect.gen(function* () {
           yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
-          const raw = yield* Effect.promise(() =>
-            readFile(new URL("manifest.json", corpus), "utf8"),
-          );
-          const manifest = yield* Schema.decodeUnknownEffect(Manifest)(JSON.parse(raw));
-          const entry = manifest.find((candidate) => candidate.file === file);
-          if (entry === undefined) return yield* Effect.die(`missing ${file}`);
+          const { revision, signatures } = yield* signEverySigner(file);
           const documents = yield* Documents;
-          const pdf = yield* PdfSignatures;
           const verification = yield* PdfVerification;
-          const a1 = yield* A1Sessions;
-          const session = yield* a1.open({ pfx: yield* certificate, password });
-          const bytes = new Uint8Array(
-            yield* Effect.promise(() => readFile(new URL(file, corpus))),
-          );
-          const source = yield* documents.open(bytes);
-          const context = yield* pdf.placementContext(source);
-          const plan = autoPlace(context, entry.signers, { rubrics: false });
-          expect(plan.placements).toHaveLength(entry.signers.length);
-          const created = plan.placements.flatMap(({ signer, placement, field }) =>
-            field === undefined ? [{ name: `Signer-${signer}`, placement }] : [],
-          );
-          const [first, ...rest] = created;
-          const withFields: RevisionRef =
-            first === undefined
-              ? source
-              : yield* pdf.addFields(
-                  source,
-                  yield* signatureFieldsFor(context.pages, [first, ...rest]),
-                );
-          const revision = yield* Effect.reduce(
-            plan.placements,
-            (): RevisionRef => withFields,
-            (current, placement) =>
-              Effect.gen(function* () {
-                const preparation = yield* pdf.prepare(current, {
-                  session,
-                  field: {
-                    kind: "existing",
-                    name: placement.field ?? `Signer-${placement.signer}`,
-                  },
-                  appearance: { kind: "badge" },
-                  policy: "cades",
-                });
-                expect(preparation.widget.kind).toBe("visible");
-                return (yield* pdf.confirm(preparation.preparationId)).signedRevision;
-              }),
-          );
           const report = yield* verification.verify(revision);
-          expect(report.signatures).toHaveLength(plan.placements.length);
-          expect(report.signatures.every(({ integrity }) => integrity === "valid")).toBe(true);
+          expect(acceptedBy(report)).toEqual(accepted(signatures));
           expect(pdfsigReady, "poppler-utils (pdfsig) must be installed").toBe(true);
           const folder = yield* directory;
           const signedFile = join(folder, "signed.pdf");
@@ -127,8 +142,36 @@ describe("auto placement end to end", () => {
           yield* Effect.promise(() => writeFile(signedFile, signedBytes));
           const pdfsig = spawnSync("pdfsig", [signedFile], { encoding: "utf8", timeout: 60_000 });
           expect(pdfsig.status, pdfsig.stderr).toBe(0);
-          expect(pdfsig.stdout.match(/Signature is Valid/gu)).toHaveLength(plan.placements.length);
+          expect(pdfsig.stdout.match(/Signature is Valid/gu)).toHaveLength(signatures);
         }).pipe(Effect.scoped, Effect.provide(layer)),
       60_000,
     );
+
+  it.effect.each(["docx-libreoffice/contrato-03.pdf", "docx-libreoffice/contrato-04.pdf"])(
+    "keeps every signature of %s valid through co-signatures, validation data and a timestamp",
+    (file) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
+        const { revision, signatures } = yield* signEverySigner(file);
+        expect(signatures).toBeGreaterThan(1);
+        const pdf = yield* PdfSignatures;
+        const verification = yield* PdfVerification;
+        const ca = yield* validationFixture("ca.der");
+        const preserved = yield* pdf.addValidationData(revision, {
+          certificates: [ca],
+          ocsp: [],
+          crls: [],
+        });
+        const stamped = yield* pdf.addDocumentTimestamp(
+          preserved,
+          yield* timestampImprint(yield* pdf.prepareDocumentTimestamp(preserved)),
+        );
+        expect(acceptedBy(yield* verification.verify(revision))).toEqual(accepted(signatures));
+        expect(acceptedBy(yield* verification.verify(preserved))).toEqual(accepted(signatures));
+        expect(acceptedBy(yield* verification.verify(stamped, { tsaTrust: [ca] }))).toEqual(
+          accepted(signatures + 1),
+        );
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+    60_000,
+  );
 });

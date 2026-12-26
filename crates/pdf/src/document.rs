@@ -18,7 +18,8 @@ use crate::failure::{Failure, FailureCode, Outcome};
 use crate::filters;
 use crate::gaps::{IncompleteReason, IncompleteReasons};
 use crate::inspection::{
-    Graphics, InspectOptions, Inspection, Limits, LinkInfo, PageGraphics, PageInfo, PageText,
+    Graphics, HiddenText, InspectOptions, Inspection, Limits, LinkInfo, PageGraphics, PageInfo,
+    PageText,
 };
 use crate::lazy::Sparse;
 use crate::object::{Dict, ObjRef, Object, Resolver, Stream};
@@ -532,6 +533,11 @@ impl<'data> Document<'data> {
 
     pub fn follow(&self, object: &Object) -> Outcome<Rc<Object>> {
         self.follow_with(object, Retention::Retain)
+    }
+
+    #[inline(never)]
+    pub(crate) fn follow_key(&self, dict: &Dict, key: &[u8]) -> Option<Rc<Object>> {
+        self.follow(dict.get(key)?).ok()
     }
 
     pub fn follow_transient(&self, object: &Object) -> Outcome<Rc<Object>> {
@@ -1725,6 +1731,15 @@ impl<'data> Document<'data> {
         find_startxref(self.bytes)
     }
 
+    pub(crate) fn stream_member(&self, stream: u32, index: u64) -> Outcome<Option<u64>> {
+        let members = self.object_stream(stream)?;
+        let position = usize::try_from(index).unwrap_or(usize::MAX);
+        Ok(members
+            .entries
+            .get(position)
+            .map(|&(member, _)| u64::from(member)))
+    }
+
     pub(crate) fn stream_subtype(&self, object: &Object) -> Outcome<Option<Vec<u8>>> {
         let subtype = |found: &Object| {
             found.as_stream().map(|stream| {
@@ -2428,12 +2443,13 @@ pub fn decrypt_pdf(bytes: &[u8], password: &[u8], limits: &Limits) -> Outcome<Ve
 
 pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outcome<Inspection> {
     let document = Document::open(bytes, limits)?;
-    inspect_opened(&document, options, limits)
+    inspect_opened(&document, options, HiddenText::Keep, limits)
 }
 
 pub fn inspect_opened(
     document: &Document<'_>,
     options: &InspectOptions,
+    hidden_text: HiddenText,
     limits: &Limits,
 ) -> Outcome<Inspection> {
     let trace = trace::span(Span::PdfInspect);
@@ -2450,7 +2466,7 @@ pub fn inspect_opened(
         let selected = select_pages(pages.len(), options.page_indexes.as_deref())?;
         let mut total_items = 0_usize;
         let mut total_bytes = 0_usize;
-        let mut session = Session::default();
+        let mut session = Session::showing(hidden_text);
         for position in selected {
             let Some(page) = pages.get(position) else {
                 continue;

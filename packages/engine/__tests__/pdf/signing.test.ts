@@ -86,6 +86,7 @@ layer(testLayer)((it) => {
       });
       verifyDigest(prepared);
       expect(prepared.pdf.subarray(0, input.byteLength)).toEqual(input);
+      expect(new TextDecoder("latin1").decode(prepared.pdf)).toMatch(/\/Lock \d+ 0 R/);
       const report = yield* core.signatureFields(prepared.pdf);
       expect(report).toMatchObject({
         revisions: [input.byteLength, prepared.pdf.byteLength],

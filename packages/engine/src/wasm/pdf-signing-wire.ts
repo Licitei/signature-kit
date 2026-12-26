@@ -42,6 +42,8 @@ export const FLAG_RUNS = 32;
 
 export const FLAG_GRAPHICS = 512;
 
+export const FLAG_VISIBLE_TEXT = 1024;
+
 export const FIND_CASE_INSENSITIVE_FLAG = 1;
 
 export const FIND_ACCENT_INSENSITIVE_FLAG = 2;
@@ -258,7 +260,7 @@ export const decodeSignatures: ResultDecoder<PdfCoreSignatureReport> = (reader) 
   const dictionaries = Array.from({ length: count }, (_, index) => {
     const at = recordsAt + index * SIGNATURE_RECORD_BYTES;
     const recordFlags = reader.u32(at + 12);
-    reader.require(recordFlags < 32);
+    reader.require(recordFlags < 64);
     const byteRange = span(reader, at + 16, (recordFlags & 2) !== 0);
     const contents = span(reader, at + 28, (recordFlags & 4) !== 0);
     const subFilterOffset = reader.u32(at + 72);
@@ -269,7 +271,12 @@ export const decodeSignatures: ResultDecoder<PdfCoreSignatureReport> = (reader) 
         : reader.text(names.position, subFilterLength);
     names.advance(subFilterLength);
     return {
-      kind: (recordFlags & 1) !== 0 ? "documentTimestamp" : "signature",
+      kind:
+        (recordFlags & 32) !== 0
+          ? "usageRights"
+          : (recordFlags & 1) !== 0
+            ? "documentTimestamp"
+            : "signature",
       objectNumber: reader.u32(at),
       generation: reader.u32(at + 4),
       objectStart: reader.u32(at + 8),

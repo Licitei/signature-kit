@@ -43,6 +43,7 @@ import {
   FLAG_LINKS,
   FLAG_PAGE_INDEXES,
   FLAG_RUNS,
+  FLAG_VISIBLE_TEXT,
   FLAG_TEXT,
   SIGNATURE_MODES,
   decodeFindText,
@@ -125,6 +126,7 @@ export const makeSigningOperations = (core: SigningCore, runtime: PdfWasmRuntime
       (options.links ? FLAG_LINKS : 0) |
       (options.runs === true ? FLAG_RUNS : 0) |
       (options.graphics === true ? FLAG_GRAPHICS : 0) |
+      (options.visibleOnly === true ? FLAG_VISIBLE_TEXT : 0) |
       (options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES);
     const inspection = yield* read(
       PdfCoreOperationValue.inspect,

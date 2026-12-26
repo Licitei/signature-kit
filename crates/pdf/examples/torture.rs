@@ -277,7 +277,7 @@ fn run_torture(dir: &Path, trace: TraceMode) -> io::Result<()> {
         if signature_fields(&bytes, &limits).is_ok() {
             stats.sigs_ok = stats.sigs_ok.saturating_add(1);
         }
-        if revision_changes(&bytes, bytes.len(), &limits).is_ok() {
+        if revision_changes(&bytes, bytes.len()).is_ok() {
             stats.rev_changes_ok = stats.rev_changes_ok.saturating_add(1);
         }
 

@@ -60,6 +60,7 @@ impl Stream {
 }
 
 impl Dict {
+    #[inline(never)]
     #[must_use]
     pub fn get(&self, key: &[u8]) -> Option<&Object> {
         self.entries
@@ -77,6 +78,11 @@ impl Dict {
             Some(entry) => entry.1 = value,
             None => self.entries.push((key.to_vec(), value)),
         }
+    }
+
+    #[inline(never)]
+    pub(crate) fn name(&self, key: &[u8]) -> Option<&[u8]> {
+        self.get(key).and_then(Object::as_name)
     }
 }
 

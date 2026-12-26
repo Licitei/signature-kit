@@ -102,6 +102,7 @@ export type PdfRevision = {
   readonly fields: Effect.Effect<PdfCoreSignatureFields, LocalError>;
   readonly inspection: Effect.Effect<PdfInspection, LocalError>;
   readonly layout: (pageIndexes?: ReadonlyArray<number>) => Effect.Effect<PdfLayout, LocalError>;
+  readonly visibleText: Effect.Effect<Pick<PdfLayout, "pages" | "text">, LocalError>;
   readonly signing: Effect.Effect<PdfCoreSigningSession, LocalError>;
   readonly append: (
     appendix: Uint8Array,

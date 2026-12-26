@@ -338,17 +338,25 @@ export const decodePreparedUpdate = (bytes: Uint8Array) => {
 export const decodeRevisionChanges = (bytes: Uint8Array) => {
   const reader = new PayloadReader(bytes);
   if (!reader.header(REVISION_CHANGES_MAGIC)) return undefined;
-  const pageContentChanged = reader.flag();
+  const flags = reader.u32();
+  reader.require(flags <= 3);
   const fromRevisionIndex = reader.u32();
   const changes = reader.list(24, () => {
     const ref = reader.ref();
     const kind = PdfCoreRevisionChangeKindSchema.literals[reader.u32()];
     const status = reader.u32();
-    reader.require(status <= 2);
-    const change = status === 1 ? "added" : status === 2 ? "removed" : "modified";
+    reader.require(status <= 7 && (status & 3) !== 3);
+    const change = (status & 1) !== 0 ? "added" : (status & 2) !== 0 ? "removed" : "modified";
     const revisionEnd = reader.u32();
     const fieldNames = reader.list(4, () => reader.text());
-    return { ref, kind, change, revisionEnd, fieldNames };
+    return {
+      ref,
+      kind,
+      change,
+      revisionEnd,
+      fieldNames,
+      ...((status & 4) === 0 ? {} : { coversSignedText: true }),
+    };
   });
   const policies = reader.list(44, () => ({
     byteRange: [reader.f64(), reader.f64(), reader.f64(), reader.f64()],
@@ -359,7 +367,15 @@ export const decodeRevisionChanges = (bytes: Uint8Array) => {
       fields: reader.list(4, () => reader.text()),
     })),
   }));
-  return reader.done() ? { changes, pageContentChanged, fromRevisionIndex, policies } : undefined;
+  return reader.done()
+    ? {
+        changes,
+        pageContentChanged: (flags & 1) !== 0,
+        ...((flags & 2) === 0 ? {} : { signedTextNotChecked: true }),
+        fromRevisionIndex,
+        policies,
+      }
+    : undefined;
 };
 
 export const encodeValidationData = ({ certificates, ocsp, crls }: PdfCoreValidationData) => {

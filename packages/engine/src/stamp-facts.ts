@@ -1,5 +1,9 @@
 import { compactCnpj, formattedCnpj } from "./cnpj.js";
 import { Function, Schema } from "effect";
+import type { PdfCoreInspection } from "./wasm/pdf-schemas.js";
+
+const TEXT_ITEM_FLOATS = 5;
+const MIN_VISIBLE_TEXT_POINTS = 1;
 
 export const DocumentId = Schema.Union([
   Schema.String.check(Schema.isPattern(/^(?:\d{11}|\d{3}\.\d{3}\.\d{3}-\d{2})$/)),
@@ -168,6 +172,9 @@ export const signatoryMatches = (declared: DeclaredSignatory, identity: SignerId
 export const StampTextIssue = Schema.Literals(["name", "document", "time", "issuer", "level"]);
 export type StampTextIssue = typeof StampTextIssue.Type;
 
+export const StampRefusal = Schema.Literals(["noReadableText", "contradictsCertificate"]);
+export type StampRefusal = typeof StampRefusal.Type;
+
 const DOCUMENTS =
   /\*{3}\.\d{3}\.\d{3}-\*{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|[\dA-Z]{2}\.[\dA-Z]{3}\.[\dA-Z]{3}\/[\dA-Z]{4}-\d{2}|(?<!\d)(?:\d{11}|\d{14})(?!\d)/g;
 const TIMES = /\d{2}\/\d{2}\/\d{4},?\d{2}:\d{2}/g;
@@ -213,6 +220,24 @@ export const stampTextItems = ({
         text.slice(start, offsets[index + 1] ?? text.length),
       ).join("\n");
 
+export const stampVisibleText = ({ pages, text }: Pick<PdfCoreInspection, "pages" | "text">) =>
+  text
+    .flatMap(({ pageIndex, text: content, offsets, rects }) => {
+      const page = pages[pageIndex];
+      if (page === undefined) return [];
+      const [left, bottom, right, top] = page.cropBox;
+      return Array.from(offsets, (start, index) => {
+        const [x0 = 0, y0 = 0, x1 = 0, y1 = 0, size = 0] = rects.subarray(
+          index * TEXT_ITEM_FLOATS,
+          (index + 1) * TEXT_ITEM_FLOATS,
+        );
+        return size >= MIN_VISIBLE_TEXT_POINTS && x0 < right && x1 > left && y0 < top && y1 > bottom
+          ? content.slice(start, offsets[index + 1] ?? content.length)
+          : "";
+      });
+    })
+    .join("\n");
+
 export const stampTextIssue = (
   text: string,
   facts: StampFacts,
@@ -239,4 +264,17 @@ export const stampTextIssue = (
     return "level";
   }
   return undefined;
+};
+
+export const stampRefusal = (
+  texts: ReadonlyArray<string>,
+  facts: StampFacts,
+  timeZone: StampTimeZone | undefined,
+  requireName: boolean,
+): StampRefusal | undefined => {
+  const refused = texts.filter(
+    (text) => stampTextIssue(text, facts, timeZone, requireName) !== undefined,
+  );
+  if (refused.length === 0) return undefined;
+  return refused.some((text) => fold(text) !== "") ? "contradictsCertificate" : "noReadableText";
 };

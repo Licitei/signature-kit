@@ -101,7 +101,7 @@ O selo mostra o que o certificado comprova. Você escolhe o estilo; a identidade
 
 - `PdfSignatures.stampFacts(session)` (`LocalClient.pdfStampFacts`) devolve os fatos do selo: nome do titular, CPF mascarado ou CNPJ, organização, emissor, nível (`icpBrasil` ou `electronic`) e o horário da assinatura.
 - O componente recebe esses fatos em `data`. Só `role`, `reason` e `location` são campos livres: `signatoryAppearance`, `stampConfig` e as rubricas ignoram qualquer outro campo em `fields`.
-- `prepare` lê o texto do selo composto e falha com `stampIdentityMismatch` se ele não mostrar o nome do certificado, se mostrar outro CPF ou CNPJ, outro horário, outro emissor depois de "emitido por", ou "ICP-Brasil" ou "qualificada" quando o nível não é `icpBrasil`.
+- `prepare` lê o texto do selo composto e falha com `stampIdentityMismatch` se ele não mostrar o nome do certificado, se mostrar outro CPF ou CNPJ, outro horário, outro emissor depois de "emitido por", ou "ICP-Brasil" ou "qualificada" quando o nível não é `icpBrasil`. Texto invisível, quase transparente, menor que 1 pt, cortado por um recorte ou fora da página não serve como prova do nome. A checagem lê só texto, e a preparação informa isso em `stampCheck: "textOnly"`: ela não interpreta imagens nem desenhos vetoriais do selo, e não percebe um nome da mesma cor do fundo ou coberto por uma imagem.
 - `signatory` em `prepare` declara quem deveria assinar. Se o documento (ou, sem documento, o nome) não bater com o certificado, `prepare` falha com `signatoryMismatch`.
 - O horário dos fatos é o mesmo do selo, do `/M` do dicionário de assinatura e do `signingTime` do CMS. Os fatos valem por 10 minutos (`stampTimeOutOfRange`) e a preparação por 15 (`preparationExpired`).
 - O horário vem do relógio do signatário. Ele não é carimbo do tempo.
@@ -111,7 +111,7 @@ O selo mostra o que o certificado comprova. Você escolhe o estilo; a identidade
 
 - Só um botão somente leitura chamado `rubric-<id>`, sem ação, é tratado como rubrica. Botões de outros PDFs nunca são carimbados.
 - A rubrica conta como feita quando o valor foi gravado na mesma revisão da assinatura do próprio signatário: `signatoryProgress` devolve `rubricated` e `rubricForeign`. Um valor gravado por outra revisão faz `prepare` falhar com `rubricForeignValue`.
-- `PdfVerification.compare` aceita a rubrica do signatário e o link do selo na revisão da assinatura dele. Qualquer outro preenchimento continua sendo `unexpectedChange`.
+- `PdfVerification.compare` aceita a rubrica do signatário e o link do selo na revisão da assinatura dele. O link precisa ser `https://` e ficar dentro do campo assinado. Qualquer outro preenchimento ou link continua sendo `unexpectedChange`.
 - Páginas com rotação ou tamanhos diferentes recebem uma marca composta por tamanho (`rubric.marks`), sem esticar.
 - Cada widget da rubrica é um campo filho com nome próprio (`rubric-<id>.<n>`), para que validadores estritos de DocMDP tratem a troca de `/AP` como preenchimento de formulário quando outro signatário já assinou.
 

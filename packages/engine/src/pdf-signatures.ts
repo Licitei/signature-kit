@@ -65,8 +65,9 @@ export { makeSignatureBadge } from "./signature-badge.js";
 import {
   signatoryMatches,
   signerFacts,
-  stampTextIssue,
+  stampRefusal,
   stampTextItems,
+  stampVisibleText,
   stampTime,
 } from "./stamp-facts.js";
 import { makeIcpBrasilTrust } from "./stamp-trust.js";
@@ -442,19 +443,20 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
             Effect.acquireUseRelease(
               documents.open(pdf),
               (opened) =>
-                engine.withRevision(opened, ({ layout }) =>
-                  Effect.flatMap(layout(), ({ pages, text, textLimited }) =>
-                    pages.length === 1 &&
-                    !textLimited &&
-                    stampTextIssue(
-                      text.map(stampTextItems).join("\n"),
+                engine.withRevision(opened, ({ layout, visibleText }) =>
+                  Effect.gen(function* () {
+                    const { pages, text, textLimited } = yield* layout();
+                    if (pages.length !== 1 || textLimited)
+                      return yield* new LocalError({ code: "stampIdentityMismatch" });
+                    const stampReason = stampRefusal(
+                      [text.map(stampTextItems).join("\n"), stampVisibleText(yield* visibleText)],
                       facts,
                       stamp?.timeZone,
                       requireName,
-                    ) === undefined
-                      ? Effect.void
-                      : Effect.fail(new LocalError({ code: "stampIdentityMismatch" })),
-                  ),
+                    );
+                    if (stampReason !== undefined)
+                      return yield* new LocalError({ code: "stampIdentityMismatch", stampReason });
+                  }),
                 ),
               (opened) => documents.release(opened.handle).pipe(Effect.ignore),
             ),
@@ -624,6 +626,9 @@ const makePdfSignatures = (requestTimestamp: TimestampRequester | undefined) =>
               previewRevision,
               widget,
               binding: { ...binding, session: { ...session } },
+              ...(stamp === undefined && options.rubric === undefined
+                ? {}
+                : { stampCheck: "textOnly" as const }),
             };
           }).pipe(Effect.uninterruptible);
         }),

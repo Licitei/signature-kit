@@ -163,8 +163,11 @@ describe("validation corpus", () => {
             new Uint8Array(yield* Effect.promise(() => readFile(join(dir, name)))),
             { mode: "offline", at },
           );
-          expect(report.verdict.status, name).not.toBe("valid");
-          expect(report.verdict.status, name).not.toBe("validWithWarnings");
+          expect(["invalid", "indeterminate"], name).toContain(report.verdict.status);
+          expect(
+            report.verdict.status === "invalid" || report.signatures.length === 0,
+            `${name} is only rejected for missing trust`,
+          ).toBe(true);
         }
       }).pipe(Effect.provide(layer)),
     600_000,

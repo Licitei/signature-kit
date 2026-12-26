@@ -179,7 +179,7 @@ describe("shared runtime contract over a Node worker thread", () => {
       ),
   );
 
-  it("rejects a protocol 24 peer now that the search and key derivation limit codes are on the wire", () =>
+  it("rejects a protocol 24 peer now that the metadata change kind and the search and key derivation limit codes are on the wire", () =>
     Effect.runPromise(
       Effect.gen(function* () {
         expect(PROTOCOL_VERSION).toBe(25);

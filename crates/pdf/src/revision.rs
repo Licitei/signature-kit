@@ -1,20 +1,23 @@
 #[path = "revision_changes.rs"]
 pub mod changes;
+#[path = "revision_cover.rs"]
+mod cover;
 
 use alloc::rc::Rc;
-use core::cell::OnceCell;
+use core::cell::{OnceCell, RefCell};
 use core::mem;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::deflate::adler32;
 use crate::document::{Document, header_shift};
 use crate::edit::final_eof_end;
+use crate::edit::signing::has_signature_value;
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::filters::{self, paeth_filter};
 use crate::inflate::inflate;
 use crate::inspection::Limits;
-use crate::num::{f64_to_i64, sort_total, u64_to_f64};
-use crate::object::{Dict, Object};
+use crate::num::{f64_to_i64, sort_total, u64_to_f64, widen};
+use crate::object::{Dict, ObjRef, Object};
 use crate::syntax::hex_value;
 
 const LINEARIZATION_WINDOW: usize = 4096;
@@ -113,6 +116,7 @@ pub struct SignatureDictionary {
     pub sub_filter: Option<String>,
     pub timestamp: bool,
     pub unsigned_placeholder: bool,
+    pub usage_rights: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -150,6 +154,10 @@ struct Field {
 }
 
 impl Value {
+    fn anchor(&self) -> Option<usize> {
+        self.as_dict()?.first().map(|field| field.key_start)
+    }
+
     fn as_array(&self) -> Option<&[Self]> {
         match self {
             Self::Array(items) => Some(items),
@@ -216,6 +224,22 @@ impl Value {
         }
     }
 
+    fn repeats_keys(&self) -> bool {
+        match self {
+            Self::Array(items) => items.iter().any(Self::repeats_keys),
+            Self::Dict(fields) => {
+                repeats(fields.iter().map(|field| field.key.as_slice()))
+                    || fields.iter().any(|field| field.value.repeats_keys())
+            }
+            Self::Bool
+            | Self::Name(_)
+            | Self::Null
+            | Self::Number(_)
+            | Self::Ref(_)
+            | Self::Text => false,
+        }
+    }
+
     fn safe_integer(&self) -> Option<i64> {
         self.as_number().and_then(safe_integer)
     }
@@ -229,9 +253,61 @@ enum Mode {
 }
 
 #[derive(Clone, Copy)]
-enum ParentField {
-    Signature,
-    Unknown,
+struct FieldParent<'value> {
+    signature: bool,
+    value: Option<&'value Value>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Keyed<Value> {
+    positions: HashMap<[u64; 2], u32>,
+    values: Vec<Value>,
+}
+
+impl<Value> Default for Keyed<Value> {
+    fn default() -> Self {
+        Self {
+            positions: HashMap::new(),
+            values: Vec::new(),
+        }
+    }
+}
+
+impl<Value> Keyed<Value> {
+    pub(crate) fn get(&self, key: impl Into<[u64; 2]>) -> Option<&Value> {
+        self.values
+            .get(widen(position(&self.positions, key.into())?))
+    }
+
+    pub(crate) fn insert(&mut self, key: impl Into<[u64; 2]>, value: Value) {
+        let slot = place(&mut self.positions, key.into());
+        match self.values.get_mut(slot) {
+            Some(existing) => *existing = value,
+            None => self.values.push(value),
+        }
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    fn update<Result>(
+        &mut self,
+        key: impl Into<[u64; 2]>,
+        change: impl FnOnce(&mut Value) -> Result,
+    ) -> Result
+    where
+        Value: Default,
+    {
+        let slot = place(&mut self.positions, key.into());
+        if let Some(existing) = self.values.get_mut(slot) {
+            return change(existing);
+        }
+        let mut value = Value::default();
+        let result = change(&mut value);
+        self.values.push(value);
+        result
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,7 +345,10 @@ enum Entry {
 }
 
 #[derive(Clone, Debug, Default)]
-struct Entries(Vec<(u64, Entry)>);
+struct Entries {
+    conflicting: bool,
+    rows: Vec<(u64, Entry)>,
+}
 
 #[derive(Clone, Debug, Default)]
 struct KeySet(Vec<Key>);
@@ -287,6 +366,7 @@ struct Source {
     kind: SourceKind,
     offset: usize,
     previous: Option<i64>,
+    repeated_keys: bool,
     root: Option<Value>,
     supplemental: Option<i64>,
 }
@@ -301,7 +381,7 @@ struct XrefStream {
     widths: [usize; 3],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Terminal {
     eof_end: usize,
     xref_offset: u64,
@@ -309,6 +389,7 @@ struct Terminal {
 
 #[derive(Debug, Default)]
 struct Structure {
+    appended: Vec<(u64, usize)>,
     entry_count: usize,
     limit: bool,
     linearized_marker: Option<usize>,
@@ -319,19 +400,13 @@ struct Structure {
     valid: bool,
 }
 
-#[derive(Debug)]
-struct Candidates {
-    by_revision: Vec<(Terminal, Vec<SignatureDictionary>)>,
-    final_terminal: Option<Terminal>,
-    invalid: Vec<SignatureDictionary>,
-}
-
 #[derive(Debug, Default)]
 struct SignatureScan {
+    anchors: Vec<usize>,
     definitions: Vec<Definition>,
     dictionaries: Vec<SignatureDictionary>,
     flags: ScanFlags,
-    numbers: HashMap<Key, f64>,
+    numbers: Keyed<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -361,7 +436,7 @@ struct Scanner<'ctx> {
     index: NumberIndex,
     mode: Mode,
     nesting: usize,
-    own: HashMap<Key, f64>,
+    own: Keyed<f64>,
     pos: usize,
     record: bool,
     revisions: Option<&'ctx RevisionNumbers>,
@@ -457,6 +532,7 @@ impl<'ctx> Scanner<'ctx> {
             kind: SourceKind::Table,
             offset,
             previous: None,
+            repeated_keys: false,
             root: None,
             supplemental: None,
         });
@@ -466,7 +542,6 @@ impl<'ctx> Scanner<'ctx> {
 
     fn dict_or_stream(&mut self) -> Parsed<Value> {
         self.enter()?;
-        let depth = self.dict_depth;
         self.dict_depth = self.dict_depth.saturating_add(1);
         self.pos = self.pos.saturating_add(2);
         self.skip_ws_comments();
@@ -496,7 +571,7 @@ impl<'ctx> Scanner<'ctx> {
         self.dict_depth = self.dict_depth.saturating_sub(1);
         self.nesting = self.nesting.saturating_sub(1);
         let dict = Value::Dict(fields);
-        if self.mode == Mode::Signatures && depth == 0 && self.record {
+        if self.mode == Mode::Signatures && self.record {
             self.record_signature(&dict);
         }
         let before = self.pos;
@@ -554,7 +629,7 @@ impl<'ctx> Scanner<'ctx> {
                 }
             }
         }
-        self.own.get(&key).copied()
+        self.own.get(key).copied()
     }
 
     fn insert_source(&mut self, source: Source) {
@@ -682,7 +757,7 @@ impl<'ctx> Scanner<'ctx> {
             index: NumberIndex::default(),
             mode,
             nesting: 0,
-            own: HashMap::new(),
+            own: Keyed::default(),
             pos: 0,
             record: true,
             revisions,
@@ -772,7 +847,10 @@ impl<'ctx> Scanner<'ctx> {
         match self.mode {
             Mode::Signatures => self.record_definition(key, start, value_start, stream, &value),
             Mode::Numbers => self.record_number(key, start, stream, &value)?,
-            Mode::Revisions => self.record_revision_object(start, &value),
+            Mode::Revisions => {
+                self.record_appended(key, start);
+                self.record_revision_object(start, &value);
+            }
         }
         self.skip_ws_comments();
         if !self.keyword(b"endobj") && self.mode == Mode::Revisions {
@@ -854,6 +932,17 @@ impl<'ctx> Scanner<'ctx> {
         parse_js_number(lexeme).ok_or(Thrown)
     }
 
+    fn record_appended(&mut self, key: Key, start: usize) {
+        if self.structure.terminals.is_empty() {
+            return;
+        }
+        if self.structure.appended.len() >= MAX_INDIRECT_VALUES {
+            self.structure.limit = true;
+        } else {
+            self.structure.appended.push((key.number, start));
+        }
+    }
+
     fn record_definition(
         &mut self,
         key: Key,
@@ -876,7 +965,7 @@ impl<'ctx> Scanner<'ctx> {
             if self.own.len() >= MAX_INDIRECT_VALUES {
                 self.signatures.flags.limit = true;
             } else {
-                let _: Option<f64> = self.own.insert(key, *number);
+                self.own.insert(key, *number);
             }
         }
     }
@@ -933,6 +1022,7 @@ impl<'ctx> Scanner<'ctx> {
             kind: SourceKind::Stream,
             offset: start,
             previous,
+            repeated_keys: value.repeats_keys(),
             root: value.get(b"Root").cloned(),
             supplemental: None,
         });
@@ -975,6 +1065,9 @@ impl<'ctx> Scanner<'ctx> {
         } else {
             None
         };
+        self.signatures
+            .anchors
+            .push(dict.anchor().unwrap_or(object_start));
         self.signatures.dictionaries.push(SignatureDictionary {
             byte_range: if duplicated {
                 None
@@ -989,6 +1082,7 @@ impl<'ctx> Scanner<'ctx> {
             sub_filter,
             timestamp,
             unsigned_placeholder,
+            usage_rights: false,
         });
     }
 
@@ -1213,6 +1307,7 @@ impl<'ctx> Scanner<'ctx> {
             self.structure.valid = false;
         }
         let root = trailer.get(b"Root").cloned();
+        let repeated_keys = trailer.repeats_keys();
         let Some(source) = self.structure.source_mut(table) else {
             self.structure.valid = false;
             return Ok(true);
@@ -1220,6 +1315,7 @@ impl<'ctx> Scanner<'ctx> {
         source.previous = previous;
         source.supplemental = supplemental;
         source.has_trailer = true;
+        source.repeated_keys = repeated_keys;
         source.root = root;
         self.structure.pending_table = None;
         Ok(true)
@@ -1250,31 +1346,52 @@ impl Entries {
             .map(|(position, (number, _))| [*number, sequence(position), 0, 0])
             .collect();
         sort_total(&mut order, &Ord::cmp);
-        order.dedup_by_key(|key| key[0]);
-        Self(
-            order
-                .iter()
-                .filter_map(|key| rows.get(usize::try_from(key[1]).ok()?).copied())
-                .collect(),
-        )
+        let mut kept: Vec<(u64, Entry)> = Vec::with_capacity(order.len());
+        let mut conflicting = false;
+        for (number, entry) in order
+            .iter()
+            .filter_map(|key| rows.get(usize::try_from(key[1]).ok()?).copied())
+        {
+            match kept.last() {
+                Some(&(last, first)) if last == number => {
+                    conflicting |= number != 0 && first != entry;
+                }
+                _ => kept.push((number, entry)),
+            }
+        }
+        Self {
+            conflicting,
+            rows: kept,
+        }
     }
 
     fn get(&self, number: u64) -> Option<Entry> {
-        self.0
+        self.rows
             .binary_search_by_key(&number, |(found, _)| *found)
             .ok()
-            .and_then(|position| self.0.get(position))
+            .and_then(|position| self.rows.get(position))
             .map(|(_, entry)| *entry)
     }
 
     const fn len(&self) -> usize {
-        self.0.len()
+        self.rows.len()
     }
 
     fn overlaid(&self, below: &Self) -> Self {
-        let mut rows = self.0.clone();
-        rows.extend_from_slice(&below.0);
-        Self::first_wins(&rows)
+        let mut rows = self.rows.clone();
+        rows.extend_from_slice(&below.rows);
+        let conflicting = self.conflicting
+            || below.conflicting
+            || below.rows.iter().any(|&(number, entry)| {
+                number != 0
+                    && self
+                        .get(number)
+                        .is_some_and(|shown| shown != entry && !matches!(shown, Entry::Free { .. }))
+            });
+        Self {
+            conflicting,
+            rows: Self::first_wins(&rows).rows,
+        }
     }
 }
 
@@ -1353,93 +1470,46 @@ impl NumberIndex {
         ]);
     }
 
-    fn snapshot(&self) -> HashMap<Key, f64> {
-        self.entries
-            .iter()
-            .filter_map(|[number, generation, _, position]| {
-                let value = self.values.get(usize::try_from(*position).ok()?)?;
-                Some((
-                    Key {
-                        generation: *generation,
-                        number: *number,
-                    },
-                    *value,
-                ))
-            })
-            .collect()
+    fn snapshot(&self) -> Keyed<f64> {
+        let mut found = Keyed::default();
+        for &[number, generation, _, position] in &self.entries {
+            if let Some(value) = usize::try_from(position)
+                .ok()
+                .and_then(|at| self.values.get(at))
+            {
+                found.insert(Key { generation, number }, *value);
+            }
+        }
+        found
+    }
+}
+
+impl Source {
+    const fn irregular(&self) -> bool {
+        self.repeated_keys || self.entries.conflicting
     }
 }
 
 impl Structure {
-    fn chain_complete(&self, terminal: Terminal) -> bool {
+    fn chain(&self, terminal: Terminal) -> Option<Vec<&Source>> {
         if !self.valid {
-            return false;
+            return None;
         }
-        let mut visited: HashSet<usize> = HashSet::new();
-        let Ok(mut offset) = usize::try_from(terminal.xref_offset) else {
-            return false;
-        };
-        loop {
-            if !visited.insert(offset) {
-                return false;
-            }
-            let Some(source) = self.usable(offset, terminal) else {
-                return false;
-            };
+        let mut chain: Vec<&Source> = Vec::new();
+        let mut offset = usize::try_from(terminal.xref_offset).ok()?;
+        while chain.len() < self.sources.len() {
+            let source = self.usable(offset, terminal)?;
+            chain.push(source);
             let Some(previous) = source.previous else {
-                return true;
+                return Some(chain);
             };
-            let Ok(next) = usize::try_from(previous) else {
-                return false;
-            };
-            offset = next;
+            offset = usize::try_from(previous).ok()?;
         }
+        None
     }
 
-    fn effective_entry(&self, terminal: Terminal, key: Key) -> Option<Entry> {
-        let mut visited: HashSet<usize> = HashSet::new();
-        let mut offset = usize::try_from(terminal.xref_offset).ok()?;
-        loop {
-            if !visited.insert(offset) {
-                return None;
-            }
-            let source = self.usable(offset, terminal)?;
-            if let Some(entry) = source.entries.get(key.number) {
-                return match entry {
-                    Entry::Uncompressed { generation, .. } if generation == key.generation => {
-                        Some(entry)
-                    }
-                    Entry::Compressed { .. } if key.generation == 0 => Some(entry),
-                    Entry::Compressed { .. } | Entry::Free { .. } | Entry::Uncompressed { .. } => {
-                        None
-                    }
-                };
-            }
-            offset = self.previous_offset(source)?;
-        }
-    }
-
-    fn previous_offset(&self, source: &Source) -> Option<usize> {
-        let next = usize::try_from(source.previous?).ok()?;
-        let forward_from_first_page = self
-            .linearized_marker
-            .is_some_and(|marker| source.offset < marker && next >= marker);
-        (next < source.offset || forward_from_first_page).then_some(next)
-    }
-
-    fn root(&self, terminal: Terminal) -> Option<Value> {
-        let mut visited: HashSet<usize> = HashSet::new();
-        let mut offset = usize::try_from(terminal.xref_offset).ok()?;
-        loop {
-            if !visited.insert(offset) {
-                return None;
-            }
-            let source = self.usable(offset, terminal)?;
-            if let Some(root) = &source.root {
-                return Some(root.clone());
-            }
-            offset = self.previous_offset(source)?;
-        }
+    fn chain_complete(&self, terminal: Terminal) -> bool {
+        self.chain(terminal).is_some()
     }
 
     fn source(&self, offset: usize) -> Option<&Source> {
@@ -1461,15 +1531,13 @@ impl Structure {
     fn terminal_for_range(&self, pdf: &[u8], range_end: usize) -> Option<Terminal> {
         let mut chosen: Option<Terminal> = None;
         for &candidate in &self.terminals {
-            if candidate.eof_end > range_end || !self.chain_complete(candidate) {
-                continue;
-            }
             let whitespace = pdf
                 .get(candidate.eof_end..range_end)
-                .unwrap_or_default()
-                .iter()
-                .all(|&byte| is_whitespace(byte));
-            if whitespace && chosen.is_none_or(|current| candidate.eof_end > current.eof_end) {
+                .is_some_and(|gap| gap.iter().all(|&byte| is_whitespace(byte)));
+            if whitespace
+                && chosen.is_none_or(|current| candidate.eof_end > current.eof_end)
+                && self.chain_complete(candidate)
+            {
                 chosen = Some(candidate);
             }
         }
@@ -1487,16 +1555,43 @@ impl Structure {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Location {
+    Compressed { index: u64, stream: usize },
+    Direct(usize),
+}
+
+impl From<Key> for [u64; 2] {
+    fn from(key: Key) -> Self {
+        [key.number, key.generation]
+    }
+}
+
+impl From<Location> for [u64; 2] {
+    fn from(location: Location) -> Self {
+        match location {
+            Location::Compressed { index, stream } => [sequence(stream), index.saturating_add(1)],
+            Location::Direct(offset) => [sequence(offset), 0],
+        }
+    }
+}
+
+impl From<ObjRef> for [u64; 2] {
+    fn from(reference: ObjRef) -> Self {
+        [u64::from(reference.number), 0]
+    }
+}
+
 struct Resolver<'ctx> {
-    budget: &'ctx mut usize,
-    cache: Vec<(Key, Rc<Value>)>,
-    decoded: Option<(u64, Rc<DecodedObjectStream>)>,
+    budget: usize,
+    chain: Vec<&'ctx Source>,
+    decoded: Keyed<Rc<DecodedObjectStream>>,
     decompressed: usize,
     definitions: &'ctx [Definition],
+    parsed: Keyed<Rc<Value>>,
     pdf: &'ctx [u8],
     resolutions: usize,
     revisions: Option<&'ctx RevisionNumbers>,
-    structure: &'ctx Structure,
     terminal: Terminal,
 }
 
@@ -1508,23 +1603,15 @@ struct DecodedObjectStream {
 }
 
 impl Resolver<'_> {
-    fn decode_object_stream(&mut self, number: u64) -> Result<Rc<DecodedObjectStream>, Reason> {
-        let key = Key {
-            generation: 0,
-            number,
-        };
-        let Some(Entry::Uncompressed { offset, .. }) =
-            self.structure.effective_entry(self.terminal, key)
-        else {
-            return Err(Reason::ObjectStream);
-        };
-        let definition = usize::try_from(offset)
-            .ok()
-            .and_then(|at| definition_at(self.definitions, at))
-            .ok_or(Reason::ObjectStream)?;
+    fn decode_object_stream(
+        &mut self,
+        definition: Definition,
+    ) -> Result<Rc<DecodedObjectStream>, Reason> {
+        if let Some(decoded) = self.decoded.get(Location::Direct(definition.start)) {
+            return Ok(Rc::clone(decoded));
+        }
         let (start, end) = definition.stream.ok_or(Reason::ObjectStream)?;
-        if definition.key != key
-            || end < start
+        if end < start
             || end > self.pdf.len()
             || end.saturating_sub(start) > MAX_OBJECT_STREAM_BYTES
         {
@@ -1551,33 +1638,9 @@ impl Resolver<'_> {
             .and_then(|value| usize::try_from(value).ok())
             .filter(|value| *value <= MAX_OBJECT_STREAM_BYTES)
             .ok_or(Reason::ObjectStream)?;
-        let filter = dict.get(b"Filter");
-        let parms = dict.get(b"DecodeParms");
-        let flate = filter.is_some_and(|value| match value {
-            Value::Name(_) => value.is_name(b"FlateDecode"),
-            Value::Array(items) => {
-                matches!(items.as_slice(), [only] if only.is_name(b"FlateDecode"))
-            }
-            Value::Bool
-            | Value::Dict(_)
-            | Value::Null
-            | Value::Number(_)
-            | Value::Ref(_)
-            | Value::Text => false,
-        });
-        if (filter.is_none() && parms.is_some())
-            || (filter.is_some() && (!flate || parms.is_some()))
-        {
-            return Err(Reason::ObjectStream);
-        }
         let encoded = self.pdf.get(start..end).unwrap_or_default();
-        let bytes = if filter.is_none() {
-            encoded.to_vec()
-        } else {
-            inflate_zlib(encoded, MAX_OBJECT_STREAM_BYTES).ok_or(Reason::ObjectStream)?
-        };
-        if bytes.len() > MAX_OBJECT_STREAM_BYTES
-            || self.decompressed.saturating_add(bytes.len()) > MAX_DECOMPRESSED_BYTES
+        let bytes = decode_object_stream(&dict, encoded).ok_or(Reason::ObjectStream)?;
+        if self.decompressed.saturating_add(bytes.len()) > MAX_DECOMPRESSED_BYTES
             || first > bytes.len()
         {
             return Err(Reason::ObjectStream);
@@ -1590,70 +1653,99 @@ impl Resolver<'_> {
             first,
             references,
         });
-        self.decoded = Some((number, Rc::clone(&decoded)));
+        self.decoded
+            .insert(Location::Direct(definition.start), Rc::clone(&decoded));
         Ok(decoded)
     }
 
-    fn parse_definition(&self, definition: Definition) -> Option<Value> {
-        let mut scanner = Scanner::new(self.pdf, Mode::Signatures, self.revisions);
-        scanner.record = false;
-        scanner.pos = definition.value_start;
-        scanner.current = Some((definition.key, definition.start));
-        scanner.object().ok()
+    fn definition(&self, number: u64, offset: u64) -> Option<Definition> {
+        let start = usize::try_from(offset).ok()?;
+        let position = self
+            .definitions
+            .partition_point(|definition| definition.start < start);
+        self.definitions.get(position).copied().filter(|found| {
+            found.key.number == number
+                && found.start < self.terminal.eof_end
+                && self
+                    .pdf
+                    .get(start..found.start)
+                    .is_some_and(|gap| gap.iter().copied().all(is_whitespace))
+        })
     }
 
-    fn resolve(&mut self, value: &Value) -> Result<Option<Rc<Value>>, Reason> {
-        let Value::Ref(key) = value else {
-            return Ok(Some(Rc::new(value.clone())));
-        };
-        let slot = self.cache.binary_search_by_key(key, |(found, _)| *found);
-        if let Ok(position) = slot
-            && let Some((_, hit)) = self.cache.get(position)
-        {
-            return Ok(Some(Rc::clone(hit)));
+    fn entry(&self, number: u64) -> Option<Entry> {
+        self.chain
+            .iter()
+            .find_map(|source| source.entries.get(number))
+    }
+
+    fn follow(&mut self, value: &Value) -> Result<(Option<Key>, Rc<Value>), Reason> {
+        let mut key = None;
+        let mut current = Rc::new(value.clone());
+        for _ in 0..MAX_FIELD_DEPTH {
+            let Value::Ref(next) = *current else {
+                return Ok((key, current));
+            };
+            key = Some(next);
+            current = self.load(next)?;
         }
-        let Some(entry) = self.structure.effective_entry(self.terminal, *key) else {
-            return Ok(None);
-        };
-        let resolved = match entry {
-            Entry::Free { .. } => return Ok(None),
-            Entry::Uncompressed { offset, .. } => {
-                let definition = usize::try_from(offset)
-                    .ok()
-                    .and_then(|at| definition_at(self.definitions, at));
-                let Some(found) = definition
-                    .filter(|found| found.start < self.terminal.eof_end && found.key == *key)
-                else {
-                    return Ok(None);
-                };
-                let Some(parsed) = self.parse_definition(found) else {
-                    return Ok(None);
-                };
-                parsed
+        Err(Reason::TraversalBudget)
+    }
+
+    fn load(&mut self, key: Key) -> Result<Rc<Value>, Reason> {
+        let (location, definition) = match self.entry(key.number) {
+            None | Some(Entry::Free { .. }) => return Ok(Rc::new(Value::Null)),
+            Some(Entry::Uncompressed { offset, .. }) => {
+                let found = self
+                    .definition(key.number, offset)
+                    .ok_or(Reason::RevisionStructure)?;
+                (Location::Direct(found.start), found)
             }
-            Entry::Compressed { index, stream } => self.resolve_compressed(*key, index, stream)?,
+            Some(Entry::Compressed { index, stream }) => {
+                let Some(Entry::Uncompressed { offset, .. }) = self.entry(stream) else {
+                    return Err(Reason::ObjectStream);
+                };
+                let found = self
+                    .definition(stream, offset)
+                    .ok_or(Reason::ObjectStream)?;
+                let location = Location::Compressed {
+                    index,
+                    stream: found.start,
+                };
+                (location, found)
+            }
         };
-        let shared = Rc::new(resolved);
-        if let Err(position) = slot {
-            self.cache.insert(position, (*key, Rc::clone(&shared)));
+        if let Some(hit) = self.parsed.get(location) {
+            return Ok(Rc::clone(hit));
         }
-        Ok(Some(shared))
+        let value = Rc::new(match location {
+            Location::Direct(_) => self
+                .parse_definition(definition)
+                .ok_or(Reason::RevisionStructure)?,
+            Location::Compressed { index, .. } => {
+                self.load_compressed(key.number, index, definition)?
+            }
+        });
+        self.parsed.insert(location, Rc::clone(&value));
+        Ok(value)
     }
 
-    fn resolve_compressed(&mut self, key: Key, index: u64, stream: u64) -> Result<Value, Reason> {
+    fn load_compressed(
+        &mut self,
+        number: u64,
+        index: u64,
+        container: Definition,
+    ) -> Result<Value, Reason> {
         if self.resolutions >= MAX_OBJECT_STREAM_RESOLUTIONS {
             return Err(Reason::ObjectStream);
         }
-        let decoded = match &self.decoded {
-            Some((number, cached)) if *number == stream => Rc::clone(cached),
-            _ => self.decode_object_stream(stream)?,
-        };
+        let decoded = self.decode_object_stream(container)?;
         let position = usize::try_from(index).ok().ok_or(Reason::ObjectStream)?;
         let &(member, relative) = decoded
             .references
             .get(position)
             .ok_or(Reason::ObjectStream)?;
-        if member != key.number {
+        if member != number {
             return Err(Reason::ObjectStream);
         }
         let start = decoded.first.saturating_add(relative);
@@ -1673,37 +1765,39 @@ impl Resolver<'_> {
         Ok(value)
     }
 
-    fn resolve_sub_filter(&mut self, signature: Key) -> Option<String> {
-        let dictionary = self.resolve(&Value::Ref(signature)).ok()??;
-        let Value::Ref(mut key) = *dictionary.get(b"SubFilter")? else {
-            return None;
-        };
-        let mut visited = KeySet::default();
-        for _ in 0..MAX_FIELD_DEPTH {
-            if !visited.insert(key) {
-                return None;
-            }
-            let resolved = self.resolve(&Value::Ref(key)).ok()??;
-            if let Value::Ref(next) = *resolved {
-                key = next;
-            } else {
-                return resolved.name_string();
-            }
-        }
-        None
+    fn parse_definition(&self, definition: Definition) -> Option<Value> {
+        let mut scanner = Scanner::new(self.pdf, Mode::Signatures, self.revisions);
+        scanner.record = false;
+        scanner.pos = definition.value_start;
+        scanner.current = Some((definition.key, definition.start));
+        scanner.object().ok()
     }
 
     const fn spend(&mut self) -> Result<(), Reason> {
-        if *self.budget == 0 {
+        if self.budget == 0 {
             return Err(Reason::TraversalBudget);
         }
-        *self.budget = self.budget.saturating_sub(1);
+        self.budget = self.budget.saturating_sub(1);
         Ok(())
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Reached {
+    anchor: Option<usize>,
+    key: Key,
+    sub_filter: Option<String>,
+    usage_rights: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Signature,
+    UsageRights,
+}
+
 struct Reachability<'ctx, 'res> {
-    reachable: KeySet,
+    reached: Vec<Reached>,
     resolver: &'res mut Resolver<'ctx>,
     traversed: usize,
     visited: KeySet,
@@ -1720,105 +1814,153 @@ impl Reachability<'_, '_> {
             return Err(Reason::TraversalBudget);
         }
         self.resolver.spend()?;
-        if let Some(Value::Ref(key)) = value {
-            if parents.contains(*key) {
-                return Ok(false);
-            }
-            let Some(field) = self.resolver.resolve(&Value::Ref(*key))? else {
-                return Ok(false);
-            };
-            if field.as_dict().is_none() {
-                return Ok(false);
-            }
-            match field.get(b"FT") {
-                Some(kind) if kind.is_name(b"Sig") => return Ok(true),
-                Some(_) => return Ok(false),
-                None => {}
-            }
-            let mut next = parents.clone();
-            next.add(*key);
-            return self.inherits_signature(field.get(b"Parent"), &next, depth.saturating_add(1));
-        }
-        let Some(dict) = value.filter(|candidate| candidate.as_dict().is_some()) else {
+        let Some(found) = value else {
             return Ok(false);
         };
-        match dict.get(b"FT") {
-            Some(kind) if kind.is_name(b"Sig") => Ok(true),
-            Some(_) => Ok(false),
-            None => self.inherits_signature(dict.get(b"Parent"), parents, depth.saturating_add(1)),
+        let mut next = parents.clone();
+        if let Value::Ref(key) = found
+            && !next.insert(*key)
+        {
+            return Ok(false);
         }
+        let (_, dict) = self.resolver.follow(found)?;
+        if dict.as_dict().is_none() {
+            return Ok(false);
+        }
+        if let Some(signature) = self.signature_type(&dict)? {
+            return Ok(signature);
+        }
+        self.inherits_signature(dict.get(b"Parent"), &next, depth.saturating_add(1))
+    }
+
+    fn reach(&mut self, value: &Value, owner: Key, purpose: Purpose) -> Result<(), Reason> {
+        let (target, signature) = self.resolver.follow(value)?;
+        if *signature == Value::Null {
+            return Ok(());
+        }
+        let key = target.unwrap_or(owner);
+        let compressed = matches!(
+            self.resolver.entry(key.number),
+            Some(Entry::Compressed { .. })
+        );
+        let sub_filter = match signature.get(b"SubFilter") {
+            Some(filter @ Value::Ref(_)) => self.resolver.follow(filter)?.1.name_string(),
+            _ => None,
+        };
+        let found = Reached {
+            anchor: signature.anchor().filter(|_| !compressed),
+            key,
+            sub_filter,
+            usage_rights: purpose == Purpose::UsageRights,
+        };
+        if !self.reached.contains(&found) {
+            self.reached.push(found);
+        }
+        Ok(())
+    }
+
+    fn signature_type(&mut self, field: &Value) -> Result<Option<bool>, Reason> {
+        let Some(kind) = field.get(b"FT") else {
+            return Ok(None);
+        };
+        Ok(Some(self.resolver.follow(kind)?.1.is_name(b"Sig")))
     }
 
     fn visit(
         &mut self,
-        value: Option<&Value>,
-        parent: ParentField,
+        value: &Value,
+        owner: Key,
+        parent: FieldParent<'_>,
         depth: usize,
     ) -> Result<(), Reason> {
-        let Some(found) = value else {
-            return Ok(());
-        };
         if depth > MAX_FIELD_DEPTH {
             return Err(Reason::TraversalBudget);
         }
-        if let Value::Ref(key) = found
+        if let Value::Ref(key) = value
             && !self.visited.insert(*key)
         {
             return Ok(());
         }
         self.resolver.spend()?;
-        let Some(field) = self.resolver.resolve(found)? else {
-            return Ok(());
-        };
+        let (target, field) = self.resolver.follow(value)?;
         if field.as_dict().is_none() {
             return Ok(());
         }
+        let key = target.unwrap_or(owner);
         self.traversed = self.traversed.saturating_add(1);
         if self.traversed > MAX_FIELD_NODES {
             return Err(Reason::TraversalBudget);
         }
-        let is_signature = match field.get(b"FT") {
-            Some(kind) if kind.is_name(b"Sig") => true,
-            Some(_) => false,
-            None => match parent {
-                ParentField::Signature => true,
-                ParentField::Unknown => self.inherits_signature(
-                    field.get(b"Parent"),
-                    &KeySet::default(),
-                    depth.saturating_add(1),
-                )?,
-            },
-        };
-        if is_signature
-            && let Some(Value::Ref(signature)) = field.get(b"V")
-            && self.resolver.resolve(&Value::Ref(*signature))?.is_some()
-        {
-            self.reachable.add(*signature);
-        }
-        let kids = match field.get(b"Kids") {
-            Some(kids) => self.resolver.resolve(kids)?,
-            None => None,
-        };
-        if let Some(items) = kids.as_deref().and_then(Value::as_array) {
-            let kid_parent = if is_signature {
-                ParentField::Signature
-            } else {
-                ParentField::Unknown
-            };
-            for kid in items {
-                self.visit(Some(kid), kid_parent, depth.saturating_add(1))?;
+        let signature = match self.signature_type(&field)? {
+            Some(signature) => signature,
+            None => {
+                parent.signature
+                    || self.inherits_signature(
+                        field.get(b"Parent"),
+                        &KeySet::default(),
+                        depth.saturating_add(1),
+                    )?
             }
+        };
+        let inherited = field
+            .get(b"V")
+            .filter(|own| **own != Value::Null)
+            .or(parent.value);
+        if signature && let Some(current) = inherited {
+            self.reach(current, key, Purpose::Signature)?;
+        }
+        let Some(kids) = field.get(b"Kids") else {
+            return Ok(());
+        };
+        let (_, items) = self.resolver.follow(kids)?;
+        for kid in items.as_array().unwrap_or_default() {
+            self.visit(
+                kid,
+                key,
+                FieldParent {
+                    signature,
+                    value: inherited,
+                },
+                depth.saturating_add(1),
+            )?;
         }
         Ok(())
+    }
+}
+
+type Scanned = (SignatureScan, Option<RevisionNumbers>);
+
+#[derive(Debug)]
+struct Located {
+    end: usize,
+    structure: Structure,
+    unread_tail: Option<Reason>,
+}
+
+#[derive(Clone, Debug)]
+struct Unreadable {
+    failure: Failure,
+    reason: Reason,
+}
+
+impl From<Reason> for Unreadable {
+    fn from(reason: Reason) -> Self {
+        Self {
+            failure: index_reason(reason),
+            reason,
+        }
     }
 }
 
 #[derive(Debug, Default)]
 struct RevisionCache {
     complete: OnceCell<Option<bool>>,
-    structure: OnceCell<Result<Structure, Reason>>,
-    trimmed: OnceCell<Outcome<Structure>>,
+    draft: bool,
+    steps: RefCell<Vec<(usize, Rc<changes::Step>)>>,
+    structure: OnceCell<Result<Located, Unreadable>>,
+    texts: changes::Texts,
     verification: OnceCell<Report>,
+    work: cover::Work,
 }
 
 #[derive(Debug)]
@@ -1871,7 +2013,10 @@ impl ResidentDocument {
         }
         Some(Self {
             buffer: Rc::clone(&self.buffer),
-            cache: Rc::default(),
+            cache: Rc::new(RevisionCache {
+                draft: true,
+                ..RevisionCache::default()
+            }),
             length,
         })
     }
@@ -1943,41 +2088,45 @@ impl<'data> DocumentRevisions<'data> {
             .is_some()
     }
 
+    fn draft(&self) -> bool {
+        self.cache.draft
+    }
+
     pub(crate) fn index(&self) -> Outcome<RevisionIndex<'_>> {
-        let full = self.cache.structure.get().map_or_else(
-            || {
-                let (scan, revisions) = dictionary_scan(self.pdf)?;
-                self.structure(&scan, revisions.as_ref())
-            },
-            |result| result.as_ref().map_err(|reason| *reason),
-        );
-        let structure = match full.map_err(index_reason).and_then(|structure| {
-            validate_structure(structure, self.pdf)?;
-            Ok(structure)
-        }) {
-            Ok(structure) => structure,
-            Err(original) => {
-                let Some(end) = final_eof_end(self.pdf).filter(|end| *end < self.pdf.len()) else {
-                    return Err(original);
-                };
-                self.cache
-                    .trimmed
-                    .get_or_init(|| {
-                        let prefix = self.pdf.get(..end).unwrap_or_default();
-                        let (scan, revisions) = dictionary_scan(prefix).map_err(index_reason)?;
-                        let structure = scan_structure(prefix, &scan, revisions.as_ref())
-                            .map_err(index_reason)?;
-                        validate_structure(&structure, prefix)?;
-                        Ok(structure)
-                    })
-                    .as_ref()
-                    .map_err(Clone::clone)?
-            }
-        };
+        let (_, located) = self.located();
+        let Located { structure, .. } = located.map_err(|unreadable| unreadable.failure.clone())?;
         Ok(RevisionIndex {
             pdf: self.pdf,
             structure,
         })
+    }
+
+    fn located(&self) -> (Option<Scanned>, Result<&Located, &Unreadable>) {
+        let mut scanned = None;
+        let located = self.cache.structure.get_or_init(|| {
+            let read = |end: usize| -> Result<(Scanned, Located), Unreadable> {
+                let (scan, structure) = read_structure(self.pdf.get(..end).unwrap_or_default())?;
+                Ok((
+                    scan,
+                    Located {
+                        end,
+                        structure,
+                        unread_tail: None,
+                    },
+                ))
+            };
+            let (scan, found) = read(self.pdf.len()).or_else(|original| {
+                let Some(end) = final_eof_end(self.pdf).filter(|end| *end < self.pdf.len()) else {
+                    return Err(original);
+                };
+                let (scan, mut found) = read(end)?;
+                found.unread_tail = Some(original.reason);
+                Ok((scan, found))
+            })?;
+            scanned = Some(scan);
+            Ok(found)
+        });
+        (scanned, located.as_ref())
     }
 
     #[must_use]
@@ -1989,6 +2138,10 @@ impl<'data> DocumentRevisions<'data> {
         }
     }
 
+    fn remember(&self, position: usize, step: Rc<changes::Step>) {
+        self.cache.steps.borrow_mut().push((position, step));
+    }
+
     pub(crate) fn single_revision(&self) -> bool {
         *self
             .cache
@@ -1997,16 +2150,13 @@ impl<'data> DocumentRevisions<'data> {
             == Some(true)
     }
 
-    fn structure(
-        &self,
-        scan: &SignatureScan,
-        revisions: Option<&RevisionNumbers>,
-    ) -> Result<&Structure, Reason> {
+    fn step(&self, position: usize) -> Option<Rc<changes::Step>> {
         self.cache
-            .structure
-            .get_or_init(|| scan_structure(self.pdf, scan, revisions))
-            .as_ref()
-            .map_err(|reason| *reason)
+            .steps
+            .borrow()
+            .iter()
+            .find(|(found, _)| *found == position)
+            .map(|(_, step)| Rc::clone(step))
     }
 
     pub(crate) fn verification(&self) -> &Report {
@@ -2047,6 +2197,15 @@ impl<'data> RevisionIndex<'data> {
         self.pdf.get(..end).unwrap_or_default()
     }
 
+    fn defines(&self, key: Key, offset: u64) -> bool {
+        let mut scanner = Scanner::new(self.pdf, Mode::Revisions, None);
+        usize::try_from(offset).is_ok_and(|start| {
+            scanner.pos = start;
+            scanner.skip_ws_comments();
+            scanner.header() == Some(key)
+        })
+    }
+
     pub(crate) fn ends(&self) -> Vec<usize> {
         self.structure
             .terminals
@@ -2076,7 +2235,13 @@ pub fn contains_signature(pdf: &[u8]) -> Outcome<bool> {
     if report.flags.limit {
         return Err(index_reason(Reason::TraversalBudget));
     }
-    Ok(!report.dictionaries.is_empty())
+    Ok(!report.dictionaries.is_empty() || holds_signature_value(pdf))
+}
+
+fn holds_signature_value(pdf: &[u8]) -> bool {
+    Document::open(pdf, &Limits::default())
+        .and_then(|document| has_signature_value(&document))
+        .unwrap_or(false)
 }
 
 #[must_use]
@@ -2129,22 +2294,32 @@ fn complete_revision(prefix: &[u8]) -> Option<bool> {
     )
 }
 
-fn scan_structure(
-    pdf: &[u8],
-    scan: &SignatureScan,
-    revisions: Option<&RevisionNumbers>,
-) -> Result<Structure, Reason> {
+fn repeats<'key>(keys: impl Iterator<Item = &'key [u8]>) -> bool {
+    let mut sorted: Vec<&[u8]> = keys.collect();
+    sort_total(&mut sorted, &Ord::cmp);
+    sorted
+        .iter()
+        .zip(sorted.iter().skip(1))
+        .any(|(key, next)| key == next)
+}
+
+fn read_structure(pdf: &[u8]) -> Result<(Scanned, Structure), Unreadable> {
+    let (scan, revisions) = dictionary_scan(pdf)?;
     if scan.flags.stream_failed || scan.flags.stream_uncertain {
-        return Err(Reason::StreamEnd);
+        return Err(Reason::StreamEnd.into());
     }
-    let mut scanner = Scanner::new(pdf, Mode::Revisions, revisions);
+    let mut scanner = Scanner::new(pdf, Mode::Revisions, revisions.as_ref());
     scanner.own.clone_from(&scan.numbers);
     scanner
         .main_loop()
         .map_err(|_cause| Reason::RevisionStructure)?;
     let mut structure = finish_structure(scanner);
     hydrate(pdf, &mut structure)?;
-    Ok(structure)
+    validate_structure(&structure, pdf).map_err(|failure| Unreadable {
+        failure,
+        reason: Reason::RevisionStructure,
+    })?;
+    Ok(((scan, revisions), structure))
 }
 
 fn index_reason(reason: Reason) -> Failure {
@@ -2208,48 +2383,6 @@ fn byte_range_values(value: &Value) -> Option<[f64; 4]> {
         *slot = number;
     }
     Some(values)
-}
-
-fn candidates_for(pdf: &[u8], structure: &Structure, scan: &SignatureScan) -> Candidates {
-    let mut by_revision: Vec<(Terminal, Vec<SignatureDictionary>)> = Vec::new();
-    let mut invalid: Vec<SignatureDictionary> = Vec::new();
-    let final_terminal = structure.terminal_for_range(pdf, pdf.len());
-    for dictionary in &scan.dictionaries {
-        let key = Key {
-            generation: dictionary.generation,
-            number: dictionary.number,
-        };
-        let range_end = dictionary
-            .byte_range_values
-            .and_then(|[_, _, start, length]| finite_sum(start, length))
-            .filter(|end| *end <= pdf.len());
-        let terminal = range_end.and_then(|end| structure.terminal_for_range(pdf, end));
-        if let Some(found) = terminal {
-            let active = structure.effective_entry(found, key);
-            if !matches!(active, Some(Entry::Uncompressed { offset, .. }) if usize::try_from(offset).ok() == Some(dictionary.object_start))
-            {
-                continue;
-            }
-            match by_revision
-                .iter_mut()
-                .find(|(existing, _)| existing.eof_end == found.eof_end)
-            {
-                Some((_, list)) => list.push(dictionary.clone()),
-                None => by_revision.push((found, vec![dictionary.clone()])),
-            }
-            continue;
-        }
-        let final_entry = final_terminal.and_then(|found| structure.effective_entry(found, key));
-        if matches!(final_entry, Some(Entry::Uncompressed { offset, .. }) if usize::try_from(offset).ok() == Some(dictionary.object_start))
-        {
-            invalid.push(dictionary.clone());
-        }
-    }
-    Candidates {
-        by_revision,
-        final_terminal,
-        invalid,
-    }
 }
 
 fn decode_name(raw: &[u8]) -> Vec<u8> {
@@ -2435,14 +2568,6 @@ fn entries_from_stream(stream: &XrefStream, decoded: &[u8]) -> Option<Entries> {
     Some(Entries::first_wins(&entries))
 }
 
-fn definition_at(definitions: &[Definition], start: usize) -> Option<Definition> {
-    definitions
-        .binary_search_by_key(&start, |definition| definition.start)
-        .ok()
-        .and_then(|position| definitions.get(position))
-        .copied()
-}
-
 fn find(data: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     let haystack = data.get(from..)?;
     let first = *needle.first()?;
@@ -2467,12 +2592,11 @@ fn find(data: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 fn finish_signatures(scanner: Scanner<'_>) -> SignatureScan {
     let mut scan = scanner.signatures;
     scan.numbers = scanner.own;
-    let (mut ranged, unranged): (Vec<SignatureDictionary>, Vec<SignatureDictionary>) = scan
-        .dictionaries
+    let (ranged, unranged): (Vec<_>, Vec<_>) = mem::take(&mut scan.dictionaries)
         .into_iter()
-        .partition(|dictionary| dictionary.byte_range.is_some());
-    ranged.extend(unranged);
-    scan.dictionaries = ranged;
+        .zip(mem::take(&mut scan.anchors))
+        .partition(|(dictionary, _)| dictionary.byte_range.is_some());
+    (scan.dictionaries, scan.anchors) = ranged.into_iter().chain(unranged).unzip();
     scan
 }
 
@@ -2768,6 +2892,17 @@ const fn span(field: &Field) -> FieldSpan {
     }
 }
 
+#[inline(never)]
+fn place(positions: &mut HashMap<[u64; 2], u32>, key: [u64; 2]) -> usize {
+    let next = u32::try_from(positions.len()).unwrap_or(u32::MAX);
+    widen(*positions.entry(key).or_insert(next))
+}
+
+#[inline(never)]
+fn position(positions: &HashMap<[u64; 2], u32>, key: [u64; 2]) -> Option<u32> {
+    positions.get(&key).copied()
+}
+
 fn sequence(position: usize) -> u64 {
     u64::try_from(position).unwrap_or(u64::MAX)
 }
@@ -2852,133 +2987,161 @@ fn to_object(value: &Value) -> Option<Object> {
 fn verification(
     document: &DocumentRevisions<'_>,
 ) -> Result<(Vec<SignatureDictionary>, Option<Reason>), Reason> {
-    let pdf = document.pdf;
-    let (scan, revisions) = dictionary_scan(pdf)?;
-    if scan.flags.stream_failed || scan.flags.stream_uncertain {
-        return Err(Reason::StreamEnd);
-    }
+    let (fresh, located) = document.located();
+    let Located {
+        end,
+        structure,
+        unread_tail,
+    } = located.map_err(|unreadable| unreadable.reason)?;
+    let pdf = document.pdf.get(..*end).unwrap_or_default();
+    let (scan, revisions) = match fresh {
+        Some(scanned) => scanned,
+        None => dictionary_scan(pdf)?,
+    };
     if scan.flags.limit {
         return Err(Reason::TraversalBudget);
     }
-    if scan.dictionaries.is_empty() {
-        return Ok((Vec::new(), None));
-    }
-    let structure = document.structure(&scan, revisions.as_ref())?;
-    let Candidates {
-        by_revision,
-        final_terminal,
-        invalid,
-    } = candidates_for(pdf, structure, &scan);
-    let definitions = scan.definitions.as_slice();
-    let mut budget = MAX_REVISION_WORK;
-    let mut reachable: Vec<SignatureDictionary> = Vec::new();
-    for (terminal, mut dictionaries) in by_revision {
-        let found = reachable_signatures(
-            pdf,
-            structure,
-            terminal,
-            definitions,
-            revisions.as_ref(),
-            &mut budget,
-            &mut dictionaries,
-        )?;
-        for dictionary in dictionaries {
-            if found.contains(Key {
-                generation: dictionary.generation,
-                number: dictionary.number,
-            }) {
-                reachable.push(dictionary);
-            }
-        }
-    }
-    let mut failure = None;
-    if let Some(terminal) = final_terminal
-        && !invalid.is_empty()
-    {
-        let found = reachable_signatures(
-            pdf,
-            structure,
-            terminal,
-            definitions,
-            revisions.as_ref(),
-            &mut budget,
-            &mut [],
-        )?;
-        for dictionary in invalid {
-            if found.contains(Key {
-                generation: dictionary.generation,
-                number: dictionary.number,
-            }) {
-                failure = Some(Reason::InvalidByteRange);
-                reachable.push(dictionary);
-            }
-        }
-    }
-    Ok((reachable, failure))
-}
-
-fn reachable_signatures(
-    pdf: &[u8],
-    structure: &Structure,
-    terminal: Terminal,
-    definitions: &[Definition],
-    revisions: Option<&RevisionNumbers>,
-    budget: &mut usize,
-    dictionaries: &mut [SignatureDictionary],
-) -> Result<KeySet, Reason> {
     let mut resolver = Resolver {
-        budget,
-        cache: Vec::new(),
-        decoded: None,
+        budget: 0,
+        chain: Vec::new(),
+        decoded: Keyed::default(),
         decompressed: 0,
-        definitions,
+        definitions: &scan.definitions,
+        parsed: Keyed::default(),
         pdf,
         resolutions: 0,
-        revisions,
-        structure,
-        terminal,
+        revisions: revisions.as_ref(),
+        terminal: Terminal::default(),
     };
-    let root_value = structure.root(terminal);
-    let root = match root_value {
-        Some(value) => resolver.resolve(&value)?,
-        None => None,
-    };
-    let Some(catalog) = root.filter(|value| value.as_dict().is_some()) else {
-        return Ok(KeySet::default());
-    };
-    let acro_form = match catalog.get(b"AcroForm") {
-        Some(value) => resolver.resolve(value)?,
-        None => None,
-    };
-    let Some(form) = acro_form.filter(|value| value.as_dict().is_some()) else {
-        return Ok(KeySet::default());
-    };
-    let fields = match form.get(b"Fields") {
-        Some(value) => resolver.resolve(value)?,
-        None => None,
-    };
-    let Some(list) = fields.filter(|value| value.as_array().is_some()) else {
-        return Ok(KeySet::default());
-    };
+    let covered: Vec<Option<Terminal>> = scan
+        .dictionaries
+        .iter()
+        .map(|dictionary| {
+            let [_, _, start, length] = dictionary.byte_range_values?;
+            let range_end = finite_sum(start, length).filter(|sum| *sum <= pdf.len())?;
+            structure.terminal_for_range(pdf, range_end)
+        })
+        .collect();
+    let mut bound: Vec<Option<(Reached, bool)>> = vec![None; scan.dictionaries.len()];
+    let mut unscanned: Vec<Reached> = Vec::new();
+    for &terminal in &structure.terminals {
+        for reached in reachable_signatures(&mut resolver, structure, terminal)? {
+            let position = reached
+                .anchor
+                .and_then(|anchor| scan.anchors.iter().position(|found| *found == anchor));
+            let Some((slot, range)) =
+                position.and_then(|at| Some((bound.get_mut(at)?, covered.get(at)?)))
+            else {
+                if !unscanned.contains(&reached) {
+                    unscanned.push(reached);
+                }
+                continue;
+            };
+            let covers = *range == Some(terminal);
+            let known = slot.as_ref().is_some_and(|(_, covering)| *covering);
+            let usage_rights = reached.usage_rights
+                && slot
+                    .as_ref()
+                    .is_none_or(|(previous, _)| previous.usage_rights);
+            *slot = Some((
+                Reached {
+                    usage_rights,
+                    ..reached
+                },
+                covers || known,
+            ));
+        }
+    }
+    let (mut signatures, mut invalid) = (Vec::new(), Vec::new());
+    for (mut dictionary, state) in scan.dictionaries.into_iter().zip(bound) {
+        let Some((reached, covers)) = state else {
+            continue;
+        };
+        dictionary.sub_filter = dictionary.sub_filter.or(reached.sub_filter);
+        dictionary.usage_rights = reached.usage_rights;
+        if covers {
+            signatures.push(dictionary);
+        } else {
+            invalid.push(dictionary);
+        }
+    }
+    invalid.extend(unscanned.into_iter().map(|reached| SignatureDictionary {
+        byte_range: None,
+        byte_range_values: None,
+        contents: None,
+        generation: reached.key.generation,
+        number: reached.key.number,
+        object_start: 0,
+        sub_filter: reached.sub_filter,
+        timestamp: false,
+        unsigned_placeholder: false,
+        usage_rights: reached.usage_rights,
+    }));
+    let failure = invalid
+        .iter()
+        .any(|dictionary| !dictionary.usage_rights)
+        .then_some(Reason::InvalidByteRange);
+    signatures.append(&mut invalid);
+    match unread_tail {
+        Some(reason) if signatures.iter().all(|dictionary| dictionary.usage_rights) => Err(*reason),
+        _ => Ok((signatures, failure)),
+    }
+}
+
+fn reachable_signatures<'ctx>(
+    resolver: &mut Resolver<'ctx>,
+    structure: &'ctx Structure,
+    terminal: Terminal,
+) -> Result<Vec<Reached>, Reason> {
+    resolver.budget = MAX_REVISION_WORK;
+    resolver.resolutions = 0;
+    resolver.terminal = terminal;
+    resolver.chain = structure.chain(terminal).ok_or(Reason::RevisionStructure)?;
+    let root = resolver
+        .chain
+        .iter()
+        .find_map(|source| source.root.as_ref())
+        .ok_or(Reason::RevisionStructure)?;
+    let (key, catalog) = resolver.follow(root)?;
+    let owner = key.ok_or(Reason::RevisionStructure)?;
+    if catalog.as_dict().is_none() {
+        return Err(Reason::RevisionStructure);
+    }
     let mut walk = Reachability {
-        reachable: KeySet::default(),
-        resolver: &mut resolver,
+        reached: Vec::new(),
+        resolver,
         traversed: 0,
         visited: KeySet::default(),
     };
-    for field in list.as_array().unwrap_or_default() {
-        walk.visit(Some(field), ParentField::Unknown, 0)?;
-    }
-    for dictionary in dictionaries {
-        let key = Key {
-            generation: dictionary.generation,
-            number: dictionary.number,
-        };
-        if dictionary.sub_filter.is_none() && walk.reachable.contains(key) {
-            dictionary.sub_filter = walk.resolver.resolve_sub_filter(key);
+    if let Some(value) = catalog.get(b"AcroForm") {
+        let (form_key, form) = walk.resolver.follow(value)?;
+        if let Some(fields) = form.get(b"Fields") {
+            let (fields_key, list) = walk.resolver.follow(fields)?;
+            for field in list.as_array().unwrap_or_default() {
+                walk.visit(
+                    field,
+                    fields_key.or(form_key).unwrap_or(owner),
+                    FieldParent {
+                        signature: false,
+                        value: None,
+                    },
+                    0,
+                )?;
+            }
         }
     }
-    Ok(walk.reachable)
+    if let Some(value) = catalog.get(b"Perms") {
+        let (perms_key, permissions) = walk.resolver.follow(value)?;
+        for (entry, purpose) in [
+            (b"DocMDP".as_slice(), Purpose::Signature),
+            (b"UR3", Purpose::UsageRights),
+        ] {
+            if let Some(signature) = permissions.get(entry) {
+                walk.reach(signature, perms_key.unwrap_or(owner), purpose)?;
+            }
+        }
+    }
+    Ok(walk.reached)
 }
 
 fn xref_predictor(expected: usize, parameters: Option<&Value>) -> Option<(Predictor, usize)> {
@@ -3534,14 +3697,10 @@ mod tests {
             assert!(
                 index
                     .structure
-                    .effective_entry(
-                        terminal,
-                        Key {
-                            generation: 0,
-                            number
-                        }
-                    )
-                    .is_some(),
+                    .chain(terminal)
+                    .unwrap()
+                    .iter()
+                    .any(|source| source.entries.get(number).is_some()),
                 "object {number} must resolve across the forward /Prev"
             );
         }
@@ -4097,13 +4256,19 @@ mod proofs {
                 sub_filter: None,
                 timestamp: false,
                 unsigned_placeholder: false,
+                usage_rights: false,
             });
         }
         scan
     }
 
+    fn no_signature_value(_: &[u8]) -> bool {
+        false
+    }
+
     #[kani::proof]
     #[kani::stub(analyze, inspection)]
+    #[kani::stub(holds_signature_value, no_signature_value)]
     #[kani::unwind(3)]
     fn rewrite_requires_a_conclusive_unsigned_scan() {
         let input: [u8; 3] = kani::any();

@@ -1,4 +1,4 @@
-use crate::diagnostics::{GlyphSource, PageScan};
+use crate::diagnostics::{GlyphSource, PageScan, intersection};
 use crate::display::{Matrix, PaintOp, Visibility, moved, multiply};
 use crate::edit::form_import::badge_form;
 use crate::num::{f64_to_i64, fixed, widen};
@@ -13,7 +13,7 @@ use crate::failure::{Failure, FailureCode, Outcome};
 use crate::font::{Font, Glyph, embedded_style, push_piece};
 use crate::fontprog::FontStyle;
 use crate::gaps::IncompleteReason;
-use crate::inspection::{Graphics, Limits, TextItem};
+use crate::inspection::{Graphics, HiddenText, Limits, TextItem};
 use crate::object::{Dict, ObjRef, Object, Resolver as _};
 use crate::syntax::{ContentLexer, Operand};
 
@@ -34,6 +34,7 @@ const BASELINE_TOLERANCE: f64 = 0.3;
 const SIZE_TOLERANCE: f64 = 0.1;
 const DIRECTION_COSINE: f64 = 0.9999;
 const MIN_SCALE: f64 = 1e-9;
+const MIN_TEXT_ALPHA: f64 = 0.1;
 const DEFAULT_ASCENT: f64 = 0.945;
 const DEFAULT_DESCENT: f64 = 0.224;
 const BOLD_ASCENT: f64 = 0.962;
@@ -80,6 +81,8 @@ const OP_FILL_STROKE_EO: u32 = op(b"B*");
 const OP_CLOSE_FILL_STROKE: u32 = op(b"b");
 const OP_CLOSE_FILL_STROKE_EO: u32 = op(b"b*");
 const OP_NO_PAINT: u32 = op(b"n");
+const OP_CLIP: u32 = op(b"W");
+const OP_CLIP_EO: u32 = op(b"W*");
 const OP_BMC: u32 = op(b"BMC");
 const OP_BDC: u32 = op(b"BDC");
 const OP_EMC: u32 = op(b"EMC");
@@ -233,6 +236,7 @@ enum FontKey {
 #[derive(Clone)]
 struct GState {
     char_space: f64,
+    clip: Option<[f64; 4]>,
     ctm: Matrix,
     font: Option<Rc<FontEntry>>,
     invisible_text: bool,
@@ -242,12 +246,14 @@ struct GState {
     scale: f64,
     size: f64,
     stroked_fill: bool,
+    transparent: bool,
     word_space: f64,
 }
 
 impl GState {
     const fn initial() -> Self {
         Self {
+            clip: None,
             ctm: IDENTITY,
             font: None,
             size: 0.0,
@@ -258,6 +264,7 @@ impl GState {
             rise: 0.0,
             line_width: 1.0,
             stroked_fill: false,
+            transparent: false,
             invisible_text: false,
         }
     }
@@ -413,16 +420,19 @@ struct Interpreter<'doc, 'data, 'scan> {
     budget: usize,
     capture: Capture,
     clip: Option<[f64; 4]>,
+    clipping: bool,
     decoded: String,
     document: &'doc Document<'data>,
     fonts: FontCache,
     forms: FormCache,
     generation: u32,
     glyphs: Vec<Glyph>,
+    hidden_text: HiddenText,
     images: Vec<[f64; 4]>,
     items: Vec<Run>,
     limits: &'doc Limits,
     max_depth: usize,
+    outline: Option<[f64; 4]>,
     page_extent: (f64, f64),
     pending: PendingRun,
     repositioned: bool,
@@ -485,6 +495,7 @@ impl Capture {
 
 #[derive(Debug, Default)]
 pub(crate) struct PageContent {
+    pub bytes: usize,
     pub images: Vec<[f64; 4]>,
     pub rulings: Vec<Ruling>,
     pub runs: Vec<Run>,
@@ -552,9 +563,19 @@ pub(crate) struct Session {
     fonts: FontCache,
     forms: FormCache,
     generation: u32,
+    hidden_text: HiddenText,
     page_scope: Option<Scope>,
     scopes: u32,
     skipped: HashSet<ObjRef>,
+}
+
+impl Session {
+    pub(crate) fn showing(hidden_text: HiddenText) -> Self {
+        Self {
+            hidden_text,
+            ..Self::default()
+        }
+    }
 }
 
 impl Interpreter<'_, '_, '_> {
@@ -582,6 +603,9 @@ impl Interpreter<'_, '_, '_> {
         let Some(gs) = resolved.as_dict() else {
             return;
         };
+        if let Some(alpha) = gs.get(b"ca").and_then(Object::as_number) {
+            state.transparent = alpha < MIN_TEXT_ALPHA;
+        }
         if let Some(Object::Array(items)) = gs.get(b"Font") {
             let name = items
                 .len()
@@ -612,6 +636,16 @@ impl Interpreter<'_, '_, '_> {
         self.pending.dir = direction;
         self.pending.end = end;
         self.pending.ink_end = end;
+    }
+
+    fn conceals(&self, bounds: [f64; 4], state: &GState) -> bool {
+        self.hidden_text == HiddenText::Skip
+            && (state.invisible_text
+                || state.transparent
+                || [self.clip, state.clip]
+                    .into_iter()
+                    .flatten()
+                    .any(|clip| outside(bounds, clip)))
     }
 
     fn descriptor_style(&self, font: &Dict) -> FontStyle {
@@ -667,7 +701,7 @@ impl Interpreter<'_, '_, '_> {
         depth: usize,
     ) -> Outcome<()> {
         if depth >= self.max_depth {
-            return Ok(());
+            return self.stop_at_depth();
         }
         let Some(xobjects) = scope.category(self.document, b"XObject") else {
             return Ok(());
@@ -719,7 +753,9 @@ impl Interpreter<'_, '_, '_> {
                     }
                     Some(_) | None => (None, data),
                 },
-                Err(failure) if failure.code == FailureCode::LimitExceeded => return Err(failure),
+                Err(failure) if self.traces() || failure.code == FailureCode::LimitExceeded => {
+                    return Err(failure);
+                }
                 Err(_) => return Ok(()),
             },
         };
@@ -743,7 +779,9 @@ impl Interpreter<'_, '_, '_> {
         let mut inner_state = state.clone();
         inner_state.ctm = multiply(&form_matrix, &state.ctm);
         let outer_clip = self.clip;
-        if (self.capture.structure || self.capture.collects_graphics())
+        if (self.capture.structure
+            || self.capture.collects_graphics()
+            || self.hidden_text == HiddenText::Skip)
             && let Some(bounds) = stream
                 .dict
                 .get(b"BBox")
@@ -895,7 +933,11 @@ impl Interpreter<'_, '_, '_> {
         let resolved = self.document.follow_transient(object).ok()?;
         let dict = resolved.as_dict()?;
         let font = Font::load(&Transient(self.document), dict, self.limits).ok()?;
-        let (ascent, descent) = vertical_metrics(self.document, dict);
+        let (ascent, descent) = if self.traces() && dict.name(b"Subtype") == Some(b"Type3") {
+            drawn_metrics(self.document, dict)?
+        } else {
+            vertical_metrics(self.document, dict)
+        };
         let FontStyle { bold, italic } = self.font_style(dict, &font);
         let space_gap = space_gap(&font);
         Some(Rc::new(FontEntry {
@@ -1169,7 +1211,7 @@ impl Interpreter<'_, '_, '_> {
                 && !(self.capture.structure && self.clip.is_some_and(|clip| outside(bounds, clip)));
             if DIAGNOSTICS {
                 self.diagnose_glyph(glyph_text, in_form.then_some(bounds), state);
-            } else if in_form {
+            } else if in_form && !self.conceals(bounds, state) {
                 let visible = spanned || glyph_text.chars().any(|ch| !ch.is_whitespace());
                 let mut join = self.join(origin, direction, effective_size, entry.space_gap);
                 if repositioned
@@ -1313,6 +1355,9 @@ impl Interpreter<'_, '_, '_> {
                 break;
             };
             let code = op(name);
+            if self.hidden_text == HiddenText::Skip {
+                self.track_clip(code, &operands, state);
+            }
             match code {
                 OP_END_IMAGE if self.scan.is_some() || self.capture.collects_graphics() => {
                     if lexer.take_inline_image().is_some() {
@@ -1586,7 +1631,7 @@ impl Interpreter<'_, '_, '_> {
             OP_TR => {
                 if let Some([value]) = tail_numbers::<1, _>(operands) {
                     state.stroked_fill = (value - 2.0).abs() < 0.5_f64;
-                    if self.scan.is_some() {
+                    if self.scan.is_some() || self.hidden_text == HiddenText::Skip {
                         state.invisible_text =
                             (value - 3.0_f64).abs() < 0.5_f64 || (value - 7.0_f64).abs() < 0.5_f64;
                     }
@@ -1636,11 +1681,67 @@ impl Interpreter<'_, '_, '_> {
         true
     }
 
+    fn stop_at_depth(&self) -> Outcome<()> {
+        if self.traces() {
+            Err(Failure::limit("nested form XObjects are too deep"))
+        } else {
+            Ok(())
+        }
+    }
+
     fn touches_ink(&self, origin: (f64, f64), size: f64) -> bool {
         let (ux, uy) = self.pending.dir;
         let along =
             (origin.0 - self.pending.ink_end.0) * ux + (origin.1 - self.pending.ink_end.1) * uy;
         along >= -BACK_GAP * size && along <= SPACE_GAP * size
+    }
+
+    fn trace(&mut self, bounds: [f64; 4]) {
+        let [left, bottom, right, top] = self.outline.unwrap_or(bounds);
+        self.outline = Some([
+            left.min(bounds[0]),
+            bottom.min(bounds[1]),
+            right.max(bounds[2]),
+            top.max(bounds[3]),
+        ]);
+    }
+
+    fn traces(&self) -> bool {
+        self.scan.as_ref().is_some_and(|scan| scan.traces())
+    }
+
+    fn track_clip(&mut self, code: u32, operands: &[Operand<'_>], state: &mut GState) {
+        match code {
+            OP_RECT => {
+                if let Some([x, y, width, height]) = tail_numbers::<4, _>(operands) {
+                    self.trace(transformed_bounds(&state.ctm, x, y, x + width, y + height));
+                }
+            }
+            OP_MOVE | OP_LINE | OP_CURVE | OP_CURVE_V | OP_CURVE_Y => {
+                for pair in operands.as_chunks::<2>().0 {
+                    if let Some([x, y]) = tail_numbers::<2, _>(pair) {
+                        self.trace(transformed_bounds(&state.ctm, x, y, x, y));
+                    }
+                }
+            }
+            OP_CLIP | OP_CLIP_EO => self.clipping = true,
+            OP_NO_PAINT
+            | OP_STROKE
+            | OP_CLOSE_STROKE
+            | OP_FILL
+            | OP_FILL_OLD
+            | OP_FILL_EO
+            | OP_FILL_STROKE
+            | OP_FILL_STROKE_EO
+            | OP_CLOSE_FILL_STROKE
+            | OP_CLOSE_FILL_STROKE_EO => {
+                let outline = self.outline.take().unwrap_or_default();
+                if mem::take(&mut self.clipping) {
+                    state.clip = Some(intersection(state.clip.unwrap_or(outline), outline));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1660,6 +1761,13 @@ fn descriptor_metrics(document: &Document<'_>, font: &Dict) -> Option<(f64, f64)
     let ascent = dict.get(b"Ascent").and_then(Object::as_number)? / 1_000.0_f64;
     let descent = dict.get(b"Descent").and_then(Object::as_number)?.abs() / 1_000.0_f64;
     ((0.2..=2.0).contains(&ascent) && (0.0..=1.0).contains(&descent)).then_some((ascent, descent))
+}
+
+fn drawn_metrics(document: &Document<'_>, font: &Dict) -> Option<(f64, f64)> {
+    let matrix = matrix_from(document.follow_key(font, b"FontMatrix").as_deref())?;
+    let [x0, y0, x1, y1] = document.rect(font.get(b"FontBBox")?).ok()??;
+    let [_, bottom, _, top] = transformed_bounds(&matrix, x0, y0, x1, y1);
+    (x0 < x1 && y0 < y1 && bottom < top).then_some((top, -bottom))
 }
 
 #[must_use]
@@ -2007,6 +2115,7 @@ pub(crate) fn interpret_content(
         fonts: mem::take(&mut session.fonts),
         forms: mem::take(&mut session.forms),
         generation: session.generation,
+        hidden_text: session.hidden_text,
         skipped: mem::take(&mut session.skipped),
         active: Vec::new(),
         scopes: session.scopes,
@@ -2025,6 +2134,8 @@ pub(crate) fn interpret_content(
         ruling_cap: limits.max_items_per_page,
         page_extent: ((mx1 - mx0).abs(), (my1 - my0).abs()),
         clip: None,
+        clipping: false,
+        outline: None,
         actual: None,
         actual_emitted: false,
     };
@@ -2062,6 +2173,9 @@ pub(crate) fn interpret_content(
     session.scopes = interpreter.scopes;
     outcome?;
     Ok(PageContent {
+        bytes: limits
+            .max_decoded_stream_bytes
+            .saturating_sub(interpreter.budget),
         runs: interpreter.items,
         text: interpreter.text,
         rulings: interpreter.rulings,
@@ -2072,7 +2186,7 @@ pub(crate) fn interpret_content(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::inspect;
+    use crate::document::{inspect, inspect_opened};
     use crate::inspection::{InspectOptions, Inspection};
     use core::fmt::Write as _;
     use core::hint::black_box;
@@ -2515,6 +2629,31 @@ mod tests {
         ));
         assert_eq!(texts(&items), ["[[licitei-assinatura]]"]);
         assert!(close(items[0].font_size, 4.0));
+    }
+
+    #[test]
+    fn hidden_text_can_be_skipped() {
+        let pdf = simple_pdf(
+            "BT /F1 10 Tf 0 700 Td (shown) Tj 3 Tr 0 -20 Td (hidden) Tj 7 Tr 0 -20 Td (clipped) Tj 0 Tr 0 -20 Td (again) Tj ET",
+        );
+        let limits = Limits::default();
+        let document = Document::open(&pdf, &limits).unwrap();
+        let options = InspectOptions {
+            text: true,
+            ..InspectOptions::default()
+        };
+        for (hidden_text, expected) in [
+            (HiddenText::Keep, "shownhiddenclippedagain"),
+            (HiddenText::Skip, "shownagain"),
+        ] {
+            let inspection = inspect_opened(&document, &options, hidden_text, &limits).unwrap();
+            let shown: String = inspection.text[0]
+                .items
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect();
+            assert_eq!(shown, expected);
+        }
     }
 
     #[test]

@@ -7,18 +7,16 @@ use crate::deflate::zlib_compress;
 use crate::document::{Document, Page};
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
-use crate::num::{f64_to_i64, sort_total, widen};
+use crate::num::{f64_to_i64, i64_to_f64, sort_total, widen};
 use crate::object::{Dict, ObjRef, Object, Stream};
 use crate::revision::contains_signature;
-use crate::syntax::{Operand, is_delimiter, is_whitespace};
+use crate::syntax::{Operand, POW10, is_delimiter, is_whitespace};
 use crate::transform::{Options, destination_array};
 
 const HEADER: &[u8] = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n";
 const TRAILER_END: &[u8] = b">>\nstartxref\n";
 const OBJECTS_PER_STREAM: usize = 100;
-const REAL_SCALE: f64 = 10_000_000_000.0;
-const REAL_DIGITS: u64 = 10_000_000_000;
-const MAX_FRACTIONAL_REAL: f64 = 900_000_000.0;
+const REAL_DECIMALS: usize = 10;
 const MAX_CREATED_PAGES: usize = 10_000;
 #[cfg(feature = "tools")]
 const MAX_NAME_TRIES: usize = 10_000;
@@ -1474,7 +1472,6 @@ pub(crate) fn follow_dict(document: &Document<'_>, object: &Object) -> Outcome<D
     Ok(resolved.as_dict().cloned().unwrap_or_default())
 }
 
-#[cfg(feature = "tools")]
 pub(crate) fn push_matrix(out: &mut Vec<u8>, matrix: [f64; 6]) {
     for value in matrix {
         push_number(out, value);
@@ -1489,7 +1486,6 @@ pub(crate) fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-#[cfg(feature = "tools")]
 pub(crate) fn push_number(out: &mut Vec<u8>, value: f64) {
     serialize(out, &number_object(value), &Object::Ref);
 }
@@ -1701,35 +1697,48 @@ fn push_padded(out: &mut Vec<u8>, value: u64, width: usize) {
 }
 
 fn push_real(out: &mut Vec<u8>, value: f64) {
-    if !value.is_finite() || value.abs() < 0.5e-10_f64 {
-        out.push(b'0');
-        return;
-    }
-    if value < 0.0_f64 {
+    let magnitude = if value.is_finite() {
+        value.abs().min(i64_to_f64(i64::MAX))
+    } else {
+        0.0_f64
+    };
+    let whole = f64_to_i64(magnitude.trunc());
+    let rest = magnitude - i64_to_f64(whole);
+    let decimals = |width: usize, step: i64| {
+        let scale = POW10.get(width).copied().unwrap_or(1.0_f64);
+        let mut fraction = f64_to_i64((rest * scale).round())
+            .saturating_add(step)
+            .max(0);
+        let mut kept = width;
+        while kept > 0 && fraction.checked_rem(10) == Some(0) {
+            fraction = fraction.checked_div(10).unwrap_or(0);
+            kept = kept.saturating_sub(1);
+        }
+        let divisor = POW10.get(kept).copied().unwrap_or(1.0_f64);
+        let written = i64_to_f64(whole) + i64_to_f64(fraction) / divisor;
+        (
+            whole.saturating_add(if kept == 0 { fraction } else { 0 }),
+            fraction,
+            kept,
+            written,
+        )
+    };
+    let (integral, fraction, width, _) = (REAL_DECIMALS..POW10.len())
+        .flat_map(|width| {
+            [0, -1, 1]
+                .into_iter()
+                .map(move |step| decimals(width, step))
+        })
+        .find(|(_, _, _, written)| (written - magnitude).abs() <= 0.0_f64)
+        .unwrap_or_else(|| decimals(REAL_DECIMALS, 0));
+    if value < 0.0_f64 && (integral, width) != (0, 0) {
         out.push(b'-');
     }
-    let magnitude = value.abs();
-    if magnitude >= MAX_FRACTIONAL_REAL {
-        push_unsigned(
-            out,
-            u64::try_from(f64_to_i64(magnitude.round())).unwrap_or(u64::MAX),
-        );
-        return;
+    push_unsigned(out, integral.unsigned_abs());
+    if width > 0 {
+        out.push(b'.');
+        push_padded(out, fraction.unsigned_abs(), width);
     }
-    let scaled = u64::try_from(f64_to_i64((magnitude * REAL_SCALE).round())).unwrap_or(0);
-    let whole = scaled.checked_div(REAL_DIGITS).unwrap_or(0);
-    let mut fraction = scaled.checked_rem(REAL_DIGITS).unwrap_or(0);
-    push_unsigned(out, whole);
-    if fraction == 0 {
-        return;
-    }
-    let mut width = 10_usize;
-    while fraction.is_multiple_of(10) {
-        fraction = fraction.checked_div(10).unwrap_or(0);
-        width = width.saturating_sub(1);
-    }
-    out.push(b'.');
-    push_padded(out, fraction, width);
 }
 
 fn push_signed(out: &mut Vec<u8>, value: i64) {
@@ -1931,4 +1940,62 @@ pub fn write_real(out: &mut Vec<u8>, value: f64) {
     let mut formatted = Vec::with_capacity(24);
     serialize(&mut formatted, &Object::Real(value), &Object::Ref);
     out.extend_from_slice(&formatted);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::num::u64_to_f64;
+    use crate::syntax::{Grammar, Parser};
+
+    #[test]
+    fn reals_read_back_as_the_same_number() {
+        for (value, written) in [
+            (595.303_937_007_874_f64, "595.303937007874"),
+            (841.889_763_779_528_f64, "841.889763779528"),
+            (-0.5_f64, "-0.5"),
+            (612.0_f64, "612"),
+            (0.1_f64, "0.1"),
+            (0.000_000_000_012_f64, "0.000000000012"),
+            (-1e-30_f64, "0"),
+            (f64::NAN, "0"),
+            (f64::INFINITY, "0"),
+        ] {
+            let mut out = Vec::new();
+            push_real(&mut out, value);
+            assert_eq!(String::from_utf8(out).unwrap(), written);
+        }
+    }
+
+    #[test]
+    fn decimals_survive_the_parser() {
+        let read_back = |value: f64| {
+            let mut out = Vec::new();
+            push_real(&mut out, value);
+            Parser::new(&out, 0, 1, Grammar::Object)
+                .parse_object()
+                .unwrap()
+                .as_number()
+                .unwrap()
+        };
+        let mut seed = 13_u64;
+        let mut values = vec![0.443_680_989_195_018_5_f64, 0.417_282_426_944_807_3_f64];
+        for whole in [0.0_f64, 1.0_f64, 595.0_f64, 842.0_f64] {
+            for scale in POW10.iter().skip(1) {
+                for _ in 0_i32..2_000_i32 {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    let numerator = seed.rem_euclid(scale.to_string().parse().unwrap());
+                    values.push(whole + u64_to_f64(numerator) / scale);
+                }
+            }
+        }
+        for value in values {
+            assert_eq!(read_back(value).to_bits(), value.to_bits(), "{value}");
+            assert_eq!(
+                read_back(-value).to_bits(),
+                (0.0 - value).to_bits(),
+                "-{value}"
+            );
+        }
+    }
 }
