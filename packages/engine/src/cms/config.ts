@@ -1,8 +1,7 @@
-import { Match, Schema } from "effect";
+import { Schema } from "effect";
 import type { Locale } from "../locale.js";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import { HashAlgorithmSchema } from "../crypto/config.js";
-import type { HashAlgorithm } from "../crypto/config.js";
 import { EvidenceFetchCode } from "../validation/config.js";
 
 export const CmsErrorCodeSchema = Schema.Literals([
@@ -106,24 +105,8 @@ export const CmsSchemaNameSchema = Schema.Literals([
 ]);
 export type CmsSchemaName = (typeof CmsSchemaNameSchema)["Type"];
 
-export const hashAlgorithmOid = (algorithm: HashAlgorithm): string =>
-  Match.value(algorithm).pipe(
-    Match.when("sha256", () => "2.16.840.1.101.3.4.2.1"),
-    Match.when("sha1", () => "1.3.14.3.2.26"),
-    Match.when("sha384", () => "2.16.840.1.101.3.4.2.2"),
-    Match.when("sha512", () => "2.16.840.1.101.3.4.2.3"),
-    Match.exhaustive,
-  );
-
 export const CmsOid = {
   data: "1.2.840.113549.1.7.1",
-  signedData: "1.2.840.113549.1.7.2",
-  contentType: "1.2.840.113549.1.9.3",
-  messageDigest: "1.2.840.113549.1.9.4",
-  signingTime: "1.2.840.113549.1.9.5",
-  signingCertificateV2: "1.2.840.113549.1.9.16.2.47",
-  signaturePolicy: "1.2.840.113549.1.9.16.2.15",
-  timeStampToken: "1.2.840.113549.1.9.16.2.14",
 };
 
 export const IcpBrasilPolicySchema = Schema.Struct({

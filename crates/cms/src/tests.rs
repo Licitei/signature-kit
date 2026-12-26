@@ -7,9 +7,9 @@ use signature_kit_der::{ErrorCode as Asn1Code, Form, Mode, Oid, Reader, Tag, Wri
 
 use super::*;
 use crate::oids::{
-    CONTENT_TYPE, DATA, MESSAGE_DIGEST, OCSP_BASIC, REVOCATION_ARCHIVAL, RSA_ENCRYPTION,
-    SIGNATURE_POLICY, SIGNED_DATA, SIGNING_CERTIFICATE, SIGNING_CERTIFICATE_V2, SIGNING_TIME,
-    TIMESTAMP_TOKEN, TST_INFO,
+    CONTENT_TIMESTAMP, CONTENT_TYPE, DATA, MESSAGE_DIGEST, OCSP_BASIC, REVOCATION_ARCHIVAL,
+    RSA_ENCRYPTION, SIGNATURE_POLICY, SIGNED_DATA, SIGNING_CERTIFICATE, SIGNING_CERTIFICATE_V2,
+    SIGNING_TIME, TIMESTAMP_TOKEN, TST_INFO,
 };
 
 const AD_RB: Policy<'static> = Policy::new(
@@ -838,6 +838,26 @@ fn reads_certificates_revocations_and_unsigned_attributes() {
     assert_eq!(info.timestamp_tokens(), vec![TOKEN, TOKEN]);
     assert_eq!(info.signing_time(), None);
     assert_eq!(info.message_digest(), None);
+}
+
+#[test]
+fn reads_content_timestamps_only_from_the_signed_attributes() {
+    let content = written(|writer| attribute(writer, &CONTENT_TIMESTAMP, &[TOKEN]));
+    let signature = written(|writer| attribute(writer, &TIMESTAMP_TOKEN, &[TOKEN, TOKEN]));
+    for (signed, unsigned, content_tokens, signature_tokens) in [
+        (content.clone(), signature.clone(), 1, 2),
+        (signature, content, 0, 0),
+    ] {
+        let bytes = synthetic(&Synthetic {
+            signed: Some(vec![signed]),
+            unsigned: vec![unsigned],
+            ..Synthetic::default()
+        });
+        let parsed = parse_signed_data(&bytes).unwrap();
+        let info = &parsed.signer_infos[0];
+        assert_eq!(info.content_timestamp_tokens(), vec![TOKEN; content_tokens]);
+        assert_eq!(info.timestamp_tokens(), vec![TOKEN; signature_tokens]);
+    }
 }
 
 #[test]

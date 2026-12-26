@@ -1,13 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { readFile } from "node:fs/promises";
-import {
-  CmsOid,
-  CmsOperationValue,
-  CmsVerifyResultSchema,
-  hashAlgorithmOid,
-} from "../../src/cms/config";
-import { IcpBrasilPadesPolicy } from "../../src/cms/icp-brasil";
-import { inspectDetachedSignedData } from "../../src/cms/inspect";
+import { CmsOperationValue, CmsVerifyResultSchema } from "../../src/cms/config";
+import { IcpBrasilPadesPolicy, verifyIcpBrasilPolicyHash } from "../../src/cms/icp-brasil";
 import { makeDetachedSigner } from "../../src/cms/detached";
 import { openA1RawSigner } from "../../src/a1-raw";
 import { ecdsaRawToDer } from "../../src/a1-certificate";
@@ -56,6 +50,24 @@ const signedAttributes = Effect.fnUntraced(function* (
     policyIds: attributes.flatMap(({ policyId }) => (policyId === null ? [] : [policyId])),
   };
 });
+
+const statedPolicy = Effect.fnUntraced(function* (codecs: CodecsService, cms: Uint8Array) {
+  const { signer } = yield* codecs.signedData(
+    { cms, at: new Date("2030-01-01T00:00:00Z"), inspect: true },
+    CmsOperationValue.parse,
+  );
+  const policy = signer?.policy;
+  if (policy === undefined) return undefined;
+  return {
+    attribute: signer?.attributes.find(({ type }) => type === "1.2.840.113549.1.9.16.2.15")
+      ?.policyId,
+    oid: policy.oid,
+    hashAlgorithm: policy.hashAlgorithm,
+    hash: policy.hash,
+    hashValid: verifyIcpBrasilPolicyHash(policy.oid, policy.hashAlgorithm, policy.hash),
+  };
+});
+
 const containsBytes = (haystack: Uint8Array, needle: Uint8Array): boolean => {
   if (needle.length === 0) return true;
   return Array.from({ length: Math.max(0, haystack.length - needle.length + 1) }).some((_, start) =>
@@ -64,14 +76,11 @@ const containsBytes = (haystack: Uint8Array, needle: Uint8Array): boolean => {
 };
 
 describe("CMS contracts", () => {
-  it("maps digest catalogs to WebCrypto and ASN.1 OIDs", () => {
+  it("maps digest catalogs to WebCrypto", () => {
     expect(digestAlgorithm("sha1").name).toBe("SHA-1");
     expect(digestAlgorithm("sha256").name).toBe("SHA-256");
     expect(digestAlgorithm("sha384").name).toBe("SHA-384");
     expect(digestAlgorithm("sha512").name).toBe("SHA-512");
-    expect(hashAlgorithmOid("sha1")).toBe("1.3.14.3.2.26");
-    expect(hashAlgorithmOid("sha256")).toBe("2.16.840.1.101.3.4.2.1");
-    expect(CmsOid.timeStampToken).toBe("1.2.840.113549.1.9.16.2.14");
   });
 
   it.effect("builds PAdES signed attributes without signingTime", () =>
@@ -84,9 +93,9 @@ describe("CMS contracts", () => {
       const attributes = yield* signedAttributes(codecs, certificate, undefined);
 
       expect(attributes.types).toEqual([
-        CmsOid.contentType,
-        CmsOid.messageDigest,
-        CmsOid.signingCertificateV2,
+        "1.2.840.113549.1.9.3",
+        "1.2.840.113549.1.9.4",
+        "1.2.840.113549.1.9.16.2.47",
       ]);
       expect(
         containsBytes(attributes.der, Uint8Array.of(0x04, 32, ...certificateSha256, 0x30)),
@@ -115,18 +124,12 @@ describe("CMS contracts", () => {
         },
         CmsOperationValue.attributes,
       );
-      const validInspection = yield* inspectDetachedSignedData(
-        { cms: validTemplate.template },
-        codecs,
-      );
-      const validPolicyAttr = validInspection.signedAttributes.find(
-        ({ type }) => type === CmsOid.signaturePolicy,
-      );
-      expect(validPolicyAttr).toMatchObject({
-        signaturePolicyId: official.policyOid,
-        signaturePolicyHashAlgorithm: "sha256",
-        signaturePolicyHash: official.policyHash,
-        signaturePolicyHashValid: true,
+      expect(yield* statedPolicy(codecs, validTemplate.template)).toEqual({
+        attribute: official.policyOid,
+        oid: official.policyOid,
+        hashAlgorithm: "sha256",
+        hash: official.policyHash,
+        hashValid: true,
       });
 
       const tamperedHash = new Uint8Array(32).fill(0x33);
@@ -146,18 +149,12 @@ describe("CMS contracts", () => {
         },
         CmsOperationValue.attributes,
       );
-      const tamperedInspection = yield* inspectDetachedSignedData(
-        { cms: tamperedTemplate.template },
-        codecs,
-      );
-      const tamperedPolicyAttr = tamperedInspection.signedAttributes.find(
-        ({ type }) => type === CmsOid.signaturePolicy,
-      );
-      expect(tamperedPolicyAttr).toMatchObject({
-        signaturePolicyId: official.policyOid,
-        signaturePolicyHashAlgorithm: "sha256",
-        signaturePolicyHash: tamperedHash,
-        signaturePolicyHashValid: false,
+      expect(yield* statedPolicy(codecs, tamperedTemplate.template)).toEqual({
+        attribute: official.policyOid,
+        oid: official.policyOid,
+        hashAlgorithm: "sha256",
+        hash: tamperedHash,
+        hashValid: false,
       });
       expect(containsBytes(tamperedTemplate.signedAttributes, tamperedHash)).toBe(true);
     }).pipe(Effect.provide(codecsTestLayer)),

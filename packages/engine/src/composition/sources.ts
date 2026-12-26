@@ -17,7 +17,7 @@ import {
   checkUrl,
   NetworkPolicy,
   NetworkPolicyError,
-  withManualRedirects,
+  withAnonymousRequests,
 } from "../network-policy.js";
 import { Cursor } from "../cursor.js";
 import { ComposeError, composeLimits } from "./config.js";
@@ -67,7 +67,7 @@ export const httpResourceLoaderLayer = (options: HttpResourceLoaderOptions) =>
         HttpResourceLoaderOptionsSchema,
       )(options).pipe(Effect.orDie);
       const timeout = Duration.millis(timeoutMillis);
-      const client = HttpClient.withScope(withManualRedirects(yield* HttpClient.HttpClient));
+      const client = withAnonymousRequests(yield* HttpClient.HttpClient);
       const policy = yield* NetworkPolicy;
       const load = Effect.fn(function* (url: URL) {
         if (url.protocol !== "http:" && url.protocol !== "https:")

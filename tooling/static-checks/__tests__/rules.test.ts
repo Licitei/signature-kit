@@ -143,7 +143,7 @@ describe("declarative smell rules", () => {
       "const reason =\n  error.reason ??\n  error.message;",
     ]) {
       expect(
-        anyCheckMatchesSource(errorHandlingChecks, "packages/engine/src/cms/inspect.ts", source),
+        anyCheckMatchesSource(errorHandlingChecks, "packages/engine/src/cms/verify.ts", source),
       ).toBe(true);
     }
     for (const source of [

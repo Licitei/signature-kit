@@ -2,8 +2,6 @@ import { expect, layer } from "@effect/vitest";
 import { readFile } from "node:fs/promises";
 import { Digest } from "effect/crypto";
 import { a1Profile } from "../../src/a1-certificate";
-import { parseX509 as parseCertificate } from "../../src/certificates/certificate";
-import { parsePkcs12 } from "../../src/crypto/pkcs12";
 import { webCryptoLayer } from "../../src/engine";
 import { CodecCertificateSchema, Codecs } from "../../src/wasm/codecs";
 import { Effect, Layer, Redacted, Result, Schema } from "effect";
@@ -18,16 +16,14 @@ const readFixture = (name: string): Effect.Effect<Uint8Array> =>
   );
 
 const parseX509 = (der: Uint8Array) =>
-  Codecs.use((codecs) => parseCertificate(der, codecs)).pipe(
-    Effect.catchTag("PdfCoreError", Effect.die),
-  );
+  Codecs.use((codecs) => codecs.certificate(der)).pipe(Effect.catchTag("PdfCoreError", Effect.die));
 
 const loadCertificate = (name: string, password: Redacted.Redacted<string>) =>
   Effect.gen(function* () {
     const codecs = yield* Codecs;
     const digest = yield* Digest.Digest;
     const pfx = yield* readFixture(name);
-    const { certificate } = yield* parsePkcs12(pfx, password, codecs);
+    const { certificate } = yield* codecs.pkcs12(pfx, password);
     return yield* Effect.all({
       x509: parseX509(certificate),
       profile: a1Profile(certificate, digest, codecs),
@@ -169,7 +165,7 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer))("certificates", (it) => {
       expect(x509.subject.raw.length).toBeGreaterThan(0);
       expect(x509.issuer.commonName).toBe("Test Company LTDA");
       expect(x509.issuer.organization).toBe("Test Org");
-      expect(x509.validity.notAfter.getTime()).toBeGreaterThan(x509.validity.notBefore.getTime());
+      expect(x509.notAfter.getTime()).toBeGreaterThan(x509.notBefore.getTime());
       expect(profile.fingerprintSha256).toMatch(/^[a-f0-9]{64}$/);
       expect(profile.subjectName).toBe("Test Company LTDA");
     }),
@@ -197,7 +193,7 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer))("certificates", (it) => {
           minimalX509(validity(time(24, "20500228010203Z"), time(24, "20510228010203Z"))),
         );
 
-        expect(generalizedTime.validity.notBefore.toISOString()).toBe("2050-02-28T01:02:03.000Z");
+        expect(generalizedTime.notBefore.toISOString()).toBe("2050-02-28T01:02:03.000Z");
 
         const malformedTimes = [
           "2401010000Z",
@@ -474,10 +470,9 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer))("certificates", (it) => {
   it.effect("decodes a codecs certificate report through its schema", () =>
     Effect.gen(function* () {
       const codecs = yield* Codecs;
-      const { certificate } = yield* parsePkcs12(
+      const { certificate } = yield* codecs.pkcs12(
         yield* readFixture("lacuna-wayne.pfx"),
         lacunaPassword,
-        codecs,
       );
       const report = yield* codecs.certificate(certificate);
       const decoded = yield* Schema.decodeUnknownEffect(CodecCertificateSchema)(report);

@@ -6,7 +6,7 @@ import { PdfRevisions } from "./engine-internals.js";
 import { decodeSignatureContents, sliceParts } from "./pdf-contents.js";
 import { PdfSignatures, PdfTimestamps } from "./pdf-signatures.js";
 import type { PdfSigningInput } from "./pdf-signatures.js";
-import { NetworkPolicy, permitsHost } from "./network-policy.js";
+import { allowsUrl, NetworkPolicy, permitsHost } from "./network-policy.js";
 import { settleAll, withRollback } from "./rpc-ownership.js";
 import { LocalError } from "./rpc-signing.js";
 import type { RevisionRef } from "./rpc-signing.js";
@@ -71,7 +71,7 @@ export const collectValidationData = Effect.fn(function* (
     (entry) => entry.fieldName === fieldName && entry.kind === "signature",
   );
   const evidence = report.evidence[index];
-  if (evidence === undefined || evidence.outcome !== "valid" || evidence.tsaPaths.length === 0)
+  if (evidence === undefined || evidence.outcome !== "valid" || !evidence.timestamped)
     return yield* failed();
   const caches = yield* makeRevocationCaches(yield* EvidenceFetcher);
   const certificates: Uint8Array[] = [];
@@ -79,33 +79,44 @@ export const collectValidationData = Effect.fn(function* (
   const crls: Uint8Array[] = [];
   const entries = { certificates, ocsp, crls };
   const policy = yield* NetworkPolicy;
-  const allowed = (address: string) => {
-    if (!URL.canParse(address)) return false;
-    const url = new URL(address);
-    return validation.hosts?.includes(url.hostname) === true && permitsHost(policy, url);
-  };
-  const paths = [evidence.certificatePath, ...evidence.tsaPaths.map(({ path }) => path)];
+  const allowed = (address: string) =>
+    allowsUrl(validation.hosts ?? [], address) && permitsHost(policy, new URL(address));
+  const paths = [evidence.certificatePath, ...evidence.tsaPaths];
+  const [signer] = evidence.certificatePath;
+  const checked: Array<readonly [certificate: Uint8Array, issuer: Uint8Array]> = [];
   for (const path of paths) {
     if (path.length < 2) return yield* failed();
     for (const [offset, certificate] of path.entries()) {
-      if (certificates.some((der) => Bytes.Equivalence(der, certificate))) continue;
-      certificates.push(certificate);
+      if (!certificates.some((der) => Bytes.Equivalence(der, certificate)))
+        certificates.push(certificate);
       const issuer = path[offset + 1];
-      if (issuer === undefined) continue;
+      if (
+        issuer === undefined ||
+        checked.some(
+          ([subject, by]) =>
+            Bytes.Equivalence(subject, certificate) && Bytes.Equivalence(by, issuer),
+        )
+      )
+        continue;
+      checked.push([certificate, issuer]);
       const { profile } = yield* services.codecs.certificate(certificate).pipe(
         Effect.catchTags({
           CertificateError: () => Effect.fail(failed()),
           PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
         }),
       );
+      const select = (explicit: string | undefined, urls: ReadonlyArray<string> | undefined) => {
+        const own = urls?.find(allowed);
+        return certificate === signer ? (explicit ?? own) : (own ?? explicit);
+      };
       const resolved = yield* resolveRevocation(
         services,
         caches,
         certificate,
         issuer,
-        at,
-        validation.ocspUrl ?? profile?.ocspUrls.find(allowed),
-        validation.crlUrl ?? profile?.crlUrls.find(allowed),
+        { at, horizon: undefined },
+        select(validation.ocspUrl, profile?.ocspUrls),
+        select(validation.crlUrl, profile?.crlUrls),
         validation.timeout ?? Duration.seconds(10),
         () => true,
       ).pipe(Effect.mapError(codecsUnavailable));
@@ -114,9 +125,12 @@ export const collectValidationData = Effect.fn(function* (
       if (!list.some((bytes) => Bytes.Equivalence(bytes, resolved.bytes)))
         list.push(resolved.bytes);
     }
-    const status = yield* evaluateRevocation(entries, path, at, services).pipe(
-      Effect.mapError(codecsUnavailable),
-    );
+    const status = yield* evaluateRevocation(
+      entries,
+      path,
+      { at, horizon: new Date(yield* Clock.currentTimeMillis) },
+      services,
+    ).pipe(Effect.mapError(codecsUnavailable));
     if (status.kind !== "verified" || status.result.status !== "good") return yield* failed();
   }
   const [, start, end] = evidence.byteRange;

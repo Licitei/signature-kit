@@ -11,7 +11,7 @@ import type { ComposeFont } from "../composition/schemas.js";
 import * as P from "../parser-schemas.js";
 import { Signatories } from "../signatories.js";
 import { StampFactsSchema } from "../stamp-facts.js";
-import { PdfLtvLevel, RevocationReport } from "../validation/config.js";
+import { PdfLtvLevel, RevocationDataSchema, RevocationReport } from "../validation/config.js";
 import { ValidationReportPdfOptionsSchema } from "../validation/report-options.js";
 import {
   ValidationError,
@@ -231,6 +231,7 @@ export type PdfPageBitmap = (typeof PdfPageBitmap)["Type"];
 export const PdfVerifyOptionsSchema = Schema.Struct({
   trust: Schema.optional(Schema.Array(Schema.Uint8Array)),
   tsaTrust: Schema.optional(Schema.Array(Schema.Uint8Array)),
+  tsaRevocation: Schema.optional(RevocationDataSchema),
   at: Schema.optional(Schema.Date),
 });
 export type PdfVerifyOptions = (typeof PdfVerifyOptionsSchema)["Type"];
@@ -242,6 +243,25 @@ const PdfReportedChanges = Schema.Struct({
   unknownObjectCount: Count,
   pageContentChanged: Schema.Boolean,
 });
+
+const TimestampEvidence = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("absent") }),
+  Schema.Struct({
+    kind: Schema.Literal("unverified"),
+    reason: Schema.Literals([
+      "tsaTrustMissing",
+      "chainSearchLimitReached",
+      "invalidToken",
+      "tsaRevoked",
+      "tsaRevocationUnknown",
+      "tsaRevocationNotChecked",
+      "timestampOrder",
+    ]),
+    genTime: Schema.optional(Schema.Date),
+    revocation: Schema.optional(RevocationReport),
+  }),
+  Schema.Struct({ kind: Schema.Literal("verified"), genTime: Schema.Date }),
+]);
 
 const PdfSignatureVerification = Schema.Struct({
   fieldName: Schema.optional(Schema.String),
@@ -261,14 +281,9 @@ const PdfSignatureVerification = Schema.Struct({
   ),
   signerError: Schema.optional(Schema.Union([CertificateErrorCodeSchema, Asn1ErrorCodeSchema])),
   claimedSigningTime: Schema.optional(Schema.Date),
-  timestampEvidence: Schema.Union([
-    Schema.Struct({ kind: Schema.Literal("absent") }),
-    Schema.Struct({
-      kind: Schema.Literal("unverified"),
-      reason: Schema.Literals(["tsaTrustMissing", "chainSearchLimitReached", "invalidToken"]),
-    }),
-    Schema.Struct({ kind: Schema.Literal("verified"), genTime: Schema.Date }),
-  ]),
+  timestampEvidence: TimestampEvidence,
+  contentTimestampEvidence: Schema.optional(TimestampEvidence),
+  createdAfter: Schema.optional(Schema.Date),
   evaluationTime: Schema.Struct({
     at: Schema.Date,
     source: Schema.Literals(["clock", "caller", "signatureTimestamp", "documentTimestamp"]),

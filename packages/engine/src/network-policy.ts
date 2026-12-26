@@ -41,7 +41,16 @@ const blockedIpv4Networks = networks([
   "240.0.0.0/4",
 ]);
 
-const blockedIpv6Networks = networks(["64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32"]);
+const blockedIpv6Networks = networks([
+  "::/96",
+  "::ffff:0:0:0/96",
+  "64:ff9b::/96",
+  "64:ff9b:1::/48",
+  "2001::/32",
+  "2002::/16",
+  "100::/64",
+  "fec0::/10",
+]);
 
 const blockedIp = (address: NetAddress.IpAddress): boolean => {
   if (NetAddress.isIpv6Address(address))
@@ -81,6 +90,19 @@ export const isPrivateHost = (hostname: string): boolean => {
 export const permitsHost = (policy: NetworkPolicy["Service"], url: URL) =>
   policy.allowPrivateHosts || !isPrivateHost(url.hostname);
 
+export const allowsUrl = (hosts: ReadonlyArray<string>, candidate: string): boolean => {
+  if (!URL.canParse(candidate)) return false;
+  const { hostname, protocol, username, password } = new URL(candidate);
+  return (
+    (protocol === "http:" || protocol === "https:") &&
+    username === "" &&
+    password === "" &&
+    hosts.some((pattern) =>
+      pattern.startsWith("*.") ? hostname.endsWith(pattern.slice(1)) : hostname === pattern,
+    )
+  );
+};
+
 export const isPrivateAddress = isPrivateHost;
 
 export const isAddressLiteral = (hostname: string) =>
@@ -107,14 +129,17 @@ export const checkUrl = (
   });
 };
 
-export const withManualRedirects = <E, R>(
-  client: HttpClient.HttpClient.With<E, R>,
-): HttpClient.HttpClient.With<E, R> =>
-  HttpClient.transform(client, (response) =>
-    Effect.updateContext(response, (context: Context.Context<R>) =>
-      Context.add(context, FetchHttpClient.RequestInit, {
-        ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
-        redirect: "manual",
-      }),
+const anonymousRequest: RequestInit = {
+  credentials: "omit",
+  referrerPolicy: "no-referrer",
+  redirect: "manual",
+};
+
+export const withAnonymousRequests = <E, R>(client: HttpClient.HttpClient.With<E, R>) =>
+  HttpClient.withScope(
+    HttpClient.transform(client, (response) =>
+      Effect.updateContext(response, (context: Context.Context<R>) =>
+        Context.add(context, FetchHttpClient.RequestInit, anonymousRequest),
+      ).pipe(Effect.withTracerEnabled(false)),
     ),
   );

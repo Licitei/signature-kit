@@ -4,7 +4,7 @@ import { TestClock } from "effect/testing";
 import { Signature } from "effect/crypto";
 import { readFile } from "node:fs/promises";
 import { A1Sessions, localRuntimeLayer, webCryptoLayer } from "../src/engine.js";
-import { chainTrusted, makeChainTrust } from "../src/stamp-trust.js";
+import { makeChainTrust } from "../src/stamp-trust.js";
 import { icpBrasilTrustStoreSource } from "../src/validation/icp-brasil-roots.js";
 import { loadTrustStore } from "../src/validation/trust-store.js";
 import { Codecs } from "../src/wasm/codecs.js";
@@ -24,6 +24,12 @@ const fixture = (path: string) =>
   );
 const password = Redacted.make("changeit");
 const at = new Date("2027-01-01T00:00:00Z");
+const chainTrusted = (
+  services: Parameters<typeof makeChainTrust>[0],
+  signer: Parameters<Effect.Success<ReturnType<typeof makeChainTrust>>>[0],
+  roots: ReadonlyArray<Uint8Array>,
+  time: Date,
+) => Effect.flatMap(makeChainTrust(services, roots), (trusted) => trusted(signer, time));
 
 describe("stamp chain trust", () => {
   it.layer(layer, { buildPerTest: true })((it) => {

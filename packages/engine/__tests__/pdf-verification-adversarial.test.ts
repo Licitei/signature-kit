@@ -13,7 +13,6 @@ import {
   validationFixture,
 } from "../../../tooling/testing/evidence-servers.js";
 import { makeDetachedSigner } from "../src/cms/detached.js";
-import { attachSignatureTimestamp } from "../src/cms/timestamp.js";
 import {
   A1Sessions,
   Documents,
@@ -354,7 +353,7 @@ it.live(
           trustedRoots: [ca],
           hashAlgorithm: "sha256",
         });
-        const cms1WithTst = yield* attachSignatureTimestamp(baseCms1, tstToken1);
+        const cms1WithTst = yield* (yield* Codecs).attachSignatureTimestamp(baseCms1, tstToken1);
         const afterSig1 = yield* embedPreparedSignature(prep1, cms1WithTst);
 
         const prep2 = yield* core.prepareSignature(afterSig1, {
@@ -438,9 +437,11 @@ it.live(
         const dualSigned = yield* documents.open(triSignedBytes);
 
         const nowPlus = new Date(Date.now() + 60_000);
+        const tsaRevocation = { ocsp: [yield* validationFixture("tsa-good.der")] };
         const validComparison = yield* verification.compare(sent, dualSigned, {
           trust: [ca],
           tsaTrust: [ca],
+          tsaRevocation,
           at: nowPlus,
         });
         expect(validComparison.sentPreserved).toBe(true);
@@ -472,6 +473,7 @@ it.live(
         const shiftedTimeComparison = yield* verification.compare(sent, dualSigned, {
           trust: [ca],
           tsaTrust: [ca],
+          tsaRevocation,
           at: farFuture,
         });
         expect(shiftedTimeComparison.sentPreserved).toBe(true);

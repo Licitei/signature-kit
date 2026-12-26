@@ -12,8 +12,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { makeDetachedSigner } from "../src/cms/detached.js";
 import { IcpBrasilPadesPolicy } from "../src/cms/icp-brasil.js";
-import { attachSignatureTimestamp } from "../src/cms/timestamp.js";
-import { verifyDetachedSignedData } from "../src/cms/verify.js";
+import { verifyDetachedSignedData } from "./fixtures/detached-cms.js";
 import { digestAlgorithm } from "../src/crypto/config.js";
 import {
   documentValidationLayer,
@@ -481,7 +480,7 @@ describe("CAdES-B-T signature timestamp attribute", () => {
             trustedRoots: [ca],
             hashAlgorithm: "sha256",
           });
-          const cadesBtCms = yield* attachSignatureTimestamp(baseCms, tstToken);
+          const cadesBtCms = yield* (yield* Codecs).attachSignatureTimestamp(baseCms, tstToken);
 
           const caPemPath = join(dir, "ca.pem");
           const btCmsPath = join(dir, "cades-bt.der");
@@ -523,9 +522,32 @@ describe("CAdES-B-T signature timestamp attribute", () => {
           const signedRev = yield* documents.open(signedPdfBytes);
           const at = new Date(Date.now() + 60_000);
 
+          const ocsp = yield* requestOcsp({
+            certificate: signerDer,
+            issuer: ca,
+            url: servers.ocspUrl,
+          });
+          const tsaOcsp = yield* requestOcsp({
+            certificate: tsaDer,
+            issuer: ca,
+            url: servers.ocspUrl,
+          });
+          const unconsulted = yield* verification.verify(signedRev, {
+            trust: [ca],
+            tsaTrust: [ca],
+            at,
+          });
+          expect(unconsulted.signatures[0]).toMatchObject({
+            integrity: "valid",
+            trust: "trusted",
+            timestampEvidence: { kind: "unverified", reason: "tsaRevocationNotChecked" },
+            evaluationTime: { at, source: "caller" },
+            ltvLevel: "B-B",
+          });
           const btReport = yield* verification.verify(signedRev, {
             trust: [ca],
             tsaTrust: [ca],
+            tsaRevocation: { ocsp: [tsaOcsp] },
             at,
           });
           expect(btReport.signatures[0]).toMatchObject({
@@ -553,22 +575,15 @@ describe("CAdES-B-T signature timestamp attribute", () => {
           expect(docReport.signatures[0]).toMatchObject({
             integrity: { status: "intact" },
             time: {
-              signatureTimestamp: { status: "valid" },
-              source: "signatureTimestamp",
+              signatureTimestamp: {
+                status: "indeterminate",
+                tsaRevocation: { status: "notChecked" },
+              },
+              source: "validationTime",
             },
-            ltv: { level: "B-T" },
+            ltv: { level: "B-B" },
           });
 
-          const ocsp = yield* requestOcsp({
-            certificate: signerDer,
-            issuer: ca,
-            url: servers.ocspUrl,
-          });
-          const tsaOcsp = yield* requestOcsp({
-            certificate: tsaDer,
-            issuer: ca,
-            url: servers.ocspUrl,
-          });
           const ltRev = yield* pdf.addValidationData(signedRev, {
             certificates: [signerDer, tsaDer, ca],
             ocsp: [ocsp, tsaOcsp],

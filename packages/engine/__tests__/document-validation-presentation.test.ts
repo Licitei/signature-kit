@@ -122,6 +122,43 @@ describe("validation presentation", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect.each([
+    [
+      "timestampOrderContradictory",
+      "data em conflito com outro carimbo",
+      "time conflicts with another timestamp",
+    ],
+    [
+      "timestampRevocationNotChecked",
+      "revogação da autoridade não confirmada",
+      "authority revocation not confirmed",
+    ],
+    [
+      "timestampChainSearchLimitReached",
+      "busca pela cadeia da autoridade interrompida no limite",
+      "authority chain search stopped at its limit",
+    ],
+  ] as const)("names the cause of an unconfirmed timestamp: %s", ([code, portuguese, english]) =>
+    Effect.gen(function* () {
+      const [signature] = (yield* report).signatures;
+      if (signature === undefined) return yield* Effect.die("Missing signature.");
+      const unconfirmed = {
+        ...signature,
+        time: { ...signature.time, signatureTimestamp: { status: "indeterminate" as const } },
+        revocation: { ...signature.revocation, status: "revoked" as const, reasonCode: 6 },
+        issues: [{ code, severity: validationSeverities[code] }],
+      };
+      for (const [locale, label, held] of [
+        ["pt-BR", portuguese, "suspenso"],
+        ["en-US", english, "on hold"],
+      ] as const) {
+        const values = summarizeSignature(unconfirmed, { locale }).fields.map(({ value }) => value);
+        expect(values).toContain(label);
+        expect(values.some((value) => value.startsWith(held))).toBe(true);
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("builds the revision timeline and the field highlights", () =>
     Effect.gen(function* () {
       const value = yield* report;

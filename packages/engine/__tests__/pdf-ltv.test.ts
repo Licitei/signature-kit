@@ -127,7 +127,20 @@ it.live("raises a signature from B-B through B-T and B-LT to B-LTA with fetched 
       });
 
       const timestamped = yield* documentTimestamp(signed, servers.tsaUrl);
-      const [signatureT, timestampT] = (yield* verification.verify(timestamped, at())).signatures;
+      const ocsp = yield* requestOcsp({ certificate: signer, issuer: ca, url: servers.ocspUrl });
+      const tsaOcsp = yield* requestOcsp({ certificate: tsa, issuer: ca, url: servers.ocspUrl });
+      const [unproven, unconsulted] = (yield* verification.verify(timestamped, at())).signatures;
+      expect(unproven).toMatchObject({ ltvLevel: "B-B", evaluationTime: { source: "caller" } });
+      expect(unconsulted).toMatchObject({
+        kind: "documentTimestamp",
+        integrity: "valid",
+        trust: "trusted",
+        timestampEvidence: { kind: "unverified", reason: "tsaRevocationNotChecked" },
+      });
+      const [signatureT, timestampT] = (yield* verification.verify(timestamped, {
+        ...at(),
+        tsaRevocation: { ocsp: [tsaOcsp] },
+      })).signatures;
       expect(signatureT).toMatchObject({
         ltvLevel: "B-T",
         evaluationTime: { source: "documentTimestamp" },
@@ -138,8 +151,6 @@ it.live("raises a signature from B-B through B-T and B-LT to B-LTA with fetched 
         timestampEvidence: { kind: "verified" },
       });
 
-      const ocsp = yield* requestOcsp({ certificate: signer, issuer: ca, url: servers.ocspUrl });
-      const tsaOcsp = yield* requestOcsp({ certificate: tsa, issuer: ca, url: servers.ocspUrl });
       const longTerm = yield* pdf.addValidationData(timestamped, {
         certificates: [signer, tsa, ca],
         ocsp: [ocsp, tsaOcsp],
@@ -346,6 +357,71 @@ it.live(
     ).pipe(Effect.provide(layer)),
 );
 
+it.live("claims no level above the evidence for the signer and the timestamp authority", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const servers = yield* localEvidenceServers;
+      const pdf = yield* PdfSignatures;
+      const verification = yield* PdfVerification;
+      const [ca, unrelated, signer, tsa, tsaGood] = yield* Effect.all([
+        validationFixture("ca.der"),
+        validationFixture("unrelated-root.der"),
+        validationFixture("signer.der"),
+        validationFixture("tsa.der"),
+        validationFixture("tsa-good.der"),
+      ]);
+      const level = (revision: RevisionRef, trust: ReadonlyArray<Uint8Array> | undefined = [ca]) =>
+        verification
+          .verify(revision, {
+            ...(trust === undefined ? {} : { trust }),
+            tsaTrust: [ca],
+            tsaRevocation: { ocsp: [tsaGood] },
+            at: new Date(Date.now() + 60_000),
+          })
+          .pipe(Effect.map(({ signatures }) => signatures[0]));
+      const extend = (revision: RevisionRef, certificates: ReadonlyArray<Uint8Array>) =>
+        Effect.forEach(certificates, (certificate) =>
+          requestOcsp({ certificate, issuer: ca, url: servers.ocspUrl }),
+        ).pipe(
+          Effect.flatMap((ocsp) =>
+            pdf.addValidationData(revision, {
+              certificates: [...certificates, ca],
+              ocsp,
+              crls: [],
+            }),
+          ),
+        );
+
+      const timestamped = yield* documentTimestamp(yield* signedRevision, servers.tsaUrl);
+      expect(yield* level(timestamped)).toMatchObject({ trust: "trusted", ltvLevel: "B-T" });
+      expect(yield* level(timestamped, [unrelated])).toMatchObject({
+        integrity: "valid",
+        trust: "untrusted",
+        ltvLevel: "B-B",
+      });
+      expect(yield* level(timestamped, [])).toMatchObject({
+        integrity: "valid",
+        trust: "notEvaluated",
+        ltvLevel: "B-B",
+      });
+
+      const signerOnly = yield* extend(timestamped, [signer]);
+      expect(yield* level(signerOnly)).toMatchObject({
+        revocation: { kind: "verified", result: { status: "good" } },
+        ltvLevel: "B-T",
+      });
+      expect(yield* level(yield* documentTimestamp(signerOnly, servers.tsaUrl))).toMatchObject({
+        ltvLevel: "B-T",
+      });
+      const complete = yield* extend(signerOnly, [tsa]);
+      expect(yield* level(complete)).toMatchObject({ ltvLevel: "B-LT" });
+      expect(yield* level(yield* documentTimestamp(complete, servers.tsaUrl))).toMatchObject({
+        ltvLevel: "B-LTA",
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.live("keeps DSS and document timestamps permitted under a P=1 certification", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -378,6 +454,7 @@ it.live("keeps DSS and document timestamps permitted under a P=1 certification",
       const report = yield* verification.verify(archived, {
         trust: [ca],
         tsaTrust: [ca],
+        tsaRevocation: { ocsp: [yield* validationFixture("tsa-good.der")] },
         at: new Date(Date.now() + 60_000),
       });
       const [signature] = report.signatures;

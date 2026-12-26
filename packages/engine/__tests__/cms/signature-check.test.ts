@@ -3,12 +3,11 @@ import * as asn1js from "asn1js";
 import { Effect, Layer, Result } from "effect";
 import { Signature } from "effect/crypto";
 import * as pkijs from "pkijs";
-import { verifyDetachedSignedData } from "../../src/cms/verify.js";
+import { signDetachedCms, verifyDetachedSignedData } from "../fixtures/detached-cms.js";
 import { webCryptoLayer } from "../../src/engine.js";
 import { evaluateRevocation } from "../../src/validation/revocation.js";
 import { Codecs, verifySignatureCheck } from "../../src/wasm/codecs.js";
 import { codecsTestLayer } from "../fixtures/codecs.js";
-import { signDetachedCms } from "../fixtures/detached-cms.js";
 
 type Authority = {
   readonly certificate: pkijs.Certificate;
@@ -150,16 +149,28 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: tr
         const services = { codecs: yield* Codecs, signature: yield* Signature.Signature };
         const { root, impostor, leaf, crl } = yield* pki;
         const evidence = { ocsp: [], crls: [crl] };
-        expect(yield* evaluateRevocation(evidence, [leaf.der, root.der], at, services)).toEqual({
+        expect(
+          yield* evaluateRevocation(evidence, [leaf.der, root.der], { at, horizon: at }, services),
+        ).toEqual({
           kind: "verified",
           source: "crl",
           result: { status: "good" },
         });
         expect(
-          yield* evaluateRevocation(evidence, [leaf.der, impostor.der], at, services),
+          yield* evaluateRevocation(
+            evidence,
+            [leaf.der, impostor.der],
+            { at, horizon: at },
+            services,
+          ),
         ).toMatchObject({ kind: "embeddedEvidence", reasons: ["invalidSignature"] });
         expect(
-          yield* evaluateRevocation(evidence, [leaf.der, offCurve(root)], at, services),
+          yield* evaluateRevocation(
+            evidence,
+            [leaf.der, offCurve(root)],
+            { at, horizon: at },
+            services,
+          ),
         ).toMatchObject({ kind: "embeddedEvidence", reasons: ["unverifiableSignature"] });
       }),
     );

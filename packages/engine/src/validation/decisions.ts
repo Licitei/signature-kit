@@ -1,5 +1,6 @@
 import { Bytes } from "effect";
 import type { RevocationReport } from "./config.js";
+import { isHold } from "./revocation.js";
 import type {
   ProfileEvidence,
   ValidationPolicy,
@@ -42,7 +43,9 @@ const subIndications: Partial<Record<ValidationCode, EtsiSubIndication>> = {
   revoked: "REVOKED",
   revokedNoProof: "REVOKED_NO_POE",
   caRevoked: "REVOKED_CA_NO_POE",
+  timestampOrderContradictory: "TIMESTAMP_ORDER_FAILURE",
   revocationNotChecked: "TRY_LATER",
+  certificateOnHold: "TRY_LATER",
   noSignatures: "SIGNED_DATA_NOT_FOUND",
   unreadableDocument: "FORMAT_FAILURE",
   mdpViolation: "SIG_CONSTRAINTS_FAILURE",
@@ -64,9 +67,12 @@ export const decide = (
   issues: ReadonlyArray<ValidationIssue>,
   passed: ValidationCode,
 ): ValidationVerdict => {
-  const top = [...issues].sort((a, b) => severityRank[b.severity] - severityRank[a.severity])[0];
+  const failed = ({ code, severity }: ValidationIssue) =>
+    severity === "error" && !modificationCodes.has(code);
+  const rank = (entry: ValidationIssue) => (failed(entry) ? 4 : severityRank[entry.severity]);
+  const top = [...issues].sort((a, b) => rank(b) - rank(a))[0];
   const indication: EtsiIndication =
-    top?.severity === "error" && !modificationCodes.has(top.code)
+    top !== undefined && failed(top)
       ? "TOTAL-FAILED"
       : top?.severity === "error" || top?.severity === "indeterminate"
         ? "INDETERMINATE"
@@ -107,15 +113,16 @@ export const embeddedCaRevocation = (
 
 export const signatureLtv = (
   trustedSignature: boolean,
-  timestamped: boolean,
+  stamped: boolean,
   revocation: ValidationRevocation,
   caRevocationEmbedded: boolean,
   level: ValidationLtv["level"],
-  tsaRevocation: boolean,
+  tsaRevocationEmbedded: boolean,
+  archived: boolean,
 ): ValidationLtv => {
   const missing: ValidationLtv["missing"][number][] = [];
-  if (!timestamped) missing.push("timestamp");
-  else if (!tsaRevocation) missing.push("tsaRevocation");
+  if (!stamped) missing.push("timestamp");
+  else if (!tsaRevocationEmbedded) missing.push("tsaRevocation");
   if (!(revocation.status === "good" && revocation.origin === "embedded"))
     missing.push("revocation");
   if (
@@ -123,13 +130,16 @@ export const signatureLtv = (
     (revocation.chain !== "checked" && revocation.chain !== "notApplicable")
   )
     missing.push("caRevocation");
-  if (level !== "B-LTA") missing.push("archiveTimestamp");
+  if (!archived) missing.push("archiveTimestamp");
   return {
     ...(level === undefined ? {} : { level }),
     selfContained: trustedSignature && missing.every((item) => item === "archiveTimestamp"),
     missing,
   };
 };
+
+export const isSuspended = (report: RevocationReport) =>
+  report.kind === "verified" && report.result.status === "revoked" && isHold(report.result);
 
 export const conclusiveRevocation = (report: RevocationReport) =>
   report.kind === "verified" && report.result.status !== "unknown";
@@ -155,9 +165,11 @@ export const profileEvidence = (
   if (!trusted) missing.push("signerChain");
   if (!passed) missing.push("verdict");
   if (!pades) missing.push("policy");
-  if (needsTime && !timestamped) missing.push(observedLevel === "B-B" ? "timestamp" : "tsaChain");
   const hasData = observedLevel === "B-LT" || observedLevel === "B-LTA";
-  if (needsTime && ltv.missing.includes("tsaRevocation")) missing.push("tsaRevocation");
+  if (needsTime && (!timestamped || longTerm) && ltv.missing.includes("tsaRevocation"))
+    missing.push("tsaRevocation");
+  else if (needsTime && !timestamped)
+    missing.push(observedLevel === "B-B" ? "timestamp" : "tsaChain");
   if (longTerm) {
     if (!hasData) missing.push("validationData");
     for (const item of ltv.missing) {

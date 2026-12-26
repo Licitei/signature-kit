@@ -325,6 +325,7 @@ fn signer_section(
     out.optional_text(serial.as_deref());
     out.bytes(&signer.signature);
     out.bytes_list(&signer.timestamp_tokens());
+    out.bytes_list(&signer.content_timestamp_tokens());
     let timestamp = request.flags & FLAG_TIMESTAMP != 0;
     let ts_ess = timestamp.then(|| signer.timestamp_signing_certificate());
     let doc_ess = (!timestamp).then(|| signer.signing_certificate());

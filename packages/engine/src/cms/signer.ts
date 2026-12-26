@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import type { Digest, Signature } from "effect/crypto";
 import { A1Hash, a1KeyHash, a1SessionCertificate, ecdsaRawToDer } from "../a1-certificate.js";
-import { LocalError } from "../rpc-signing.js";
+import type { LocalError } from "../rpc-signing.js";
 import type { CodecsService } from "../wasm/codecs.js";
 import type { CmsError } from "./config.js";
 import { makeDetachedSigner } from "./detached.js";
@@ -28,14 +28,13 @@ export const bindExternalSigner = Effect.fn(function* (
 ) {
   const certificateDer = new Uint8Array(signer.certificateDer);
   const chainDer = signer.chainDer?.map((der) => new Uint8Array(der)) ?? [];
-  const { profile, keyKind, bits } = yield* a1SessionCertificate(certificateDer, digest, codecs);
+  const { profile, keyKind } = yield* a1SessionCertificate(certificateDer, digest, codecs);
   const hash = signer.hash ?? a1KeyHash(keyKind, "sha256");
   const cms = yield* makeDetachedSigner(
     { certificateDer, chainDer, hashAlgorithm: hash },
     signature,
     codecs,
   );
-  if (bits === undefined || bits <= 0) return yield* new LocalError({ code: "keyImportFailed" });
   const raw = keyKind.kind === "ecdsa" && signer.ecdsaFormat !== "der";
   const sign = signer.sign.bind(signer);
   return {
@@ -44,7 +43,12 @@ export const bindExternalSigner = Effect.fn(function* (
     profile,
     hash,
     cms: Effect.succeed(cms),
-    signatureBytes: keyKind.kind === "rsa" ? Math.ceil(bits / 8) : bits / 4 + 8,
+    signatureBytes:
+      keyKind.kind === "rsa"
+        ? Math.ceil(keyKind.bits / 8)
+        : keyKind.namedCurve === "P-256"
+          ? 72
+          : 104,
     sign: (attributes: Uint8Array, contentDigest: Uint8Array) =>
       sign(attributes, hash, new Uint8Array(contentDigest)),
     encode: (signed: Uint8Array) => (raw ? ecdsaRawToDer(signed) : Effect.succeed(signed)),

@@ -199,6 +199,7 @@ it.live(
         });
         const source = yield* (yield* Documents).open(yield* sourcePdf);
         const verify = yield* PdfVerification;
+        const tsaGood = yield* validationFixture("tsa-good.der");
         for (const [policy, level, oid] of [
           ["AD-RB", "B-B", "11.1.3"],
           ["AD-RT", "B-T", "12.1.3"],
@@ -215,7 +216,11 @@ it.live(
                 : { ...input, policy, timestamp, validation },
           );
           const requests = servers.requests.length;
-          const evidence = yield* verify.verify(revision, { trust: [ca], tsaTrust: [ca] });
+          const evidence = yield* verify.verify(revision, {
+            trust: [ca],
+            tsaTrust: [ca],
+            tsaRevocation: { ocsp: [tsaGood] },
+          });
           expect(evidence.signatures[0]).toMatchObject({
             integrity: "valid",
             ltvLevel: level,
@@ -231,7 +236,11 @@ it.live(
               family: "PAdES",
               kind: policy === "AD-RV" ? "AD-RC" : policy,
             },
-            profileEvidence: { observedLevel: level, verifiedLevel: level, policyHashValid: true },
+            profileEvidence: {
+              observedLevel: level,
+              verifiedLevel: policy === "AD-RT" ? "B-B" : level,
+              policyHashValid: true,
+            },
           });
           expect(yield* decodeValidationReport(yield* encodeValidationReport(offline))).toEqual(
             offline,

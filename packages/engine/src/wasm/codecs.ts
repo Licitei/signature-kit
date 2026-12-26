@@ -13,6 +13,7 @@ import {
   Semaphore,
 } from "effect";
 import { CryptoError as EffectCryptoError, KeyFormat, Signature } from "effect/crypto";
+import { Hex } from "effect/encoding";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import {
   CertificateError,
@@ -30,7 +31,12 @@ import {
   HashAlgorithmSchema,
 } from "../crypto/config.js";
 import type { HashAlgorithm, Pkcs12Result } from "../crypto/config.js";
-import { RevocationError, RevocationReason, RevocationVerdict } from "../validation/config.js";
+import {
+  RevocationError,
+  RevocationReason,
+  RevocationVerdict,
+  RevokedVerdict,
+} from "../validation/config.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 import { isBrowserMainThread } from "../main-thread.js";
 import { inputDataView, inputLength, inputView } from "../byte-input.js";
@@ -596,6 +602,7 @@ export const SignerReportSchema = Schema.Struct({
   serialNumber: OptionalText,
   signature: Schema.Uint8Array,
   timestampTokens: Schema.Array(Schema.Uint8Array),
+  contentTimestampTokens: Schema.Array(Schema.Uint8Array),
   matchingCertificates: Schema.Int,
   certificate: OptionalBytes,
   commonName: OptionalText,
@@ -667,8 +674,11 @@ export const DetachedTemplateSchema = Schema.Struct({
 });
 export type DetachedTemplate = typeof DetachedTemplateSchema.Type;
 
+const [GoodVerdict, UnknownVerdict] = RevocationVerdict.members;
 export const RevocationVerdictReportSchema = Schema.Union([
-  ...RevocationVerdict.members,
+  GoodVerdict,
+  Schema.Struct({ ...UnknownVerdict.fields, revokedLater: Schema.optional(RevokedVerdict) }),
+  RevokedVerdict,
   Schema.Struct({ status: Schema.Literal("malformed") }),
 ]);
 export type RevocationVerdictReport = typeof RevocationVerdictReportSchema.Type;
@@ -681,13 +691,18 @@ export type OcspResponder = typeof OcspResponderSchema.Type;
 
 export const OcspReportSchema = Schema.Struct({
   responders: Schema.Array(OcspResponderSchema),
+  producedAt: Schema.Date,
   verdict: RevocationVerdictReportSchema,
+  issuedAt: Schema.Date,
 });
 export type OcspReport = typeof OcspReportSchema.Type;
 
 export const CrlReportSchema = Schema.Struct({
   check: SignatureCheckSchema,
+  crlNumber: Schema.UndefinedOr(Schema.BigInt),
+  issuingDistributionPoint: Schema.UndefinedOr(Schema.Uint8Array),
   verdict: RevocationVerdictReportSchema,
+  issuedAt: Schema.Date,
 });
 export type CrlReport = typeof CrlReportSchema.Type;
 
@@ -752,6 +767,7 @@ const readSigner = (read: Reader, inspect: boolean): SignerReport => {
   const serialNumber = read.optionalText();
   const signature = read.bytes();
   const timestampTokens = read.list(read.bytes);
+  const contentTimestampTokens = read.list(read.bytes);
   const matchingCertificates = read.u32();
   const certificate = read.optionalBytes();
   const commonName = read.optionalText();
@@ -770,6 +786,7 @@ const readSigner = (read: Reader, inspect: boolean): SignerReport => {
     serialNumber,
     signature,
     timestampTokens,
+    contentTimestampTokens,
     matchingCertificates,
     certificate,
     commonName,
@@ -816,14 +833,18 @@ const readVerdict = (read: Reader): RevocationVerdictReport => {
   const at = read.i64();
   const hasReason = read.flag();
   const reason = read.u32();
+  const revoked = () => ({
+    status: "revoked" as const,
+    at: read.toDate(at),
+    ...(hasReason ? { reason } : {}),
+  });
   return Match.value(kind).pipe(
     Match.when(0, (): RevocationVerdictReport => ({ status: "good" })),
-    Match.when(1, (): RevocationVerdictReport => ({ status: "unknown" })),
-    Match.when(2, (): RevocationVerdictReport => ({
-      status: "revoked",
-      at: read.toDate(at),
-      ...(hasReason ? { reason } : {}),
+    Match.when(1, (): RevocationVerdictReport => ({
+      status: "unknown",
+      ...(at === 0 ? {} : { revokedLater: revoked() }),
     })),
+    Match.when(2, revoked),
     Match.when(3, (): RevocationVerdictReport => ({ status: "malformed" })),
     Match.orElse((): RevocationVerdictReport => {
       read.invalid("The codecs result has an unknown revocation verdict.");
@@ -901,14 +922,23 @@ const readOcsp = (read: Reader): OcspReport => {
     const response = readCheck(read);
     return { delegation, response };
   }, 4 + CHECK_MINIMUM);
+  const producedAt = read.toDate(read.i64());
   const verdict = readVerdict(read);
-  return { responders, verdict };
+  return { responders, producedAt, verdict, issuedAt: read.toDate(read.i64()) };
 };
 
 const readCrl = (read: Reader): CrlReport => {
   const check = readCheck(read);
+  const number = read.optionalBytes();
+  const issuingDistributionPoint = read.optionalBytes();
   const verdict = readVerdict(read);
-  return { check, verdict };
+  return {
+    check,
+    crlNumber: number === undefined ? undefined : BigInt(`0x${Hex.encode(number)}`),
+    issuingDistributionPoint,
+    verdict,
+    issuedAt: read.toDate(read.i64()),
+  };
 };
 
 const call = <A, E>(

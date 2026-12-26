@@ -306,6 +306,32 @@ it.effect(
     ),
 );
 
+it.effect("frees failed items that a cancelled retry left behind", () => {
+  const log = releaseLog();
+  return Effect.gen(function* () {
+    const batches = yield* Batches;
+    const input = yield* prepareInput;
+    const reviewed = yield* batches.prepare(input);
+    const id = reviewed.batchId;
+    const approved = yield* selection(reviewed.items);
+    yield* TestClock.setTime(Date.parse("2100-01-01T00:00:00Z"));
+    yield* batches.confirm(id, approved);
+    yield* batches.events(id).pipe(Stream.runDrain);
+    const failed = yield* batches.snapshot(id);
+    expect(failed.items.map(({ state }) => state)).toEqual(["failed", "failed", "failed"]);
+    expect(failed.progress.retainedBytes).toBeGreaterThan(0);
+    yield* batches.retry(id, ["first"]);
+    yield* batches.cancel(id);
+    yield* batches.events(id).pipe(Stream.runDrain);
+    const cancelled = yield* batches.snapshot(id);
+    expect(cancelled.state).toBe("cancelled");
+    expect(cancelled.items.slice(1)).toEqual(failed.items.slice(1));
+    expect(cancelled.progress.retainedBytes).toBe(0);
+    for (const { handle } of log.retained) expect(log.released).toContain(handle);
+    expect((yield* batches.release(id)).progress.retainedBytes).toBe(0);
+  }).pipe(Effect.provide(batchesOver(loggedDocuments(log))));
+});
+
 it.effect("classifies an oversized source immediately without reserving bytes", () =>
   Effect.gen(function* () {
     const input = yield* prepareInput;

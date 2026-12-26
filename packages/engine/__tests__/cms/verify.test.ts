@@ -4,8 +4,7 @@ import { Effect, Layer, Redacted, Result } from "effect";
 import { readFile } from "node:fs/promises";
 import * as pkijs from "pkijs";
 import { CmsOid } from "../../src/cms/config";
-import { inspectCms, signDetachedCms } from "../fixtures/detached-cms.js";
-import { verifyDetachedSignedData } from "../../src/cms/verify";
+import { inspectCms, signDetachedCms, verifyDetachedSignedData } from "../fixtures/detached-cms.js";
 import { webCryptoLayer } from "../../src/engine.js";
 import { Codecs } from "../../src/wasm/codecs.js";
 import { codecsTestLayer } from "../fixtures/codecs.js";
@@ -884,7 +883,7 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: tr
             return new Uint8Array(0);
           }
           const essAttr = signedAttrs.attributes.find(
-            ({ type }) => type === CmsOid.signingCertificateV2,
+            ({ type }) => type === "1.2.840.113549.1.9.16.2.47",
           );
           if (essAttr !== undefined) {
             essAttr.values = [

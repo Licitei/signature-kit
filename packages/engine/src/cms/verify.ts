@@ -1,11 +1,10 @@
 import { Bytes, Clock, Effect, Match, Schema } from "effect";
-import { Digest, Signature } from "effect/crypto";
-import type { CryptoError } from "effect/crypto";
+import type { CryptoError, Digest, Signature } from "effect/crypto";
 import { A1Hash } from "../a1-certificate.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import { evaluateRevocation } from "../validation/revocation.js";
-import { Codecs, verifyPath, verifySignatureCheck } from "../wasm/codecs.js";
+import { verifyPath, verifySignatureCheck } from "../wasm/codecs.js";
 import type {
   CodecsService,
   SignatureCheck,
@@ -26,7 +25,6 @@ import type {
   CmsRevocationStatus,
   CmsVerifyResult,
   VerifyDetachedSignedDataEvidenceInput,
-  VerifyDetachedSignedDataInput,
 } from "./config.js";
 
 export type CmsVerifyServices = {
@@ -183,9 +181,10 @@ const pathRevocationStatus = (links: ReadonlyArray<LinkStatus>): CmsRevocationSt
 
 export const verifySignedData = Effect.fn(function* (
   input: VerifyDetachedSignedDataEvidenceInput,
-  checkRevocation: boolean,
+  horizon: Date | undefined,
   services: CmsVerifyServices,
   detached?: DetachedContent,
+  established?: SignatureOutcome,
 ) {
   const valid = yield* Schema.decodeUnknownEffect(VerifyDetachedSignedDataEvidenceInputSchema)(
     input,
@@ -239,6 +238,7 @@ export const verifySignedData = Effect.fn(function* (
       certificatePath: [],
       claimedSigningTime: undefined,
       timestampTokens: [],
+      contentTimestampTokens: [],
       signatureValue: undefined,
       outcome: rejected,
       pathFailure: undefined,
@@ -265,15 +265,17 @@ export const verifySignedData = Effect.fn(function* (
       : yield* verifyPath(signature, signer.path).pipe(Effect.mapError(unverifiable));
   const revocation = { ocsp: [...report.revocation.ocsp], crls: [...report.revocation.crls] };
   const linkStatuses =
-    checkRevocation && path !== undefined
+    horizon !== undefined && path !== undefined
       ? yield* Effect.forEach(path.chain.slice(0, -1), (certificate, index) =>
           Effect.gen(function* () {
             const issuer = path.chain[index + 1];
             if (issuer === undefined) return "none";
-            const report = yield* evaluateRevocation(revocation, [certificate, issuer], at, {
-              codecs,
-              signature,
-            }).pipe(
+            const report = yield* evaluateRevocation(
+              revocation,
+              [certificate, issuer],
+              { at, horizon },
+              { codecs, signature },
+            ).pipe(
               Effect.mapError(
                 () =>
                   new CmsError({
@@ -288,7 +290,8 @@ export const verifySignedData = Effect.fn(function* (
         )
       : [];
   const revocationStatus = pathRevocationStatus(linkStatuses);
-  const outcome = yield* signatureOutcome(services, signer, valid.content, detached);
+  const outcome =
+    established ?? (yield* signatureOutcome(services, signer, valid.content, detached));
   const result: CmsVerifyResult = {
     valid: outcome === "valid",
     chainValid: path !== undefined && revocationStatus !== "revoked",
@@ -306,6 +309,7 @@ export const verifySignedData = Effect.fn(function* (
     certificatePath: path?.chain ?? [],
     claimedSigningTime: signer.signingTime,
     timestampTokens: signer.timestampTokens,
+    contentTimestampTokens: signer.contentTimestampTokens,
     signatureValue: signer.signature,
     outcome,
     pathFailure,
@@ -318,16 +322,12 @@ export const verifyDetachedSignedDataEvidence = (
   input: Omit<VerifyDetachedSignedDataEvidenceInput, "content">,
   content: DetachedContent,
   services: CmsVerifyServices,
-) => verifySignedData({ ...input, content: new Uint8Array(0) }, false, services, content);
-
-export const verifyDetachedSignedData = Effect.fnUntraced(function* (
-  input: VerifyDetachedSignedDataInput,
-) {
-  const services = {
-    codecs: yield* Codecs,
-    digest: yield* Digest.Digest,
-    signature: yield* Signature.Signature,
-  };
-  const { result } = yield* verifySignedData(input, true, services);
-  return result;
-});
+  established?: SignatureOutcome,
+) =>
+  verifySignedData(
+    { ...input, content: new Uint8Array(0) },
+    undefined,
+    services,
+    content,
+    established,
+  );

@@ -19,6 +19,7 @@ type TimestampResponseOptions = {
   readonly tamperSignature?: boolean;
   readonly genTime?: Date;
   readonly primitiveContent?: boolean;
+  readonly chain?: readonly pkijs.Certificate[];
 };
 
 const timestampSignedAttributes = async (
@@ -114,7 +115,9 @@ export const timestampResponse = async (
               ...(signedAttributes === undefined ? {} : { signedAttrs: signedAttributes }),
             }),
           ],
-    ...(signer === undefined ? {} : { certificates: [signer.certificate] }),
+    ...(signer === undefined
+      ? {}
+      : { certificates: [signer.certificate, ...(options.chain ?? [])] }),
   });
   if (signer !== undefined) {
     await signed.sign(signer.privateKey, 0, "SHA-256");

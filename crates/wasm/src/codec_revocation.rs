@@ -1,7 +1,7 @@
 use core::iter;
 
 use signature_kit_crypto::hash::Hash;
-use signature_kit_der::{Tag, Writer};
+use signature_kit_der::{Integer, Tag, Writer};
 use signature_kit_x509::{
     BasicOcspResponse, CertStatus, Certificate, CertificateList, KeyUsageBit, SingleResponse,
     basic_ocsp_evidence, oids,
@@ -99,8 +99,8 @@ fn ocsp_verdict(out: &mut Output, found: &SingleResponse<'_>, produced: i64, at:
         CertStatus::Revoked { time, .. } if time > produced => {
             verdict(out, VERDICT_ERROR, 0, None);
         }
-        CertStatus::Revoked { time, .. } if millis(time) > at => {
-            verdict(out, VERDICT_UNKNOWN, 0, None);
+        CertStatus::Revoked { reason, time } if millis(time) > at => {
+            verdict(out, VERDICT_UNKNOWN, millis(time), reason);
         }
         CertStatus::Revoked { reason, time } => {
             verdict(out, VERDICT_REVOKED, millis(time), reason);
@@ -176,7 +176,9 @@ pub(crate) fn ocsp(input: &[u8]) -> Result<Output, Fail> {
             delegated.then_some(&subject.issuer),
         );
     });
+    out.i64(produced);
     ocsp_verdict(&mut out, found, basic.produced_at, subject.at);
+    out.i64(millis(found.this_update));
     Ok(out)
 }
 
@@ -254,24 +256,35 @@ pub(crate) fn crl(input: &[u8]) -> Result<Output, Fail> {
         list.signature,
         Some(list.tbs),
     );
+    out.optional_bytes(list.crl_number().map(Integer::bytes));
+    out.optional_bytes(
+        list.extensions
+            .iter()
+            .find(|extension| extension.oid == oids::ISSUING_DISTRIBUTION_POINT)
+            .map(|extension| extension.value),
+    );
     match list.find(subject.signer.serial) {
+        None if list.this_update > subject.signer.validity.not_after => {
+            verdict(&mut out, VERDICT_UNKNOWN, 0, None);
+        }
         None => verdict(&mut out, VERDICT_GOOD, 0, None),
         Some(entry) if entry.revocation_date > list.this_update => {
             verdict(&mut out, VERDICT_ERROR, 0, None);
         }
-        Some(entry)
-            if millis(entry.revocation_date) > subject.at
-                || entry.reason == Some(REMOVE_FROM_CRL) =>
-        {
+        Some(entry) if entry.reason == Some(REMOVE_FROM_CRL) => {
             verdict(&mut out, VERDICT_UNKNOWN, 0, None);
         }
-        Some(entry) => verdict(
-            &mut out,
-            VERDICT_REVOKED,
-            millis(entry.revocation_date),
-            entry.reason,
-        ),
+        Some(entry) => {
+            let revoked = millis(entry.revocation_date);
+            let kind = if revoked > subject.at {
+                VERDICT_UNKNOWN
+            } else {
+                VERDICT_REVOKED
+            };
+            verdict(&mut out, kind, revoked, entry.reason);
+        }
     }
+    out.i64(millis(list.this_update));
     Ok(out)
 }
 
@@ -684,6 +697,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn crl_reports_its_number_and_scope_before_the_verdict() {
+        let this_update = 1_700_000_000;
+        let mut number = Writer::new();
+        number.integer_u64(300);
+        let mut below_zero = Writer::new();
+        below_zero.primitive(Tag::INTEGER, &[0xff]);
+        let mut point = Writer::new();
+        point.sequence(|idp| {
+            idp.primitive(Tag::context(1, Form::Primitive), &[0xff]);
+        });
+        let scope = point.finish();
+        let trailer = |extensions: &[(&[u8], bool, Vec<u8>)]| {
+            let list = build_crl(CA, this_update, Some(this_update + 86_400), extensions);
+            let request = encode_request(&list, SIGNER, CA, this_update * 1_000);
+            let payload = crl(&request).unwrap().payload();
+            payload[..payload.len() - 28].to_vec()
+        };
+        let plain = trailer(&[]);
+        assert!(plain.ends_with(&[0; 8]));
+        let negative = trailer(&[(&oids::CRL_NUMBER, false, below_zero.finish())]);
+        assert!(negative.ends_with(&[0; 8]));
+        let scoped = trailer(&[
+            (&oids::CRL_NUMBER, false, number.finish()),
+            (&oids::ISSUING_DISTRIBUTION_POINT, true, scope.clone()),
+        ]);
+        let mut expected = Vec::new();
+        for value in [&[0x01, 0x2c][..], &scope] {
+            expected.extend_from_slice(&1_u32.to_le_bytes());
+            expected.extend_from_slice(&u32::try_from(value.len()).unwrap().to_le_bytes());
+            expected.extend_from_slice(value);
+        }
+        assert!(scoped.ends_with(&expected));
+    }
+
+    #[test]
+    fn crl_issued_after_expiry_does_not_vouch_for_an_unlisted_certificate() {
+        let not_after = Certificate::parse(SIGNER).unwrap().validity.not_after;
+        for (this_update, expected) in [(not_after, "good"), (not_after + 1, "unknown")] {
+            let list = build_crl(CA, this_update, Some(this_update + 86_400), &[]);
+            let request = encode_request(&list, SIGNER, CA, this_update * 1_000);
+            assert_eq!(found(crl(&request), "crl"), expected);
+        }
+    }
+
     fn unhex(text: &str) -> Vec<u8> {
         text.as_bytes()
             .chunks(2)
@@ -697,7 +755,7 @@ mod tests {
             Err(fail) => return fail.code().to_owned(),
         };
         let word = |bytes: &[u8]| u32::from_le_bytes(*bytes.first_chunk().unwrap());
-        let verdict = match word(payload.last_chunk::<20>().unwrap()) {
+        let verdict = match word(payload.last_chunk::<28>().unwrap()) {
             VERDICT_GOOD => "good",
             VERDICT_REVOKED => "revoked",
             VERDICT_UNKNOWN => "unknown",

@@ -2,8 +2,6 @@ import { describe, expect, it } from "@effect/vitest";
 import { readFile } from "node:fs/promises";
 import { Digest } from "effect/crypto";
 import { a1Profile } from "../../src/a1-certificate.js";
-import { parseX509 } from "../../src/certificates/certificate.js";
-import { parsePkcs12 } from "../../src/crypto/pkcs12.js";
 import { Effect, Redacted } from "effect";
 import { webCryptoLayer } from "../../src/engine.js";
 import { Codecs } from "../../src/wasm/codecs.js";
@@ -39,9 +37,9 @@ describe("certificate parsing performance", () => {
           { pfx: fermat, password: lacunaPassword },
           { pfx: wayne, password: lacunaPassword },
         ]) {
-          const { certificate } = yield* parsePkcs12(fixture.pfx, fixture.password, codecs);
+          const { certificate } = yield* codecs.pkcs12(fixture.pfx, fixture.password);
           const [x509, profile] = yield* Effect.all([
-            parseX509(certificate, codecs),
+            codecs.certificate(certificate),
             a1Profile(certificate, digest, codecs),
           ]);
           profiles.push({

@@ -38,7 +38,7 @@ import {
   validationFixture,
 } from "../../../tooling/testing/evidence-servers.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
-import type { LocalResponse } from "../../../tooling/testing/local-http.js";
+import type { LocalRequest, LocalResponse } from "../../../tooling/testing/local-http.js";
 import { renewedAuthorities } from "../../../tooling/testing/renewed-authorities.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 import { codecsLayer } from "../src/wasm/codecs.js";
@@ -64,9 +64,14 @@ const pki = Effect.fn(function* (
   authority = "127.0.0.1",
   caIssuers?: string,
 ) {
+  const answers = new Set<Promise<LocalResponse>>();
   const dir = yield* Effect.acquireRelease(
     Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-online-"))),
-    (path) => Effect.promise(() => rm(path, { force: true, recursive: true })),
+    (path) =>
+      Effect.promise(async () => {
+        await Promise.allSettled(answers);
+        await rm(path, { force: true, recursive: true });
+      }),
   );
   const state = {
     ocspDelayMillis: 0,
@@ -79,7 +84,7 @@ const pki = Effect.fn(function* (
   };
   const file = (name: string) => join(dir, name);
   const sequence = MutableRef.make(0);
-  const server = yield* localHttpServer(async (request): Promise<LocalResponse> => {
+  const answer = async (request: LocalRequest): Promise<LocalResponse> => {
     if (request.method === "GET" && request.pathname === "/crl") {
       await new Promise((resolve) => setTimeout(resolve, state.crlDelayMillis));
       await run("openssl", ["ca", "-config", file("ca.cnf"), "-gencrl", "-out", file("crl.pem")], {
@@ -139,6 +144,11 @@ const pki = Effect.fn(function* (
       };
     }
     return { status: 404 };
+  };
+  const server = yield* localHttpServer((request) => {
+    const pending = answer(request);
+    answers.add(pending);
+    return pending;
   });
   const base = server.baseUrl.replace("127.0.0.1", authority);
   yield* Effect.promise(async () => {
@@ -573,7 +583,7 @@ it.live("requires embedded revocation for the intermediate even when online chec
       });
       const embedded = yield* check([leaf, issuer], { mode: "offline" });
       expect(embedded?.ltv.selfContained).toBe(false);
-      expect(embedded?.ltv.missing).toEqual(["tsaRevocation"]);
+      expect(embedded?.ltv.missing).toEqual(["tsaRevocation", "archiveTimestamp"]);
       expect(embedded?.legalLevel).toBeUndefined();
       const tsa = yield* requestOcsp({
         certificate: yield* validationFixture("tsa.der"),
@@ -655,9 +665,15 @@ it.live(
         expect(signature?.issues.map(({ code }) => code)).not.toContain("forgedTrustAnchor");
         expect(stamp).toMatchObject({
           kind: "documentTimestamp",
-          integrity: { status: "unsupported" },
+          integrity: { status: "intact" },
+          trust: { status: "untrusted" },
+          time: { signatureTimestamp: { status: "indeterminate" } },
           verdict: { status: "indeterminate", reason: "chainSearchLimitReached" },
         });
+        const documentCodes = report.issues.map(({ code }) => code);
+        expect(documentCodes).toContain("timestampChainSearchLimitReached");
+        expect(documentCodes).not.toContain("documentTimestampInvalid");
+        expect(documentCodes).not.toContain("timestampUntrusted");
       }).pipe(Effect.provide(runtime)),
     ),
 );
@@ -668,12 +684,13 @@ it.live("tells a cut-off timestamp chain search from an unknown timestamp author
       const servers = yield* localEvidenceServers;
       const signer = yield* pki();
       const tsaRoot = yield* validationFixture("ca.der");
-      const { handle } = yield* signedRevision(signer.p12, {
-        tsaUrl: servers.tsaUrl,
-        trustedRoots: [tsaRoot],
-      });
+      const { handle } = yield* (yield* PdfSignatures).addValidationData(
+        yield* signedRevision(signer.p12, { tsaUrl: servers.tsaUrl, trustedRoots: [tsaRoot] }),
+        { certificates: [], ocsp: [yield* validationFixture("tsa-good.der")], crls: [] },
+      );
       const bytes = yield* (yield* Documents).export(handle);
       const authorities = (yield* renewedAuthorities).timestamp;
+      const [first = tsaRoot, ...others] = authorities;
       const read = (...roots: ReadonlyArray<Uint8Array>) =>
         validateDocument(bytes, { mode: "offline" }).pipe(
           Effect.provide(
@@ -691,9 +708,17 @@ it.live("tells a cut-off timestamp chain search from an unknown timestamp author
       const signed = { integrity: "intact", trust: "trusted" };
       expect(yield* read(...authorities, tsaRoot)).toEqual({
         ...signed,
-        timestamp: "untrusted",
+        timestamp: "indeterminate",
         issues: ["timestampChainSearchLimitReached"],
       });
+      expect(
+        yield* requestTimestampForImprint({
+          tsaUrl: servers.tsaUrl,
+          trustedRoots: [first, ...others, tsaRoot],
+          imprint: new Uint8Array(32),
+          hashAlgorithm: "sha256",
+        }).pipe(Effect.flip),
+      ).toMatchObject({ code: "cms.CHAIN_ERROR" });
       expect((yield* read()).issues).not.toContain("timestampChainSearchLimitReached");
       expect(yield* read(...authorities.slice(1), tsaRoot)).toEqual({
         ...signed,
@@ -1013,7 +1038,7 @@ it.live("completes online validation on the leased revision after the document i
         expect(yield* Effect.flip(documents.export(revision.handle))).toMatchObject({
           code: "unknownHandle",
         });
-      }).pipe(Effect.provide(validation(fixture.ca)));
+      }).pipe(Effect.ensuring(Effect.sync(gate.resolve)), Effect.provide(validation(fixture.ca)));
     }).pipe(Effect.provide(runtime)),
   ),
 );

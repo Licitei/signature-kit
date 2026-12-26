@@ -140,6 +140,22 @@ pub struct RevokedCertificate<'data> {
 }
 
 impl<'data> CertificateList<'data> {
+    /// The `cRLNumber` of RFC 5280 §5.2.3, or `None` when it is absent, malformed or negative.
+    #[must_use]
+    pub fn crl_number(&self) -> Option<Integer<'data>> {
+        let extension = self
+            .extensions
+            .iter()
+            .find(|extension| extension.oid == oids::CRL_NUMBER)?;
+        let value = der::parse(extension.value, Mode::Ber).ok()?;
+        if !Tag::INTEGER.matches(value) {
+            return None;
+        }
+        der::integer(value)
+            .ok()
+            .filter(|number| !number.is_negative())
+    }
+
     #[inline]
     #[must_use]
     pub fn find(&self, serial: Integer<'_>) -> Option<&RevokedCertificate<'data>> {

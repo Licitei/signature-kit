@@ -9,12 +9,23 @@ import type { ExternalSigner } from "./cms/signer.js";
 import {
   makeTimestampRequester,
   SignatureTimestampSchema,
-  readTimestamp,
   timestampSignature,
 } from "./cms/timestamp.js";
 import type { SignatureTimestamp } from "./cms/timestamp.js";
+import { RevocationDataSchema } from "./validation/config.js";
+import { statedRevocation } from "./validation/revocation.js";
+import {
+  collectTimestamps,
+  judgeTimestamps,
+  mergeStored,
+  signatureTimes,
+  timestampEvidence,
+} from "./validation/timestamps.js";
+import type { TimestampSource } from "./validation/timestamps.js";
 import { verifySignedData } from "./cms/verify.js";
+import type { SignatureOutcome } from "./cms/verify.js";
 import { digestAlgorithm } from "./crypto/config.js";
+import type { HashAlgorithm } from "./crypto/config.js";
 import { TrustStore } from "./validation/trust-store.js";
 import { Codecs } from "./wasm/codecs.js";
 import * as Traced from "./tracing.js";
@@ -159,8 +170,11 @@ const DetachedCmsVerificationOptionsSchema = Schema.Struct({
   tsaTrust: Schema.optional(Schema.Array(Schema.Uint8Array)),
   certificates: Schema.optional(Schema.Array(Schema.Uint8Array)),
   at: Schema.optional(Schema.Date),
+  tsaRevocation: Schema.optional(RevocationDataSchema),
 });
 export type DetachedCmsVerificationOptions = typeof DetachedCmsVerificationOptionsSchema.Type;
+
+const signaturePlace = { dictionary: 0, start: 0, end: 1 };
 
 export const verifyDetachedCms = Effect.fn(
   function* (content: Uint8Array, cms: Uint8Array, options: DetachedCmsVerificationOptions = {}) {
@@ -185,27 +199,69 @@ export const verifyDetachedCms = Effect.fn(
       signature: yield* Signature.Signature,
     };
     const at = valid.at ?? new Date(yield* Clock.currentTimeMillis);
-    const verify = (time: Date) =>
+    const verify = (time: Date, established?: SignatureOutcome) =>
       verifySignedData(
         { content, cms, at: time, trustedRoots, certificates: valid.certificates },
-        true,
+        at,
         services,
+        undefined,
+        established,
       );
     const first = yield* verify(at);
     const value = first.signatureValue;
-    const timestampEvidence =
+    const sources: ReadonlyArray<TimestampSource> =
       first.result.valid && value !== undefined
-        ? yield* readTimestamp(
-            first.timestampTokens,
-            (hash) => services.digest.digest(digestAlgorithm(hash), value),
-            valid.tsaTrust ?? trustedRoots ?? [],
-            at,
-            services,
+        ? (
+            [
+              ["signature", first.timestampTokens, value],
+              ["content", first.contentTimestampTokens, content],
+            ] as const
+          ).flatMap(([kind, tokens, stamped]) =>
+            tokens.map((der) => ({
+              ...signaturePlace,
+              kind,
+              der,
+              digest: (hash: HashAlgorithm) =>
+                services.digest.digest(digestAlgorithm(hash), stamped),
+            })),
           )
-        : ({ kind: "absent" } satisfies Effect.Success<ReturnType<typeof readTimestamp>>);
-    const evaluatedAt = timestampEvidence.kind === "verified" ? timestampEvidence.genTime : at;
+        : [];
+    const { timestamps, rejected } = yield* collectTimestamps(
+      sources,
+      valid.tsaTrust ?? trustedRoots ?? [],
+      [...first.cmsCertificates, ...(valid.certificates ?? [])],
+      at,
+      services,
+    );
+    const judged = yield* judgeTimestamps(
+      timestamps,
+      mergeStored([
+        { ...first.revocation, certificates: first.cmsCertificates },
+        ...timestamps.map(({ revocation, certificates }) => ({ ...revocation, certificates })),
+      ]),
+      { ocsp: valid.tsaRevocation?.ocsp ?? [], crls: valid.tsaRevocation?.crls ?? [] },
+      at,
+      services,
+    );
+    const { contradictory, createdAfter, provenBy } = signatureTimes(
+      { judged, rejected },
+      signaturePlace,
+    );
+    const describe = (kind: "signature" | "content", ordered: boolean) =>
+      timestampEvidence({ judged, rejected }, kind, signaturePlace.dictionary, !ordered);
+    const signatureTimestamp = describe("signature", !contradictory);
+    const contentTimestamp = describe("content", true);
+    const evaluatedAt = provenBy?.genTime ?? at;
     const evidence =
-      (trustedRoots?.length ?? 0) > 0 && evaluatedAt !== at ? yield* verify(evaluatedAt) : first;
+      (trustedRoots?.length ?? 0) > 0 && evaluatedAt !== at
+        ? yield* verify(evaluatedAt, first.outcome)
+        : first;
+    const later = yield* statedRevocation(
+      evidence.revocation,
+      evidence.certificatePath,
+      { at: evaluatedAt, horizon: at },
+      services,
+    );
     const { policy } = evidence.signerReport;
     return {
       ...evidence.result,
@@ -214,7 +270,15 @@ export const verifyDetachedCms = Effect.fn(
       pathFailure: evidence.pathFailure,
       claimedSigningTime: evidence.claimedSigningTime,
       evaluatedAt,
-      timestampEvidence,
+      ...(later === undefined ? {} : { laterRevocation: later.result }),
+      timestampEvidence:
+        signatureTimestamp.evidence.kind === "verified"
+          ? { ...signatureTimestamp.evidence, path: signatureTimestamp.timestamp?.path ?? [] }
+          : signatureTimestamp.evidence,
+      ...(contentTimestamp.evidence.kind === "absent"
+        ? {}
+        : { contentTimestampEvidence: contentTimestamp.evidence }),
+      ...(createdAfter === undefined ? {} : { createdAfter }),
       policy:
         policy === undefined
           ? undefined
